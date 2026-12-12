@@ -30,3 +30,11 @@ as the index. Keep the full license texts in [LICENSE-GPL](LICENSE-GPL) and
 
 The root `AGENTS.md` and `README.md` are symbolic links to this file and
 the project guide. Edit the files in `doc/` directly.
+
+## Work checklist
+
+Read [the work checklist](TODO.md) before starting a milestone. Update it in
+the same change that implements a tracked item. Mark verified work complete
+and link its implementation, tests or documentation. Split partial deliveries
+so unfinished work stays unchecked. Record newly deferred work and keep the
+project guide consistent. Preserve completed entries for review.

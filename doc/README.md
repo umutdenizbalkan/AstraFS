@@ -8,6 +8,8 @@ probe a simulated volume, allocate aligned block ranges and coalesce released
 space. Allocation state is volatile. The v0 header format is experimental.
 There is no mount path, file API or real-device backend.
 
+See the [work checklist](TODO.md) for completed milestones and remaining work.
+
 ## Licensing and contributions
 
 AstraFS is dual-licensed under `GPL-2.0-only OR Apache-2.0`. Recipients may
