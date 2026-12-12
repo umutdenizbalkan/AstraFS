@@ -56,11 +56,14 @@ See the [update rule](AI_AGENT_RULES.md#work-checklist).
 - [x] [Repair a degraded header explicitly](recovery.md#explicit-repair).
   Keep probe read-only and [exercise both copies](../platform/simulator/tests/header_repair.rs)
   under torn writes, power loss and I/O errors.
-- [ ] **AFS-CORE7** — Implement filesystem operations including file creation,
-  open, read, write, rename, unlink and synchronization. Integrate the
-  metadata primitives with open-handle lifetimes, safe block initialization
-  and in-place updates of partially truncated blocks. Stage the current
-  catalog with every filesystem transaction, including data-only changes.
+- [x] **AFS-CORE7** — Implement [file and directory operations](files.md),
+  open handles across rename and unlink, and explicit group synchronization.
+  [Read and write](../core/src/fs/io.rs) sparse files, initialize recycled
+  storage and update clipped tails in place. Include the current catalog in
+  every transaction, even data-only overwrites. Verify [file semantics](../platform/simulator/tests/files.rs)
+  and [crash outcomes](../platform/simulator/tests/files/crash.rs).
+- [ ] Support writes larger than a single journal transaction. Define short
+  write and error semantics before splitting a request across commits.
 - [ ] Coordinate concurrent readers and writers. Exercise conflicting metadata
   updates, space allocation and reclamation under contention.
 

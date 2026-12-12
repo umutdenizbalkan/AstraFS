@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+// Copyright 2026 Umut Deniz Balkan
+
+use super::{Access, FileError, FileSystem, Handle, Result};
+use crate::{
+    BLOCK_SIZE, BlockDevice, Mapping,
+    journal::{BlockKind, JournalError},
+};
+
+const B: u64 = BLOCK_SIZE as u64;
+
+impl<D: BlockDevice, const W: usize, const N: usize> FileSystem<'_, '_, D, W, N> {
+    pub fn position(&self, handle: Handle<'_>) -> Result<u64, D::Error> {
+        Ok(self.file(handle)?.cursor)
+    }
+
+    /// Set an absolute byte position, including beyond EOF. Seeking alone
+    /// does not allocate storage or change the file length.
+    pub fn seek(&mut self, handle: Handle<'_>, position: u64) -> Result<(), D::Error> {
+        let mut file = self.file(handle)?;
+        file.cursor = position;
+        self.handles[handle.slot] = Some(file);
+        Ok(())
+    }
+
+    /// Change length without changing the cursor. Growth creates holes.
+    pub fn truncate(&mut self, handle: Handle<'_>, size: u64) -> Result<(), D::Error> {
+        let file = self.file(handle)?;
+        if file.access == Access::Read {
+            return Err(FileError::AccessDenied);
+        }
+        if self.live.inode(file.id)?.size_bytes == size {
+            return Ok(());
+        }
+        self.change(|draft, scratch| draft.resize(file.id, size, scratch))
+    }
+
+    /// Reads stop at EOF. On a device error discard the output buffer.
+    pub fn read_at(
+        &mut self,
+        handle: Handle<'_>,
+        offset: u64,
+        out: &mut [u8],
+    ) -> Result<usize, D::Error> {
+        let file = self.file(handle)?;
+        if file.access == Access::Write {
+            return Err(FileError::AccessDenied);
+        }
+        let mut done = 0;
+        while done < out.len() {
+            // Each preceding span ended at or before the u64 file length.
+            let pos = offset + done as u64;
+            let left = (out.len() - done) as u64;
+            match self.live.map_offset(file.id, pos)? {
+                Mapping::Eof => break,
+                Mapping::Hole { bytes } => {
+                    let n = bytes.min(left) as usize;
+                    out[done..done + n].fill(0);
+                    done += n;
+                }
+                Mapping::Data {
+                    device_offset,
+                    bytes,
+                } => {
+                    let within = device_offset % B;
+                    let n = bytes.min(left).min(B - within) as usize;
+                    self.journal.read_home(device_offset / B, self.scratch)?;
+                    let start = within as usize;
+                    out[done..done + n].copy_from_slice(&self.scratch[start..start + n]);
+                    done += n;
+                }
+            }
+        }
+        Ok(done)
+    }
+
+    pub fn read(&mut self, handle: Handle<'_>, out: &mut [u8]) -> Result<usize, D::Error> {
+        let position = self.position(handle)?;
+        let count = self.read_at(handle, position, out)?;
+        self.seek(handle, position + count as u64)?;
+        Ok(count)
+    }
+
+    /// One atomic write, including the current catalog. Reject oversized
+    /// requests without committing a prefix. Positional I/O leaves cursors alone.
+    pub fn write_at(
+        &mut self,
+        handle: Handle<'_>,
+        offset: u64,
+        bytes: &[u8],
+    ) -> Result<usize, D::Error> {
+        let file = self.file(handle)?;
+        if file.access == Access::Read {
+            return Err(FileError::AccessDenied);
+        }
+        if bytes.is_empty() {
+            return Ok(0);
+        }
+        let end = offset
+            .checked_add(bytes.len() as u64)
+            .ok_or(FileError::OffsetOverflow)?;
+        let rounded = end
+            .checked_next_multiple_of(B)
+            .ok_or(FileError::OffsetOverflow)?;
+        let first = offset / B;
+        let count = rounded / B - first;
+        let limit = self.journal.layout().capacity().min(W);
+        if count >= limit as u64 {
+            return Err(JournalError::Full.into());
+        }
+        let size = self.live.inode(file.id)?.size_bytes.max(end);
+
+        self.edit(|draft, scratch, tx, images| {
+            let mut done = 0;
+            for (i, image) in images[..count as usize].iter_mut().enumerate() {
+                let logical = first + i as u64;
+                let start = logical * B;
+                let lo = offset.saturating_sub(start) as usize;
+                let hi = (end - start).min(B) as usize;
+                let part = &bytes[done..done + hi - lo];
+
+                // An owned block always has a visible first byte, even if
+                // the write starts inside its currently hidden suffix.
+                let home = match draft.map_offset(file.id, start)? {
+                    Mapping::Data {
+                        device_offset,
+                        bytes: visible,
+                    } => {
+                        let home = device_offset / B;
+                        if lo != 0 || hi != BLOCK_SIZE {
+                            tx.read_home(home, image)?;
+                            image[visible.min(B) as usize..].fill(0);
+                        }
+                        image[lo..hi].copy_from_slice(part);
+                        if hi as u64 > visible {
+                            draft.reveal_write(file.id, start + hi as u64)?;
+                        }
+                        home
+                    }
+                    Mapping::Hole { .. } | Mapping::Eof => {
+                        let plan = draft.prepare_allocation(file.id, logical, 1, 1)?;
+                        let home = plan.extent().start();
+                        // No read of recycled storage. Every byte outside
+                        // the caller's range must be initialized as well.
+                        image[..lo].fill(0);
+                        image[lo..hi].copy_from_slice(part);
+                        image[hi..].fill(0);
+                        plan.publish()?;
+                        home
+                    }
+                };
+                tx.stage(BlockKind::Data, home, image)?;
+                done += part.len();
+            }
+            // Allocation works in whole blocks. Clip the last new block to
+            // exact byte EOF and preserve a longer preexisting sparse tail.
+            draft.resize(file.id, size, scratch)?;
+            Ok(done)
+        })
+    }
+
+    pub fn write(&mut self, handle: Handle<'_>, bytes: &[u8]) -> Result<usize, D::Error> {
+        let position = self.position(handle)?;
+        let count = self.write_at(handle, position, bytes)?;
+        self.seek(handle, position + count as u64)?;
+        Ok(count)
+    }
+}

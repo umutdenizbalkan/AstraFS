@@ -9,6 +9,7 @@ mod allocator;
 mod btree;
 mod checksum;
 mod device;
+pub mod fs;
 mod header;
 pub mod journal;
 mod metadata;

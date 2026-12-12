@@ -88,14 +88,15 @@ assert_eq!(fs.free_space().free_blocks(), 8);
    during installation can leave mixed home blocks. Reopen and recover again.
    The next clean recovery performs no writes or flushes.
 
-Every filesystem transaction must include `stage_catalog`, including an
-update that changes only data. The catalog sequence must match the selected
+Every filesystem transaction must stage the current catalog, including an
+update that changes only data. Use `stage_catalog` with raw drafts.
+[FileSystem](files.md) also accounts for handles lost on restart. The catalog sequence must match the selected
 journal sequence exactly. Plain block transactions remain possible through
 CORE5. A newer raw transaction that omits the catalog makes filesystem
 recovery fail closed. Use `recover` directly for filesystem recovery.
 Calling `replay` first bypasses semantic validation before installation.
 A newly formatted journal needs its first catalog commit, even for an
-empty root.
+empty root. `FileSystem::format` includes that commit.
 
 ## Validation rules
 

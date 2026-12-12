@@ -147,6 +147,32 @@ impl<'a, K: Ord + Copy, const N: usize> BPlusTree<'a, K, N> {
         Ok(tree)
     }
 
+    // The filesystem keeps two equal-sized banks. Copy page links as well
+    // as records so a draft needs no additional splits or page capacity.
+    pub(crate) fn copy_from(&mut self, source: &Self) {
+        self.pages.copy_from_slice(source.pages);
+        self.root = source.root;
+        self.free_head = source.free_head;
+        self.free_count = source.free_count;
+        self.len = source.len;
+    }
+
+    // Recovery inserts sorted keys. Each split leaves N/2 entries behind
+    // and only the rightmost page continues growing. A live tree after
+    // deletion and merging can be denser than this reconstruction.
+    pub(crate) fn check_sorted_rebuild(&self, mut keys: usize) -> Result<(), TreeError> {
+        let mut pages = self.pages.len();
+        while keys > N {
+            let level = 1 + (keys - N).div_ceil(N / 2);
+            if level >= pages {
+                return Err(TreeError::OutOfPages); // still need a parent
+            }
+            pages -= level;
+            keys = level;
+        }
+        Ok(())
+    }
+
     pub fn len(&self) -> usize {
         self.len
     }

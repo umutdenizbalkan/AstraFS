@@ -101,6 +101,7 @@ pub enum Phase {
     /// Checkpoint write or flush. Home blocks are already durable.
     Checkpoint,
     Read,
+    Sync,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -233,12 +234,21 @@ impl<'d, D: BlockDevice> Journal<'d, D> {
         self.state
     }
 
-    fn clean_sequence(&self) -> Result<u64, JournalError<D::Error>> {
+    pub(crate) fn clean_sequence(&self) -> Result<u64, JournalError<D::Error>> {
         match self.state {
             JournalState::Clean { sequence } => Ok(sequence),
             JournalState::Committed { .. } => Err(JournalError::ReplayRequired),
             JournalState::ReopenRequired { .. } => Err(JournalError::ReopenRequired),
         }
+    }
+
+    /// Explicit durability barrier for a clean group, including a group
+    /// reopened on a live device. A failed barrier requires reopening.
+    pub fn sync(&mut self) -> Result<(), JournalError<D::Error>> {
+        self.clean_sequence()?;
+        self.io(Phase::Sync, D::flush)?;
+        self.needs_fence = false;
+        Ok(())
     }
 
     /// Never expose partially installed data through a journal session.

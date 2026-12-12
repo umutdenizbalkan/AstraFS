@@ -3,12 +3,11 @@
 AstraFS is an independent Rust filesystem engine. Linux is the first OS target.
 A future YARM userspace server should be able to reuse the same core.
 
-**AFS-CORE6 adds filesystem recovery and explicit header repair.**
-AstraFS can rebuild a live namespace and allocation map from a simulated
-volume, including a committed transaction interrupted before installation.
-It checks the catalog before writing home blocks or exposing the namespace.
-The experimental v0 headers are unchanged. There is no mount path or
-real-device backend.
+**AFS-CORE7 adds journaled file operations.** Create, open, read and write
+files on a simulated volume, then reopen them from durable bytes. Renaming
+or unlinking a file preserves open handles. The [file guide](files.md)
+shows a complete session. The v0 headers and compact catalog are unchanged.
+There is no mount path or real-device backend.
 
 See the [work checklist](TODO.md) for completed milestones and remaining work.
 
@@ -45,6 +44,8 @@ cargo test --workspace
   metadata, commit, handle ambiguous failures and replay a complete block set.
 - [Filesystem recovery](recovery.md) covers validated reopen, interrupted
   recovery and the separate operation for repairing a degraded v0 header.
+- [File operations](files.md) cover handles, namespace updates, sparse I/O,
+  data initialization, commit limits and group-wide synchronization.
 - [Simulator](../platform/simulator/src/lib.rs) separates pending writes from durable
   bytes. Its operation trace and explicit fault positions make failures reproducible.
   This synchronous test interface leaves future Linux I/O scheduling open.
@@ -55,7 +56,7 @@ cargo test --workspace
 
 [Linux CI](../.github/workflows/linux.yml) checks the Rust source headers and the
 license declared by each workspace package. It tests allocator, tree, metadata,
-journal and recovery examples, including three expected compile failures
+journal, recovery and file examples, including three expected compile failures
 that exercise borrowing rules. It also runs these checks on pull requests and pushes to main.
 
 ```sh
@@ -79,13 +80,13 @@ cargo build -p astrafs-core --no-default-features --target x86_64-unknown-none
 Only the two crates above exist. Future work includes parallel storage groups
 and a journal per group.
 
-| Area | Working in CORE6 | Planned |
+| Area | Working in CORE7 | Planned |
 | --- | --- | --- |
-| `core/` | device, checksum, header, volume, allocator, btree, inode, directory, file extents, transaction, journal, recovery, header repair | snapshot |
+| `core/` | device, checksum, header, volume, allocator, btree, inode, directory, file extents, transaction, journal, recovery, header repair, file operations | snapshot |
 | `platform/` | simulator | linux, yarm |
 | `tools/` | — | mkfs, fsck, inspect, benchmark |
-| `tests/` | Metadata, tree, allocator, crash and corruption tests live in their owning crates | shared crash, concurrency and corruption suites |
+| `tests/` | File, metadata, tree, allocator, crash and corruption tests live in their owning crates | shared crash, concurrency and corruption suites |
 
-The next planned milestone is AFS-CORE7, covering file operations,
-open handles and synchronization. See the [work checklist](TODO.md)
-for the remaining work.
+The next named milestone is AFS-LINUX1. Start with disposable images.
+Concurrency, multi-page metadata and performance measurements remain on
+the [work checklist](TODO.md).
