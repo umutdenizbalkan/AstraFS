@@ -1,0 +1,116 @@
+use core::num::NonZeroU64;
+
+use crate::{Block, Damage, DecodeError, FreshImage, Geometry, GeometryError, Header, ReadBlocks};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error<E> {
+    Io(E),
+    Geometry(GeometryError),
+    NotFresh,
+    InvalidHeader { block: u64, reason: DecodeError },
+    NoValidHeader([Damage; 2]),
+    IdentityConflict,
+    GenerationConflict,
+    GeometryConflict,
+    CapacityMismatch { declared: u64, actual: u64 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Redundancy {
+    Both,
+    /// The reason the unselected copy could not be used.
+    Degraded(Damage),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Probe {
+    pub header: Header,
+    pub selected_block: u64,
+    pub redundancy: Redundancy,
+}
+
+fn geometry<D: ReadBlocks>(device: &mut D) -> Result<Geometry, Error<D::Error>> {
+    Geometry::new(device.capacity().map_err(Error::Io)?).map_err(Error::Geometry)
+}
+
+/// Create generation one on a fresh image. An error, including the final flush
+/// failing, does not imply the image is blank. Reopen and probe before use.
+pub fn format<D: FreshImage>(
+    device: &mut D,
+    volume_id: [u8; 16],
+    scratch: &mut Block,
+) -> Result<Header, Error<D::Error>> {
+    let header = Header {
+        geometry: geometry(device)?,
+        volume_id,
+        generation: NonZeroU64::MIN,
+    };
+    if !device.claim_fresh().map_err(Error::Io)? {
+        return Err(Error::NotFresh);
+    }
+    header.encode(scratch);
+    for block in [0, 1] {
+        device.write(block, scratch).map_err(Error::Io)?;
+        device.flush().map_err(Error::Io)?;
+    }
+    Ok(header)
+}
+
+enum CopyState {
+    Valid(Header),
+    Damaged(Damage),
+}
+
+fn classify<E>(block: u64, decoded: Result<Header, DecodeError>) -> Result<CopyState, Error<E>> {
+    match decoded {
+        Ok(header) => Ok(CopyState::Valid(header)),
+        Err(DecodeError::Damaged(reason)) => Ok(CopyState::Damaged(reason)),
+        Err(reason) => Err(Error::InvalidHeader { block, reason }),
+    }
+}
+
+/// Inspect both copies using one scratch block. Never repair, write or flush.
+/// Reads include any pending writes. Use a freshly reopened image for crash tests.
+pub fn probe<D: ReadBlocks>(device: &mut D, scratch: &mut Block) -> Result<Probe, Error<D::Error>> {
+    use CopyState::{Damaged, Valid};
+
+    let actual = geometry(device)?;
+    // Attempt both reads, even if the first failed. I/O errors take precedence
+    // over semantic errors and can never silently downgrade redundancy.
+    let a = device.read(0, scratch).map(|()| Header::decode(scratch));
+    let b = device.read(1, scratch).map(|()| Header::decode(scratch));
+    let (a, b) = (a.map_err(Error::Io)?, b.map_err(Error::Io)?);
+
+    let (header, selected_block, redundancy) = match (classify(0, a)?, classify(1, b)?) {
+        (Damaged(a), Damaged(b)) => return Err(Error::NoValidHeader([a, b])),
+        (Valid(h), Damaged(reason)) => (h, 0, Redundancy::Degraded(reason)),
+        (Damaged(reason), Valid(h)) => (h, 1, Redundancy::Degraded(reason)),
+        (Valid(a), Valid(b)) => {
+            if a.volume_id != b.volume_id {
+                return Err(Error::IdentityConflict);
+            }
+            if a.generation == b.generation && a != b {
+                return Err(Error::GenerationConflict);
+            }
+            if a.geometry != b.geometry {
+                return Err(Error::GeometryConflict);
+            }
+            if b.generation > a.generation {
+                (b, 1, Redundancy::Both)
+            } else {
+                (a, 0, Redundancy::Both)
+            }
+        }
+    };
+    if header.geometry != actual {
+        return Err(Error::CapacityMismatch {
+            declared: header.geometry.blocks(),
+            actual: actual.blocks(),
+        });
+    }
+    Ok(Probe {
+        header,
+        selected_block,
+        redundancy,
+    })
+}
