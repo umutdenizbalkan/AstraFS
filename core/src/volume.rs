@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+// Copyright 2026 Umut Deniz Balkan
+
 use core::num::NonZeroU64;
 
 use crate::{Block, Damage, DecodeError, FreshImage, Geometry, GeometryError, Header, ReadBlocks};

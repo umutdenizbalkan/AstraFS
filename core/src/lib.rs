@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+// Copyright 2026 Umut Deniz Balkan
+
 //! Portable primitives for the experimental AstraFS v0 block format.
 #![no_std]
 #![forbid(unsafe_code)]

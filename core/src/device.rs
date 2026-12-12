@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+// Copyright 2026 Umut Deniz Balkan
+
 //! The synchronous boundary used to exercise v0. No scheduling policy lives here.
 
 pub const BLOCK_SIZE: usize = 4096;

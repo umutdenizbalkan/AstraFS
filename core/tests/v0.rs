@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+// Copyright 2026 Umut Deniz Balkan
+
 use astrafs_core::{
     BLOCK_SIZE, Block, Damage, DecodeError, Error, Geometry, GeometryError, Header, ReadBlocks,
     Redundancy, probe,
