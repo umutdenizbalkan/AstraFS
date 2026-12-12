@@ -209,3 +209,19 @@ fn invalid_injection_requests_are_rejected_without_mutating_data() {
     dev.read(0, &mut buf).unwrap();
     assert_eq!(buf, ZERO);
 }
+
+#[test]
+fn a_lost_write_acknowledgement_changes_visibility_but_does_not_flush() {
+    for edge in [Edge::Before, Edge::After] {
+        let mut dev = Simulator::new(2).unwrap();
+        dev.inject_at(0, Fault::Io(edge)).unwrap();
+        let data = [9; BLOCK_SIZE];
+        assert_eq!(dev.write(1, &data), Err(SimError::InjectedIo));
+        let mut buf = ZERO;
+        dev.read(1, &mut buf).unwrap();
+        assert_eq!(buf, if edge == Edge::After { data } else { ZERO });
+        let mut reopened = Simulator::reopen(dev.into_durable());
+        reopened.read(1, &mut buf).unwrap();
+        assert_eq!(buf, ZERO);
+    }
+}

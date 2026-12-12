@@ -158,3 +158,24 @@ fn all_8194_prefixes_of_both_writes_reopen_from_durable_bytes_only() {
         }
     }
 }
+
+#[test]
+fn a_proper_prefix_can_already_equal_the_whole_header() {
+    // This ID produces CRC32C 0x007a8ed7. On a zeroed block, omitting its
+    // final byte is indistinguishable from persisting every byte.
+    let id = 164u128.to_le_bytes();
+    let mut sim = Simulator::new(8).unwrap();
+    sim.inject_at(1, Fault::Tear(4095)).unwrap();
+    let mut buf = BLANK;
+    assert_eq!(
+        format(&mut sim, id, &mut buf),
+        Err(Error::Io(SimError::PowerLoss))
+    );
+    assert_eq!(&buf[4092..], &[0xd7, 0x8e, 0x7a, 0x00]);
+    let mut reopened = Simulator::reopen(sim.into_durable());
+    buf.fill(0xff);
+    let found = probe(&mut reopened, &mut buf).unwrap();
+    assert_eq!(found.header.volume_id, id);
+    assert_eq!(found.redundancy, Redundancy::Degraded(Damage::Blank));
+    assert_eq!(reopened.trace(), PROBE);
+}
