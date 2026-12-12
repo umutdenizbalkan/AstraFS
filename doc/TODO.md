@@ -13,8 +13,9 @@ See the [update rule](AI_AGENT_RULES.md#work-checklist).
   [agent rules](AI_AGENT_RULES.md). Check headers and package licenses in CI.
 - [x] **AFS-CORE2** — Implement the [in-memory extent allocator](allocator.md).
   Protect both superblocks and compare free-space operations with a bitmap.
-- [ ] **AFS-CORE3** — Build a high-fanout B+ tree engine for ordered metadata
-  and check free-space lookups against CORE2.
+- [x] **AFS-CORE3** — Build the [in-memory B+ tree](btree.md) for ordered
+  metadata and [check read-only address and size queries](../core/tests/btree.rs)
+  against CORE2.
 - [ ] Replace linear free-space searches and extent-table shifts with coordinated
   address and size indexes. Preserve alignment, accounting, coalescing and
   failure semantics. Compare actual allocation decisions with CORE2.

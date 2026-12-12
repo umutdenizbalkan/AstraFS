@@ -4,6 +4,10 @@
 //! In-memory, single-writer free-space management in whole logical blocks.
 //! No device I/O, persistent metadata or allocation ownership is implied.
 
+mod index;
+
+pub use index::{FreeSpaceIndex, SizeIndexPage};
+
 use core::num::NonZeroU64;
 
 use crate::Geometry;

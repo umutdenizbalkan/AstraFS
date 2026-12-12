@@ -83,8 +83,9 @@ guarantee.
 With *n* free runs, the free-block count takes constant time. Allocation scans
 up to *n* runs. Exact reservation and release find neighbors by binary search.
 Inserting or deleting a run can shift up to *n* entries. Space grows with the
-number of free runs, independent of the volume's byte size. This bounded table
-gives future tree-backed indexes a deterministic behavior to compare against.
+number of free runs, independent of the volume's byte size. The table remains authoritative.
+[CORE3](btree.md) adds borrowed address and size indexes for repeated queries.
+Allocations and releases still modify the table directly.
 
 - [Boundary tests](../core/tests/allocator.rs) cover the largest legal volume,
   overflow, reserved blocks, fragmentation, merging, invalid imports and growth.
