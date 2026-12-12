@@ -32,7 +32,27 @@ impl FileExtent {
         self.physical
     }
 
-    fn occupied_end(self) -> u64 {
+    pub(super) fn from_catalog(
+        file: InodeId,
+        start: u64,
+        visible_end: u64,
+        physical: Extent,
+    ) -> Option<Self> {
+        let bytes = visible_end.checked_sub(start)?;
+        if !start.is_multiple_of(BLOCK) || bytes.div_ceil(BLOCK) != physical.blocks() {
+            return None;
+        }
+        // The hidden suffix of a clipped block must also be addressable.
+        start.checked_add(physical.blocks().checked_mul(BLOCK)?)?;
+        Some(Self {
+            file,
+            start,
+            visible_end,
+            physical,
+        })
+    }
+
+    pub(super) fn occupied_end(self) -> u64 {
         // Checked when preparing the mapping. Merges preserve the right end.
         self.start + self.physical.blocks() * BLOCK
     }

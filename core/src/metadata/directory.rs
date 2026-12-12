@@ -16,8 +16,18 @@ pub struct DirEntry {
 }
 
 impl DirEntry {
+    pub(super) fn validate_name(name: &[u8]) -> Result<(), Error> {
+        if name.len() > MAX_NAME_LEN {
+            return Err(Error::NameTooLong);
+        }
+        if matches!(name, b"" | b"." | b"..") || name.contains(&0) || name.contains(&b'/') {
+            return Err(Error::InvalidName);
+        }
+        Ok(())
+    }
+
     // Only called with a validated name.
-    fn new(parent: InodeId, name: &[u8], target: InodeId) -> Self {
+    pub(super) fn new(parent: InodeId, name: &[u8], target: InodeId) -> Self {
         let mut bytes = [0; MAX_NAME_LEN];
         bytes[..name.len()].copy_from_slice(name);
         Self {
@@ -63,12 +73,7 @@ impl<const N: usize> Metadata<'_, N> {
     // One lower bound serves both lookup and ordered insertion.
     fn locate(&self, parent: InodeId, name: &[u8]) -> Result<(usize, Option<InodeId>), Error> {
         self.parent_of(parent)?;
-        if name.len() > MAX_NAME_LEN {
-            return Err(Error::NameTooLong);
-        }
-        if matches!(name, b"" | b"." | b"..") || name.contains(&0) || name.contains(&b'/') {
-            return Err(Error::InvalidName);
-        }
+        DirEntry::validate_name(name)?;
         let items = self.entries.active();
         let key = (parent, name);
         let i =

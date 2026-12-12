@@ -120,7 +120,9 @@ It revalidates the descriptor, checks every destination and verifies every
 payload CRC before writing the first home. It then installs the complete set
 and checkpoints it. Another interruption can repeat the same full-block
 writes. Replay on a clean group performs no I/O. This is physical block
-replay. Rebuilding live objects and checking filesystem consistency are CORE6.
+replay. Use [CORE6 filesystem recovery](recovery.md) directly when
+rebuilding a live namespace. It checks catalog semantics before installation
+and requires a catalog with the current transaction sequence.
 
 ## Experimental layout
 
@@ -202,4 +204,4 @@ prefix tears. The tag test cannot distinguish damage that exactly mimics
 a prefix. Arbitrary sector subsets, reordered persistence, correlated damage,
 CRC collisions and real device behavior are outside this guarantee. The
 format provides no authentication. Multi-page catalogs, concurrent groups,
-circular logs, filesystem-level validation and repair remain [open](TODO.md).
+circular logs and real-device verification remain [open](TODO.md).

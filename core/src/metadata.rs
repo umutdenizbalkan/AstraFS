@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 // Copyright 2026 Umut Deniz Balkan
 
-//! Single-writer metadata for an empty, volatile volume. The caller supplies
+//! Single-writer metadata for a fresh or recovered volume. The caller supplies
 //! all storage. No in-memory object here is an on-disk representation.
 
 mod catalog;
 mod directory;
 mod extent;
+mod recovery;
 
 pub use directory::{DirEntry, MAX_NAME_LEN};
 pub use extent::{Allocation, FileExtent, Mapping};
+pub use recovery::{CatalogError, RecoveryError, RecoveryStorage};
 
 use crate::{
     AllocError, BPlusTree, Extent, FreeSpace, Geometry, TreeError, TreePage, btree::DEFAULT_FANOUT,

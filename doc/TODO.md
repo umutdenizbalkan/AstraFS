@@ -24,8 +24,10 @@ See the [update rule](AI_AGENT_RULES.md#work-checklist).
 - [x] Reserve journal and metadata blocks in a fresh group. Encode a compact
   [catalog](journal.md#metadata-catalog) with the allocation map and verify
   its bytes after a committed update.
+- [x] Reopen the [compact catalog](recovery.md) using its verified allocation
+  map without inferring free space from geometry.
 - [ ] Extend the experimental single-block catalog to checksummed metadata
-  pages and durable roots. Reopen without inferring free space from geometry.
+  pages and durable roots.
 - [x] **AFS-CORE4** — Implement [volatile inode records](../core/src/metadata.rs),
   nonzero 64-bit identities and B+ tree lookup. Evaluate fixed and variable
   records in the [metadata guide](metadata.md#representation-choices).
@@ -46,15 +48,19 @@ See the [update rule](AI_AGENT_RULES.md#work-checklist).
   and a bounded [single-group journal](../core/src/journal.rs). Commit a
   declared set of data and metadata blocks atomically under the simulator
   fault model. Test [block replay and repeated interruption](../platform/simulator/tests/journal_crash.rs).
-- [ ] **AFS-CORE6** — Reconstruct a live namespace after block replay. Decode
-  the catalog into private storage and verify identities, names, links,
-  mappings and the complete free/allocated partition before exposing it.
-  Exercise repeated filesystem recovery. Define explicit repair behavior
-  for damaged redundant metadata while keeping probe read-only.
+- [x] **AFS-CORE6** — [Recover a live namespace](recovery.md). Verify inode
+  identities, names, links, mappings and the complete free/allocated partition
+  in [private storage](../core/src/metadata/recovery.rs) before publication.
+  Test [corruption and repeated recovery](../platform/simulator/tests/recovery.rs)
+  and [interrupted installation](../platform/simulator/tests/journal_crash.rs).
+- [x] [Repair a degraded header explicitly](recovery.md#explicit-repair).
+  Keep probe read-only and [exercise both copies](../platform/simulator/tests/header_repair.rs)
+  under torn writes, power loss and I/O errors.
 - [ ] **AFS-CORE7** — Implement filesystem operations including file creation,
   open, read, write, rename, unlink and synchronization. Integrate the
   metadata primitives with open-handle lifetimes, safe block initialization
-  and in-place updates of partially truncated blocks.
+  and in-place updates of partially truncated blocks. Stage the current
+  catalog with every filesystem transaction, including data-only changes.
 - [ ] Coordinate concurrent readers and writers. Exercise conflicting metadata
   updates, space allocation and reclamation under contention.
 

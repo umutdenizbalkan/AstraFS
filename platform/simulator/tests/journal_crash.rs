@@ -6,7 +6,8 @@
 
 use Operation::{Capacity, Flush, Read, Write};
 use astrafs_core::{
-    BLOCK_SIZE, Block, DirEntry, Extent, FileExtent, InodeId, InodeSlot, Metadata, TreePage,
+    BLOCK_SIZE, Block, DirEntry, Extent, FileExtent, InodeId, InodeSlot, Mapping, Metadata,
+    MetadataError, RecoveryError, RecoveryStorage, TreePage,
     journal::{BlockKind, Journal, JournalError, JournalState, Phase},
 };
 use astrafs_simulator::{Edge, Fault, Image, Operation, SimError, Simulator};
@@ -53,6 +54,52 @@ struct Pool {
     names: [Option<DirEntry>; 4],
     runs: [Option<FileExtent>; 4],
     free: [Option<Extent>; 4],
+}
+
+impl Pool {
+    fn storage(&mut self) -> RecoveryStorage<'_, 4> {
+        RecoveryStorage {
+            pages: &mut self.pages,
+            inodes: &mut self.slots,
+            entries: &mut self.names,
+            mappings: &mut self.runs,
+            free: &mut self.free,
+        }
+    }
+}
+
+fn check_namespace(fs: &Metadata<'_, 4>, committed: bool) {
+    let file = InodeId::new(2).unwrap();
+    let b = BLOCK_SIZE as u64;
+    let start = if committed { b } else { 0 };
+    assert_eq!(fs.inode_count(), 2);
+    assert_eq!(fs.inode(file).unwrap().size_bytes, start + 2 * b);
+    assert_eq!(fs.inode(file).unwrap().allocated_blocks, 2);
+    assert_eq!(fs.inode(file).unwrap().links, if committed { 2 } else { 1 });
+    if committed {
+        assert_eq!(fs.lookup(ROOT, b"copy"), Ok(file));
+        assert_eq!(fs.lookup(ROOT, b"new"), Ok(file));
+        assert_eq!(fs.lookup(ROOT, b"old"), Err(MetadataError::EntryNotFound));
+        assert_eq!(fs.map_offset(file, 0), Ok(Mapping::Hole { bytes: b }));
+    } else {
+        assert_eq!(fs.lookup(ROOT, b"old"), Ok(file));
+        assert_eq!(fs.lookup(ROOT, b"new"), Err(MetadataError::EntryNotFound));
+        assert_eq!(fs.lookup(ROOT, b"copy"), Err(MetadataError::EntryNotFound));
+    }
+    assert_eq!(
+        fs.map_offset(file, start),
+        Ok(Mapping::Data {
+            device_offset: 8 * b,
+            bytes: 2 * b
+        })
+    );
+    assert_eq!(fs.map_offset(file, start + 2 * b), Ok(Mapping::Eof));
+    assert!(
+        fs.free_space()
+            .free_extents()
+            .map(|e| e.start()..e.end())
+            .eq(core::iter::once(10..12))
+    );
 }
 
 fn apply(
@@ -186,11 +233,12 @@ impl<'a> Case<'a> {
                 Err(Error::ReplayRequired)
             );
             assert!(matches!(journal.begin(&mut []), Err(Error::ReplayRequired)));
-            assert_eq!(
-                journal.replay(&mut scratch, &mut [[0; BLOCK_SIZE]; 3]),
-                Ok(Some(2))
-            );
         }
+        let mut pool = Pool::default();
+        let live = journal
+            .recover(&mut scratch, &mut [[0; BLOCK_SIZE]; 3], pool.storage())
+            .unwrap();
+        check_namespace(&live, committed);
         assert_eq!(journal.state(), JournalState::Clean { sequence });
         // Discard even the replay session. Neither its pending writes nor
         // its in-memory Clean state may be used to satisfy these checks.
@@ -198,6 +246,11 @@ impl<'a> Case<'a> {
         let mut journal = Journal::open(&mut sim, &mut scratch).unwrap();
         assert_eq!(journal.state(), JournalState::Clean { sequence });
         assert_eq!(journal.replay(&mut scratch, &mut []), Ok(None));
+        let mut recovered = Pool::default();
+        let live = journal
+            .recover(&mut scratch, &mut [], recovered.storage())
+            .unwrap();
+        check_namespace(&live, committed);
         let (catalog, data) = if committed {
             (&self.new, &NEW)
         } else {
@@ -275,9 +328,10 @@ fn interruption_during_replay_is_retryable_from_stable_bytes() {
                 journal.replay(&mut scratch, &mut [[0; BLOCK_SIZE]; 2]),
                 Err(Error::ScratchTooSmall { required: 3 })
             );
+            let mut recovered = Pool::default();
             assert!(matches!(
-                journal.replay(&mut scratch, &mut [[0; BLOCK_SIZE]; 3]),
-                Err(Error::Io { .. })
+                journal.recover(&mut scratch, &mut [[0; BLOCK_SIZE]; 3], recovered.storage()),
+                Err(RecoveryError::Journal(Error::Io { .. }))
             ));
             assert_eq!(&sim.trace()[OPEN.len()..], &REDO[..=i]);
             case.check(sim.into_durable(), true);
