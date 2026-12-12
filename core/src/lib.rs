@@ -10,6 +10,7 @@ mod btree;
 mod checksum;
 mod device;
 mod header;
+pub mod journal;
 mod metadata;
 mod volume;
 

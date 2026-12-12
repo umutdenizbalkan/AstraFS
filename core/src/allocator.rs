@@ -168,6 +168,23 @@ impl<'a> FreeSpace<'a> {
         Ok(core::mem::replace(&mut self.slots, slots))
     }
 
+    // Independent storage for a private metadata draft.
+    pub(crate) fn draft<'b>(
+        &self,
+        slots: &'b mut [Option<Extent>],
+    ) -> Result<FreeSpace<'b>, AllocError> {
+        if slots.len() < self.used {
+            return Err(AllocError::TableFull);
+        }
+        slots[..self.used].copy_from_slice(self.active());
+        Ok(FreeSpace {
+            geometry: self.geometry,
+            slots,
+            used: self.used,
+            free_blocks: self.free_blocks,
+        })
+    }
+
     // Slots outside the active prefix may contain stale entries supplied by
     // the caller. Never search them or use them as neighbors.
     fn active(&self) -> &[Option<Extent>] {

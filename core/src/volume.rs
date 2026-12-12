@@ -32,7 +32,7 @@ pub struct Probe {
     pub redundancy: Redundancy,
 }
 
-fn geometry<D: ReadBlocks>(device: &mut D) -> Result<Geometry, Error<D::Error>> {
+pub(crate) fn geometry<D: ReadBlocks>(device: &mut D) -> Result<Geometry, Error<D::Error>> {
     Geometry::new(device.capacity().map_err(Error::Io)?).map_err(Error::Geometry)
 }
 
@@ -43,8 +43,19 @@ pub fn format<D: FreshImage>(
     volume_id: [u8; 16],
     scratch: &mut Block,
 ) -> Result<Header, Error<D::Error>> {
+    let geometry = geometry(device)?;
+    format_with_geometry(device, geometry, volume_id, scratch)
+}
+
+// Both formatters validate capacity before spending the one-use fresh claim.
+pub(crate) fn format_with_geometry<D: FreshImage>(
+    device: &mut D,
+    geometry: Geometry,
+    volume_id: [u8; 16],
+    scratch: &mut Block,
+) -> Result<Header, Error<D::Error>> {
     let header = Header {
-        geometry: geometry(device)?,
+        geometry,
         volume_id,
         generation: NonZeroU64::MIN,
     };

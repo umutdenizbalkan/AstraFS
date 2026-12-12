@@ -14,7 +14,7 @@ use astrafs_core::{
 type Blocks = BTreeMap<u64, Box<Block>>;
 
 /// Immutable outside this crate. Unwritten blocks read as zeros.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Image {
     geometry: Geometry,
     blocks: Blocks,

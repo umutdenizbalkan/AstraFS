@@ -6,8 +6,10 @@ uses no heap and issues no device calls. Mutations need exclusive access.
 
 **Only initialize a known empty volume.** The two [v0 headers](v0.md) contain
 no metadata root or allocation state. A successful probe cannot authorize
-reinitialization. Dropping the metadata loses every name and mapping, even
-if a device flush made the payload blocks durable.
+reinitialization. Flushing payloads alone leaves names and mappings volatile.
+For a fresh [journaled group](journal.md), use `for_empty_group` to reserve
+the log and metadata homes. Work on a private draft and stage its catalog
+alongside the changed blocks. Reconstructing live objects is still pending.
 
 ## A sparse file
 
@@ -166,5 +168,6 @@ thresholds. The current implementation makes no scaling claim.
   before and after each of two writes and a flush. An error after flush can
   leave both raw blocks durable with no published mapping. A reuse test
   checks hidden tail bytes and complete reinitialization. Both headers
-  survive reopening. Persistent metadata, replay, concurrent access and
-  device-level ordering remain [open work](TODO.md).
+  survive reopening. [CORE5](journal.md) adds catalog persistence and
+  block replay. Filesystem recovery, concurrent access and real-device
+  ordering remain [open work](TODO.md).

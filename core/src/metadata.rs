@@ -4,6 +4,7 @@
 //! Single-writer metadata for an empty, volatile volume. The caller supplies
 //! all storage. No in-memory object here is an on-disk representation.
 
+mod catalog;
 mod directory;
 mod extent;
 
@@ -136,6 +137,7 @@ pub struct Metadata<'a, const N: usize = DEFAULT_FANOUT> {
     entries: Table<'a, DirEntry>,
     mappings: Table<'a, FileExtent>,
     geometry: Geometry,
+    group: Option<crate::journal::JournalLayout>,
     free: FreeSpace<'a>,
 }
 
@@ -169,6 +171,7 @@ impl<'a, const N: usize> Metadata<'a, N> {
             entries: Table::empty(entries),
             mappings: Table::empty(mappings),
             geometry,
+            group: None,
             free,
         };
         state.insert_inode(InodeKind::Directory { parent: None })?;
