@@ -87,6 +87,7 @@ and a journal per group.
 | `tools/` | — | mkfs, fsck, inspect, benchmark |
 | `tests/` | File, metadata, tree, allocator, crash and corruption tests live in their owning crates | shared crash, concurrency and corruption suites |
 
-The next named milestone is AFS-LINUX1. Start with disposable images.
+The next named milestone is AFS-LINUX1. The [pre-Linux review](pre-linux1-review.md)
+records CORE7 device traffic and proposes starting with disposable images.
 Concurrency, multi-page metadata and performance measurements remain on
 the [work checklist](TODO.md).
