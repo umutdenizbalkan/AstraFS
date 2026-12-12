@@ -24,12 +24,19 @@ See the [update rule](AI_AGENT_RULES.md#work-checklist).
 - [ ] Define checksummed, versioned metadata pages and durable roots. Reserve
   metadata blocks, persist allocation state and reopen without inferring free
   space from geometry. Keep the format experimental until tested.
-- [ ] **AFS-CORE4** — Add 64-bit inode identifiers, inode records and lookup.
-  Evaluate variable-sized inode records.
-- [ ] Map logical file offsets to physical extents. Support growth, holes,
-  truncation and reclamation.
-- [ ] Implement directory entries, name lookup and updates. Evaluate inline
-  storage for small directories and hashing for larger ones.
+- [x] **AFS-CORE4** — Implement [volatile inode records](../core/src/metadata.rs),
+  nonzero 64-bit identities and B+ tree lookup. Evaluate fixed and variable
+  records in the [metadata guide](metadata.md#representation-choices).
+- [x] Map logical byte offsets to [physical extents](../core/src/metadata/extent.rs).
+  Verify sparse growth, hidden tails, truncation and reclamation against a
+  [block model](../core/tests/metadata_model.rs) and exercise initialization
+  failures in the [simulator](../platform/simulator/tests/metadata.rs).
+- [x] Implement [directory entries](../core/src/metadata/directory.rs), ordered
+  lookup, hard links and updates. [Test](../core/tests/metadata.rs) cycle
+  prevention and capacity failures. Evaluate inline storage and hashing.
+- [ ] Measure compact inline directories, variable records and indexed or
+  hashed name lookup against CORE4's sorted tables. Include adversarial
+  collisions, memory cost, update cost and ordered scans.
 
 ## Transactions, recovery and operations
 
@@ -39,7 +46,9 @@ See the [update rule](AI_AGENT_RULES.md#work-checklist).
   allocation consistency, and test repeated replay. Define explicit repair
   behavior for damaged redundant metadata while keeping probe read-only.
 - [ ] **AFS-CORE7** — Implement filesystem operations including file creation,
-  open, read, write, rename, unlink and synchronization.
+  open, read, write, rename, unlink and synchronization. Integrate the
+  metadata primitives with open-handle lifetimes, safe block initialization
+  and in-place updates of partially truncated blocks.
 - [ ] Coordinate concurrent readers and writers. Exercise conflicting metadata
   updates, space allocation and reclamation under contention.
 

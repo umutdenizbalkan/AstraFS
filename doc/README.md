@@ -3,11 +3,11 @@
 AstraFS is an independent Rust filesystem engine. Linux is the first OS target.
 A future YARM userspace server should be able to reuse the same core.
 
-**AFS-CORE3 adds a high-fanout B+ tree and free-space lookup indexes.**
-AstraFS can format and probe a simulated volume, manage aligned block
-ranges and query ordered metadata. Allocation and tree state are volatile.
-The v0 header format is experimental. There is no mount path, file API or
-real-device backend.
+**AFS-CORE4 adds inodes, directories and sparse file mappings.**
+AstraFS can format and probe a simulated volume, allocate blocks, look up
+names and map file bytes to physical extents. The namespace, indexes and
+allocation state live in memory. The experimental v0 headers are unchanged.
+There is no mount path, file read/write API or real-device backend.
 
 See the [work checklist](TODO.md) for completed milestones and remaining work.
 
@@ -23,12 +23,11 @@ contributing.
 
 ## Start here
 
-Run the tree, allocator and crash suites with stable Rust from the workspace
+Run the metadata, tree, allocator and crash suites with stable Rust from the workspace
 root. No external crates or devices are needed.
 
 ```sh
-cargo test -p astrafs-core --lib --test btree --test allocator --test allocator_model
-cargo test -p astrafs-simulator --test allocator --test crash
+cargo test --workspace
 ```
 
 - [Core](../core/src/lib.rs) provides a fixed-block I/O contract, checked geometry,
@@ -39,6 +38,8 @@ cargo test -p astrafs-simulator --test allocator --test crash
   storage, alignment, exact reservations and release semantics.
 - [B+ trees](btree.md) support ordered metadata, range scans and read-only
   lookup of free runs by address or size.
+- [Inodes and file mappings](metadata.md) covers the rooted namespace, raw
+  byte names, hard links, sparse growth, truncation and block reclamation.
 - [Simulator](../platform/simulator/src/lib.rs) separates pending writes from durable
   bytes. Its operation trace and explicit fault positions make failures reproducible.
   This synchronous test interface leaves future Linux I/O scheduling open.
@@ -48,9 +49,9 @@ cargo test -p astrafs-simulator --test allocator --test crash
 ## Verification
 
 [Linux CI](../.github/workflows/linux.yml) checks the Rust source headers and the
-license declared by each workspace package. It tests the allocator and tree
-examples, including the stale-view compile failure. It also runs these checks
-on pull requests and pushes to main.
+license declared by each workspace package. It tests allocator, tree and
+metadata examples, including two compile failures that exercise borrowing
+rules. It also runs these checks on pull requests and pushes to main.
 
 ```sh
 cargo fmt --all -- --check
@@ -73,13 +74,13 @@ cargo build -p astrafs-core --no-default-features --target x86_64-unknown-none
 Only the two crates above exist. Future work includes parallel storage groups
 and a journal per group.
 
-| Area | Working in CORE3 | Planned |
+| Area | Working in CORE4 | Planned |
 | --- | --- | --- |
-| `core/` | device, checksum, header, volume, allocator, extent, btree | directory, inode, journal, transaction, snapshot, recovery |
+| `core/` | device, checksum, header, volume, allocator, btree, inode, directory, file extents | journal, transaction, snapshot, recovery |
 | `platform/` | simulator | linux, yarm |
 | `tools/` | — | mkfs, fsck, inspect, benchmark |
-| `tests/` | Tree, allocator, crash and corruption tests live in their owning crates | shared crash, concurrency and corruption suites |
+| `tests/` | Metadata, tree, allocator, crash and corruption tests live in their owning crates | shared crash, concurrency and corruption suites |
 
-The next planned milestone is AFS-CORE4, covering inodes, file extents and
-directories. See the [work checklist](TODO.md) for outstanding storage and
-recovery work.
+The next planned milestone is AFS-CORE5, covering transaction states,
+commit order and a single-group write-ahead journal. See the
+[work checklist](TODO.md) for outstanding storage and recovery work.
