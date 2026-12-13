@@ -3,11 +3,11 @@
 AstraFS is an independent Rust filesystem engine. Linux is the first OS target.
 A future YARM userspace server should be able to reuse the same core.
 
-**AFS-CORE7 adds journaled file operations.** Create, open, read and write
-files on a simulated volume, then reopen them from durable bytes. Renaming
-or unlinking a file preserves open handles. The [file guide](files.md)
-shows a complete session. The v0 headers and compact catalog are unchanged.
-There is no mount path or real-device backend.
+**AFS-LINUX1 mounts disposable file images on Linux.** Follow the
+[Linux guide](linux.md) to create and inspect an image, mount it through
+FUSE, write a file and read it back after remount. The default uses
+write-through caching. Writeback is experimental. The v0 headers, journal
+and one-block catalog are unchanged. Use private test images only.
 
 See the [work checklist](TODO.md) for completed milestones and remaining work.
 
@@ -23,8 +23,9 @@ contributing.
 
 ## Start here
 
-Run the workspace tests with stable Rust from the repository root. No external
-crates or devices are needed.
+Run the workspace tests on Linux with stable Rust from the repository root.
+Cargo fetches the Linux adapter dependencies. The core and simulator remain
+independent of FUSE. Kernel mount tests run [separately](linux.md#verification).
 
 ```sh
 cargo test --workspace
@@ -49,6 +50,8 @@ cargo test --workspace
 - [Simulator](../platform/simulator/src/lib.rs) separates pending writes from durable
   bytes. Its operation trace and explicit fault positions make failures reproducible.
   This synchronous test interface leaves future Linux I/O scheduling open.
+- [Linux](linux.md) provides regular-file block I/O, read-only inspection,
+  an owner-only FUSE mount and a command-line interface.
 - [Volume format and crash model](v0.md) specifies the byte layout,
   selection rules, durability assumptions and expected failure outcomes.
 
@@ -77,17 +80,16 @@ cargo build -p astrafs-core --no-default-features --target x86_64-unknown-none
 
 ## Project map
 
-Only the two crates above exist. Future work includes parallel storage groups
-and a journal per group.
+Three crates share one workspace. Future work includes parallel storage
+groups and a journal per group.
 
-| Area | Working in CORE7 | Planned |
+| Area | Working in AFS-LINUX1 | Planned |
 | --- | --- | --- |
 | `core/` | device, checksum, header, volume, allocator, btree, inode, directory, file extents, transaction, journal, recovery, header repair, file operations | snapshot |
-| `platform/` | simulator | linux, yarm |
-| `tools/` | — | mkfs, fsck, inspect, benchmark |
+| `platform/` | simulator, Linux file images and FUSE | yarm |
+| `tools/` | format, inspect and mount in the Linux CLI | fsck, benchmark |
 | `tests/` | File, metadata, tree, allocator, crash and corruption tests live in their owning crates | shared crash, concurrency and corruption suites |
 
-The next named milestone is AFS-LINUX1. The [pre-Linux review](pre-linux1-review.md)
-records CORE7 device traffic and proposes starting with disposable images.
-Concurrency, multi-page metadata and performance measurements remain on
-the [work checklist](TODO.md).
+The [pre-Linux review](pre-linux1-review.md) records CORE7 device traffic.
+The [work checklist](TODO.md) tracks remaining Linux semantics, concurrent
+access, multi-page metadata and performance measurements.

@@ -159,8 +159,9 @@ even if the caller never received success.
   on the stack. A single 4096-byte catalog still bounds the total encoded
   state. A larger RAM pool cannot prevent `CatalogFull`.
 - The session serializes calls and copies metadata per edit. This is a
-  correctness baseline for the simulator. Concurrency, group-specific
-  scheduling, larger transactions and OS integration remain [open](TODO.md).
+  correctness baseline shared by the simulator and [Linux](linux.md).
+  Concurrency, group-specific scheduling and larger transactions remain
+  [open](TODO.md).
 
 ## Verification
 
