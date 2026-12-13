@@ -21,9 +21,11 @@ See the [update rule](AI_AGENT_RULES.md#work-checklist).
   failure semantics. Compare actual allocation decisions with CORE2.
 - [ ] Track allocation ownership and reuse generations. Reject stale releases
   and releases from the wrong owner or volume.
-- [ ] Define checksummed, versioned metadata pages and durable roots. Reserve
-  metadata blocks, persist allocation state and reopen without inferring free
-  space from geometry. Keep the format experimental until tested.
+- [x] Reserve journal and metadata blocks in a fresh group. Encode a compact
+  [catalog](journal.md#metadata-catalog) with the allocation map and verify
+  its bytes after a committed update.
+- [ ] Extend the experimental single-block catalog to checksummed metadata
+  pages and durable roots. Reopen without inferring free space from geometry.
 - [x] **AFS-CORE4** — Implement [volatile inode records](../core/src/metadata.rs),
   nonzero 64-bit identities and B+ tree lookup. Evaluate fixed and variable
   records in the [metadata guide](metadata.md#representation-choices).
@@ -40,11 +42,15 @@ See the [update rule](AI_AGENT_RULES.md#work-checklist).
 
 ## Transactions, recovery and operations
 
-- [ ] **AFS-CORE5** — Define transaction states, commit order and a single-group
-  write-ahead journal. Make multi-step data and metadata updates atomic.
-- [ ] **AFS-CORE6** — Recover after interrupted commits, verify metadata and
-  allocation consistency, and test repeated replay. Define explicit repair
-  behavior for damaged redundant metadata while keeping probe read-only.
+- [x] **AFS-CORE5** — Implement [transaction states and commit order](journal.md)
+  and a bounded [single-group journal](../core/src/journal.rs). Commit a
+  declared set of data and metadata blocks atomically under the simulator
+  fault model. Test [block replay and repeated interruption](../platform/simulator/tests/journal_crash.rs).
+- [ ] **AFS-CORE6** — Reconstruct a live namespace after block replay. Decode
+  the catalog into private storage and verify identities, names, links,
+  mappings and the complete free/allocated partition before exposing it.
+  Exercise repeated filesystem recovery. Define explicit repair behavior
+  for damaged redundant metadata while keeping probe read-only.
 - [ ] **AFS-CORE7** — Implement filesystem operations including file creation,
   open, read, write, rename, unlink and synchronization. Integrate the
   metadata primitives with open-handle lifetimes, safe block initialization

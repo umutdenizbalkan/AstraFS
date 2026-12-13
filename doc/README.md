@@ -3,11 +3,11 @@
 AstraFS is an independent Rust filesystem engine. Linux is the first OS target.
 A future YARM userspace server should be able to reuse the same core.
 
-**AFS-CORE4 adds inodes, directories and sparse file mappings.**
-AstraFS can format and probe a simulated volume, allocate blocks, look up
-names and map file bytes to physical extents. The namespace, indexes and
-allocation state live in memory. The experimental v0 headers are unchanged.
-There is no mount path, file read/write API or real-device backend.
+**AFS-CORE5 adds a single-group write-ahead journal.**
+AstraFS can now commit file data and a small metadata catalog together on a
+simulated volume. Interrupted block updates can be replayed. Reconstructing
+a live namespace from that catalog is still ahead. The experimental v0
+headers are unchanged. There is no mount path or real-device backend.
 
 See the [work checklist](TODO.md) for completed milestones and remaining work.
 
@@ -23,8 +23,8 @@ contributing.
 
 ## Start here
 
-Run the metadata, tree, allocator and crash suites with stable Rust from the workspace
-root. No external crates or devices are needed.
+Run the workspace tests with stable Rust from the repository root. No external
+crates or devices are needed.
 
 ```sh
 cargo test --workspace
@@ -38,8 +38,10 @@ cargo test --workspace
   storage, alignment, exact reservations and release semantics.
 - [B+ trees](btree.md) support ordered metadata, range scans and read-only
   lookup of free runs by address or size.
-- [Inodes and file mappings](metadata.md) covers the rooted namespace, raw
+- [Inodes and file mappings](metadata.md) cover the rooted namespace, raw
   byte names, hard links, sparse growth, truncation and block reclamation.
+- [Transactions and journal](journal.md) describe how to stage data and
+  metadata, commit, handle ambiguous failures and replay a complete block set.
 - [Simulator](../platform/simulator/src/lib.rs) separates pending writes from durable
   bytes. Its operation trace and explicit fault positions make failures reproducible.
   This synchronous test interface leaves future Linux I/O scheduling open.
@@ -49,8 +51,8 @@ cargo test --workspace
 ## Verification
 
 [Linux CI](../.github/workflows/linux.yml) checks the Rust source headers and the
-license declared by each workspace package. It tests allocator, tree and
-metadata examples, including two compile failures that exercise borrowing
+license declared by each workspace package. It tests allocator, tree, metadata
+and journal examples, including three compile failures that exercise borrowing
 rules. It also runs these checks on pull requests and pushes to main.
 
 ```sh
@@ -74,13 +76,13 @@ cargo build -p astrafs-core --no-default-features --target x86_64-unknown-none
 Only the two crates above exist. Future work includes parallel storage groups
 and a journal per group.
 
-| Area | Working in CORE4 | Planned |
+| Area | Working in CORE5 | Planned |
 | --- | --- | --- |
-| `core/` | device, checksum, header, volume, allocator, btree, inode, directory, file extents | journal, transaction, snapshot, recovery |
+| `core/` | device, checksum, header, volume, allocator, btree, inode, directory, file extents, transaction, journal, block replay | snapshot, filesystem recovery |
 | `platform/` | simulator | linux, yarm |
 | `tools/` | — | mkfs, fsck, inspect, benchmark |
 | `tests/` | Metadata, tree, allocator, crash and corruption tests live in their owning crates | shared crash, concurrency and corruption suites |
 
-The next planned milestone is AFS-CORE5, covering transaction states,
-commit order and a single-group write-ahead journal. See the
-[work checklist](TODO.md) for outstanding storage and recovery work.
+The next planned milestone is AFS-CORE6, covering catalog decoding,
+consistency checks, recovery and explicit repair policy. See the
+[work checklist](TODO.md) for the remaining work.

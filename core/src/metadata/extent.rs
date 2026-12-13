@@ -18,6 +18,10 @@ pub struct FileExtent {
 }
 
 impl FileExtent {
+    pub(super) fn file(self) -> InodeId {
+        self.file
+    }
+
     /// Visible logical byte range, excluding any clipped tail.
     pub fn bytes(self) -> Range<u64> {
         self.start..self.visible_end

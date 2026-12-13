@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+// Copyright 2026 Umut Deniz Balkan
+
+use super::{
+    BlockKind, COMMIT, Journal, JournalError as Error, JournalState, PAYLOAD, Phase, record,
+};
+use crate::{Block, BlockDevice, Metadata};
+
+/// An immutable borrowed after-image. Supply an array of None slots to begin.
+#[derive(Clone, Copy)]
+pub struct Update<'b> {
+    pub(super) kind: BlockKind,
+    pub(super) home: u64,
+    pub(super) bytes: &'b Block,
+}
+
+/// Staging performs no I/O. Dropping or aborting the transaction discards
+/// the entire set. Any failed stage prevents committing a partial batch.
+#[must_use = "stage and commit, or abort the transaction"]
+pub struct Transaction<'j, 'd, 'b, D> {
+    journal: &'j mut Journal<'d, D>,
+    slots: &'j mut [Option<Update<'b>>],
+    sequence: u64,
+    count: usize,
+    aborted: bool,
+}
+
+impl<'d, D: BlockDevice> Journal<'d, D> {
+    pub fn begin<'j, 'b>(
+        &'j mut self,
+        slots: &'j mut [Option<Update<'b>>],
+    ) -> Result<Transaction<'j, 'd, 'b, D>, Error<D::Error>> {
+        let sequence = self
+            .clean_sequence()?
+            .checked_add(1)
+            .ok_or(Error::SequenceExhausted)?;
+        Ok(Transaction {
+            journal: self,
+            slots,
+            sequence,
+            count: 0,
+            aborted: false,
+        })
+    }
+}
+
+impl<'b, D: BlockDevice> Transaction<'_, '_, 'b, D> {
+    pub fn sequence(&self) -> u64 {
+        self.sequence
+    }
+
+    pub fn stage(
+        &mut self,
+        kind: BlockKind,
+        home: u64,
+        bytes: &'b Block,
+    ) -> Result<(), Error<D::Error>> {
+        if self.aborted {
+            return Err(Error::Aborted);
+        }
+        self.aborted = true;
+        if !self.journal.layout.permits(kind, home) {
+            return Err(Error::InvalidTarget(home));
+        }
+        if self.slots[..self.count]
+            .iter()
+            .flatten()
+            .any(|update| update.home == home)
+        {
+            return Err(Error::DuplicateTarget(home));
+        }
+        if self.count == self.slots.len() || self.count == self.journal.layout.capacity {
+            return Err(Error::Full);
+        }
+        self.slots[self.count] = Some(Update { kind, home, bytes });
+        self.count += 1;
+        self.aborted = false;
+        Ok(())
+    }
+
+    /// Encode a private CORE4 draft into the first metadata home. The caller
+    /// keeps the draft private until commit succeeds and supplies all changed
+    /// file blocks in the same transaction.
+    pub fn stage_catalog<const N: usize>(
+        &mut self,
+        draft: &Metadata<'_, N>,
+        out: &'b mut Block,
+    ) -> Result<(), Error<D::Error>> {
+        if self.aborted {
+            return Err(Error::Aborted);
+        }
+        let layout = self.journal.layout;
+        self.aborted = true;
+        draft.encode_catalog(layout, self.sequence, out)?;
+        self.aborted = false;
+        self.stage(BlockKind::Metadata, layout.metadata_range().start, out)
+    }
+
+    pub fn abort(self) {}
+
+    /// Success means the commit, all home images and the checkpoint are
+    /// durable. A Publish error is ambiguous. An Install or Checkpoint
+    /// failure follows a durable commit. Never blindly resubmit on error.
+    pub fn commit(self, scratch: &mut Block) -> Result<u64, Error<D::Error>> {
+        if self.aborted {
+            return Err(Error::Aborted);
+        }
+        if self.count == 0 {
+            return Err(Error::Empty);
+        }
+        let journal = self.journal;
+        let updates = &self.slots[..self.count];
+        record::encode(journal.layout, COMMIT, self.sequence, updates, scratch);
+        journal.fence()?;
+        for (i, update) in updates.iter().flatten().enumerate() {
+            journal.io(Phase::Log, |d| d.write(PAYLOAD + i as u64, update.bytes))?;
+        }
+        journal.io(Phase::Log, D::flush)?;
+        journal.io(Phase::Publish, |d| d.write(COMMIT, scratch))?;
+        journal.io(Phase::Publish, D::flush)?;
+        journal.state = JournalState::Committed {
+            sequence: self.sequence,
+            count: self.count,
+        };
+        for update in updates.iter().flatten() {
+            journal.io(Phase::Install, |d| d.write(update.home, update.bytes))?;
+        }
+        journal.finish_checkpoint(self.sequence, scratch)?;
+        Ok(self.sequence)
+    }
+}

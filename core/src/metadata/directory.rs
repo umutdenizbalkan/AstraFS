@@ -32,6 +32,10 @@ impl DirEntry {
         &self.name[..self.len as usize]
     }
 
+    pub(super) fn parent(&self) -> InodeId {
+        self.parent
+    }
+
     pub fn target(&self) -> InodeId {
         self.target
     }

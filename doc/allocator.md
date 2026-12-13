@@ -9,7 +9,9 @@ and its capacity. **It cannot tell you which blocks are free.**
 
 `Geometry::data_range()` returns `2..block_count`. Blocks 0 and 1 always
 belong to the volume header. The minimum two-block device has no data blocks
-and works with zero free-extent slots.
+and works with zero free-extent slots. A [journaled group](journal.md)
+reserves a further prefix. Initialize its file allocator through
+`Metadata::for_empty_group` only when the group is known empty.
 
 `Extent::new(geometry, start, blocks)` checks for a positive length, a start
 outside the reserved prefix, a representable sum and an end within the volume.
