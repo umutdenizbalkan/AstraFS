@@ -168,6 +168,16 @@ impl<'a> FreeSpace<'a> {
         Ok(core::mem::replace(&mut self.slots, slots))
     }
 
+    pub(crate) fn copy_from(&mut self, source: &Self) {
+        self.slots[..source.used].copy_from_slice(source.active());
+        self.used = source.used;
+        self.free_blocks = source.free_blocks;
+    }
+
+    pub(crate) fn capacity(&self) -> usize {
+        self.slots.len()
+    }
+
     // Independent storage for a private metadata draft.
     pub(crate) fn draft<'b>(
         &self,

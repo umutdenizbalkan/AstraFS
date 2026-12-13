@@ -70,7 +70,8 @@ fn main() -> Result<(), MetadataError> {
 - Records hold the type, link count, byte length, allocated block count and,
   for a directory, its parent. Directory sizes and allocated counts are zero.
   Every directory has one incoming reference, implicit for the root. Only
-  regular files accept multiple links. There are no open-handle references.
+  regular files accept multiple links. [Open handles](files.md) live in a
+  separate session table.
 - [Directory entries](../core/src/metadata/directory.rs) are sorted by
   parent ID and exact name bytes. Names are 1–255 bytes. Slash, NUL, `.` and
   `..` are rejected. No path parsing, Unicode normalization, case folding or
@@ -79,7 +80,8 @@ fn main() -> Result<(), MetadataError> {
 - `move_entry` preserves identity, refuses replacement and reuses the source
   slot even at capacity. Moving a name onto itself succeeds. Directory moves
   walk the destination's ancestors to exclude cycles. A directory must be
-  empty before removal. A file's final unlink reclaims its blocks first.
+  empty before removal. Direct `Metadata::unlink` assumes no open handles.
+  Use `FileSystem::unlink` to defer reclamation until the last close.
 
 ## Mapping and reclamation
 
@@ -120,8 +122,9 @@ Raw blocks can contain bytes outside the visible portion.
 representable whole-block end. Shrinking frees every wholly discarded
 block, retains the last partial block and shortens its visible range.
 Re-extension cannot reveal that suffix. The retained block stays occupied,
-so a new allocation cannot overwrite it. Modifying existing blocks and
-initializing clipped tails in place belong to the later write path.
+so a new allocation cannot overwrite it. The [CORE7 write path](files.md)
+updates the owned block in place and zeroes the hidden suffix before
+making any of it visible.
 
 For zero or one returned run, `resize` and `unlink` accept an empty scratch
 slice. For multiple runs they try the releases in logical order on a copy

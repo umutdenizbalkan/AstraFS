@@ -230,6 +230,39 @@ impl<'a, const N: usize> Metadata<'a, N> {
         })
     }
 
+    // A partial overwrite has initialized the hidden suffix with zeros.
+    // Extend visibility only through the written byte and rejoin the next
+    // mapping if that fills the gap which previously kept them separate.
+    pub(crate) fn reveal_write(&mut self, file: InodeId, end: u64) -> Result<(), Error> {
+        let slot = self.file_slot(file)?;
+        let items = self.mappings.active();
+        let i = items.partition_point(|s| s.is_some_and(|e| (e.file, e.start) < (file, end)));
+        let mut run = i
+            .checked_sub(1)
+            .and_then(|j| items[j])
+            .filter(|e| e.file == file && end <= e.occupied_end())
+            .ok_or(Error::Overlap)?;
+        if end <= run.visible_end {
+            return Ok(());
+        }
+        run.visible_end = end;
+        if let Some(right) = items.get(i).copied().flatten().filter(|r| {
+            r.file == file && r.start == end && r.physical.start() == run.physical.end()
+        }) {
+            run.visible_end = right.visible_end;
+            run.physical = Extent::new(
+                self.geometry,
+                run.physical.start(),
+                run.physical.blocks() + right.physical.blocks(),
+            )?;
+            self.mappings.erase(i..i + 1);
+        }
+        self.mappings.slots[i - 1] = Some(run);
+        let inode = self.record_mut(slot);
+        inode.size_bytes = inode.size_bytes.max(end);
+        Ok(())
+    }
+
     /// Grow sparsely or reclaim whole blocks beyond the new byte length.
     /// For multiple releases, supply scratch for the free map and intermediate
     /// runs. A short table returns Space(TableFull) without changing live state.

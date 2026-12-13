@@ -96,6 +96,18 @@ impl<'b, D: BlockDevice> Transaction<'_, '_, 'b, D> {
         self.stage(BlockKind::Metadata, layout.metadata_range().start, out)
     }
 
+    // Home blocks are still untouched during staging. A partial overwrite
+    // can therefore read the previous contents without an extra block cache.
+    pub(crate) fn read_home(&mut self, home: u64, out: &mut Block) -> Result<(), Error<D::Error>> {
+        if self.aborted {
+            return Err(Error::Aborted);
+        }
+        self.aborted = true;
+        self.journal.read_home(home, out)?;
+        self.aborted = false;
+        Ok(())
+    }
+
     pub fn abort(self) {}
 
     /// Success means the commit, all home images and the checkpoint are

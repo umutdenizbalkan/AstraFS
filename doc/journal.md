@@ -102,9 +102,13 @@ blindly retry an operation that may already have committed.
 
 `Journal::open` probes the v0 headers and reads both controls without writing
 or flushing. The device can still expose unflushed writes after an I/O error.
-The first mutation after open fences the observed state. This protects both
+The first mutation after open fences the observed state unless a successful
+`Journal::sync` has already issued that flush. This protects both
 a pending commit before replay and a pending checkpoint before log reuse.
-For crash testing, reopen from durable bytes alone.
+An explicit sync failure reports `Phase::Sync` and requires reopening.
+[File operations](files.md) also report `Phase::Read` for errors reading
+existing blocks before a partial overwrite. For crash testing, reopen
+from durable bytes alone.
 
 | Checkpoint | Commit descriptor | Result |
 | --- | --- | --- |

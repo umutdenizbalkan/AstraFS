@@ -176,6 +176,20 @@ impl<const N: usize> Metadata<'_, N> {
         Ok(())
     }
 
+    // Only the handle owner calls this on the last close of an unlinked file.
+    pub(crate) fn reclaim_unlinked(
+        &mut self,
+        id: InodeId,
+        scratch: &mut [Option<Extent>],
+    ) -> Result<(), Error> {
+        let slot = self.file_slot(id)?;
+        if self.record(slot).links == 0 {
+            self.shrink(slot, 0, scratch)?;
+            self.retire(id, slot);
+        }
+        Ok(())
+    }
+
     /// Remove one name. The last link reclaims all blocks before dropping
     /// the inode. See resize for the scratch requirement. No open handles exist.
     pub fn unlink(
@@ -184,11 +198,21 @@ impl<const N: usize> Metadata<'_, N> {
         name: &[u8],
         scratch: &mut [Option<Extent>],
     ) -> Result<(), Error> {
+        self.remove_entry(parent, name, false, scratch)
+    }
+
+    pub(crate) fn remove_entry(
+        &mut self,
+        parent: InodeId,
+        name: &[u8],
+        keep_open: bool,
+        scratch: &mut [Option<Extent>],
+    ) -> Result<(), Error> {
         let (i, target) = self.locate(parent, name)?;
         let id = target.ok_or(Error::EntryNotFound)?;
         let slot = self.slot(id)?;
         let inode = self.record(slot);
-        if inode.links > 1 {
+        if inode.links > 1 || (keep_open && inode.kind == InodeKind::File) {
             self.record_mut(slot).links -= 1;
         } else {
             match inode.kind {

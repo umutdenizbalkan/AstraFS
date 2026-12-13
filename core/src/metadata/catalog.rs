@@ -6,13 +6,20 @@
 
 use super::{DirEntry, FileExtent, InodeId, InodeKind, InodeSlot, Metadata, MetadataError, Table};
 use crate::{
-    BLOCK_SIZE, BPlusTree, Block, Extent, TreePage,
+    AllocError, BLOCK_SIZE, BPlusTree, Block, Extent, FreeSpace, TreePage,
     checksum::crc32c,
     journal::{JournalError, JournalLayout},
 };
 
 pub(super) const MAGIC: &[u8; 8] = b"AFSCAT01";
 pub(super) const CRC: usize = BLOCK_SIZE - 4;
+
+// Counts and free space must describe exactly the same set of named files.
+pub(crate) struct CatalogView<'a> {
+    inodes: usize,
+    mappings: usize,
+    reclaimed: Option<FreeSpace<'a>>,
+}
 
 impl<'a, const N: usize> Metadata<'a, N> {
     /// Initialize a known empty journaled group. The v0-only constructor
@@ -90,10 +97,82 @@ impl<'a, const N: usize> Metadata<'a, N> {
         })
     }
 
+    // The filesystem checks equal buffer lengths at construction. A
+    // failed edit can leave the inactive bank in any intermediate state.
+    pub(crate) fn copy_from(&mut self, source: &Self) {
+        self.index.copy_from(&source.index);
+        self.inodes.copy_from_slice(source.inodes);
+        self.vacant = source.vacant;
+        self.next_id = source.next_id;
+        self.entries.slots[..source.entries.len].copy_from_slice(source.entries.active());
+        self.entries.len = source.entries.len;
+        self.mappings.slots[..source.mappings.len].copy_from_slice(source.mappings.active());
+        self.mappings.len = source.mappings.len;
+        self.free.copy_from(&source.free);
+    }
+
+    fn linked_inodes(&self) -> impl Iterator<Item = &super::Inode> {
+        self.index
+            .range(..)
+            .map(|(_, slot)| self.record(slot as usize))
+            .filter(|inode| inode.links != 0)
+    }
+
+    fn full_view(&self) -> CatalogView<'static> {
+        CatalogView {
+            inodes: self.index.len(),
+            mappings: self.mappings.len,
+            reclaimed: None,
+        }
+    }
+
+    // Open handles do not survive a restart. In memory the allocator must
+    // protect their blocks. The catalog describes the same tree after all
+    // handles have closed, so it must return those blocks to free space.
+    pub(crate) fn restart_view<'b>(
+        &self,
+        scratch: &'b mut [Option<Extent>],
+    ) -> Result<CatalogView<'b>, MetadataError> {
+        let mut view = self.full_view();
+        let mut pinned = false;
+        for (_, slot) in self.index.range(..) {
+            let inode = self.record(slot as usize);
+            if inode.links == 0 {
+                view.inodes -= 1;
+                pinned |= inode.allocated_blocks != 0;
+            }
+        }
+        self.index.check_sorted_rebuild(view.inodes)?;
+        if pinned {
+            let mut space = self.free.draft(scratch)?;
+            for run in self.mappings.active().iter().flatten() {
+                if self.inode(run.file())?.links == 0 {
+                    space.release(run.physical())?;
+                    view.mappings -= 1;
+                }
+            }
+            if space.free_extents().count() > self.free.capacity() {
+                return Err(AllocError::TableFull.into());
+            }
+            view.reclaimed = Some(space);
+        }
+        Ok(view)
+    }
+
     pub(crate) fn encode_catalog<E>(
         &self,
         group: JournalLayout,
         sequence: u64,
+        out: &mut Block,
+    ) -> Result<(), JournalError<E>> {
+        self.encode_snapshot(group, sequence, self.full_view(), out)
+    }
+
+    pub(crate) fn encode_snapshot<E>(
+        &self,
+        group: JournalLayout,
+        sequence: u64,
+        view: CatalogView<'_>,
         out: &mut Block,
     ) -> Result<(), JournalError<E>> {
         if self.group != Some(group) {
@@ -110,23 +189,26 @@ impl<'a, const N: usize> Metadata<'a, N> {
             pos = end;
             Ok(())
         };
+        let free = view.reclaimed.as_ref().unwrap_or(&self.free);
+        let mappings = self.mappings.active().iter().flatten().filter(|run| {
+            view.reclaimed.is_none() || self.inode(run.file()).is_ok_and(|inode| inode.links != 0)
+        });
         append(MAGIC)?;
         append(&sequence.to_le_bytes())?;
         append(&group.header().volume_id)?;
         for field in [
             self.next_id.map_or(0, InodeId::get),
-            self.free.free_blocks(),
-            self.index.len() as u64,
+            free.free_blocks(),
+            view.inodes as u64,
             self.entries.len as u64,
-            self.mappings.len as u64,
-            self.free.free_extents().count() as u64,
+            view.mappings as u64,
+            free.free_extents().count() as u64,
             group.data_range().start,
             self.geometry.blocks(),
         ] {
             append(&field.to_le_bytes())?;
         }
-        for (_, slot) in self.index.range(..) {
-            let inode = self.record(slot as usize);
+        for inode in self.linked_inodes() {
             let (kind, parent) = match inode.kind {
                 InodeKind::File => (1u64, 0),
                 InodeKind::Directory { parent } => (2, parent.map_or(0, InodeId::get)),
@@ -148,7 +230,7 @@ impl<'a, const N: usize> Metadata<'a, N> {
             append(&[entry.name().len() as u8])?;
             append(entry.name())?;
         }
-        for run in self.mappings.active().iter().flatten() {
+        for run in mappings {
             for field in [
                 run.file().get(),
                 run.bytes().start,
@@ -159,7 +241,7 @@ impl<'a, const N: usize> Metadata<'a, N> {
                 append(&field.to_le_bytes())?;
             }
         }
-        for run in self.free.free_extents() {
+        for run in free.free_extents() {
             append(&run.start().to_le_bytes())?;
             append(&run.blocks().to_le_bytes())?;
         }

@@ -64,7 +64,7 @@ jobs:
       - name: Test core and simulator guide examples
         run: |
           cargo build --locked --workspace
-          for guide in doc/allocator.md doc/btree.md doc/metadata.md doc/journal.md doc/recovery.md
+          for guide in doc/allocator.md doc/btree.md doc/metadata.md doc/journal.md doc/recovery.md doc/files.md
           do
             rustdoc --test --edition=2024 "$guide" \
               --extern astrafs_core=target/debug/libastrafs_core.rlib \
