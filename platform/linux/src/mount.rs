@@ -57,7 +57,7 @@ pub fn mount(path: &Path, directory: &Path, cache: CacheMode) -> io::Result<()> 
     let mut fs = work.reopen(&mut image).map_err(|err| match err {
         Error::Recovery(RecoveryError::RejectedSnapshot) => io::Error::new(
             io::ErrorKind::InvalidInput,
-            "mount requires at least three journal slots and file sizes within signed 64-bit offsets",
+            "mount requires two data slots in addition to the catalog and file sizes within signed 64-bit offsets",
         ),
         other => operation_error(other),
     })?;
@@ -167,11 +167,11 @@ struct Adapter<'s, 'd, 'a> {
 impl<'s, 'd, 'a> Adapter<'s, 'd, 'a> {
     fn new(fs: &'s mut Fs<'d, 'a>, cache: CacheMode) -> io::Result<Self> {
         // Reserve the catalog and one extra data block for a misaligned start.
-        let blocks = fs.layout().capacity().saturating_sub(2).min(32);
+        let blocks = fs.layout().data_capacity().saturating_sub(1).min(32);
         if blocks == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "mount requires at least three journal slots",
+                "mount requires two data slots in addition to the catalog",
             ));
         }
         Ok(Self {

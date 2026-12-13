@@ -5,17 +5,19 @@ use astrafs_core::{
     BLOCK_SIZE, Block, BlockDevice, DirEntry, Extent, FileExtent, FreshImage, InodeSlot,
     ReadBlocks, RecoveryError, RecoveryLimits, RecoveryStorage, TreePage,
     fs::{FileError, FileStorage, FileSystem, HandleTable},
-    journal::{self, Inspection, MAX_UPDATES},
+    journal::{self, CatalogFormat, Inspection, MAX_UPDATES},
 };
 
 // 128 KiB, one more block for a misaligned start and one catalog.
 pub const FORMAT_SLOTS: usize = 34;
 pub const MIN_BLOCKS: u64 = FORMAT_SLOTS as u64 + 6;
+const PAGED_SLOTS: usize = 33 + CatalogFormat::Paged.slots();
+pub const MIN_PAGED_BLOCKS: u64 = (4 + PAGED_SLOTS + CatalogFormat::Paged.slots() + 1) as u64;
 pub const OPEN_LIMIT: usize = 256;
-const INODES: usize = 128;
-const RUNS: usize = 128;
+const INODES: usize = 512;
+const RUNS: usize = 512;
 
-// More than the single-block catalog can encode. Leave headroom for pinned,
+// More than the four-page catalog can encode. Leave headroom for pinned,
 // unlinked files. A partition of M mapped runs has at most M+1 free runs.
 struct Bank {
     pages: Vec<TreePage>,
@@ -28,9 +30,9 @@ struct Bank {
 impl Bank {
     fn new() -> Self {
         Self {
-            pages: vec![TreePage::default()],
+            pages: vec![TreePage::default(); 6],
             inodes: vec![InodeSlot::default(); INODES],
-            entries: vec![None; 256],
+            entries: vec![None; RecoveryLimits::PAGED.entries],
             mappings: vec![None; RUNS],
             free: vec![None; RUNS + 1],
         }
@@ -97,16 +99,38 @@ impl Workspace {
         device: &mut D,
         id: [u8; 16],
     ) -> Result<(), FileError<D::Error>> {
+        self.initialize::<D, FORMAT_SLOTS>(device, id, CatalogFormat::Compact)
+    }
+
+    pub fn format_paged<D: FreshImage>(
+        &mut self,
+        device: &mut D,
+        id: [u8; 16],
+    ) -> Result<(), FileError<D::Error>> {
+        self.initialize::<D, PAGED_SLOTS>(device, id, CatalogFormat::Paged)
+    }
+
+    fn initialize<D: FreshImage, const W: usize>(
+        &mut self,
+        device: &mut D,
+        id: [u8; 16],
+        format: CatalogFormat,
+    ) -> Result<(), FileError<D::Error>> {
         let [a, b] = &mut self.banks;
-        let storage = FileStorage::<FORMAT_SLOTS> {
+        let storage = FileStorage::<W> {
             banks: [a.storage(), b.storage()],
             scratch: &mut self.scratch,
-            images: (&mut self.images[..FORMAT_SLOTS])
+            images: (&mut self.images[..W])
                 .try_into()
                 .map_err(|_| FileError::InvalidBuffers)?,
             reclaim: &mut self.reclaim,
         };
-        FileSystem::format(device, id, storage, &mut self.handles)?;
+        match format {
+            CatalogFormat::Compact => FileSystem::format(device, id, storage, &mut self.handles)?,
+            CatalogFormat::Paged => {
+                FileSystem::format_paged(device, id, storage, &mut self.handles)?
+            }
+        };
         Ok(())
     }
 
@@ -132,7 +156,7 @@ impl Workspace {
             storage,
             &mut self.handles,
             self.limits,
-            |layout, state| layout.capacity() >= 3 && state.max_file_size() <= i64::MAX as u64,
+            |layout, state| layout.data_capacity() >= 2 && state.max_file_size() <= i64::MAX as u64,
         )
     }
 }

@@ -10,16 +10,13 @@ The [Linux guide](linux.md) describes the first working mount. See
 [Linux integration](#linux-integration) for remaining checks and the
 [pre-Linux review](pre-linux1-review.md) for baseline device traffic.
 
-## Milestone order after HARDEN3
+## Milestone order after CORE8
 
 Keep the [CORE7 operation counts](pre-linux1-review.md#what-one-operation-costs-today)
 as a regression reference. Defer [AFS-PERF1](#performance-and-storage-experiments)
 until the correctness and concurrency checks below pass. Separate reviews
 can refine this sequence.
 
-- [ ] **AFS-CORE8** — Introduce [checksummed metadata pages and durable
-  roots](#foundation-and-metadata). Specify format compatibility, recovery
-  and safe reclamation before changing the catalog.
 - [ ] **AFS-CORE9** — Support incremental metadata updates. Define the
   relationship between journal sequence and metadata generation before
   omitting unchanged catalog pages from data-only transactions.
@@ -54,8 +51,13 @@ can refine this sequence.
   its bytes after a committed update.
 - [x] Reopen the [compact catalog](recovery.md) using its verified allocation
   map without inferring free space from geometry.
-- [ ] Extend the experimental single-block catalog to checksummed metadata
-  pages and durable roots.
+- [x] **AFS-CORE8** — Add an opt-in [durable root and up to four
+  checksummed pages](core8.md). Verify full-snapshot publication, bounded
+  recovery, stale page reuse and [commit and replay cuts](../platform/simulator/tests/paged.rs).
+  Keep version 1 readable and writable. Incremental commits remain in CORE9.
+- [ ] Define a migration path and support metadata beyond the fixed page
+  reservation. Specify page ownership, reachability and safe reclamation
+  before introducing shared or dynamically allocated metadata.
 - [x] **AFS-CORE4** — Implement [volatile inode records](../core/src/metadata.rs),
   nonzero 64-bit identities and B+ tree lookup. Evaluate fixed and variable
   records in the [metadata guide](metadata.md#representation-choices).
@@ -157,12 +159,14 @@ can refine this sequence.
   visible external changes during short positional reads and writes.
 - [ ] Extend campaigns and retain regression cases for more metadata graphs.
   Define isolation for same-size edits during writes and timestamp collisions
-  before accepting untrusted inputs. Revisit aggregate work limits for CORE8.
+  before accepting untrusted inputs.
+- [x] Recheck [aggregate bounds](core8.md#bounds-and-recovery) and exercise
+  [page crossings](../fuzz/fuzz_targets/paged.rs) on paged images.
 - [x] Map Linux inode IDs, attributes, offsets and access modes in the
   [adapter](../platform/linux/src/mount.rs). Track lookup references, open
   files and directory snapshots separately. Serialize requests, reserve
   final-close capacity and test unlink, replacement, dup and daemon loss.
-- [x] Negotiate a safe request size for misalignment and the catalog slot.
+- [x] Negotiate a safe request size for misalignment and all catalog slots.
   Test both sides of the [limit](../platform/linux/src/mount/tests.rs),
   sparse writes, partial pages and full volumes.
 - [x] Specify [persistence and error behavior](linux.md#durability-and-request-limits).

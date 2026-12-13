@@ -119,7 +119,8 @@ Unlink and truncation do not securely erase raw device bytes.
 A write must have a representable exclusive end and a representable rounded
 block end. Sparse length and seek offsets can reach `u64::MAX`. Each nonempty
 write fits in one transaction or fails. With `W` image buffers and a journal
-of capacity `C`, at most `min(W, C) - 1` distinct data blocks can be touched.
+of capacity `C`, at most `min(W, C) - R` distinct data blocks can be touched.
+Reserve `R = 1` for compact images and `R = 5` for [paged images](core8.md).
 An unaligned write can touch an extra block. Larger calls return
 `JournalError::Full` before writing any prefix.
 
@@ -162,11 +163,12 @@ even if the caller never received success.
   fragmentation can cause `Space(TableFull)`, including on final close.
   A failed close leaves the handle live. Make space and retry or reopen
   with larger buffers, losing all open handles.
-- Supply one scratch block and 1–251 image blocks. One image permits only
-  catalog changes. Reopening a pending commit requires at least as many
-  images as it contains. The transaction also uses `W` temporary descriptors
-  on the stack. A single 4096-byte catalog still bounds the total encoded
-  state. A larger RAM pool cannot prevent `CatalogFull`.
+- Supply one scratch block and R–251 image blocks. Exactly R images permit
+  only metadata changes. Formatting a paged image needs at least six.
+  Reopening a pending commit requires at least as many images as it contains.
+  The transaction also uses `W` temporary descriptors on the stack. The
+  on-disk record budget is 3,996 bytes for compact images and 16,112 for
+  paged images. A larger RAM pool cannot prevent `CatalogFull`.
 - The session serializes calls and copies metadata per edit. This is a
   correctness baseline shared by the simulator and [Linux](linux.md).
   Concurrency, group-specific scheduling and larger transactions remain

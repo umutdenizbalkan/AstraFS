@@ -7,6 +7,7 @@
 mod catalog;
 mod directory;
 mod extent;
+pub(crate) mod pages;
 mod recovery;
 
 pub use directory::{DirEntry, MAX_NAME_LEN};

@@ -8,10 +8,11 @@
 mod record;
 mod transaction;
 
+use crate::metadata::pages::{Root, Snapshot};
+
 use crate::{
     Block, BlockDevice, CatalogError, FreshImage, Header, Metadata, Probe, ReadBlocks,
-    RecoveryError, RecoveryLimits, RecoveryResource, RecoveryStorage, checksum::crc32c, probe,
-    volume,
+    RecoveryError, RecoveryLimits, RecoveryResource, RecoveryStorage, probe, volume,
 };
 use core::{num::NonZeroU64, ops::Range};
 use record::{CHECKPOINT, COMMIT, PAYLOAD, Record};
@@ -27,6 +28,25 @@ pub enum BlockKind {
     Data = 2,
 }
 
+/// Version 2 reserves one root and this many record pages.
+pub const MAX_CATALOG_PAGES: usize = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CatalogFormat {
+    Compact,
+    Paged,
+}
+
+impl CatalogFormat {
+    /// Worst-case metadata reservation, including the root.
+    pub const fn slots(self) -> usize {
+        match self {
+            Self::Compact => 1,
+            Self::Paged => 1 + MAX_CATALOG_PAGES,
+        }
+    }
+}
+
 /// The journal covers a reserved prefix after the v0 headers. Neither the
 /// journal nor the metadata homes are available for file allocation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,10 +54,21 @@ pub struct JournalLayout {
     header: Header,
     capacity: usize,
     metadata_blocks: u64,
+    format: CatalogFormat,
 }
 
 impl JournalLayout {
-    fn new(header: Header, capacity: usize, metadata_blocks: u64) -> Option<Self> {
+    fn new(
+        header: Header,
+        capacity: usize,
+        metadata_blocks: u64,
+        format: CatalogFormat,
+    ) -> Option<Self> {
+        if format == CatalogFormat::Paged
+            && (metadata_blocks != format.slots() as u64 || capacity <= format.slots())
+        {
+            return None;
+        }
         if !(1..=MAX_UPDATES).contains(&capacity) || metadata_blocks == 0 {
             return None;
         }
@@ -49,6 +80,7 @@ impl JournalLayout {
             header,
             capacity,
             metadata_blocks,
+            format,
         })
     }
 
@@ -58,6 +90,15 @@ impl JournalLayout {
 
     pub fn capacity(self) -> usize {
         self.capacity
+    }
+
+    pub fn catalog_format(self) -> CatalogFormat {
+        self.format
+    }
+
+    /// Data blocks guaranteed to fit alongside a full catalog.
+    pub fn data_capacity(self) -> usize {
+        self.capacity - self.format.slots()
     }
 
     pub fn metadata_range(self) -> Range<u64> {
@@ -121,8 +162,13 @@ pub enum RecordError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JournalError<E> {
     Volume(crate::Error<E>),
-    Io { phase: Phase, source: E },
+    Io {
+        phase: Phase,
+        source: E,
+    },
     InvalidLayout,
+    /// Paged journals require full filesystem validation and staging.
+    FilesystemRequired,
     InvalidRecord(RecordError),
     ReplayRequired,
     ReopenRequired,
@@ -132,7 +178,9 @@ pub enum JournalError<E> {
     Full,
     Empty,
     Aborted,
-    ScratchTooSmall { required: usize },
+    ScratchTooSmall {
+        required: usize,
+    },
     WrongGroup,
     CatalogFull,
 }
@@ -156,6 +204,8 @@ pub struct Journal<'d, D> {
     layout: JournalLayout,
     state: JournalState,
     needs_fence: bool,
+    // Selected by the controls, including while the root home is torn.
+    root_crc: u32,
 }
 
 impl<'d, D: FreshImage> Journal<'d, D> {
@@ -168,13 +218,31 @@ impl<'d, D: FreshImage> Journal<'d, D> {
         metadata_blocks: u64,
         scratch: &mut Block,
     ) -> Result<Self, JournalError<D::Error>> {
+        Self::initialize(
+            device,
+            volume_id,
+            capacity,
+            metadata_blocks,
+            CatalogFormat::Compact,
+            scratch,
+        )
+    }
+
+    pub(crate) fn initialize(
+        device: &'d mut D,
+        volume_id: [u8; 16],
+        capacity: usize,
+        metadata_blocks: u64,
+        format: CatalogFormat,
+        scratch: &mut Block,
+    ) -> Result<Self, JournalError<D::Error>> {
         let geometry = volume::geometry(device).map_err(JournalError::Volume)?;
         let header = Header {
             geometry,
             volume_id,
             generation: NonZeroU64::MIN,
         };
-        let layout = JournalLayout::new(header, capacity, metadata_blocks)
+        let layout = JournalLayout::new(header, capacity, metadata_blocks, format)
             .ok_or(JournalError::InvalidLayout)?;
         volume::format_with_geometry(device, geometry, volume_id, scratch)
             .map_err(JournalError::Volume)?;
@@ -183,7 +251,7 @@ impl<'d, D: FreshImage> Journal<'d, D> {
             source,
         };
         for role in [CHECKPOINT, COMMIT] {
-            record::encode(layout, role, 0, &[], scratch);
+            record::encode(layout, role, 0, &[], 0, scratch);
             device.write(role, scratch).map_err(io)?;
         }
         device.flush().map_err(io)?;
@@ -192,6 +260,7 @@ impl<'d, D: FreshImage> Journal<'d, D> {
             layout,
             state: JournalState::Clean { sequence: 0 },
             needs_fence: false,
+            root_crc: 0,
         })
     }
 }
@@ -269,12 +338,13 @@ impl<'d, D: ReadBlocks> Journal<'d, D> {
         if layout != other {
             return Err(RecordError::Conflict.into());
         }
-        let state = record::select(checkpoint, commit)?;
+        let (state, root_crc) = record::select(checkpoint, commit)?;
         Ok(Self {
             device,
             layout,
             state,
             needs_fence: true,
+            root_crc,
         })
     }
 
@@ -326,8 +396,22 @@ impl<'d, D: ReadBlocks> Journal<'d, D> {
         let home = self.layout.metadata_range().start;
         if let JournalState::Clean { sequence } = self.state {
             self.read_home(home, scratch)?;
+            let snapshot = match self.layout.format {
+                CatalogFormat::Compact => Snapshot::Compact(scratch),
+                CatalogFormat::Paged => {
+                    let root = Root::parse(self.layout, sequence, self.root_crc, scratch)?;
+                    let required = root.count();
+                    let pages = images
+                        .get_mut(..required)
+                        .ok_or(JournalError::ScratchTooSmall { required })?;
+                    for (i, page) in pages.iter_mut().enumerate() {
+                        self.read_home(home + 1 + i as u64, page)?;
+                    }
+                    Snapshot::Paged(root, pages)
+                }
+            };
             return Ok((
-                storage.decode(self.layout, sequence, scratch, limits)?,
+                storage.decode(self.layout, sequence, snapshot, limits)?,
                 None,
             ));
         }
@@ -337,14 +421,31 @@ impl<'d, D: ReadBlocks> Journal<'d, D> {
         let redo = self
             .load_redo(scratch, images)?
             .ok_or(JournalError::ReplayRequired)?;
-        let catalog = redo
-            .images
-            .iter()
-            .enumerate()
-            .find(|(i, _)| record::entry(redo.descriptor, *i).0 == home)
-            .map(|(_, bytes)| bytes)
-            .ok_or(CatalogError::Missing)?;
-        let state = storage.decode(self.layout, redo.sequence, catalog, limits)?;
+        let snapshot = match self.layout.format {
+            CatalogFormat::Compact => Snapshot::Compact(
+                redo.images
+                    .iter()
+                    .enumerate()
+                    .find(|(i, _)| record::entry(redo.descriptor, *i).0 == home)
+                    .map(|(_, bytes)| bytes)
+                    .ok_or(CatalogError::Missing)?,
+            ),
+            CatalogFormat::Paged => {
+                // The descriptor requires an ordered metadata suffix. Bind
+                // its exact length to the selected root. Never read homes.
+                let (bytes, rest) = redo.images.split_last().ok_or(CatalogError::Missing)?;
+                let root = Root::parse(self.layout, redo.sequence, self.root_crc, bytes)?;
+                let start = rest
+                    .len()
+                    .checked_sub(root.count())
+                    .ok_or(CatalogError::PageReference)?;
+                if record::entry(redo.descriptor, start).0 != home + 1 {
+                    return Err(CatalogError::PageReference.into());
+                }
+                Snapshot::Paged(root, &rest[start..])
+            }
+        };
+        let state = storage.decode(self.layout, redo.sequence, snapshot, limits)?;
         Ok((state, Some(redo)))
     }
 
@@ -365,12 +466,20 @@ impl<'d, D: ReadBlocks> Journal<'d, D> {
             .ok_or(JournalError::ScratchTooSmall { required: count })?;
         self.io(Phase::Inspect, |d| d.read(COMMIT, descriptor))?;
         let (layout, record) = record::decode(descriptor, COMMIT, self.layout.header)?;
-        if layout != self.layout || record != (Record::Complete { sequence, count }) {
+        if layout != self.layout
+            || record
+                != (Record::Complete {
+                    sequence,
+                    count,
+                    root_crc: self.root_crc,
+                })
+        {
             return Err(RecordError::Conflict.into());
         }
         for (i, image) in images.iter_mut().enumerate() {
             self.io(Phase::Inspect, |d| d.read(PAYLOAD + i as u64, image))?;
-            if crc32c(image) != record::entry(descriptor, i).1 {
+            let (home, expected) = record::entry(descriptor, i);
+            if record::payload_crc(layout, home, image) != expected {
                 return Err(RecordError::PayloadChecksum { slot: i }.into());
             }
         }
@@ -408,13 +517,21 @@ impl<'d, D: BlockDevice> Journal<'d, D> {
         scratch: &mut Block,
     ) -> Result<(), JournalError<D::Error>> {
         self.io(Phase::Install, D::flush)?;
-        record::encode(self.layout, CHECKPOINT, sequence, &[], scratch);
+        record::encode(
+            self.layout,
+            CHECKPOINT,
+            sequence,
+            &[],
+            self.root_crc,
+            scratch,
+        );
         self.io(Phase::Checkpoint, |d| d.write(CHECKPOINT, scratch))?;
         self.io(Phase::Checkpoint, D::flush)?;
         self.state = JournalState::Clean { sequence };
         Ok(())
     }
 
+    /// Version 1 only. Paged journals require [Self::recover].
     /// Redo a committed block set, or return None on a clean journal.
     /// Validate all images before issuing any write. The descriptor and
     /// each payload use a separate caller-owned block.
@@ -423,6 +540,9 @@ impl<'d, D: BlockDevice> Journal<'d, D> {
         descriptor: &mut Block,
         images: &mut [Block],
     ) -> Result<Option<u64>, JournalError<D::Error>> {
+        if self.layout.format == CatalogFormat::Paged {
+            return Err(JournalError::FilesystemRequired);
+        }
         let Some(redo) = self.load_redo(descriptor, images)? else {
             return Ok(None);
         };
@@ -435,6 +555,8 @@ impl<'d, D: BlockDevice> Journal<'d, D> {
     /// Validate a pending catalog in private storage before writing any
     /// home block. Return the namespace only after successful checkpointing.
     /// On a clean journal this reads just the catalog and performs no writes.
+    /// Supply one image per active page for a clean paged catalog, or one
+    /// per descriptor entry for pending redo, including the root.
     pub fn recover<'a, const N: usize>(
         &mut self,
         scratch: &mut Block,

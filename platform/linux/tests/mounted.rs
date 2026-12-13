@@ -396,3 +396,44 @@ mod sparse;
 
 #[path = "mounted/backing.rs"]
 mod backing;
+
+#[test]
+#[ignore = "requires /dev/fuse"]
+fn paged_catalog_survives_growth_rename_and_shrink_across_mounts() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path().join("mount");
+    let image = tmp.path().join("paged");
+    fs::create_dir(&dir).unwrap();
+    astrafs_linux::format_paged(&image, 128, [0x38; 16]).unwrap();
+    let mount = Mounted::start(&image, &dir, false);
+    let source = dir.join("source");
+    fs::write(&source, b"paged").unwrap();
+    let names: Vec<_> = (0..52)
+        .map(|n| dir.join(format!("{n:03}{}", "x".repeat(235))))
+        .collect();
+    for path in &names {
+        fs::hard_link(&source, path).unwrap();
+    }
+    let sub = dir.join("sub");
+    fs::create_dir(&sub).unwrap();
+    let target = sub.join("target");
+    fs::rename(&source, &target).unwrap();
+    File::open(&dir).unwrap().sync_all().unwrap();
+    mount.finish();
+
+    let mount = Mounted::start(&image, &dir, true);
+    assert_eq!(fs::metadata(&target).unwrap().nlink(), 53);
+    for path in names {
+        assert_eq!(fs::read(&path).unwrap(), b"paged");
+        fs::remove_file(&path).unwrap();
+    }
+    fs::write(&target, b"updated").unwrap();
+    File::open(&target).unwrap().sync_all().unwrap();
+    mount.finish();
+
+    let mount = Mounted::start(&image, &dir, false);
+    assert_eq!(fs::metadata(&target).unwrap().nlink(), 1);
+    assert_eq!(fs::read(&target).unwrap(), b"updated");
+    mount.finish();
+    assert_eq!(inspect(&image).unwrap().inodes, 3);
+}

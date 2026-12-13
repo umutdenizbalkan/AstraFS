@@ -1,5 +1,9 @@
 # AFS-HARDEN3
 
+This page records HARDEN3 on the original compact catalog. See
+[CORE8](core8.md#bounds-and-recovery) for the current defaults, page
+limits and additional coverage target.
+
 This pass bounds the work of inspecting or reopening a v0 snapshot. It
 keeps the one-block catalog, commit order and successful recovery behavior.
 Continue to use private, disposable images.
@@ -13,7 +17,7 @@ for platform checks on the validated snapshot. On Linux, set the limits
 once with [`Workspace::set_recovery_limits`](../platform/linux/src/workspace.rs)
 to apply them to both inspection and writable reopen.
 
-The existing entry points and CLI use `RecoveryLimits::V0`. Each limit is
+At HARDEN3 the entry points and CLI used `RecoveryLimits::V0`. Each limit is
 inclusive. The independent ceilings below come from packing records into
 one block. They cannot all be reached together.
 

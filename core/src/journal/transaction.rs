@@ -2,7 +2,8 @@
 // Copyright 2026 Umut Deniz Balkan
 
 use super::{
-    BlockKind, COMMIT, Journal, JournalError as Error, JournalState, PAYLOAD, Phase, record,
+    BlockKind, COMMIT, CatalogFormat, Journal, JournalError as Error, JournalState, PAYLOAD, Phase,
+    record,
 };
 use crate::{Block, BlockDevice, Metadata};
 
@@ -26,7 +27,19 @@ pub struct Transaction<'j, 'd, 'b, D> {
 }
 
 impl<'d, D: BlockDevice> Journal<'d, D> {
+    /// Raw staging is limited to version 1. Paged images must use
+    /// [crate::fs::FileSystem] to stage a complete, ordered snapshot.
     pub fn begin<'j, 'b>(
+        &'j mut self,
+        slots: &'j mut [Option<Update<'b>>],
+    ) -> Result<Transaction<'j, 'd, 'b, D>, Error<D::Error>> {
+        if self.layout.format == CatalogFormat::Paged {
+            return Err(Error::FilesystemRequired);
+        }
+        self.begin_snapshot(slots)
+    }
+
+    pub(crate) fn begin_snapshot<'j, 'b>(
         &'j mut self,
         slots: &'j mut [Option<Update<'b>>],
     ) -> Result<Transaction<'j, 'd, 'b, D>, Error<D::Error>> {
@@ -122,7 +135,7 @@ impl<'b, D: BlockDevice> Transaction<'_, '_, 'b, D> {
         }
         let journal = self.journal;
         let updates = &self.slots[..self.count];
-        record::encode(journal.layout, COMMIT, self.sequence, updates, scratch);
+        let root_crc = record::encode(journal.layout, COMMIT, self.sequence, updates, 0, scratch);
         journal.fence()?;
         for (i, update) in updates.iter().flatten().enumerate() {
             journal.io(Phase::Log, |d| d.write(PAYLOAD + i as u64, update.bytes))?;
@@ -130,6 +143,7 @@ impl<'b, D: BlockDevice> Transaction<'_, '_, 'b, D> {
         journal.io(Phase::Log, D::flush)?;
         journal.io(Phase::Publish, |d| d.write(COMMIT, scratch))?;
         journal.io(Phase::Publish, D::flush)?;
+        journal.root_crc = root_crc;
         journal.state = JournalState::Committed {
             sequence: self.sequence,
             count: self.count,

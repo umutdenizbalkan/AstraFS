@@ -564,3 +564,61 @@ fn linux_applies_the_same_pending_limits_before_inspection_and_installation() {
         JournalState::Clean { sequence: 3 }
     );
 }
+
+#[test]
+fn paged_format_is_explicit_and_preserves_the_misaligned_linux_request_budget() {
+    use astrafs_core::journal::CatalogFormat;
+    use astrafs_linux::MIN_PAGED_BLOCKS;
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("paged");
+    assert_eq!(MIN_PAGED_BLOCKS, 48);
+    assert!(astrafs_linux::format_paged(&path, MIN_PAGED_BLOCKS - 1, VOLUME).is_err());
+    assert!(!path.exists());
+    assert!(
+        Command::new(BIN)
+            .arg("format")
+            .arg(&path)
+            .args(["128", "--paged"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let summary = Command::new(BIN)
+        .arg("inspect")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(summary.status.success());
+    assert!(
+        String::from_utf8(summary.stdout)
+            .unwrap()
+            .contains("catalog=Paged metadata=42..47")
+    );
+    let before = fs::read(&path).unwrap();
+    assert!(astrafs_linux::format_paged(&path, 128, VOLUME).is_err());
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let layout = inspect(&path).unwrap().layout;
+    assert_eq!(layout.catalog_format(), CatalogFormat::Paged);
+    assert_eq!(layout.data_capacity(), 33);
+    let data = vec![0x83; 128 * 1024];
+    let mut workspace = Workspace::default();
+    {
+        let mut device = Image::open(&path).unwrap();
+        let mut fs = workspace.reopen(&mut device).unwrap();
+        let f = fs.create(ROOT, b"file", Access::ReadWrite).unwrap();
+        // 48 full names need all four pages.
+        let id = fs.stat(f).unwrap().id;
+        for i in 0..48 {
+            fs.link(ROOT, &[i + 65; 255], id).unwrap();
+        }
+        assert_eq!(fs.write_at(f, 4095, &data).unwrap(), data.len());
+    }
+    let mut device = Image::open(&path).unwrap();
+    let mut fs = workspace.reopen(&mut device).unwrap();
+    let f = fs.open(ROOT, &[112; 255], Access::Read).unwrap();
+    assert_eq!(fs.stat(f).unwrap().links, 49);
+    let mut out = vec![0; data.len()];
+    assert_eq!(fs.read_at(f, 4095, &mut out).unwrap(), out.len());
+    assert_eq!(out, data);
+}

@@ -10,14 +10,27 @@ pub use image::{Image, ReadOnlyImage};
 pub use mount::{CacheMode, mount};
 
 mod workspace;
-pub use workspace::{MIN_BLOCKS, Workspace};
+pub use workspace::{MIN_BLOCKS, MIN_PAGED_BLOCKS, Workspace};
 
-use astrafs_core::journal::Inspection;
+use astrafs_core::journal::{CatalogFormat, Inspection};
 use std::{fs::File, io, path::Path};
 
 /// Create a new volume, commit the empty root and sync the containing directory.
 pub fn format(path: &Path, blocks: u64, volume_id: [u8; 16]) -> io::Result<()> {
-    if blocks < MIN_BLOCKS {
+    create(path, blocks, volume_id, CatalogFormat::Compact)
+}
+
+/// Create a new image with a version 2 journal and paged catalog.
+pub fn format_paged(path: &Path, blocks: u64, volume_id: [u8; 16]) -> io::Result<()> {
+    create(path, blocks, volume_id, CatalogFormat::Paged)
+}
+
+fn create(path: &Path, blocks: u64, volume_id: [u8; 16], format: CatalogFormat) -> io::Result<()> {
+    let minimum = match format {
+        CatalogFormat::Compact => MIN_BLOCKS,
+        CatalogFormat::Paged => MIN_PAGED_BLOCKS,
+    };
+    if blocks < minimum {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "image too small for journal and data",
@@ -29,9 +42,12 @@ pub fn format(path: &Path, blocks: u64, volume_id: [u8; 16]) -> io::Result<()> {
         .unwrap_or(Path::new("."));
     let dir = File::open(parent)?;
     let mut device = Image::create(path, blocks)?;
-    Workspace::default()
-        .format(&mut device, volume_id)
-        .map_err(operation_error)?;
+    let mut work = Workspace::default();
+    match format {
+        CatalogFormat::Compact => work.format(&mut device, volume_id),
+        CatalogFormat::Paged => work.format_paged(&mut device, volume_id),
+    }
+    .map_err(operation_error)?;
     dir.sync_all()
 }
 

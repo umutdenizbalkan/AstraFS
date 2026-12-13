@@ -4,7 +4,7 @@
 #![forbid(unsafe_code)]
 
 use astrafs_core::journal::JournalState;
-use astrafs_linux::{CacheMode, format, inspect, mount};
+use astrafs_linux::{CacheMode, format, format_paged, inspect, mount};
 use std::{
     env,
     fs::File,
@@ -13,7 +13,7 @@ use std::{
     process::ExitCode,
 };
 
-const USAGE: &str = "usage: astrafs-linux format IMAGE BLOCKS
+const USAGE: &str = "usage: astrafs-linux format IMAGE BLOCKS [--paged]
        astrafs-linux inspect IMAGE
        astrafs-linux mount IMAGE EMPTY_DIRECTORY [--writeback]
 unmount with fusermount3 -u DIRECTORY";
@@ -23,14 +23,19 @@ fn run() -> io::Result<()> {
     let usage = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
     match args.as_slice() {
         [cmd] if cmd == "--help" => println!("{USAGE}"),
-        [cmd, path, count] if cmd == "format" => {
+        [cmd, path, count, options @ ..] if cmd == "format" => {
+            let create = match options {
+                [] => format,
+                [flag] if flag == "--paged" => format_paged,
+                _ => return Err(usage()),
+            };
             let blocks = count
                 .to_str()
                 .and_then(|s| s.parse().ok())
                 .ok_or_else(usage)?;
             let mut id = [0; 16];
             File::open("/dev/urandom")?.read_exact(&mut id)?;
-            format(Path::new(path), blocks, id)?;
+            create(Path::new(path), blocks, id)?;
             println!("Created {blocks} blocks");
         }
         [cmd, path] if cmd == "inspect" => {
@@ -44,6 +49,11 @@ fn run() -> io::Result<()> {
                 " blocks={} headers={:?}",
                 header.geometry.blocks(),
                 report.volume.redundancy
+            );
+            println!(
+                "catalog={:?} metadata={:?}",
+                report.layout.catalog_format(),
+                report.layout.metadata_range()
             );
             match report.state {
                 JournalState::Clean { sequence } => println!("clean sequence={sequence}"),

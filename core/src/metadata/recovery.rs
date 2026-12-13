@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 // Copyright 2026 Umut Deniz Balkan
 
-//! Decode the compact catalog into private, caller-owned storage. Never
+//! Decode a compact or paged catalog into private, caller-owned storage. Never
 //! construct a free map from device size or trust serialized memory indexes.
 
 mod limits;
 
 use RecoveryResource as Resource;
-use limits::{ENTRY_PREFIX, FREE_BYTES, INODE_BYTES, MAPPING_BYTES, MAX_SLOTS, RECORD_BYTES};
+use limits::{ENTRY_PREFIX, FREE_BYTES, INODE_BYTES, MAPPING_BYTES, MAX_SLOTS};
 pub use limits::{RecoveryLimits, RecoveryResource};
 
 use super::{
     DirEntry, FileExtent, Inode, InodeId, InodeKind, InodeSlot, Metadata, MetadataError, Table,
-    catalog::{CRC, MAGIC},
+    catalog::{CRC, MAGIC, PREFIX},
+    pages::{self, Snapshot},
 };
 use crate::{
     AllocError, BPlusTree, Block, Extent, FreeSpace, TreePage,
@@ -21,7 +22,7 @@ use crate::{
     journal::{JournalError, JournalLayout},
 };
 
-/// The catalog fits in one block. All variable-size storage is supplied here.
+/// Caller-provided tables for both compact and paged catalogs.
 /// Contents are disposable on failure. No partially verified Metadata escapes.
 pub struct RecoveryStorage<'a, const N: usize = DEFAULT_FANOUT> {
     pub pages: &'a mut [TreePage<u64, N>],
@@ -41,6 +42,7 @@ pub enum CatalogError {
     WrongGeometry,
     Length,
     NonzeroPadding,
+    PageReference,
     Inode,
     NextId,
     Name,
@@ -87,19 +89,59 @@ impl<E> From<CatalogError> for RecoveryError<E> {
 
 use CatalogError as Bad;
 
-struct Reader<'a>(&'a [u8]);
+// Keep the verified after-images immutable for installation. The same
+// cursor handles compact records and fields split across page envelopes.
+#[derive(Clone, Copy)]
+struct Reader<'a> {
+    chunk: &'a [u8],
+    rest: &'a [Block],
+    left: usize,
+}
 
 impl<'a> Reader<'a> {
-    fn take(&mut self, n: usize) -> Result<&'a [u8], Bad> {
-        let (field, rest) = self.0.split_at_checked(n).ok_or(Bad::Length)?;
-        self.0 = rest;
-        Ok(field)
+    fn flat(bytes: &'a [u8]) -> Self {
+        Self {
+            chunk: bytes,
+            rest: &[],
+            left: bytes.len(),
+        }
+    }
+
+    fn consume(&mut self, mut n: usize, mut visit: impl FnMut(&[u8])) -> Result<(), Bad> {
+        self.left = self.left.checked_sub(n).ok_or(Bad::Length)?;
+        while n != 0 {
+            if self.chunk.is_empty() {
+                let (page, rest) = self.rest.split_first().ok_or(Bad::Length)?;
+                self.rest = rest;
+                self.chunk = pages::body(page);
+            }
+            let (bytes, rest) = self.chunk.split_at(n.min(self.chunk.len()));
+            visit(bytes);
+            self.chunk = rest;
+            n -= bytes.len();
+        }
+        Ok(())
+    }
+
+    fn read(&mut self, out: &mut [u8]) -> Result<(), Bad> {
+        let mut pos = 0;
+        self.consume(out.len(), |bytes| {
+            let end = pos + bytes.len();
+            out[pos..end].copy_from_slice(bytes);
+            pos = end;
+        })
+    }
+
+    fn byte(&mut self) -> Result<usize, Bad> {
+        let mut byte = [0];
+        self.read(&mut byte)?;
+        Ok(usize::from(byte[0]))
     }
 
     fn number(&mut self) -> Result<u64, Bad> {
-        Ok(u64::from_le_bytes(
-            self.take(8)?.try_into().map_err(|_| Bad::Length)?,
-        ))
+        let mut bytes = [0; 8];
+        self.read(&mut bytes)?;
+        Ok(u64::from_le_bytes(bytes))
     }
 
     fn count(&mut self) -> Result<usize, Bad> {
@@ -149,26 +191,43 @@ impl<'a, const N: usize> RecoveryStorage<'a, N> {
         self,
         group: JournalLayout,
         sequence: u64,
-        bytes: &Block,
+        snapshot: Snapshot<'_>,
         limits: RecoveryLimits,
     ) -> Result<Metadata<'a, N>, RecoveryError<E>> {
         use RecoveryError::Storage;
-        if bytes.iter().all(|&b| b == 0) {
-            return Err(Bad::Missing.into());
-        }
-        if crc32c(&bytes[..CRC]).to_le_bytes() != bytes[CRC..] {
-            return Err(Bad::BadChecksum.into());
-        }
-        let mut input = Reader(&bytes[..CRC]);
-        if input.take(8)? != MAGIC {
-            return Err(Bad::UnsupportedFormat.into());
-        }
-        if input.number()? != sequence || sequence == 0 {
-            return Err(Bad::WrongSequence.into());
-        }
-        if input.take(16)? != group.header().volume_id {
-            return Err(Bad::WrongVolume.into());
-        }
+        let (header, mut records, exact) = match snapshot {
+            Snapshot::Compact(bytes) => {
+                if bytes.iter().all(|&b| b == 0) {
+                    return Err(Bad::Missing.into());
+                }
+                if crc32c(&bytes[..CRC]).to_le_bytes() != bytes[CRC..] {
+                    return Err(Bad::BadChecksum.into());
+                }
+                if &bytes[..8] != MAGIC {
+                    return Err(Bad::UnsupportedFormat.into());
+                }
+                if bytes[8..16] != sequence.to_le_bytes() || sequence == 0 {
+                    return Err(Bad::WrongSequence.into());
+                }
+                if bytes[16..32] != group.header().volume_id {
+                    return Err(Bad::WrongVolume.into());
+                }
+                (bytes, Reader::flat(&bytes[PREFIX..CRC]), false)
+            }
+            Snapshot::Paged(root, pages) => {
+                root.verify(pages)?;
+                (
+                    root.block,
+                    Reader {
+                        chunk: &[],
+                        rest: pages,
+                        left: root.bytes,
+                    },
+                    true,
+                )
+            }
+        };
+        let mut input = Reader::flat(&header[32..PREFIX]);
         let next_id = InodeId::new(input.number()?);
         let free_blocks = input.number()?;
         let inodes = input.count()?;
@@ -182,10 +241,7 @@ impl<'a, const N: usize> RecoveryStorage<'a, N> {
 
         // Reject impossible counts before sizing buffers or entering loops.
         // A name needs two IDs, one length byte and at least one name byte.
-        if input.0.len() != RECORD_BYTES {
-            return Err(Bad::Length.into());
-        }
-        let mut remaining = RECORD_BYTES;
+        let mut remaining = records.left;
         for (count, width) in [
             (inodes, INODE_BYTES),
             (entries, ENTRY_PREFIX + 1),
@@ -219,24 +275,28 @@ impl<'a, const N: usize> RecoveryStorage<'a, N> {
 
         // Walk only the name framing before constructing even a private
         // index. Reserve the minimum bytes of all remaining records above.
-        let mut framing = Reader(input.0);
-        framing.take(inodes * INODE_BYTES)?;
+        let mut framing = records;
+        framing.consume(inodes * INODE_BYTES, |_| {})?;
         let mut names = 0;
         for _ in 0..entries {
-            let len = usize::from(framing.take(ENTRY_PREFIX)?[ENTRY_PREFIX - 1]);
+            framing.consume(ENTRY_PREFIX - 1, |_| {})?;
+            let len = framing.byte()?;
             let extra = len.checked_sub(1).ok_or(Bad::Name)?;
             remaining = remaining.checked_sub(extra).ok_or(Bad::Length)?;
             names += len;
             Resource::NameBytes.check(limits.name_bytes, names)?;
-            framing.take(len)?;
+            framing.consume(len, |_| {})?;
         }
 
+        if exact && remaining != 0 {
+            return Err(Bad::Length.into());
+        }
         let index_error = |e| Storage(MetadataError::Index(e));
         let mut index = BPlusTree::new(self.pages).map_err(index_error)?;
         let mut previous = 0;
         for (i, slot) in self.inodes.iter_mut().enumerate() {
             let record = if i < inodes {
-                let inode = input.inode()?;
+                let inode = records.inode()?;
                 if (i == 0 && inode.id != InodeId::ROOT) || inode.id.get() <= previous {
                     return Err(Bad::Inode.into());
                 }
@@ -268,10 +328,10 @@ impl<'a, const N: usize> RecoveryStorage<'a, N> {
             group: Some(group),
             free,
         };
-        state.restore_names(&mut input, entries)?;
+        state.restore_names(&mut records, entries)?;
         state.check_directory_depths(limits.directory_depth)?;
-        state.restore_space(&mut input, group, mappings, runs, free_blocks)?;
-        if input.0.iter().any(|&b| b != 0) {
+        state.restore_space(&mut records, group, mappings, runs, free_blocks)?;
+        if !exact && records.chunk.iter().any(|&b| b != 0) {
             return Err(Bad::NonzeroPadding.into());
         }
         Ok(state)
@@ -285,15 +345,18 @@ fn overlaps(a: Extent, b: Extent) -> bool {
 impl<const N: usize> Metadata<'_, N> {
     fn restore_names(&mut self, input: &mut Reader<'_>, count: usize) -> Result<(), Bad> {
         // The index contains only local slots from the preflighted prefix.
-        // Even a file with every name in the block fits in a byte.
-        const { assert!(RecoveryLimits::V0.entries < u8::MAX as usize) };
-        let mut incoming = [0u8; MAX_SLOTS];
+        // Even a file with every name in the catalog fits in a u16.
+        const { assert!(RecoveryLimits::PAGED.entries < u16::MAX as usize) };
+        let mut incoming = [0u16; MAX_SLOTS];
         incoming[0] = 1; // root
         for i in 0..count {
             let parent = input.id()?;
             let target = input.id()?;
-            let len = usize::from(input.take(1)?[0]);
-            let name = input.take(len)?;
+            let len = input.byte()?;
+            let mut bytes = [0; super::MAX_NAME_LEN];
+            let name = bytes.get_mut(..len).ok_or(Bad::Name)?;
+            input.read(name)?;
+            let name = &*name;
             DirEntry::validate_name(name).map_err(|_| Bad::Name)?;
             if let Some(previous) = self.entries.active().last().and_then(Option::as_ref)
                 && (previous.parent(), previous.name()) >= (parent, name)
@@ -335,12 +398,12 @@ impl<const N: usize> Metadata<'_, N> {
     // Resolve each directory once, including when parents have larger IDs.
     // A walk either hits a cached depth or revisits a node on its own path.
     fn check_directory_depths<E>(&self, limit: usize) -> Result<(), RecoveryError<E>> {
-        const UNKNOWN: u8 = u8::MAX;
-        const VISITING: u8 = UNKNOWN - 1;
+        const UNKNOWN: u16 = u16::MAX;
+        const VISITING: u16 = UNKNOWN - 1;
         const { assert!(MAX_SLOTS < VISITING as usize) };
         let mut depths = [UNKNOWN; MAX_SLOTS];
         depths[0] = 0;
-        let mut path = [0u8; MAX_SLOTS];
+        let mut path = [0u16; MAX_SLOTS];
         for (_, slot) in self.index.range(..) {
             let mut current = slot as usize;
             if self.record(current).kind == InodeKind::File {
@@ -356,7 +419,7 @@ impl<const N: usize> Metadata<'_, N> {
                 };
                 // Only distinct non-root slots can enter the path.
                 depths[current] = VISITING;
-                path[len] = current as u8;
+                path[len] = current as u16;
                 len += 1;
                 Resource::DirectoryDepth.check(limit, len)?;
                 current = self.slot(parent).map_err(|_| Bad::Parent)?;
@@ -367,7 +430,7 @@ impl<const N: usize> Metadata<'_, N> {
             let total = len + usize::from(depths[current]);
             Resource::DirectoryDepth.check(limit, total)?;
             for (i, &visited) in path[..len].iter().enumerate() {
-                depths[visited as usize] = (total - i) as u8;
+                depths[visited as usize] = (total - i) as u16;
             }
         }
         Ok(())
@@ -401,7 +464,7 @@ impl<const N: usize> Metadata<'_, N> {
             {
                 return Err(Bad::Mapping);
             }
-            // The one-block catalog bounds this scan by record count,
+            // The fixed catalog reservation bounds this scan by record count,
             // independently of the number of device blocks.
             if self
                 .mappings

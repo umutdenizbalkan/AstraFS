@@ -41,3 +41,10 @@ path = "fuzz_targets/recovery.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "paged"
+path = "fuzz_targets/paged.rs"
+test = false
+doc = false
+bench = false
