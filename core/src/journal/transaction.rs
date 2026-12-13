@@ -33,7 +33,7 @@ impl<'d, D: BlockDevice> Journal<'d, D> {
         &'j mut self,
         slots: &'j mut [Option<Update<'b>>],
     ) -> Result<Transaction<'j, 'd, 'b, D>, Error<D::Error>> {
-        if self.layout.format == CatalogFormat::Paged {
+        if self.layout.format != CatalogFormat::Compact {
             return Err(Error::FilesystemRequired);
         }
         self.begin_snapshot(slots)
@@ -121,6 +121,10 @@ impl<'b, D: BlockDevice> Transaction<'_, '_, 'b, D> {
         Ok(())
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
     pub fn abort(self) {}
 
     /// Success means the commit, all home images and the checkpoint are
@@ -135,7 +139,14 @@ impl<'b, D: BlockDevice> Transaction<'_, '_, 'b, D> {
         }
         let journal = self.journal;
         let updates = &self.slots[..self.count];
-        let root_crc = record::encode(journal.layout, COMMIT, self.sequence, updates, 0, scratch);
+        let publication = record::encode(
+            journal.layout,
+            COMMIT,
+            self.sequence,
+            updates,
+            journal.publication,
+            scratch,
+        );
         journal.fence()?;
         for (i, update) in updates.iter().flatten().enumerate() {
             journal.io(Phase::Log, |d| d.write(PAYLOAD + i as u64, update.bytes))?;
@@ -143,7 +154,7 @@ impl<'b, D: BlockDevice> Transaction<'_, '_, 'b, D> {
         journal.io(Phase::Log, D::flush)?;
         journal.io(Phase::Publish, |d| d.write(COMMIT, scratch))?;
         journal.io(Phase::Publish, D::flush)?;
-        journal.root_crc = root_crc;
+        journal.publication = publication;
         journal.state = JournalState::Committed {
             sequence: self.sequence,
             count: self.count,

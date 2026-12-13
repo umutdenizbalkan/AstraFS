@@ -4,7 +4,7 @@
 #![forbid(unsafe_code)]
 
 use astrafs_core::journal::JournalState;
-use astrafs_linux::{CacheMode, format, format_paged, inspect, mount};
+use astrafs_linux::{CacheMode, format, format_incremental, format_paged, inspect, mount};
 use std::{
     env,
     fs::File,
@@ -13,7 +13,7 @@ use std::{
     process::ExitCode,
 };
 
-const USAGE: &str = "usage: astrafs-linux format IMAGE BLOCKS [--paged]
+const USAGE: &str = "usage: astrafs-linux format IMAGE BLOCKS [--paged | --incremental]
        astrafs-linux inspect IMAGE
        astrafs-linux mount IMAGE EMPTY_DIRECTORY [--writeback]
 unmount with fusermount3 -u DIRECTORY";
@@ -27,6 +27,7 @@ fn run() -> io::Result<()> {
             let create = match options {
                 [] => format,
                 [flag] if flag == "--paged" => format_paged,
+                [flag] if flag == "--incremental" => format_incremental,
                 _ => return Err(usage()),
             };
             let blocks = count
@@ -55,6 +56,7 @@ fn run() -> io::Result<()> {
                 report.layout.catalog_format(),
                 report.layout.metadata_range()
             );
+            println!("metadata_generation={}", report.metadata_generation);
             match report.state {
                 JournalState::Clean { sequence } => println!("clean sequence={sequence}"),
                 JournalState::Committed { sequence, count } => {

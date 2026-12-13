@@ -48,3 +48,10 @@ path = "fuzz_targets/paged.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "publication"
+path = "fuzz_targets/publication.rs"
+test = false
+doc = false
+bench = false

@@ -110,6 +110,15 @@ impl Workspace {
         self.initialize::<D, PAGED_SLOTS>(device, id, CatalogFormat::Paged)
     }
 
+    pub fn format_incremental<D: FreshImage>(
+        &mut self,
+        device: &mut D,
+        id: [u8; 16],
+    ) -> Result<(), FileError<D::Error>> {
+        const BUFFERS: usize = PAGED_SLOTS + CatalogFormat::Incremental.cache_slots();
+        self.initialize::<D, BUFFERS>(device, id, CatalogFormat::Incremental)
+    }
+
     fn initialize<D: FreshImage, const W: usize>(
         &mut self,
         device: &mut D,
@@ -127,6 +136,9 @@ impl Workspace {
         };
         match format {
             CatalogFormat::Compact => FileSystem::format(device, id, storage, &mut self.handles)?,
+            CatalogFormat::Incremental => {
+                FileSystem::format_incremental(device, id, storage, &mut self.handles)?
+            }
             CatalogFormat::Paged => {
                 FileSystem::format_paged(device, id, storage, &mut self.handles)?
             }

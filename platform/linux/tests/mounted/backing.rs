@@ -240,12 +240,27 @@ fn linux_reports_delayed_backing_write_error_at_sync() {
 #[test]
 #[ignore = "requires /dev/fuse"]
 fn backing_errors_reach_clients_and_recovery_resolves_ambiguous_sync() {
+    check_backing_errors(false);
+}
+
+#[test]
+#[ignore = "requires /dev/fuse"]
+fn incremental_data_only_recovery_resolves_ambiguous_sync() {
+    check_backing_errors(true);
+}
+
+fn check_backing_errors(incremental: bool) {
     let tmp = tempdir().unwrap();
     let dir = tmp.path().join("mount");
     let path = dir.join("file");
     let image = tmp.path().join("volume");
     fs::create_dir(&dir).unwrap();
-    format(&image, 96, [5; 16]).unwrap();
+    let create = if incremental {
+        astrafs_linux::format_incremental
+    } else {
+        format
+    };
+    create(&image, 96, [5; 16]).unwrap();
     {
         let mut device = Image::open(&image).unwrap();
         let mut work = Workspace::default();
@@ -304,8 +319,11 @@ fn backing_errors_reach_clients_and_recovery_resolves_ambiguous_sync() {
             if committed {
                 expected_report.state = JournalState::Committed {
                     sequence: sequence + 1,
-                    count: 2,
+                    count: if incremental { 1 } else { 2 },
                 };
+                if !incremental {
+                    expected_report.metadata_generation = sequence + 1;
+                }
             }
             assert_eq!(report, expected_report);
             let mount = Mounted::start(&image, &dir, writeback);

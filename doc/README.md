@@ -8,9 +8,11 @@ A future YARM userspace server should be able to reuse the same core.
 FUSE, write a file and read it back after remount. The default uses
 write-through caching. Writeback is experimental. Use private test images only.
 
-[AFS-CORE8](core8.md) adds an opt-in paged catalog with a durable root.
-Use `format IMAGE BLOCKS --paged` on a new image. Existing images and
-the default formatter retain the compact catalog.
+[AFS-CORE9](core9.md) adds incremental publication on fresh images.
+Use `format IMAGE BLOCKS --incremental` for version 3. Overwrites of
+visible data preserve the metadata generation. The [CORE8](core8.md)
+full-snapshot format remains available with `--paged`. The default is
+compact. Existing images keep their original format.
 
 [AFS-HARDEN3](harden3.md) adds admission limits for inspection and recovery
 and checks header, catalog and journal behavior with coverage-guided tests.
@@ -96,14 +98,14 @@ Three crates share the stable workspace. The [test workspace](harden3.md#evidenc
 keeps nightly instrumentation separate. Future work includes parallel
 storage groups and a journal per group.
 
-| Area | Working through AFS-CORE8 | Planned |
+| Area | Working through AFS-CORE9 | Planned |
 | --- | --- | --- |
-| `core/` | device, checksum, header, volume, allocator, btree, inode, directory, file extents, transaction, journal, recovery, header repair, file operations, paged catalog | incremental updates, snapshot |
+| `core/` | device, checksum, header, volume, allocator, btree, inode, directory, file extents, transaction, journal, recovery, header repair, file operations, paged catalog, incremental updates | dynamic metadata, snapshot |
 | `platform/` | simulator, Linux file images and FUSE | yarm |
-| `fuzz/` | header, compact and paged catalogs, recovery | incremental transactions |
+| `fuzz/` | header, compact and paged catalogs, recovery, incremental publication | broader metadata graphs |
 | `tools/` | format, inspect and mount in the Linux CLI | fsck, benchmark |
 | `tests/` | File, metadata, tree, allocator, crash and corruption tests live in their owning crates | shared crash, concurrency and corruption suites |
 
 The [pre-Linux review](pre-linux1-review.md) records CORE7 device traffic.
 The [work checklist](TODO.md) tracks remaining Linux semantics, concurrent
-access, incremental metadata and performance measurements.
+access, metadata scaling and performance measurements.

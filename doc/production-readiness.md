@@ -14,7 +14,9 @@ milestone history and implementation tasks in the [work checklist](TODO.md).
 - [ ] Demonstrate atomic publication, restart and safe block reuse for
   multi-page metadata and incremental transactions. [CORE8](core8.md#verification)
   covers bounded full snapshots in the simulator and Linux image tests.
-  Incremental publication and reuse under concurrent readers remain open.
+  [CORE9](core9.md#verification) covers incremental publication and fixed
+  page reuse in an exclusive session. Reuse with concurrent readers and
+  dynamic metadata allocation remains open.
 - [ ] Qualify durability and failure reporting on each supported backing
   stack. Include physical power interruption, delayed errors, mixed writes
   and repeated recovery. [HARDEN2](harden2.md#backing-errors) controls the

@@ -437,3 +437,51 @@ fn paged_catalog_survives_growth_rename_and_shrink_across_mounts() {
     mount.finish();
     assert_eq!(inspect(&image).unwrap().inodes, 3);
 }
+
+#[test]
+#[ignore = "requires /dev/fuse"]
+fn incremental_overwrites_keep_the_root_across_cache_modes() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path().join("mount");
+    let image = tmp.path().join("incremental");
+    fs::create_dir(&dir).unwrap();
+    astrafs_linux::format_incremental(&image, 128, [0x39; 16]).unwrap();
+    let path = dir.join("source");
+    let mount = Mounted::start(&image, &dir, false);
+    let mut expected = vec![0x28; 8192];
+    fs::write(&path, &expected).unwrap();
+    let alias = dir.join("alias");
+    fs::hard_link(&path, &alias).unwrap();
+    mount.finish();
+    let mut before = inspect(&image).unwrap();
+    for (mode, byte) in [(false, 0x41), (true, 0x42)] {
+        let mount = Mounted::start(&image, &dir, mode);
+        assert_eq!(fs::read(&alias).unwrap(), expected);
+        {
+            let file = OpenOptions::new().write(true).open(&path).unwrap();
+            file.write_all_at(&[byte; 4096], 2048).unwrap();
+            file.sync_all().unwrap();
+        }
+        expected[2048..6144].fill(byte);
+        mount.finish();
+        let after = inspect(&image).unwrap();
+        assert_eq!(before.metadata_generation, after.metadata_generation);
+        let JournalState::Clean { sequence: old } = before.state else {
+            panic!()
+        };
+        assert!(matches!(after.state,JournalState::Clean{sequence} if sequence > old));
+        before = after;
+    }
+    let mount = Mounted::start(&image, &dir, false);
+    assert_eq!(fs::read(&path).unwrap(), expected);
+    fs::rename(&path, dir.join("renamed")).unwrap();
+    mount.finish();
+    let after = inspect(&image).unwrap();
+    assert!(after.metadata_generation > before.metadata_generation);
+    assert_eq!(
+        after.state,
+        JournalState::Clean {
+            sequence: after.metadata_generation
+        }
+    );
+}

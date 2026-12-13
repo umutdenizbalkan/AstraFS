@@ -112,7 +112,7 @@ impl<D: BlockDevice, const W: usize, const N: usize> FileSystem<'_, '_, D, W, N>
         Ok(count)
     }
 
-    /// One atomic write, including the current catalog. Reject oversized
+    /// One atomic write, including any catalog changes. Reject oversized
     /// requests without committing a prefix. Positional I/O leaves cursors alone.
     pub fn write_at(
         &mut self,
@@ -136,11 +136,12 @@ impl<D: BlockDevice, const W: usize, const N: usize> FileSystem<'_, '_, D, W, N>
         let first = offset / B;
         let count = rounded / B - first;
         let layout = self.journal.layout();
-        let limit = layout.capacity().min(W) - layout.catalog_format().slots();
+        let format = layout.catalog_format();
+        let limit = layout.capacity().min(W - format.cache_slots()) - format.slots();
         if count > limit as u64 {
             return Err(JournalError::Full.into());
         }
-        let size = self.live.inode(file.id)?.size_bytes.max(end);
+        let size = self.live.inode(file.id)?.size_bytes;
 
         self.edit(|draft, scratch, tx, images| {
             let mut done = 0;
@@ -153,7 +154,7 @@ impl<D: BlockDevice, const W: usize, const N: usize> FileSystem<'_, '_, D, W, N>
 
                 // An owned block always has a visible first byte, even if
                 // the write starts inside its currently hidden suffix.
-                let home = match draft.map_offset(file.id, start)? {
+                let home = match draft.get().map_offset(file.id, start)? {
                     Mapping::Data {
                         device_offset,
                         bytes: visible,
@@ -165,12 +166,12 @@ impl<D: BlockDevice, const W: usize, const N: usize> FileSystem<'_, '_, D, W, N>
                         }
                         image[lo..hi].copy_from_slice(part);
                         if hi as u64 > visible {
-                            draft.reveal_write(file.id, start + hi as u64)?;
+                            draft.modify().reveal_write(file.id, start + hi as u64)?;
                         }
                         home
                     }
                     Mapping::Hole { .. } | Mapping::Eof => {
-                        let plan = draft.prepare_allocation(file.id, logical, 1, 1)?;
+                        let plan = draft.modify().prepare_allocation(file.id, logical, 1, 1)?;
                         let home = plan.extent().start();
                         // No read of recycled storage. Every byte outside
                         // the caller's range must be initialized as well.
@@ -186,7 +187,9 @@ impl<D: BlockDevice, const W: usize, const N: usize> FileSystem<'_, '_, D, W, N>
             }
             // Allocation works in whole blocks. Clip the last new block to
             // exact byte EOF and preserve a longer preexisting sparse tail.
-            draft.resize(file.id, size, scratch)?;
+            if draft.dirty || end > size {
+                draft.modify().resize(file.id, size.max(end), scratch)?;
+            }
             Ok(done)
         })
     }

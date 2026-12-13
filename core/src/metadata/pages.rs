@@ -1,22 +1,37 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 // Copyright 2026 Umut Deniz Balkan
 
-//! Version 2 catalog envelopes. A fixed root selects an ordered prefix
+//! Version 2 and 3 catalog envelopes. A fixed root selects an ordered prefix
 //! of reserved homes. Disk values are never followed as arbitrary pointers.
 
 use super::{CatalogError as Bad, catalog::CRC};
 use crate::{
     Block,
     checksum::crc32c,
-    journal::{JournalLayout, MAX_CATALOG_PAGES},
+    journal::{CatalogFormat, JournalLayout, MAX_CATALOG_PAGES},
 };
 
-pub(super) const ROOT: &[u8; 8] = b"AFSROOT2";
-const PAGE: &[u8; 8] = b"AFSPAGE2";
+fn root_magic(incremental: bool) -> &'static [u8; 8] {
+    if incremental {
+        b"AFSROOT3"
+    } else {
+        b"AFSROOT2"
+    }
+}
+
+fn page_magic(incremental: bool) -> &'static [u8; 8] {
+    if incremental {
+        b"AFSPAGE3"
+    } else {
+        b"AFSPAGE2"
+    }
+}
 const PREFIX: usize = 64;
 pub(super) const BODY: usize = CRC - PREFIX;
 const FIRST: usize = 128;
-const WIDTH: usize = 16;
+fn reference(index: usize, incremental: bool) -> usize {
+    FIRST + index * if incremental { 24 } else { 16 }
+}
 
 fn put(b: &mut Block, at: usize, n: u64) {
     b[at..at + 8].copy_from_slice(&n.to_le_bytes());
@@ -26,10 +41,14 @@ fn matches(b: &Block, at: usize, n: u64) -> bool {
     b[at..at + 8] == n.to_le_bytes()
 }
 
-fn size(b: &Block, at: usize) -> Result<usize, Bad> {
+fn number(b: &Block, at: usize) -> u64 {
     let mut bytes = [0; 8];
     bytes.copy_from_slice(&b[at..at + 8]);
-    usize::try_from(u64::from_le_bytes(bytes)).map_err(|_| Bad::Length)
+    u64::from_le_bytes(bytes)
+}
+
+fn size(b: &Block, at: usize) -> Result<usize, Bad> {
+    usize::try_from(number(b, at)).map_err(|_| Bad::Length)
 }
 
 pub(super) fn body(page: &Block) -> &[u8] {
@@ -50,7 +69,14 @@ pub(super) fn finish(
     root: &mut Block,
     pages: &mut [Block],
     bytes: usize,
+    previous: &[Block],
 ) -> usize {
+    let incremental = layout.catalog_format() == CatalogFormat::Incremental;
+    root[..8].copy_from_slice(root_magic(incremental));
+    // Only an active page of the last validated snapshot may be reused.
+    // A stale tail left by shrink is never a candidate.
+    let previous_count = previous.first().map_or(0, |old| number(old, 104));
+    let mut changed = false;
     let count = bytes.div_ceil(BODY);
     let home = layout.metadata_range().start;
     let generation = layout.header().generation.get();
@@ -59,19 +85,45 @@ pub(super) fn finish(
     put(root, 112, bytes as u64);
     put(root, 120, generation);
     for (i, page) in pages[..count].iter_mut().enumerate() {
-        page[..8].copy_from_slice(PAGE);
+        page[..8].copy_from_slice(page_magic(incremental));
         page[8..32].copy_from_slice(&root[8..32]);
         put(page, 32, home);
         put(page, 40, i as u64);
         put(page, 48, used(bytes, i) as u64);
         put(page, 56, generation);
-        let crc = crc32c(&page[..CRC]).to_le_bytes();
-        page[CRC..].copy_from_slice(&crc);
-        let at = FIRST + WIDTH * i;
+        let at = reference(i, incremental);
+        // Compare every persistent byte other than the candidate generation
+        // and checksum. Digest equality alone is insufficient for reuse.
+        if let Some(old) = previous.get(i + 1)
+            && (i as u64) < previous_count
+            && page[..8] == old[..8]
+            && page[16..CRC] == old[16..CRC]
+        {
+            page[8..16].copy_from_slice(&old[8..16]);
+            page[CRC..].copy_from_slice(&old[CRC..]);
+        } else {
+            let crc = crc32c(&page[..CRC]).to_le_bytes();
+            page[CRC..].copy_from_slice(&crc);
+            changed = true;
+        }
+        if incremental {
+            root[at + 16..at + 24].copy_from_slice(&page[8..16]);
+        }
         put(root, at, home + i as u64 + 1);
-        root[at + 8..at + 12].copy_from_slice(&crc);
+        root[at + 8..at + 12].copy_from_slice(&page[CRC..]);
+    }
+    if let Some(old) = previous.first()
+        && !changed
+        && root[16..CRC] == old[16..CRC]
+    {
+        root[8..16].copy_from_slice(&old[8..16]);
     }
     count
+}
+
+// The writer assigns this sequence only to new or changed blocks.
+pub(crate) fn published_at(block: &Block, sequence: u64) -> bool {
+    matches(block, 8, sequence)
 }
 
 /// The envelope and all page destinations have been checked. The namespace
@@ -80,6 +132,7 @@ pub(crate) struct Root<'a> {
     pub(super) block: &'a Block,
     pub(super) bytes: usize,
     count: usize,
+    incremental: bool,
 }
 
 impl<'a> Root<'a> {
@@ -95,7 +148,8 @@ impl<'a> Root<'a> {
         if crc32c(&b[..CRC]) != expected_crc || b[CRC..] != expected_crc.to_le_bytes() {
             return Err(Bad::BadChecksum);
         }
-        if &b[..8] != ROOT {
+        let incremental = layout.catalog_format() == CatalogFormat::Incremental;
+        if &b[..8] != root_magic(incremental) {
             return Err(Bad::UnsupportedFormat);
         }
         if sequence == 0 || !matches(b, 8, sequence) {
@@ -118,17 +172,24 @@ impl<'a> Root<'a> {
             return Err(Bad::Length);
         }
         for i in 0..count {
-            let at = FIRST + WIDTH * i;
+            let at = reference(i, incremental);
+            if incremental && !(1..=sequence).contains(&number(b, at + 16)) {
+                return Err(Bad::PageReference);
+            }
             if !matches(b, at, home + i as u64 + 1) || b[at + 12..at + 16] != [0; 4] {
                 return Err(Bad::PageReference);
             }
         }
-        if b[FIRST + count * WIDTH..CRC].iter().any(|&v| v != 0) {
+        if b[reference(count, incremental)..CRC]
+            .iter()
+            .any(|&v| v != 0)
+        {
             return Err(Bad::NonzeroPadding);
         }
         Ok(Self {
             block: b,
             count,
+            incremental,
             bytes,
         })
     }
@@ -137,19 +198,28 @@ impl<'a> Root<'a> {
         self.count
     }
 
+    pub(crate) fn page_generation(&self, index: usize) -> u64 {
+        if self.incremental {
+            number(self.block, reference(index, true) + 16)
+        } else {
+            number(self.block, 8)
+        }
+    }
+
     pub(super) fn verify(&self, pages: &[Block]) -> Result<(), Bad> {
         if pages.len() != self.count {
             return Err(Bad::PageReference);
         }
         for (i, page) in pages.iter().enumerate() {
-            let at = FIRST + WIDTH * i;
+            let at = reference(i, self.incremental);
             let expected = &self.block[at + 8..at + 12];
             if &page[CRC..] != expected || crc32c(&page[..CRC]).to_le_bytes() != *expected {
                 return Err(Bad::BadChecksum);
             }
             let len = used(self.bytes, i);
-            if &page[..8] != PAGE
-                || page[8..32] != self.block[8..32]
+            if &page[..8] != page_magic(self.incremental)
+                || !published_at(page, self.page_generation(i))
+                || page[16..32] != self.block[16..32]
                 || page[32..40] != self.block[96..104]
                 || !matches(page, 40, i as u64)
                 || !matches(page, 48, len as u64)

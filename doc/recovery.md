@@ -1,7 +1,9 @@
 # AFS-CORE6 filesystem recovery
 
 [CORE8](core8.md) extends this protocol with a fixed root and checksummed
-pages. The example and compact layout below describe version 1.
+pages. [CORE9](core9.md) describes version 3, where recovery combines
+logged changes with validated, unchanged homes. The example and compact
+layout below describe version 1.
 
 Use [`Journal::recover`](../core/src/journal.rs) to reopen a filesystem
 from its [CORE5 catalog](journal.md#metadata-catalog). It rebuilds an
@@ -97,8 +99,8 @@ assert_eq!(fs.free_space().free_blocks(), 8);
    during installation can leave mixed home blocks. Reopen and recover again.
    The next clean recovery performs no writes or flushes.
 
-Every filesystem transaction must stage the current catalog, including an
-update that changes only data. Use `stage_catalog` with raw drafts.
+Every version 1 filesystem transaction must stage the current catalog,
+including an update that changes only data. Use `stage_catalog` with raw drafts.
 [FileSystem](files.md) also accounts for handles lost on restart. The catalog sequence must match the selected
 journal sequence exactly. Plain block transactions remain possible through
 CORE5. A newer raw transaction that omits the catalog makes filesystem
