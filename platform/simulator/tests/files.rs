@@ -423,6 +423,9 @@ fn sparse_writes_and_resizes_match_a_byte_vector_across_restarts() {
     }
 }
 
+#[path = "files/concurrent.rs"]
+mod concurrent;
+
 #[path = "files/crash.rs"]
 mod crash;
 

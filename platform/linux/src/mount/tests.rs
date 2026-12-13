@@ -4,6 +4,20 @@
 use super::*;
 use tempfile::tempdir;
 
+fn read(a: &Adapter<'_, '_, '_>, ino: u64, fh: u64, offset: i64, size: u32) -> Result<Vec<u8>> {
+    let mut buffers = readers::Buffers::default();
+    a.read_file(
+        readers::Read {
+            ino,
+            fh,
+            offset,
+            size,
+        },
+        &mut buffers,
+    )
+    .map(|v| v.to_vec())
+}
+
 fn session(mode: CacheMode, test: impl FnOnce(&mut Adapter<'_, '_, '_>)) {
     let tmp = tempdir().unwrap();
     let file = tmp.path().join("volume");
@@ -26,12 +40,12 @@ fn lookup_and_open_lifetimes_are_independent() {
         a.release_file(ino, fh).unwrap();
         a.fs.unlink(InodeId::ROOT, b"x").unwrap();
         assert_eq!(a.attr(ino).unwrap().nlink, 0);
-        assert_eq!(a.read_file(ino, fh, 0, 4), Err(libc::EBADF));
+        assert_eq!(read(a, ino, fh, 0, 4), Err(libc::EBADF));
         a.forget_refs(ino, 1);
         assert_eq!(a.fs.free_blocks().unwrap(), initial - 1);
         let again = a.open_file(ino, libc::O_RDONLY).unwrap();
         a.forget_refs(ino, 1);
-        assert_eq!(a.read_file(ino, again, 0, 4).unwrap(), b"held");
+        assert_eq!(read(a, ino, again, 0, 4).unwrap(), b"held");
         assert_eq!(
             a.write_file(ino, again, 0, b"oops", false),
             Err(libc::EBADF)
@@ -79,8 +93,8 @@ fn negotiated_request_limit_allows_unaligned_full_payload() {
             Err(libc::EFBIG)
         );
         assert_eq!(a.fs.state(), before);
-        assert_eq!(a.read_file(ino, fh, 4095, a.max_write).unwrap(), data);
-        assert_eq!(a.read_file(ino + 1, fh, 0, 1), Err(libc::EBADF));
+        assert_eq!(read(a, ino, fh, 4095, a.max_write).unwrap(), data);
+        assert_eq!(read(a, ino + 1, fh, 0, 1), Err(libc::EBADF));
     });
 }
 
@@ -90,7 +104,7 @@ fn partial_page_reads_through_write_only_handles_require_writeback() {
         session(mode, |a| {
             let (attr, fh) = a.create_file(1, OsStr::new("x"), libc::O_WRONLY).unwrap();
             a.write_file(attr.ino, fh, 0, b"abc", false).unwrap();
-            let read = a.read_file(attr.ino, fh, 0, 3);
+            let read = read(a, attr.ino, fh, 0, 3);
             if mode == CacheMode::Writeback {
                 assert_eq!(read.unwrap(), b"abc");
             } else {
@@ -131,11 +145,11 @@ fn only_kernel_delayed_writes_may_use_the_target_inode_pin() {
             assert_eq!(a.write_file(ino, 0, 2, b"z", true), Ok(1));
             assert_eq!(a.attr(other.ino).unwrap().size, 0);
             let reader = a.open_file(ino, libc::O_RDONLY).unwrap();
-            assert_eq!(a.read_file(ino, reader, 0, 3).unwrap(), b"a!z");
+            assert_eq!(read(a, ino, reader, 0, 3).unwrap(), b"a!z");
             assert_eq!(a.write_file(ino, reader, 0, b"?", false), Err(libc::EBADF));
             a.forget_refs(ino, 1);
             assert_eq!(a.write_file(ino, guessed, 0, b"?", true), Err(libc::ESTALE));
-            assert_eq!(a.read_file(ino, reader, 0, 3).unwrap(), b"a!z");
+            assert_eq!(read(a, ino, reader, 0, 3).unwrap(), b"a!z");
         });
     }
 }

@@ -10,16 +10,13 @@ The [Linux guide](linux.md) describes the first working mount. See
 [Linux integration](#linux-integration) for remaining checks and the
 [pre-Linux review](pre-linux1-review.md) for baseline device traffic.
 
-## Milestone order after CORE9
+## Milestone order after CONC1
 
 Keep the [CORE7 operation counts](pre-linux1-review.md#what-one-operation-costs-today)
 as a regression reference. Defer [AFS-PERF1](#performance-and-storage-experiments)
 until the correctness and concurrency checks below pass. Separate reviews
 can refine this sequence.
 
-- [ ] **AFS-CONC1** — Support concurrent readers with independent buffers
-  and a serialized writer. Specify consistent views, physical block lifetime,
-  transaction reservation and [lock order](#transactions-recovery-and-operations).
 - [ ] **AFS-CONC2** — Test independent storage-group writers, cross-group
   ordering, failure boundaries and progress under contention.
 - [ ] **AFS-FSCK1** — Provide offline, read-only structural diagnosis.
@@ -90,7 +87,7 @@ can refine this sequence.
   Keep probe read-only and [exercise both copies](../platform/simulator/tests/header_repair.rs)
   under torn writes, power loss and I/O errors.
 - [x] **AFS-CORE7** — Implement [file and directory operations](files.md)
-  in one exclusive session. Serialize requests and limit each core
+  in one exclusive session. Serialize mutations and limit each core
   mutation to one transaction. Support open handles across rename and
   unlink, and explicit group synchronization.
   [Read and write](../core/src/fs/io.rs) sparse files, initialize recycled
@@ -99,18 +96,23 @@ can refine this sequence.
   and [crash outcomes](../platform/simulator/tests/files/crash.rs).
 - [ ] Support writes larger than a single journal transaction. Define short
   write and error semantics before splitting a request across commits.
-- [ ] Coordinate concurrent readers and writers. Define a consistent read
-  view and lock order across directories, inodes, allocator and journal.
-  Add shared contention tests for lookup, cross-directory rename, truncate,
-  allocation, reclamation and commit. Check deadlocks, starvation, stale
-  completions and cancellation at each wait point.
+- [x] **AFS-CONC1** — Support [concurrent readers](conc1.md) with independent
+  buffers and a serialized writer in one group. Specify consistent views,
+  physical block lifetime, transaction reservation and [lock order](conc1.md#admission-and-lock-order).
+  Check [late failures and block pins](../platform/simulator/tests/files/concurrent.rs).
+  [Stress lookup, cross-directory rename, truncate, allocation, reclamation
+  and commit](../platform/linux/tests/concurrent.rs) with bounded progress
+  checks. Exercise [worker saturation, abandoned replies and shutdown](../platform/linux/src/mount/readers/tests.rs).
+- [ ] Test prolonged contention, stalled devices, kernel cancellation at
+  each wait and forced shutdown. Establish progress bounds under pressure
+  and check lock ordering when a group is split into finer locks.
 
 ## Linux integration
 
 - [x] Review CORE7 before Linux integration. Record [simulator I/O counts,
   current guarantees and gaps](pre-linux1-review.md). Hardware timing remains open.
 - [x] **AFS-LINUX1** — Mount disposable regular files through
-  [Linux FUSE](linux.md) with a single-user, serialized adapter, write-through
+  [Linux FUSE](linux.md) with a single-user adapter, write-through
   and opt-in writeback. Concurrent applications can queue requests.
   [Test both modes](../platform/linux/tests/mounted.rs) using a real Linux
   kernel, including unmount, remount, space exhaustion and daemon loss.
@@ -168,8 +170,10 @@ can refine this sequence.
   [publication clocks and bytes](../fuzz/fuzz_targets/publication.rs) on version 3.
 - [x] Map Linux inode IDs, attributes, offsets and access modes in the
   [adapter](../platform/linux/src/mount.rs). Track lookup references, open
-  files and directory snapshots separately. Serialize requests, reserve
+  files and directory snapshots separately. Serialize changes, reserve
   final-close capacity and test unlink, replacement, dup and daemon loss.
+- [x] Verify [overlapping reads on a real mount](../platform/linux/tests/mounted/backing.rs)
+  and reversed replies in both cache modes. Keep pin changes exclusive.
 - [x] Negotiate a safe request size for misalignment and all catalog slots.
   Test both sides of the [limit](../platform/linux/src/mount/tests.rs),
   sparse writes, partial pages and full volumes.
@@ -235,9 +239,11 @@ can refine this sequence.
   commit and sync latency against the [CORE7 baseline](pre-linux1-review.md#what-one-operation-costs-today).
   Compare group commit, packed metadata updates and deferred checkpointing.
   Require equivalent crash tests. Separate host writes from NAND telemetry.
-- [ ] Specify an async adapter contract for request IDs, buffer ownership,
-  completion order, errors and flush dependencies. Test reordered completions
-  and shutdown with outstanding I/O before relaxing serialization.
+- [x] Specify [FUSE read admission, ownership, replies and shutdown](conc1.md#cancellation-and-shutdown)
+  for bounded workers using synchronous storage calls.
+- [ ] Specify the async storage contract for request IDs, buffer ownership,
+  completion order, errors and flush dependencies. Test reordered device
+  completions and shutdown with outstanding I/O before adding async writes.
 - [ ] Compare buffered and aligned direct backing I/O, registered files and
   buffers, and batched `io_uring` against synchronous I/O. Account for both
   cache layers, pinning cost, memory limits, io-wq fallback and context

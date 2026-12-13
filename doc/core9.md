@@ -150,5 +150,6 @@ flush. Run the [HARDEN3 commands](harden3.md#evidence) with `paged` and
 These are logical block counts under the [simulator model](v0.md#limits).
 They cannot predict hardware latency, device write amplification or survival
 of physical power loss. The four-page ceiling and single-writer restriction
-remain. A packed insertion can shift all subsequent pages. Concurrent reader
-lifetimes, dynamic metadata allocation and migration remain open.
+remain. A packed insertion can shift all subsequent pages. [CONC1](conc1.md)
+defines reader lifetimes in a single group. Dynamic metadata allocation
+and migration remain open.

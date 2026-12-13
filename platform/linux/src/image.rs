@@ -3,7 +3,9 @@
 
 //! Positional, whole-block I/O. Never open a device node for data access.
 
-use astrafs_core::{BLOCK_SIZE, Block, BlockDevice, FreshImage, Geometry, ReadBlocks};
+use astrafs_core::{
+    BLOCK_SIZE, Block, BlockDevice, FreshImage, Geometry, ReadBlocks, SharedReadBlocks,
+};
 use nix::libc;
 use std::{
     fs::{File, OpenOptions},
@@ -13,6 +15,7 @@ use std::{
         unix::fs::{FileExt, MetadataExt, OpenOptionsExt},
     },
     path::Path,
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 const B: u64 = BLOCK_SIZE as u64;
@@ -45,7 +48,8 @@ impl Stamp {
 struct Backing {
     file: File,
     geometry: Geometry,
-    stamp: Option<Stamp>,
+    stamp: Stamp,
+    failed: AtomicBool,
     #[cfg(test)]
     faults: tests::Faults,
 }
@@ -78,11 +82,12 @@ impl Drop for Backing {
 
 impl Backing {
     fn new(file: File, geometry: Geometry) -> Result<Self> {
-        let stamp = Some(Stamp::read(&file, geometry)?);
+        let stamp = Stamp::read(&file, geometry)?;
         Ok(Self {
             file,
             geometry,
             stamp,
+            failed: AtomicBool::new(false),
             #[cfg(test)]
             faults: tests::Faults::default(),
         })
@@ -114,39 +119,43 @@ impl Backing {
         Self::new(file, geometry(len / B)?)
     }
 
-    // Leave the stamp absent on failure. Even restoring the old size or
-    // timestamps must not let a failed session resume.
-    fn check(&mut self) -> Result<()> {
-        let expected = self.stamp.take();
-        if expected.is_none() || expected != Some(Stamp::read(&self.file, self.geometry)?) {
+    // Readers can overlap pread and metadata checks. Only an exclusive
+    // writer can refresh the stamp. No successful reader clears a failure.
+    fn check(&self) -> Result<()> {
+        if self.failed.load(Ordering::Acquire)
+            || self.stamp
+                != Stamp::read(&self.file, self.geometry)
+                    .inspect_err(|_| self.failed.store(true, Ordering::Release))?
+        {
+            self.failed.store(true, Ordering::Release);
             return Err(io::Error::new(
                 ErrorKind::InvalidData,
                 "image changed or I/O failed, reopen required",
             ));
         }
-        self.stamp = expected;
         Ok(())
     }
 
-    fn offset(&mut self, block: u64) -> Result<u64> {
+    fn offset(&self, block: u64) -> Result<u64> {
         self.check()?;
         self.geometry
             .byte_offset(block)
             .map_err(|_| invalid("block outside image"))
     }
 
-    fn read(&mut self, block: u64, out: &mut Block) -> Result<()> {
+    fn read(&self, block: u64, out: &mut Block) -> Result<()> {
         let offset = self.offset(block)?;
         self.read_exact_at(out, offset)
-            .inspect_err(|_| self.stamp = None)?;
+            .inspect_err(|_| self.failed.store(true, Ordering::Release))?;
         self.check()
     }
 
     fn write(&mut self, block: u64, data: &Block) -> Result<()> {
         let offset = self.offset(block)?;
-        self.stamp = None;
+        *self.failed.get_mut() = true;
         self.write_all_at(data, offset)?;
-        self.stamp = Some(Stamp::read(&self.file, self.geometry)?);
+        self.stamp = Stamp::read(&self.file, self.geometry)?;
+        *self.failed.get_mut() = false;
         Ok(())
     }
 
@@ -160,7 +169,7 @@ impl Backing {
                 Ok(()) => return self.check(),
                 Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                 Err(e) => {
-                    self.stamp = None;
+                    *self.failed.get_mut() = true;
                     return Err(e);
                 }
             }
@@ -239,6 +248,12 @@ impl ReadBlocks for Image {
     }
 
     fn read(&mut self, block: u64, out: &mut Block) -> Result<()> {
+        self.backing.read(block, out)
+    }
+}
+
+impl SharedReadBlocks for Image {
+    fn read_shared(&self, block: u64, out: &mut Block) -> Result<()> {
         self.backing.read(block, out)
     }
 }

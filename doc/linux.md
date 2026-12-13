@@ -100,8 +100,11 @@ After a daemon crash, detach a disconnected test mount with
 
 ## Linux behavior
 
-The [adapter](../platform/linux/src/mount.rs) uses synchronous dispatch.
-No second request runs during an active callback. Linux can queue requests.
+The [adapter](../platform/linux/src/mount.rs) uses one dispatcher and
+[four read workers](conc1.md) in both cache modes. File reads may overlap
+each other and read-only metadata queries. A mutation waits for all earlier
+read guards. Lookup also needs exclusive access to update kernel pins.
+Storage calls remain synchronous within each worker.
 The mount is restricted to its owner with kernel permission checks,
 `nodev`, `nosuid`, `noexec` and `noatime`. Files report mode 0600 and
 directories 0700, owned by the daemon user and group. These fixed modes
@@ -175,6 +178,9 @@ in both modes. The paged test grows a four-page catalog, moves a file,
 shrinks the catalog and checks its bytes across both cache modes.
 [Incremental tests](core9.md#verification) check overwrites and failed
 syncs across the same modes.
+
+The [overlap test](conc1.md#verification) requires two backing reads to
+arrive before either is answered, with independent files and reversed replies.
 
 The mounted tests were also exercised as UID 1000 in a disposable Debian
 Linux 6.12 x86-64 guest with ext4-backed image files. Process exit and

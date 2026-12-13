@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 // Copyright 2026 Umut Deniz Balkan
 
-//! Single-threaded FUSE session. The dispatcher owns all outstanding handles
-//! and finishes each request before accepting the next one.
+//! One FUSE session with bounded parallel reads and exclusive mutations.
 mod callbacks;
+mod readers;
 
 use crate::{Image, Workspace, operation_error, workspace::OPEN_LIMIT};
 use astrafs_core::{
@@ -62,19 +62,21 @@ pub fn mount(path: &Path, directory: &Path, cache: CacheMode) -> io::Result<()> 
         other => operation_error(other),
     })?;
     let adapter = Adapter::new(&mut fs, cache)?;
-    fuser::mount2(
-        adapter,
-        &dir,
-        &[
-            MountOption::FSName("astrafs".into()),
-            MountOption::DefaultPermissions,
-            MountOption::NoDev,
-            MountOption::NoSuid,
-            MountOption::NoExec,
-            MountOption::NoAtime,
-            MountOption::RW,
-        ],
-    )?;
+    readers::run(adapter, |dispatcher| {
+        fuser::mount2(
+            dispatcher,
+            &dir,
+            &[
+                MountOption::FSName("astrafs".into()),
+                MountOption::DefaultPermissions,
+                MountOption::NoDev,
+                MountOption::NoSuid,
+                MountOption::NoExec,
+                MountOption::NoAtime,
+                MountOption::RW,
+            ],
+        )
+    })?;
     // Preserve the first failed phase at shutdown. A generic sync on this
     // session would only report ReopenRequired, hiding an ambiguous commit.
     if let JournalState::ReopenRequired { phase } = fs.state() {
@@ -374,24 +376,39 @@ impl<'s, 'd, 'a> Adapter<'s, 'd, 'a> {
         }
     }
 
-    fn read_file(&mut self, ino: u64, fh: u64, offset: i64, size: u32) -> Result<Vec<u8>> {
+    fn read_file<'b>(
+        &self,
+        request: readers::Read,
+        buffers: &'b mut readers::Buffers,
+    ) -> Result<&'b [u8]> {
+        let readers::Read {
+            ino,
+            fh,
+            offset,
+            size,
+        } = request;
+        let readers::Buffers { scratch, data } = buffers;
         let h = self.file(ino, fh)?;
         let offset = offset.try_into().map_err(|_| libc::EINVAL)?;
         if size > 1024 * 1024 {
             return Err(libc::EINVAL);
         }
-        let mut data = vec![0; size as usize];
-        let n = match self.fs.read_at(h, offset, &mut data) {
+        // Reuse initialized memory. Only the prefix filled by a successful
+        // core read is ever returned, including on short reads at EOF.
+        let size = size as usize;
+        data.try_reserve_exact(size.saturating_sub(data.len()))
+            .map_err(|_| libc::ENOMEM)?;
+        data.resize(size, 0);
+        let n = match self.fs.read_at_shared(h, offset, data, scratch) {
             // The kernel can fill a partial page through a write-only open.
             Err(Error::AccessDenied) if self.cache == CacheMode::Writeback => {
                 let pin = self.pin(ino)?;
-                self.fs.read_at(pin, offset, &mut data)
+                self.fs.read_at_shared(pin, offset, data, scratch)
             }
             other => other,
         }
         .map_err(errno)?;
-        data.truncate(n);
-        Ok(data)
+        Ok(&data[..n])
     }
 
     fn pin(&self, ino: u64) -> Result<Handle<'a>> {

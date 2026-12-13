@@ -22,12 +22,13 @@ const TTL: Duration = Duration::ZERO;
 // IDs are monotonic across successful commits and never reused on the volume.
 const GENERATION: u64 = 1;
 
-impl Filesystem for Adapter<'_, '_, '_> {
+impl Filesystem for readers::Dispatcher<'_, Adapter<'_, '_, '_>> {
     fn init(&mut self, _: &Request<'_>, config: &mut KernelConfig) -> Result<()> {
+        let session = self.shared()?;
         config
-            .set_max_write(self.max_write)
+            .set_max_write(session.max_write)
             .map_err(|_| libc::EINVAL)?;
-        if self.cache == CacheMode::Writeback {
+        if session.cache == CacheMode::Writeback {
             config
                 .add_capabilities(consts::FUSE_WRITEBACK_CACHE)
                 .map_err(|_| libc::EOPNOTSUPP)?;
@@ -36,21 +37,26 @@ impl Filesystem for Adapter<'_, '_, '_> {
     }
 
     fn lookup(&mut self, _: &Request<'_>, parent: u64, name: &OsStr, reply: ReplyEntry) {
+        let mut session = get!(reply, self.exclusive());
         let parent = get!(reply, id(parent));
         let target = get!(
             reply,
-            self.fs.lookup(parent, name.as_bytes()).map_err(errno)
+            session.fs.lookup(parent, name.as_bytes()).map_err(errno)
         );
-        let attr = get!(reply, self.remember(target));
+        let attr = get!(reply, session.remember(target));
         reply.entry(&TTL, &attr, GENERATION);
     }
 
     fn forget(&mut self, _: &Request<'_>, ino: u64, n: u64) {
-        self.forget_refs(ino, n);
+        let Ok(mut session) = self.exclusive() else {
+            return;
+        };
+        session.forget_refs(ino, n);
     }
 
     fn getattr(&mut self, _: &Request<'_>, ino: u64, _: Option<u64>, reply: ReplyAttr) {
-        let attr = get!(reply, self.attr(ino));
+        let session = get!(reply, self.shared());
+        let attr = get!(reply, session.attr(ino));
         reply.attr(&TTL, &attr);
     }
 
@@ -72,17 +78,18 @@ impl Filesystem for Adapter<'_, '_, '_> {
         flags: Option<u32>,
         reply: ReplyAttr,
     ) {
+        let mut session = get!(reply, self.exclusive());
         if mode.is_some() || uid.is_some() || gid.is_some() || flags.is_some() {
             return reply.error(libc::EOPNOTSUPP);
         }
         if let Some(size) = size {
-            get!(reply, self.resize(ino, fh, size));
-        } else if self.cache != CacheMode::Writeback {
+            get!(reply, session.resize(ino, fh, size));
+        } else if session.cache != CacheMode::Writeback {
             return reply.error(libc::EOPNOTSUPP);
         }
         // Writeback can send a metadata-only timestamp update. The v0
         // catalog has no timestamps and always reports the epoch.
-        let attr = get!(reply, self.attr(ino));
+        let attr = get!(reply, session.attr(ino));
         reply.attr(&TTL, &attr);
     }
 
@@ -95,24 +102,33 @@ impl Filesystem for Adapter<'_, '_, '_> {
         _: u32,
         reply: ReplyEntry,
     ) {
-        get!(reply, self.reserve_lookup());
+        let mut session = get!(reply, self.exclusive());
+        get!(reply, session.reserve_lookup());
         let parent = get!(reply, id(parent));
-        let dir = get!(reply, self.fs.mkdir(parent, name.as_bytes()).map_err(errno));
-        let attr = get!(reply, self.remember(dir));
+        let dir = get!(
+            reply,
+            session.fs.mkdir(parent, name.as_bytes()).map_err(errno)
+        );
+        let attr = get!(reply, session.remember(dir));
         reply.entry(&TTL, &attr, GENERATION);
     }
 
     fn rmdir(&mut self, _: &Request<'_>, parent: u64, name: &OsStr, reply: ReplyEmpty) {
+        let mut session = get!(reply, self.exclusive());
         let parent = get!(reply, id(parent));
-        get!(reply, self.fs.rmdir(parent, name.as_bytes()).map_err(errno));
+        get!(
+            reply,
+            session.fs.rmdir(parent, name.as_bytes()).map_err(errno)
+        );
         reply.ok();
     }
 
     fn unlink(&mut self, _: &Request<'_>, parent: u64, name: &OsStr, reply: ReplyEmpty) {
+        let mut session = get!(reply, self.exclusive());
         let parent = get!(reply, id(parent));
         get!(
             reply,
-            self.fs.unlink(parent, name.as_bytes()).map_err(errno)
+            session.fs.unlink(parent, name.as_bytes()).map_err(errno)
         );
         reply.ok();
     }
@@ -127,10 +143,11 @@ impl Filesystem for Adapter<'_, '_, '_> {
         flags: u32,
         reply: ReplyEmpty,
     ) {
+        let mut session = get!(reply, self.exclusive());
         let from = get!(reply, id(parent));
         let to = get!(reply, id(newparent));
         if flags == libc::RENAME_NOREPLACE {
-            match self.fs.lookup(to, newname.as_bytes()) {
+            match session.fs.lookup(to, newname.as_bytes()) {
                 Ok(_) => return reply.error(libc::EEXIST),
                 Err(Error::Metadata(Meta::EntryNotFound)) => (),
                 Err(e) => return reply.error(errno(e)),
@@ -140,7 +157,8 @@ impl Filesystem for Adapter<'_, '_, '_> {
         }
         get!(
             reply,
-            self.fs
+            session
+                .fs
                 .rename(from, name.as_bytes(), to, newname.as_bytes())
                 .map_err(errno)
         );
@@ -148,16 +166,20 @@ impl Filesystem for Adapter<'_, '_, '_> {
     }
 
     fn link(&mut self, _: &Request<'_>, ino: u64, parent: u64, name: &OsStr, reply: ReplyEntry) {
+        let mut session = get!(reply, self.exclusive());
         let parent = get!(reply, id(parent));
         let target = get!(reply, id(ino));
-        if !self.lookups.contains_key(&ino) {
-            get!(reply, self.reserve_lookup());
+        if !session.lookups.contains_key(&ino) {
+            get!(reply, session.reserve_lookup());
         }
         get!(
             reply,
-            self.fs.link(parent, name.as_bytes(), target).map_err(errno)
+            session
+                .fs
+                .link(parent, name.as_bytes(), target)
+                .map_err(errno)
         );
-        let attr = get!(reply, self.remember(target));
+        let attr = get!(reply, session.remember(target));
         reply.entry(&TTL, &attr, GENERATION);
     }
 
@@ -171,12 +193,14 @@ impl Filesystem for Adapter<'_, '_, '_> {
         flags: i32,
         reply: ReplyCreate,
     ) {
-        let (attr, fh) = get!(reply, self.create_file(parent, name, flags));
+        let mut session = get!(reply, self.exclusive());
+        let (attr, fh) = get!(reply, session.create_file(parent, name, flags));
         reply.created(&TTL, &attr, GENERATION, fh, 0);
     }
 
     fn open(&mut self, _: &Request<'_>, ino: u64, flags: i32, reply: ReplyOpen) {
-        let fh = get!(reply, self.open_file(ino, flags));
+        let mut session = get!(reply, self.exclusive());
+        let fh = get!(reply, session.open_file(ino, flags));
         reply.opened(fh, 0);
     }
 
@@ -198,8 +222,18 @@ impl Filesystem for Adapter<'_, '_, '_> {
         _: Option<u64>,
         reply: ReplyData,
     ) {
-        let data = get!(reply, self.read_file(ino, fh, offset, size));
-        reply.data(&data);
+        self.submit(
+            readers::Read {
+                ino,
+                fh,
+                offset,
+                size,
+            },
+            move |result| match result {
+                Ok(bytes) => reply.data(bytes),
+                Err(error) => reply.error(error),
+            },
+        );
     }
 
     fn write(
@@ -214,17 +248,19 @@ impl Filesystem for Adapter<'_, '_, '_> {
         _: Option<u64>,
         reply: ReplyWrite,
     ) {
+        let mut session = get!(reply, self.exclusive());
         let n = get!(
             reply,
-            self.write_file(ino, fh, offset, data, flags & consts::FUSE_WRITE_CACHE != 0)
+            session.write_file(ino, fh, offset, data, flags & consts::FUSE_WRITE_CACHE != 0)
         );
         reply.written(n);
     }
 
     fn flush(&mut self, _: &Request<'_>, ino: u64, fh: u64, _: u64, reply: ReplyEmpty) {
+        let session = get!(reply, self.shared());
         // May repeat after dup. Each completed core write already checkpointed.
-        let h = get!(reply, self.file(ino, fh));
-        get!(reply, self.fs.stat(h).map_err(errno));
+        let h = get!(reply, session.file(ino, fh));
+        get!(reply, session.fs.stat(h).map_err(errno));
         reply.ok();
     }
 
@@ -238,18 +274,21 @@ impl Filesystem for Adapter<'_, '_, '_> {
         _: bool,
         reply: ReplyEmpty,
     ) {
-        get!(reply, self.release_file(ino, fh));
+        let mut session = get!(reply, self.exclusive());
+        get!(reply, session.release_file(ino, fh));
         reply.ok();
     }
 
     fn fsync(&mut self, _: &Request<'_>, ino: u64, fh: u64, _: bool, reply: ReplyEmpty) {
-        let h = get!(reply, self.file(ino, fh));
-        get!(reply, self.fs.fsync(h).map_err(errno));
+        let mut session = get!(reply, self.exclusive());
+        let h = get!(reply, session.file(ino, fh));
+        get!(reply, session.fs.fsync(h).map_err(errno));
         reply.ok();
     }
 
     fn opendir(&mut self, _: &Request<'_>, ino: u64, _: i32, reply: ReplyOpen) {
-        let fh = get!(reply, self.open_directory(ino));
+        let mut session = get!(reply, self.exclusive());
+        let fh = get!(reply, session.open_directory(ino));
         reply.opened(fh, 0);
     }
 
@@ -261,7 +300,8 @@ impl Filesystem for Adapter<'_, '_, '_> {
         offset: i64,
         mut reply: ReplyDirectory,
     ) {
-        let dir = get!(reply, self.directory(ino, fh));
+        let session = get!(reply, self.shared());
+        let dir = get!(reply, session.directory(ino, fh));
         let first = get!(reply, usize::try_from(offset).map_err(|_| libc::EINVAL));
         if first > dir.len() {
             return reply.error(libc::EINVAL);
@@ -275,20 +315,23 @@ impl Filesystem for Adapter<'_, '_, '_> {
     }
 
     fn releasedir(&mut self, _: &Request<'_>, ino: u64, fh: u64, _: i32, reply: ReplyEmpty) {
-        get!(reply, self.directory(ino, fh));
-        self.opens.remove(&fh);
+        let mut session = get!(reply, self.exclusive());
+        get!(reply, session.directory(ino, fh));
+        session.opens.remove(&fh);
         reply.ok();
     }
 
     fn fsyncdir(&mut self, _: &Request<'_>, ino: u64, fh: u64, _: bool, reply: ReplyEmpty) {
-        get!(reply, self.directory(ino, fh));
-        get!(reply, self.fs.sync().map_err(errno));
+        let mut session = get!(reply, self.exclusive());
+        get!(reply, session.directory(ino, fh));
+        get!(reply, session.fs.sync().map_err(errno));
         reply.ok();
     }
 
     fn statfs(&mut self, _: &Request<'_>, _: u64, reply: ReplyStatfs) {
-        let range = self.fs.layout().data_range();
-        let free = get!(reply, self.fs.free_blocks().map_err(errno));
+        let session = get!(reply, self.shared());
+        let range = session.fs.layout().data_range();
+        let free = get!(reply, session.fs.free_blocks().map_err(errno));
         let b = BLOCK_SIZE as u32;
         reply.statfs(
             range.end - range.start,

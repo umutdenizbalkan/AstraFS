@@ -77,32 +77,42 @@ impl<D: BlockDevice, const W: usize, const N: usize> FileSystem<'_, '_, D, W, N>
         if file.access == Access::Write {
             return Err(FileError::AccessDenied);
         }
-        let mut done = 0;
-        while done < out.len() {
-            // Each preceding span ended at or before the u64 file length.
-            let pos = offset + done as u64;
-            let left = (out.len() - done) as u64;
-            match self.live.map_offset(file.id, pos)? {
-                Mapping::Eof => break,
-                Mapping::Hole { bytes } => {
-                    let n = bytes.min(left) as usize;
-                    out[done..done + n].fill(0);
-                    done += n;
-                }
-                Mapping::Data {
-                    device_offset,
-                    bytes,
-                } => {
-                    let within = device_offset % B;
-                    let n = bytes.min(left).min(B - within) as usize;
-                    self.journal.read_home(device_offset / B, self.scratch)?;
-                    let start = within as usize;
-                    out[done..done + n].copy_from_slice(&self.scratch[start..start + n]);
-                    done += n;
-                }
-            }
+        read_ranges(
+            &self.live,
+            file.id,
+            offset,
+            out,
+            self.scratch,
+            |home, block| self.journal.read_home(home, block),
+        )
+    }
+
+    /// Read without moving the cursor or borrowing session scratch. Hold a
+    /// shared borrow through the whole read, including device access. This
+    /// pins mappings and their physical blocks against all mutations.
+    /// Supply separate scratch and output for each concurrent caller.
+    /// On any error discard the entire output. Device failure stops the group.
+    #[cfg(target_has_atomic = "8")]
+    pub fn read_at_shared(
+        &self,
+        handle: Handle<'_>,
+        offset: u64,
+        out: &mut [u8],
+        scratch: &mut crate::Block,
+    ) -> Result<usize, D::Error>
+    where
+        D: crate::SharedReadBlocks,
+    {
+        let file = self.file(handle)?;
+        if file.access == Access::Write {
+            return Err(FileError::AccessDenied);
         }
-        Ok(done)
+        let count = read_ranges(&self.live, file.id, offset, out, scratch, |home, block| {
+            self.journal.read_data_shared(home, block)
+        })?;
+        // Also discard a result if another reader has reported failure.
+        self.ready()?;
+        Ok(count)
     }
 
     pub fn read(&mut self, handle: Handle<'_>, out: &mut [u8]) -> Result<usize, D::Error> {
@@ -200,4 +210,41 @@ impl<D: BlockDevice, const W: usize, const N: usize> FileSystem<'_, '_, D, W, N>
         self.seek(handle, position + count as u64)?;
         Ok(count)
     }
+}
+
+// Both entry points share the exact EOF, sparse gap and partial block rules.
+fn read_ranges<E, const N: usize>(
+    live: &crate::Metadata<'_, N>,
+    id: crate::InodeId,
+    offset: u64,
+    out: &mut [u8],
+    scratch: &mut crate::Block,
+    mut read: impl FnMut(u64, &mut crate::Block) -> core::result::Result<(), JournalError<E>>,
+) -> Result<usize, E> {
+    let mut done = 0;
+    while done < out.len() {
+        // Each preceding span ended at or before the u64 file length.
+        let pos = offset + done as u64;
+        let left = (out.len() - done) as u64;
+        match live.map_offset(id, pos)? {
+            Mapping::Eof => break,
+            Mapping::Hole { bytes } => {
+                let n = bytes.min(left) as usize;
+                out[done..done + n].fill(0);
+                done += n;
+            }
+            Mapping::Data {
+                device_offset,
+                bytes,
+            } => {
+                let within = device_offset % B;
+                let n = bytes.min(left).min(B - within) as usize;
+                read(device_offset / B, scratch)?;
+                let start = within as usize;
+                out[done..done + n].copy_from_slice(&scratch[start..start + n]);
+                done += n;
+            }
+        }
+    }
+    Ok(done)
 }

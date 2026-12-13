@@ -17,7 +17,7 @@ use nix::{
 };
 use std::{
     ffi::OsStr,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, mpsc},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -39,7 +39,8 @@ struct Media {
 struct Backing {
     pending: Vec<u8>,
     media: Arc<Mutex<Media>>,
-    fault: Fault,
+    fault: Option<Fault>,
+    held: Option<mpsc::Sender<(i64, Vec<u8>, ReplyData)>>,
     published: bool,
 }
 
@@ -114,6 +115,16 @@ impl Filesystem for Backing {
         reply.attr(&Duration::ZERO, &self.attr(ino));
     }
 
+    fn open(&mut self, _: &Request<'_>, _: u64, _: i32, reply: fuser::ReplyOpen) {
+        // Bypass the backing cache only in the parallel-read test.
+        let flags = if self.held.is_some() {
+            consts::FOPEN_DIRECT_IO
+        } else {
+            0
+        };
+        reply.opened(0, flags);
+    }
+
     fn read(
         &mut self,
         _: &Request<'_>,
@@ -126,7 +137,15 @@ impl Filesystem for Backing {
         reply: ReplyData,
     ) {
         let remaining = self.pending.get(offset as usize..).unwrap_or_default();
-        reply.data(&remaining[..remaining.len().min(size as usize)]);
+        let data = &remaining[..remaining.len().min(size as usize)];
+        if let Some(held) = &self.held
+            && offset >= 47 * BLOCK_SIZE as i64
+        {
+            // If the controller exits, dropping the unsent reply returns EIO.
+            let _ = held.send((offset, data.to_vec(), reply));
+        } else {
+            reply.data(data);
+        }
     }
 
     fn write(
@@ -146,8 +165,8 @@ impl Filesystem for Backing {
             media.writes_after_failure += 1;
             return reply.error(libc::EIO);
         }
-        if self.fault == Fault::Writeback && flags & consts::FUSE_WRITE_CACHE != 0 {
-            media.failed = Some(self.fault);
+        if self.fault == Some(Fault::Writeback) && flags & consts::FUSE_WRITE_CACHE != 0 {
+            media.failed = self.fault;
             return reply.error(libc::EIO);
         }
         let Some(dst) = self
@@ -175,16 +194,17 @@ impl Filesystem for Backing {
         let publish = changed(3);
         let checkpoint = changed(2);
         let fail = match self.fault {
-            Fault::Writeback => false,
-            Fault::LoseCommit | Fault::KeepCommit => publish,
-            Fault::LoseHomes => self.published && !checkpoint && self.pending != media.stable,
-            Fault::LoseCheckpoint => checkpoint,
+            None => false,
+            Some(Fault::Writeback) => false,
+            Some(Fault::LoseCommit | Fault::KeepCommit) => publish,
+            Some(Fault::LoseHomes) => self.published && !checkpoint && self.pending != media.stable,
+            Some(Fault::LoseCheckpoint) => checkpoint,
         };
         if fail {
-            if self.fault == Fault::KeepCommit {
+            if self.fault == Some(Fault::KeepCommit) {
                 media.stable.copy_from_slice(&self.pending);
             }
-            media.failed = Some(self.fault);
+            media.failed = self.fault;
             return reply.error(libc::EIO);
         }
         self.published |= publish;
@@ -203,7 +223,8 @@ fn exercise_fault(seed: &[u8], fault: Fault, use_image: impl FnOnce(&Path)) -> V
     let backing = Backing {
         pending: seed.to_vec(),
         media: media.clone(),
-        fault,
+        fault: Some(fault),
+        held: None,
         published: false,
     };
     let session = fuser::spawn_mount2(
@@ -335,5 +356,78 @@ fn check_backing_errors(incremental: bool) {
             };
             assert_eq!(inspect(&image).unwrap(), expected_report);
         }
+    }
+}
+
+#[test]
+#[ignore = "requires /dev/fuse"]
+fn two_mounted_readers_reach_storage_before_either_reply() {
+    let tmp = tempdir().unwrap();
+    let image = tmp.path().join("seed");
+    astrafs_linux::format_incremental(&image, 96, [0x2d; 16]).unwrap();
+    {
+        let mut device = Image::open(&image).unwrap();
+        let mut work = Workspace::default();
+        let mut fs = work.reopen(&mut device).unwrap();
+        assert_eq!(fs.layout().data_range().start, 47);
+        for byte in *b"ab" {
+            let f = fs.create(InodeId::ROOT, &[byte], Access::Write).unwrap();
+            fs.write(f, &[byte; BLOCK_SIZE]).unwrap();
+        }
+    }
+    for writeback in [false, true] {
+        let dir = tempdir().unwrap();
+        let lower = tempdir().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let seed = fs::read(&image).unwrap();
+        let backing = Backing {
+            media: Arc::new(Mutex::new(Media {
+                stable: seed.clone(),
+                failed: None,
+                writes_after_failure: 0,
+            })),
+            pending: seed,
+            held: Some(tx),
+            fault: None,
+            published: false,
+        };
+        let session = fuser::spawn_mount2(
+            backing,
+            lower.path(),
+            &[MountOption::NoDev, MountOption::NoSuid, MountOption::NoExec],
+        )
+        .unwrap();
+        let mount = Mounted::start(&lower.path().join("image"), dir.path(), writeback);
+        // Complete both opens before either data request. The backing
+        // server will withhold the first reply until the second arrives.
+        let a = File::open(dir.path().join("a")).unwrap();
+        let b = File::open(dir.path().join("b")).unwrap();
+        std::thread::scope(move |s| {
+            let read = |file: File, byte| {
+                let mut data = [0; BLOCK_SIZE];
+                file.read_exact_at(&mut data, 0).unwrap();
+                assert_eq!(data, [byte; BLOCK_SIZE]);
+            };
+            s.spawn(move || read(a, b'a'));
+            s.spawn(move || read(b, b'b'));
+            let mut requests = Vec::new();
+            for _ in 0..2 {
+                requests.push(
+                    rx.recv_timeout(Duration::from_secs(10))
+                        .expect("both reads must reach backing storage"),
+                );
+            }
+            let mut offsets = [requests[0].0, requests[1].0];
+            offsets.sort();
+            assert_eq!(
+                offsets,
+                [(47 * BLOCK_SIZE) as i64, (48 * BLOCK_SIZE) as i64]
+            );
+            for (_, data, reply) in requests.into_iter().rev() {
+                reply.data(&data);
+            }
+        });
+        mount.finish();
+        session.join();
     }
 }
