@@ -127,8 +127,17 @@ Their replay traces have 17 and 20. The suite injects I/O failure and power
 loss before and after each call, plus 12 prefix lengths on every write.
 These 576 schedules check inspection and two reopens from durable bytes.
 Six additional sector mixtures cover interrupted flushes, including
-repeated loss during replay. Separate tests check generation exhaustion,
-resealed inconsistencies, cache reuse and rejection before the first fence.
+repeated loss during replay. Live reopen tests keep a volatile commit or
+checkpoint visible after an I/O error, then interrupt installation or log
+reuse. A retry test alternates long and short torn descriptors before a
+data-only commit. Separate tests check generation exhaustion, resealed
+inconsistencies, cache reuse and rejection before the first fence.
+
+Run the focused simulator suite from the repository root.
+
+```sh
+cargo test --locked -p astrafs-simulator --test paged incremental
+```
 
 The [Linux image test](../platform/linux/tests/images.rs) checks the CLI and
 33-block request. [Mount tests](../platform/linux/tests/mounted.rs) cover

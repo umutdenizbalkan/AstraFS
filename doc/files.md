@@ -1,9 +1,9 @@
 # AFS-CORE7 file operations
 
 [`FileSystem`](../core/src/fs.rs) gives one caller exclusive access to a
-journaled group. Each successful mutation has already reached a durable
-checkpoint under the [device contract](v0.md). The caller supplies the
-storage. The core uses neither a heap nor an OS.
+journaled group. A persistent change reaches a durable checkpoint before
+success under the [device contract](v0.md). The caller supplies all storage.
+The core uses neither a heap nor an OS.
 
 ## Save a file and reopen it
 
@@ -139,9 +139,9 @@ An unaligned write can touch an extra block. Larger calls return
 3. Commit through the [redo journal](journal.md). Only swap banks after
    checkpoint success for persistent changes. In version 3 an edit to a
    detached inode may have no persistent effect and need no commit.
-   Invalid requests or capacity errors discard the
-   draft. A failed device operation invalidates the session. Reopen and
-   inspect the result before retrying an ambiguous operation.
+   Invalid requests or capacity errors discard the draft. A failed device
+   operation invalidates the session. Reopen and inspect the result before
+   retrying an ambiguous operation.
 4. `sync` issues an explicit flush. `fsync` checks the handle, then flushes
    the entire group. A successful flush also satisfies the fence needed
    before the first mutation on a reopened device. A failed flush requires

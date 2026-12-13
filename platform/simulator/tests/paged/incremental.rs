@@ -711,3 +711,54 @@ fn the_journal_clock_cannot_wrap_even_when_the_root_is_much_older() {
     assert_eq!(data, DATA);
     reads_only(&sim);
 }
+
+#[test]
+fn live_reopen_fences_volatile_selection_before_installation_and_log_reuse() {
+    let base = four_pages(true);
+    let mut p = pool();
+    let mut handles = HandleTable::<1>::default();
+    for append in [false, true] {
+        // Error after writing the descriptor, before its flush. Reopen
+        // without disconnecting, then lose power on the first home write.
+        let mut sim = Simulator::reopen(base.clone());
+        sim.inject_at(if append { 16 } else { 13 }, Fault::Io(Edge::After))
+            .unwrap();
+        assert!(update(&mut sim, &mut p, append).is_err());
+        assert_eq!(sim.trace().last(), Some(&Write(3)));
+        let home = if append { 18 } else { 17 };
+        let at = sim.trace().len() + 13;
+        sim.inject_at(at, Fault::Tear(130)).unwrap();
+        assert!(Inc::reopen(&mut sim, p.storage(), &mut handles).is_err());
+        assert_eq!(sim.trace()[at - 1..], [Flush, Write(home)]);
+        verify(sim.into_durable(), append, true, &mut p);
+
+        // A volatile checkpoint appears clean. Switch publication kinds,
+        // then tear the first reused payload before the next commit.
+        let mut sim = Simulator::reopen(base.clone());
+        sim.inject_at(if append { 23 } else { 17 }, Fault::Io(Edge::After))
+            .unwrap();
+        assert!(update(&mut sim, &mut p, append).is_err());
+        assert_eq!(sim.trace().last(), Some(&Write(2)));
+        let at = sim.trace().len() + 11;
+        sim.inject_at(at, Fault::Tear(110)).unwrap();
+        assert!(update(&mut sim, &mut p, !append).is_err());
+        assert_eq!(sim.trace()[at - 1..], [Flush, Write(4)]);
+        verify(sim.into_durable(), append, true, &mut p);
+    }
+}
+
+#[test]
+fn a_short_data_only_retry_can_replace_a_torn_sparse_metadata_commit() {
+    let mut p = pool();
+    let mut img = four_pages(true);
+    for (append, prefix) in [(true, MASK + 1), (false, BIND + 4), (true, 65), (false, B)] {
+        let mut sim = Simulator::reopen(img);
+        sim.inject_at(if append { 16 } else { 13 }, Fault::Tear(prefix))
+            .unwrap();
+        assert!(update(&mut sim, &mut p, append).is_err());
+        assert_eq!(sim.trace().last(), Some(&Write(3)));
+        img = sim.into_durable();
+        // Inspect and recover a copy, leaving the torn bytes for the retry.
+        verify(img.clone(), false, prefix == B, &mut p);
+    }
+}

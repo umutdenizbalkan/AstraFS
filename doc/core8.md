@@ -1,5 +1,8 @@
 # AFS-CORE8 paged catalog
 
+This page describes full snapshots. See [CORE9](core9.md) for version 3
+incremental writes and the rules for inheriting earlier page generations.
+
 ## Format decision
 
 Keep the v0 volume headers. The format discriminator lives in both
