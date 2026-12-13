@@ -130,7 +130,10 @@ and requires a catalog with the current transaction sequence.
 
 ## Experimental layout
 
-Only `Journal::format` on a fresh image initializes a journal. It validates
+This section describes version 1. See [CORE8](core8.md) for version 2,
+including its root checksum, page order and restrictions on raw access.
+
+`Journal::format` initializes a version 1 journal on a fresh image. It validates
 the layout before claiming the image, runs the [v0 format](v0.md), writes
 both controls at sequence zero, then flushes. Sequence zero has no images.
 A v0 probe alone establishes neither journal presence nor freshness. Never
@@ -209,5 +212,5 @@ also tests selected sector tears and reordering between barriers. Some
 incomplete controls require refusing recovery. The tag test cannot distinguish damage that exactly mimics
 a prefix. Arbitrary sector subsets, reordered persistence, correlated damage,
 CRC collisions and real device behavior are outside this guarantee. The
-format provides no authentication. Multi-page catalogs, concurrent groups,
+format provides no authentication. Incremental metadata, concurrent groups,
 circular logs and real-device verification remain [open](TODO.md).

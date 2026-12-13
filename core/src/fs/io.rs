@@ -135,8 +135,9 @@ impl<D: BlockDevice, const W: usize, const N: usize> FileSystem<'_, '_, D, W, N>
             .ok_or(FileError::OffsetOverflow)?;
         let first = offset / B;
         let count = rounded / B - first;
-        let limit = self.journal.layout().capacity().min(W);
-        if count >= limit as u64 {
+        let layout = self.journal.layout();
+        let limit = layout.capacity().min(W) - layout.catalog_format().slots();
+        if count > limit as u64 {
             return Err(JournalError::Full.into());
         }
         let size = self.live.inode(file.id)?.size_bytes.max(end);

@@ -65,6 +65,9 @@ After a daemon crash, detach a disconnected test mount with
   images, one catalog home and at least one data block. It syncs the
   containing directory after the root checkpoint. It never reformats an
   existing path. A failed format may leave a partial image.
+- `format IMAGE BLOCKS --paged` selects [CORE8](core8.md) and requires at
+  least 48 blocks. It reserves 38 log slots, one root and four record
+  pages. Inspection displays the catalog format and metadata range.
 - [Image access](../platform/linux/src/image.rs) checks the file type through
   an `O_PATH` descriptor and reopens that object through procfs. It rejects
   final symlinks, devices and non-regular files. The backend uses checked
@@ -78,7 +81,7 @@ After a daemon crash, detach a disconnected test mount with
   valid pending transaction. A validation or I/O failure returns an error.
   Inspection does not check all stored file data or authenticate an image.
 - Before replay, [writable reopen](hardening.md#image-admission) verifies
-  that the journal has at least three slots and every logical file size
+  that at least two data slots remain and every logical file size
   fits a signed 64-bit offset. An incompatible snapshot remains inspectable.
 - `mount` opens the image for writing and may replay a committed log before
   attaching FUSE. This can change the image even if a later mount step
@@ -124,10 +127,10 @@ references. No open handle survives a restart.
 ## Durability and request limits
 
 Each successful core mutation includes a checkpoint. For a journal of C
-slots the adapter negotiates at most `min(32, C − 2) × 4096` bytes per
-request. One slot holds the catalog and another accommodates an unaligned
-start. Writable mounts require at least three slots. Linux can split a
-larger system call into several requests. Only an individual CORE7
+slots the adapter negotiates at most `min(32, C − R − 1) × 4096` bytes per
+request. Reserve R slots for metadata (one compact or five paged) and
+another for misalignment. Writable mounts require at least R + 2 slots.
+Linux can split a larger system call into several requests. Only an individual CORE7
 transaction is atomic. Sync new file data and sync the changed directories
 after rename, including both parents of a cross-directory move.
 
@@ -156,7 +159,7 @@ cargo test --locked -p astrafs-linux --test mounted -- --ignored --test-threads=
 
 The ordinary suite runs [image and recovery tests](../platform/linux/tests/images.rs)
 and [adapter tests](../platform/linux/src/mount/tests.rs) without FUSE access.
-The second command runs twelve [kernel mount tests](../platform/linux/tests/mounted.rs).
+The second command runs thirteen [kernel mount tests](../platform/linux/tests/mounted.rs).
 The backing fault tests require two simultaneous user FUSE mounts.
 [Linux CI](../.github/workflows/linux.yml) runs these in a dedicated job.
 They cover both cache modes, replacement of an open file, cross-directory
@@ -164,7 +167,8 @@ rename and flags, hard links, exclusive creation, competing appenders,
 sparse seeks, partial writes, truncation, remount, space exhaustion and
 daemon loss after sync. [Shared mapping and backing tests](harden2.md)
 check copied bytes, delayed errors, failed shutdown and subsequent recovery
-in both modes.
+in both modes. The paged test grows a four-page catalog, moves a file,
+shrinks the catalog and checks its bytes across both cache modes.
 
 The mounted tests were also exercised as UID 1000 in a disposable Debian
 Linux 6.12 x86-64 guest with ext4-backed image files. Process exit and

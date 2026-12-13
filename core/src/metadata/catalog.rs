@@ -4,14 +4,17 @@
 //! A small, canonical checkpoint for exercising real metadata and data in
 //! the same transaction. Never write the in-memory Rust representation.
 
-use super::{DirEntry, FileExtent, InodeId, InodeKind, InodeSlot, Metadata, MetadataError, Table};
+use super::{
+    DirEntry, FileExtent, InodeId, InodeKind, InodeSlot, Metadata, MetadataError, Table, pages,
+};
 use crate::{
     AllocError, BLOCK_SIZE, BPlusTree, Block, Extent, FreeSpace, TreePage,
     checksum::crc32c,
-    journal::{JournalError, JournalLayout},
+    journal::{CatalogFormat, JournalError, JournalLayout},
 };
 
 pub(super) const MAGIC: &[u8; 8] = b"AFSCAT01";
+pub(super) const PREFIX: usize = 96;
 pub(super) const CRC: usize = BLOCK_SIZE - 4;
 
 // Counts and free space must describe exactly the same set of named files.
@@ -165,7 +168,13 @@ impl<'a, const N: usize> Metadata<'a, N> {
         sequence: u64,
         out: &mut Block,
     ) -> Result<(), JournalError<E>> {
-        self.encode_snapshot(group, sequence, self.full_view(), out)
+        self.encode_snapshot(
+            group,
+            sequence,
+            self.full_view(),
+            core::slice::from_mut(out),
+        )
+        .map(|_| ())
     }
 
     pub(crate) fn encode_snapshot<E>(
@@ -173,30 +182,26 @@ impl<'a, const N: usize> Metadata<'a, N> {
         group: JournalLayout,
         sequence: u64,
         view: CatalogView<'_>,
-        out: &mut Block,
-    ) -> Result<(), JournalError<E>> {
+        images: &mut [Block],
+    ) -> Result<usize, JournalError<E>> {
         if self.group != Some(group) {
             return Err(JournalError::WrongGroup);
         }
+        let paged = group.catalog_format() == CatalogFormat::Paged;
+        let required = group.catalog_format().slots();
+        let images = images
+            .get_mut(..required)
+            .ok_or(JournalError::ScratchTooSmall { required })?;
+        let (out, pages) = images.split_first_mut().ok_or(JournalError::CatalogFull)?;
         out.fill(0);
-        let mut pos = 0;
-        let mut append = |bytes: &[u8]| {
-            let end = pos + bytes.len();
-            if end > CRC {
-                return Err(JournalError::CatalogFull);
-            }
-            out[pos..end].copy_from_slice(bytes);
-            pos = end;
-            Ok(())
-        };
         let free = view.reclaimed.as_ref().unwrap_or(&self.free);
         let mappings = self.mappings.active().iter().flatten().filter(|run| {
             view.reclaimed.is_none() || self.inode(run.file()).is_ok_and(|inode| inode.links != 0)
         });
-        append(MAGIC)?;
-        append(&sequence.to_le_bytes())?;
-        append(&group.header().volume_id)?;
-        for field in [
+        out[..8].copy_from_slice(if paged { pages::ROOT } else { MAGIC });
+        out[8..16].copy_from_slice(&sequence.to_le_bytes());
+        out[16..32].copy_from_slice(&group.header().volume_id);
+        let fields = [
             self.next_id.map_or(0, InodeId::get),
             free.free_blocks(),
             view.inodes as u64,
@@ -205,9 +210,42 @@ impl<'a, const N: usize> Metadata<'a, N> {
             free.free_extents().count() as u64,
             group.data_range().start,
             self.geometry.blocks(),
-        ] {
-            append(&field.to_le_bytes())?;
+        ];
+        for (slot, field) in out[32..PREFIX]
+            .as_chunks_mut::<8>()
+            .0
+            .iter_mut()
+            .zip(fields)
+        {
+            *slot = field.to_le_bytes();
         }
+        // Records may straddle page boundaries. Clear a reused page before
+        // its first byte so its unused suffix never retains older content.
+        let mut pos = 0;
+        let mut append = |mut bytes: &[u8]| {
+            while !bytes.is_empty() {
+                let tail = if paged {
+                    let page = pages
+                        .get_mut(pos / pages::BODY)
+                        .ok_or(JournalError::CatalogFull)?;
+                    let offset = pos % pages::BODY;
+                    if offset == 0 {
+                        page.fill(0);
+                    }
+                    &mut pages::body_mut(page)[offset..]
+                } else {
+                    &mut out[PREFIX + pos..CRC]
+                };
+                if tail.is_empty() {
+                    return Err(JournalError::CatalogFull);
+                }
+                let n = tail.len().min(bytes.len());
+                tail[..n].copy_from_slice(&bytes[..n]);
+                bytes = &bytes[n..];
+                pos += n;
+            }
+            Ok(())
+        };
         for inode in self.linked_inodes() {
             let (kind, parent) = match inode.kind {
                 InodeKind::File => (1u64, 0),
@@ -245,8 +283,13 @@ impl<'a, const N: usize> Metadata<'a, N> {
             append(&run.start().to_le_bytes())?;
             append(&run.blocks().to_le_bytes())?;
         }
+        let count = if paged {
+            pages::finish(group, out, pages, pos)
+        } else {
+            0
+        };
         let crc = crc32c(&out[..CRC]);
         out[CRC..].copy_from_slice(&crc.to_le_bytes());
-        Ok(())
+        Ok(1 + count)
     }
 }

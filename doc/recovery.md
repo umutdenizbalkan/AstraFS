@@ -1,5 +1,8 @@
 # AFS-CORE6 filesystem recovery
 
+[CORE8](core8.md) extends this protocol with a fixed root and checksummed
+pages. The example and compact layout below describe version 1.
+
 Use [`Journal::recover`](../core/src/journal.rs) to reopen a filesystem
 from its [CORE5 catalog](journal.md#metadata-catalog). It rebuilds an
 editable [namespace](metadata.md) and the exact free map in caller-owned
@@ -122,7 +125,7 @@ empty root. `FileSystem::format` includes that commit.
   storage or free space.
 - Import ordered, maximally coalesced free runs into an initially empty map.
   Disjoint occupied and free runs must exactly cover the data range.
-  Check the recorded free count separately. The single-block catalog bounds
+  Check the recorded free count separately. The fixed catalog reservation bounds
   pairwise scans by record count, independent of device size.
 
 `RecoveryError::LimitExceeded` identifies an exceeded [work budget](harden3.md#failure-and-retry).

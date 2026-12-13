@@ -12,7 +12,8 @@ use crate::{
     MetadataError, RecoveryError, RecoveryLimits, RecoveryStorage,
     btree::DEFAULT_FANOUT,
     journal::{
-        BlockKind, Journal, JournalError, JournalLayout, JournalState, MAX_UPDATES, Transaction,
+        BlockKind, CatalogFormat, Journal, JournalError, JournalLayout, JournalState, MAX_UPDATES,
+        Transaction,
     },
 };
 
@@ -146,11 +147,39 @@ impl<'d, 'a, D: FreshImage, const W: usize, const N: usize> FileSystem<'d, 'a, D
         storage: FileStorage<'a, W, N>,
         handles: &'a mut HandleTable<H>,
     ) -> Result<Self, D::Error> {
+        Self::initialize(device, volume_id, storage, handles, CatalogFormat::Compact)
+    }
+
+    /// Opt in to the version 2 root and four reserved record pages. W
+    /// includes the entire metadata reservation and at least one data slot.
+    pub fn format_paged<const H: usize>(
+        device: &'d mut D,
+        volume_id: [u8; 16],
+        storage: FileStorage<'a, W, N>,
+        handles: &'a mut HandleTable<H>,
+    ) -> Result<Self, D::Error> {
+        Self::initialize(device, volume_id, storage, handles, CatalogFormat::Paged)
+    }
+
+    fn initialize<const H: usize>(
+        device: &'d mut D,
+        volume_id: [u8; 16],
+        storage: FileStorage<'a, W, N>,
+        handles: &'a mut HandleTable<H>,
+        format: CatalogFormat,
+    ) -> Result<Self, D::Error> {
         storage.validate()?;
         if storage.banks[0].free.is_empty() {
             return Err(FileError::InvalidBuffers);
         }
-        let journal = Journal::format(device, volume_id, W, 1, storage.scratch)?;
+        let journal = Journal::initialize(
+            device,
+            volume_id,
+            W,
+            format.slots() as u64,
+            format,
+            storage.scratch,
+        )?;
         let mut fs = Self::start(journal, storage, handles, |journal, _, _, a| {
             Ok(Metadata::for_empty_group(
                 journal.layout(),
@@ -199,6 +228,9 @@ impl<'d, 'a, D: BlockDevice, const W: usize, const N: usize> FileSystem<'d, 'a, 
     ) -> Result<Self, D::Error> {
         storage.validate()?;
         let journal = Journal::open(device, storage.scratch)?;
+        if W < journal.layout().catalog_format().slots() {
+            return Err(FileError::InvalidBuffers);
+        }
         Self::start(
             journal,
             storage,
@@ -265,17 +297,19 @@ impl<'d, 'a, D: BlockDevice, const W: usize, const N: usize> FileSystem<'d, 'a, 
     ) -> Result<T, D::Error> {
         let layout = self.journal.layout();
         let mut slots = [None; W];
-        let mut tx = self.journal.begin(&mut slots)?;
+        let mut tx = self.journal.begin_snapshot(&mut slots)?;
         self.draft.copy_from(&self.live);
-        let (catalog, data) = self
-            .images
-            .split_first_mut()
-            .ok_or(FileError::InvalidBuffers)?;
+        let (catalog, data) = self.images.split_at_mut(layout.catalog_format().slots());
         let result = change(&mut self.draft, self.reclaim, &mut tx, data)?;
         let view = self.draft.restart_view(self.reclaim)?;
-        self.draft
+        let active = self
+            .draft
             .encode_snapshot(layout, tx.sequence(), view, catalog)?;
-        tx.stage(BlockKind::Metadata, layout.metadata_range().start, catalog)?;
+        let home = layout.metadata_range().start;
+        for (i, page) in catalog[..active].iter().enumerate().skip(1) {
+            tx.stage(BlockKind::Metadata, home + i as u64, page)?;
+        }
+        tx.stage(BlockKind::Metadata, home, &catalog[0])?;
         tx.commit(self.scratch)?;
         core::mem::swap(&mut self.live, &mut self.draft);
         Ok(result)

@@ -4,13 +4,14 @@
 //! Two control blocks. Mismatched end tags distinguish a strict prefix tear
 //! from a complete transition, even when a checksum byte happens to match.
 
-use super::{BlockKind, JournalLayout, JournalState, RecordError, Update};
+use super::{BlockKind, CatalogFormat, JournalLayout, JournalState, RecordError, Update};
 use crate::{BLOCK_SIZE, Block, Header, checksum::crc32c};
 
 pub(super) const CHECKPOINT: u64 = 2;
 pub(super) const COMMIT: u64 = 3;
 pub(super) const PAYLOAD: u64 = 4;
-const VERSION: u16 = 1;
+const COMPACT: u16 = 1;
+const PAGED: u16 = 2;
 const MAGIC: &[u8; 7] = b"AFSJRNL";
 const FIRST: usize = 64;
 const WIDTH: usize = 16;
@@ -26,17 +27,33 @@ fn tag(sequence: u64) -> u8 {
     }
 }
 
+// A full CRC-protected codeword has a constant CRC residue. In version
+// 2, bind the content before its embedded checksum instead. The filesystem
+// decoder independently verifies the stored trailer of every metadata block.
+pub(super) fn payload_crc(layout: JournalLayout, home: u64, bytes: &Block) -> u32 {
+    if layout.format == CatalogFormat::Paged && layout.metadata_range().contains(&home) {
+        crc32c(&bytes[..BLOCK_SIZE - 4])
+    } else {
+        crc32c(bytes)
+    }
+}
+
 pub(super) fn encode(
     layout: JournalLayout,
     role: u64,
     sequence: u64,
     updates: &[Option<Update<'_>>],
+    checkpoint_crc: u32,
     out: &mut Block,
-) {
+) -> u32 {
+    let version = match layout.format {
+        CatalogFormat::Compact => COMPACT,
+        CatalogFormat::Paged => PAGED,
+    };
     out.fill(0);
     out[0] = tag(sequence);
     out[1..8].copy_from_slice(MAGIC);
-    out[8..10].copy_from_slice(&VERSION.to_le_bytes());
+    out[8..10].copy_from_slice(&version.to_le_bytes());
     out[10] = role as u8;
     out[12..14].copy_from_slice(&(layout.capacity as u16).to_le_bytes());
     out[14..16].copy_from_slice(&(updates.len() as u16).to_le_bytes());
@@ -48,12 +65,22 @@ pub(super) fn encode(
     for (i, update) in updates.iter().flatten().enumerate() {
         let pos = FIRST + i * WIDTH;
         out[pos..pos + 8].copy_from_slice(&update.home.to_le_bytes());
-        out[pos + 8..pos + 12].copy_from_slice(&crc32c(update.bytes).to_le_bytes());
+        out[pos + 8..pos + 12]
+            .copy_from_slice(&payload_crc(layout, update.home, update.bytes).to_le_bytes());
         out[pos + 12] = update.kind as u8;
     }
+    let root_crc = if version == PAGED && role == CHECKPOINT {
+        out[FIRST..FIRST + 4].copy_from_slice(&checkpoint_crc.to_le_bytes());
+        checkpoint_crc
+    } else if version == PAGED && !updates.is_empty() {
+        entry(out, updates.len() - 1).1
+    } else {
+        0
+    };
     let crc = crc32c(&out[..CRC]);
     out[CRC..LAST].copy_from_slice(&crc.to_le_bytes());
     out[LAST] = tag(sequence);
+    root_crc
 }
 
 fn field<const N: usize>(b: &Block, at: usize) -> [u8; N] {
@@ -73,8 +100,15 @@ pub(super) fn entry(b: &Block, i: usize) -> (u64, u32) {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Record {
-    Complete { sequence: u64, count: usize },
-    Prefix { first: u8, last: u8 },
+    Complete {
+        sequence: u64,
+        count: usize,
+        root_crc: u32,
+    },
+    Prefix {
+        first: u8,
+        last: u8,
+    },
 }
 
 pub(super) fn decode(
@@ -87,9 +121,11 @@ pub(super) fn decode(
     if &b[1..8] != MAGIC || b[10] != role as u8 || b[11] != 0 {
         return Err(BadControl);
     }
-    if u16::from_le_bytes(field(b, 8)) != VERSION {
-        return Err(UnsupportedVersion);
-    }
+    let format = match u16::from_le_bytes(field(b, 8)) {
+        COMPACT => CatalogFormat::Compact,
+        PAGED => CatalogFormat::Paged,
+        _ => return Err(UnsupportedVersion),
+    };
     if b[16..32] != header.volume_id
         || u64::from_le_bytes(field(b, 32)) != header.geometry.blocks()
         || u64::from_le_bytes(field(b, 40)) != header.generation.get()
@@ -100,6 +136,7 @@ pub(super) fn decode(
         header,
         u16::from_le_bytes(field(b, 12)) as usize,
         u64::from_le_bytes(field(b, 48)),
+        format,
     )
     .ok_or(BadLayout)?;
     if b[0] != b[LAST] {
@@ -125,7 +162,13 @@ pub(super) fn decode(
     {
         return Err(BadControl);
     }
-    if b[FIRST + count * WIDTH..CRC].iter().any(|&byte| byte != 0) {
+    let checkpoint_crc = format == CatalogFormat::Paged && role == CHECKPOINT && sequence != 0;
+    let end = if checkpoint_crc {
+        FIRST + 4
+    } else {
+        FIRST + count * WIDTH
+    };
+    if b[end..CRC].iter().any(|&byte| byte != 0) {
         return Err(NonzeroReserved);
     }
     for i in 0..count {
@@ -143,31 +186,84 @@ pub(super) fn decode(
             return Err(NonzeroReserved);
         }
     }
-    Ok((layout, Record::Complete { sequence, count }))
+    let root_crc = if checkpoint_crc {
+        u32::from_le_bytes(field(b, FIRST))
+    } else if format == CatalogFormat::Paged && count != 0 {
+        // Require data first, then every active page in order and the root
+        // last. The root itself must agree with this page count at recovery.
+        let home = layout.metadata_range().start;
+        let first = (0..count)
+            .find(|&i| entry(b, i).0 < layout.data_range().start)
+            .ok_or(BadTarget)?;
+        if !(2..=format.slots()).contains(&(count - first)) || entry(b, count - 1).0 != home {
+            return Err(BadTarget);
+        }
+        for i in first..count - 1 {
+            if entry(b, i).0 != home + 1 + (i - first) as u64 {
+                return Err(BadTarget);
+            }
+        }
+        entry(b, count - 1).1
+    } else {
+        0
+    };
+    Ok((
+        layout,
+        Record::Complete {
+            sequence,
+            count,
+            root_crc,
+        },
+    ))
 }
 
-pub(super) fn select(checkpoint: Record, commit: Record) -> Result<JournalState, RecordError> {
+pub(super) fn select(
+    checkpoint: Record,
+    commit: Record,
+) -> Result<(JournalState, u32), RecordError> {
     use Record::*;
     match (checkpoint, commit) {
-        (Complete { sequence: k, .. }, Complete { sequence, .. }) if k == sequence => {
-            Ok(JournalState::Clean { sequence })
-        }
-        (Complete { sequence: k, .. }, Complete { sequence, count })
-            if k.checked_add(1) == Some(sequence) =>
-        {
-            Ok(JournalState::Committed { sequence, count })
+        (
+            Complete {
+                sequence: k,
+                root_crc,
+                ..
+            },
+            Complete {
+                sequence,
+                root_crc: other,
+                ..
+            },
+        ) if k == sequence && root_crc == other => Ok((JournalState::Clean { sequence }, root_crc)),
+        (
+            Complete { sequence: k, .. },
+            Complete {
+                sequence,
+                count,
+                root_crc,
+            },
+        ) if k.checked_add(1) == Some(sequence) => {
+            Ok((JournalState::Committed { sequence, count }, root_crc))
         }
         // A prefix of the next commit cannot have changed any home block.
-        (Complete { sequence, .. }, Prefix { first, last })
-            if sequence != u64::MAX && last == tag(sequence) && first == tag(sequence + 1) =>
-        {
-            Ok(JournalState::Clean { sequence })
+        (
+            Complete {
+                sequence, root_crc, ..
+            },
+            Prefix { first, last },
+        ) if sequence != u64::MAX && last == tag(sequence) && first == tag(sequence + 1) => {
+            Ok((JournalState::Clean { sequence }, root_crc))
         }
         // A prefix of the next checkpoint leaves a complete commit to redo.
-        (Prefix { first, last }, Complete { sequence, count })
-            if sequence != 0 && first == tag(sequence) && last == tag(sequence - 1) =>
-        {
-            Ok(JournalState::Committed { sequence, count })
+        (
+            Prefix { first, last },
+            Complete {
+                sequence,
+                count,
+                root_crc,
+            },
+        ) if sequence != 0 && first == tag(sequence) && last == tag(sequence - 1) => {
+            Ok((JournalState::Committed { sequence, count }, root_crc))
         }
         _ => Err(RecordError::Conflict),
     }
