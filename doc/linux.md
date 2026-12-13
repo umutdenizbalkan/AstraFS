@@ -1,0 +1,177 @@
+# AFS-LINUX1 · Linux file images and FUSE
+
+AstraFS can mount a disposable regular file through an unprivileged FUSE
+daemon. The [Linux crate](../platform/linux) uses the existing [file
+engine](files.md) and v0 disk layout. The default is write-through. Linux
+writeback caching is an opt-in experiment. Use only private, disposable
+images you control. Keep valuable data elsewhere.
+
+## Try a complete round trip
+
+Use Linux with stable Rust, procfs, access to `/dev/fuse` and `fusermount3`.
+Run as an ordinary user from the repository root. This example creates a
+private temporary directory, a 4 MiB image and a separate empty mountpoint.
+
+```sh
+set -eu
+cargo build --locked -p astrafs-linux
+afs="$PWD/target/debug/astrafs-linux"
+work=$(mktemp -d)
+image="$work/demo.afs"
+mnt="$work/mnt"
+mkdir "$mnt"
+"$afs" format "$image" 1024
+"$afs" inspect "$image"
+
+start_astrafs() {
+    "$afs" mount "$image" "$mnt" &
+    daemon=$!
+    for attempt in $(seq 1 100); do
+        if mountpoint -q "$mnt"; then return 0; fi
+        kill -0 "$daemon" || return 1
+        sleep 0.05
+    done
+    return 1
+}
+stop_astrafs() {
+    fusermount3 -u "$mnt"
+    wait "$daemon"
+}
+
+start_astrafs
+printf 'Hello from AstraFS\n' > "$mnt/draft"
+sync "$mnt/draft"
+mv "$mnt/draft" "$mnt/note"
+sync "$mnt"
+stop_astrafs
+"$afs" inspect "$image"
+start_astrafs
+cat "$mnt/note"
+stop_astrafs
+printf 'Image saved at %s\n' "$image"
+```
+
+The last read should print `Hello from AstraFS`. Mount normally runs in the
+foreground until another process unmounts it. To exercise the other cache
+mode use `astrafs-linux mount IMAGE DIRECTORY --writeback`. If the kernel
+does not offer writeback caching, initialization refuses that request.
+After a daemon crash, detach a disconnected test mount with
+`fusermount3 -uz DIRECTORY` before starting another session.
+
+## Image ownership and recovery
+
+- `format IMAGE BLOCKS` accepts a count of 4096-byte blocks, at least 40.
+  It creates a new private file with a random 16-byte volume ID, 34 log
+  images, one catalog home and at least one data block. It syncs the
+  containing directory after the root checkpoint. It never reformats an
+  existing path. A failed format may leave a partial image.
+- `format IMAGE BLOCKS --paged` selects [CORE8](core8.md) and requires at
+  least 48 blocks. It reserves 38 log slots, one root and four record
+  pages. Inspection displays the catalog format and metadata range.
+- [Image access](../platform/linux/src/image.rs) checks the file type through
+  an `O_PATH` descriptor and reopens that object through procfs. It rejects
+  final symlinks, devices and non-regular files. The backend uses checked
+  signed-offset geometry, whole-block positional transfers, size checks and
+  `sync_all`. A write or flush error may follow a partial effect.
+- [Inspection](../core/src/journal.rs) takes only `ReadBlocks`. It checks the
+  headers, controls, selected catalog and every pending redo payload. It
+  reports redundancy, volume ID, sequence, inode and free-block counts.
+  **Recovery required** describes the validated committed state. No home
+  blocks are exposed or installed. The command exits successfully for a
+  valid pending transaction. A validation or I/O failure returns an error.
+  Inspection does not check all stored file data or authenticate an image.
+- Before replay, [writable reopen](hardening.md#image-admission) verifies
+  that at least two data slots remain and every logical file size
+  fits a signed 64-bit offset. An incompatible snapshot remains inspectable.
+- `mount` opens the image for writing and may replay a committed log before
+  attaching FUSE. This can change the image even if a later mount step
+  fails. It never repairs headers automatically. Stop on a device error
+  and inspect a copy before deciding how to recover.
+- Readers share an advisory file lock. A writer requires an exclusive lock.
+  Other programs can ignore these locks. Keep the image and mountpoint in
+  a trusted directory and avoid external edits, path replacement and
+  additional mounts. Changes visible in length, mtime or ctime between
+  operations invalidate the session. These checks can miss concurrent edits
+  and coarse timestamps. They cost extra metadata queries per block.
+
+## Linux behavior
+
+The [adapter](../platform/linux/src/mount.rs) uses synchronous dispatch.
+No second request runs during an active callback. Linux can queue requests.
+The mount is restricted to its owner with kernel permission checks,
+`nodev`, `nosuid`, `noexec` and `noatime`. Files report mode 0600 and
+directories 0700, owned by the daemon user and group. These fixed modes
+ignore requested creation modes. Timestamps are synthetic and always
+report the Unix epoch. Use this for single-user testing only.
+
+| Operation | Behavior and limits |
+| --- | --- |
+| Lookup, attributes, readdir | Raw byte names, monotonic inode IDs, zero entry/attribute TTL, per-open directory listing and stable offsets. |
+| Create, open, read, write, truncate | Regular files, access modes, positional I/O, zero-filled holes and safe tail reuse. Negative offsets fail with `EINVAL`. Oversized writes fail with `EFBIG`. |
+| Sparse seek | [Both cache modes](harden2.md#sparse-copy-correctness) report all bytes below EOF as data. `SEEK_DATA` returns the starting offset and `SEEK_HOLE` returns EOF. Both fail with `ENXIO` at and beyond EOF. Sparse copies may consume more space. |
+| Links and directory changes | Hard links, mkdir, rmdir, unlink and atomic in-group rename including replacement and `RENAME_NOREPLACE`. Directory cycles fail with `EINVAL`. Unsupported rename flags return `EOPNOTSUPP`. |
+| Capacity | Data or catalog exhaustion returns `ENOSPC`. The single 4 KiB catalog may fill first. Statfs reports data blocks and leaves inode limits unspecified. |
+| Handles | 256 simultaneous user opens including directories. Exhaustion returns `EMFILE`. Unknown or mismatched handles return `EBADF`. A separate limit of 1024 distinct retained lookup IDs bounds directory tombstones. |
+| Sync and errors | File sync, data-only sync and directory sync issue a whole-group barrier. A poisoned journal rejects further operations with `EIO`. A reported backing I/O error can require reopening. |
+| Outside this pass | No persistent permission changes, ACLs, xattrs, quotas, symlinks, exchange rename, special files or raw-device backend. Unsupported callbacks use FUSE defaults. |
+
+[FUSE lookup references](https://libfuse.github.io/doxygen/structfuse__lowlevel__ops.html)
+are independent of file opens. One internal file handle pins a referenced
+inode until the last forget. An unlinked file stays usable through its
+other open handles. Removed directory attributes survive while referenced.
+Final close has reserved reclamation space. Linux may flush a handle more
+than once after descriptor duplication. Flush checks the session but does
+not close it. Release drops the open, and unmount discards remaining
+references. No open handle survives a restart.
+
+## Durability and request limits
+
+Each successful core mutation includes a checkpoint. For a journal of C
+slots the adapter negotiates at most `min(32, C − R − 1) × 4096` bytes per
+request. Reserve R slots for metadata (one compact or five paged) and
+another for misalignment. Writable mounts require at least R + 2 slots.
+Linux can split a larger system call into several requests. Only an individual CORE7
+transaction is atomic. Sync new file data and sync the changed directories
+after rename, including both parents of a cross-directory move.
+
+With [writeback caching](https://docs.kernel.org/filesystems/fuse/fuse-io.html),
+a successful application write may only have dirtied a kernel page. The
+kernel can request a partial-page fill on a write-only open. The adapter
+uses a private inode pin for that read. In either mode, writable shared
+mappings can dirty pages. Only kernel-marked delayed writes may use the
+target inode pin in place of a guessed handle. Check `msync(MS_SYNC)`
+and file sync for delayed errors including `ENOSPC`. Unsynced dirty data
+can disappear on daemon loss.
+
+On backing I/O failure, stop using the session and check the daemon's
+exit status after unmount. [A failed publication](harden2.md#backing-errors)
+can leave either the old checkpoint or a committed transaction. Preserve
+the image and inspect a copy before deciding how to recover. Blindly
+resubmitting an operation can repeat a committed change. Neither mode
+protects against a backing store that breaks flush ordering.
+
+## Verification
+
+```sh
+cargo test --workspace --locked
+cargo test --locked -p astrafs-linux --test mounted -- --ignored --test-threads=1
+```
+
+The ordinary suite runs [image and recovery tests](../platform/linux/tests/images.rs)
+and [adapter tests](../platform/linux/src/mount/tests.rs) without FUSE access.
+The second command runs thirteen [kernel mount tests](../platform/linux/tests/mounted.rs).
+The backing fault tests require two simultaneous user FUSE mounts.
+[Linux CI](../.github/workflows/linux.yml) runs these in a dedicated job.
+They cover both cache modes, replacement of an open file, cross-directory
+rename and flags, hard links, exclusive creation, competing appenders,
+sparse seeks, partial writes, truncation, remount, space exhaustion and
+daemon loss after sync. [Shared mapping and backing tests](harden2.md)
+check copied bytes, delayed errors, failed shutdown and subsequent recovery
+in both modes. The paged test grows a four-page catalog, moves a file,
+shrinks the catalog and checks its bytes across both cache modes.
+
+The mounted tests were also exercised as UID 1000 in a disposable Debian
+Linux 6.12 x86-64 guest with ext4-backed image files. Process exit and
+daemon termination leave the host kernel and its cache running. They do
+not simulate power loss. The [simulator](v0.md) retains that separate role.
+See the [checklist](TODO.md#linux-integration) for outstanding work.

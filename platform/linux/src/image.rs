@@ -1,0 +1,265 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+// Copyright 2026 Umut Deniz Balkan
+
+//! Positional, whole-block I/O. Never open a device node for data access.
+
+use astrafs_core::{BLOCK_SIZE, Block, BlockDevice, FreshImage, Geometry, ReadBlocks};
+use nix::libc;
+use std::{
+    fs::{File, OpenOptions},
+    io::{self, ErrorKind, Result},
+    os::{
+        fd::AsRawFd,
+        unix::fs::{FileExt, MetadataExt, OpenOptionsExt},
+    },
+    path::Path,
+};
+
+const B: u64 = BLOCK_SIZE as u64;
+
+fn invalid(reason: &'static str) -> io::Error {
+    io::Error::new(ErrorKind::InvalidInput, reason)
+}
+
+// Advisory locks only coordinate cooperating processes. Check for visible
+// changes between operations as well. Reads can update atime, so exclude it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+impl Stamp {
+    fn read(file: &File, geometry: Geometry) -> Result<Self> {
+        let m = file.metadata()?;
+        if m.len() != geometry.blocks() * B {
+            return Err(io::Error::new(ErrorKind::InvalidData, "image size changed"));
+        }
+        Ok(Self {
+            modified: (m.mtime(), m.mtime_nsec()),
+            changed: (m.ctime(), m.ctime_nsec()),
+        })
+    }
+}
+
+struct Backing {
+    file: File,
+    geometry: Geometry,
+    stamp: Option<Stamp>,
+    #[cfg(test)]
+    faults: tests::Faults,
+}
+
+// Use the standard exact-transfer loops in both production and fault tests.
+impl FileExt for Backing {
+    fn read_at(&self, buf: &mut [u8], offset: u64) -> Result<usize> {
+        #[cfg(test)]
+        let buf = {
+            let n = self.faults.limit(tests::Call::Read, buf.len())?;
+            &mut buf[..n]
+        };
+        self.file.read_at(buf, offset)
+    }
+
+    fn write_at(&self, buf: &[u8], offset: u64) -> Result<usize> {
+        #[cfg(test)]
+        let buf = &buf[..self.faults.limit(tests::Call::Write, buf.len())?];
+        self.file.write_at(buf, offset)
+    }
+}
+
+impl Drop for Backing {
+    fn drop(&mut self) {
+        // A concurrent fork can keep the open file description alive until
+        // exec, including its flock. End our lock at the end of the session.
+        let _ = self.file.unlock();
+    }
+}
+
+impl Backing {
+    fn new(file: File, geometry: Geometry) -> Result<Self> {
+        let stamp = Some(Stamp::read(&file, geometry)?);
+        Ok(Self {
+            file,
+            geometry,
+            stamp,
+            #[cfg(test)]
+            faults: tests::Faults::default(),
+        })
+    }
+
+    fn open(path: &Path, writable: bool) -> Result<Self> {
+        // Pin the inode without invoking any device's open method, following
+        // a final symlink or blocking on a FIFO. Reopen that exact object.
+        let pinned = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+            .open(path)?;
+        if !pinned.metadata()?.is_file() {
+            return Err(invalid("expected a regular image file"));
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .write(writable)
+            .open(format!("/proc/self/fd/{}", pinned.as_raw_fd()))?;
+        if writable {
+            file.try_lock()?;
+        } else {
+            file.try_lock_shared()?;
+        }
+        let len = file.metadata()?.len();
+        if !len.is_multiple_of(B) {
+            return Err(invalid("image length is not a multiple of 4096"));
+        }
+        Self::new(file, geometry(len / B)?)
+    }
+
+    // Leave the stamp absent on failure. Even restoring the old size or
+    // timestamps must not let a failed session resume.
+    fn check(&mut self) -> Result<()> {
+        let expected = self.stamp.take();
+        if expected.is_none() || expected != Some(Stamp::read(&self.file, self.geometry)?) {
+            return Err(io::Error::new(
+                ErrorKind::InvalidData,
+                "image changed or I/O failed, reopen required",
+            ));
+        }
+        self.stamp = expected;
+        Ok(())
+    }
+
+    fn offset(&mut self, block: u64) -> Result<u64> {
+        self.check()?;
+        self.geometry
+            .byte_offset(block)
+            .map_err(|_| invalid("block outside image"))
+    }
+
+    fn read(&mut self, block: u64, out: &mut Block) -> Result<()> {
+        let offset = self.offset(block)?;
+        self.read_exact_at(out, offset)
+            .inspect_err(|_| self.stamp = None)?;
+        self.check()
+    }
+
+    fn write(&mut self, block: u64, data: &Block) -> Result<()> {
+        let offset = self.offset(block)?;
+        self.stamp = None;
+        self.write_all_at(data, offset)?;
+        self.stamp = Some(Stamp::read(&self.file, self.geometry)?);
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        self.check()?;
+        loop {
+            let result = self.file.sync_all();
+            #[cfg(test)]
+            let result = result.and_then(|_| self.faults.limit(tests::Call::Sync, 0).map(|_| ()));
+            match result {
+                Ok(()) => return self.check(),
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    self.stamp = None;
+                    return Err(e);
+                }
+            }
+        }
+    }
+}
+
+fn geometry(blocks: u64) -> Result<Geometry> {
+    if blocks > i64::MAX as u64 / B {
+        return Err(invalid("image exceeds Linux signed offset range"));
+    }
+    Geometry::new(blocks).map_err(|_| invalid("invalid image block count"))
+}
+
+/// Existing image opened read-only under a shared advisory lock.
+/// Deliberately has no BlockDevice implementation.
+pub struct ReadOnlyImage(Backing);
+
+impl ReadOnlyImage {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        Backing::open(path.as_ref(), false).map(Self)
+    }
+}
+
+impl ReadBlocks for ReadOnlyImage {
+    type Error = io::Error;
+
+    fn capacity(&mut self) -> Result<u64> {
+        self.0.check()?;
+        Ok(self.0.geometry.blocks())
+    }
+
+    fn read(&mut self, block: u64, out: &mut Block) -> Result<()> {
+        self.0.read(block, out)
+    }
+}
+
+/// Writable regular file held under an exclusive advisory lock.
+pub struct Image {
+    backing: Backing,
+    fresh: bool,
+}
+
+impl Image {
+    /// Atomically create a private image. Never truncate an existing path.
+    pub fn create(path: impl AsRef<Path>, blocks: u64) -> Result<Self> {
+        let geometry = geometry(blocks)?;
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)?;
+        file.try_lock()?;
+        file.set_len(blocks * B)?;
+        Ok(Self {
+            backing: Backing::new(file, geometry)?,
+            fresh: true,
+        })
+    }
+
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        Ok(Self {
+            backing: Backing::open(path.as_ref(), true)?,
+            fresh: false,
+        })
+    }
+}
+
+impl ReadBlocks for Image {
+    type Error = io::Error;
+
+    fn capacity(&mut self) -> Result<u64> {
+        self.backing.check()?;
+        Ok(self.backing.geometry.blocks())
+    }
+
+    fn read(&mut self, block: u64, out: &mut Block) -> Result<()> {
+        self.backing.read(block, out)
+    }
+}
+
+impl BlockDevice for Image {
+    fn write(&mut self, block: u64, data: &Block) -> Result<()> {
+        self.fresh = false;
+        self.backing.write(block, data)
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        self.backing.flush()
+    }
+}
+
+impl FreshImage for Image {
+    fn claim_fresh(&mut self) -> Result<bool> {
+        self.backing.check()?;
+        Ok(std::mem::take(&mut self.fresh))
+    }
+}
+
+#[cfg(test)]
+mod tests;

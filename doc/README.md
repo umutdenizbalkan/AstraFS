@@ -1,0 +1,109 @@
+# AstraFS
+
+AstraFS is an independent Rust filesystem engine. Linux is the first OS target.
+A future YARM userspace server should be able to reuse the same core.
+
+**AFS-LINUX1 mounts disposable file images on Linux.** Follow the
+[Linux guide](linux.md) to create and inspect an image, mount it through
+FUSE, write a file and read it back after remount. The default uses
+write-through caching. Writeback is experimental. Use private test images only.
+
+[AFS-CORE8](core8.md) adds an opt-in paged catalog with a durable root.
+Use `format IMAGE BLOCKS --paged` on a new image. Existing images and
+the default formatter retain the compact catalog.
+
+[AFS-HARDEN3](harden3.md) adds admission limits for inspection and recovery
+and checks header, catalog and journal behavior with coverage-guided tests.
+
+[AFS-HARDEN2](harden2.md) fixes a sparse-copy omission with writable shared
+mappings. Both cache modes report all bytes below EOF as data. A failed
+shutdown identifies the journal phase and warns about ambiguous commits.
+[HARDEN1](hardening.md) covers image admission and partial persistence.
+
+See the [work checklist](TODO.md) for milestone scopes and the
+[production readiness checklist](production-readiness.md) for open gates.
+
+## Licensing and contributions
+
+AstraFS is dual-licensed under `GPL-2.0-only OR Apache-2.0`. Recipients may
+choose either [GNU GPL version 2 only](LICENSE-GPL) or
+[Apache License 2.0](LICENSE-APACHE). Contributions must be available under
+both alternatives so that recipients retain this choice.
+
+Read the [source header and documentation rules](AI_AGENT_RULES.md) before
+contributing.
+
+## Start here
+
+Run the workspace tests on Linux with stable Rust from the repository root.
+Cargo fetches the Linux adapter dependencies. The core and simulator remain
+independent of FUSE. Kernel mount tests run [separately](linux.md#verification).
+
+```sh
+cargo test --workspace
+```
+
+- [Core](../core/src/lib.rs) provides a fixed-block I/O contract, checked geometry,
+  CRC32C, a canonical header codec, guarded format and read-only probe. Header
+  operations reuse one caller-supplied 4 KiB scratch buffer. The core forbids
+  unsafe Rust and requires neither heap allocation nor an OS.
+- [Free-space management](allocator.md) covers the usable range, caller-owned
+  storage, alignment, exact reservations and release semantics.
+- [B+ trees](btree.md) support ordered metadata, range scans and read-only
+  lookup of free runs by address or size.
+- [Inodes and file mappings](metadata.md) cover the rooted namespace, raw
+  byte names, hard links, sparse growth, truncation and block reclamation.
+- [Transactions and journal](journal.md) describe how to stage data and
+  metadata, commit, handle ambiguous failures and replay a complete block set.
+- [Filesystem recovery](recovery.md) covers validated reopen, interrupted
+  recovery and the separate operation for repairing a degraded v0 header.
+- [File operations](files.md) cover handles, namespace updates, sparse I/O,
+  data initialization, commit limits and group-wide synchronization.
+- [Simulator](../platform/simulator/src/lib.rs) separates pending writes from durable
+  bytes. Its operation trace and explicit fault positions make failures reproducible.
+  This synchronous test interface leaves future Linux I/O scheduling open.
+- [Linux](linux.md) provides regular-file block I/O, read-only inspection,
+  an owner-only FUSE mount and a command-line interface.
+- [Volume format and crash model](v0.md) specifies the byte layout,
+  selection rules, durability assumptions and expected failure outcomes.
+
+## Verification
+
+[Linux CI](../.github/workflows/linux.yml) checks the Rust source headers and the
+license declared by each workspace package. It tests allocator, tree, metadata,
+journal, recovery and file examples, including three expected compile failures
+that exercise borrowing rules. It also runs these checks on pull requests and pushes to main.
+
+```sh
+cargo fmt --all -- --check
+cargo check -p astrafs-core --no-default-features
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+To build the portable library for a bare-metal target, install its Rust target
+and run the following commands. CI also builds for `aarch64-unknown-none`
+and `riscv64gc-unknown-none-elf`. These builds do not execute target code.
+
+```sh
+rustup target add x86_64-unknown-none
+cargo build -p astrafs-core --no-default-features --target x86_64-unknown-none
+```
+
+## Project map
+
+Three crates share the stable workspace. The [test workspace](harden3.md#evidence)
+keeps nightly instrumentation separate. Future work includes parallel
+storage groups and a journal per group.
+
+| Area | Working through AFS-CORE8 | Planned |
+| --- | --- | --- |
+| `core/` | device, checksum, header, volume, allocator, btree, inode, directory, file extents, transaction, journal, recovery, header repair, file operations, paged catalog | incremental updates, snapshot |
+| `platform/` | simulator, Linux file images and FUSE | yarm |
+| `fuzz/` | header, compact and paged catalogs, recovery | incremental transactions |
+| `tools/` | format, inspect and mount in the Linux CLI | fsck, benchmark |
+| `tests/` | File, metadata, tree, allocator, crash and corruption tests live in their owning crates | shared crash, concurrency and corruption suites |
+
+The [pre-Linux review](pre-linux1-review.md) records CORE7 device traffic.
+The [work checklist](TODO.md) tracks remaining Linux semantics, concurrent
+access, incremental metadata and performance measurements.

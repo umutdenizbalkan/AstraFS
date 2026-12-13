@@ -1,0 +1,46 @@
+# AstraFS production readiness
+
+**Experimental. Use private, disposable images only.** Each open item below
+needs independent evidence before a production recommendation. Keep
+milestone history and implementation tasks in the [work checklist](TODO.md).
+
+## Image integrity and recovery
+
+- [ ] Establish bounded parsing and recovery on untrusted images, including
+  resource budgets, malformed graphs and failure before installation.
+  Evidence so far includes [v0 admission limits, transfer races and short
+  coverage-guided runs](harden3.md#evidence). Extend testing beyond these
+  fixtures and address concurrent backing changes before marking this complete.
+- [ ] Demonstrate atomic publication, restart and safe block reuse for
+  multi-page metadata and incremental transactions. [CORE8](core8.md#verification)
+  covers bounded full snapshots in the simulator and Linux image tests.
+  Incremental publication and reuse under concurrent readers remain open.
+- [ ] Qualify durability and failure reporting on each supported backing
+  stack. Include physical power interruption, delayed errors, mixed writes
+  and repeated recovery. [HARDEN2](harden2.md#backing-errors) controls the
+  surviving bytes in a test filesystem.
+- [ ] Define the file data integrity policy, ship read-only consistency
+  diagnosis and demonstrate repeatable, interruption-safe opt-in repair.
+
+## Linux semantics and concurrency
+
+- [ ] Validate the supported operation and permission model, including
+  partial writes across commits, namespace persistence, error delivery,
+  mount lifecycle and resource exhaustion.
+- [ ] Demonstrate consistent reads and copies under concurrent mapping,
+  truncate, invalidation and memory pressure. Keep the [AFS-F01 regression](harden2.md#sparse-copy-correctness)
+  in both cache modes whenever the seek policy changes.
+- [ ] Verify publication and reclamation with parallel readers and writers,
+  ordered locking, cancellation, stale completions, cross-group operations
+  and bounded progress. The current adapter serializes requests.
+
+## Performance qualification
+
+- [ ] After correctness and concurrency checks, compare the backing file,
+  core and mounted paths at matched durability, with reproducible workload,
+  CPU, latency distributions, contention and write amplification. Track
+  changes against [the existing operation counts](pre-linux1-review.md#what-one-operation-costs-today).
+
+A completed milestone establishes its documented scope only. Mark a gate
+complete with links to the tested revision, environment, results and
+remaining limitations.
