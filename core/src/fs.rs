@@ -2,7 +2,7 @@
 // Copyright 2026 Umut Deniz Balkan
 
 //! Journal-backed file operations for a single storage group.
-//! Each mutation edits a private metadata copy and commits its complete
+//! Each persistent mutation commits its complete
 //! write set before making it visible. Handles belong to one live session.
 
 mod io;
@@ -15,6 +15,7 @@ use crate::{
         BlockKind, CatalogFormat, Journal, JournalError, JournalLayout, JournalState, MAX_UPDATES,
         Transaction,
     },
+    metadata::pages::published_at,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,7 +52,7 @@ impl<E> From<RecoveryError<E>> for FileError<E> {
 type Result<T, E> = core::result::Result<T, FileError<E>>;
 
 /// Two equally sized metadata banks, one scratch block, W journal images
-/// (including the catalog), and temporary space for free-map operations.
+/// (including catalog staging and any cache), and free-map scratch space.
 pub struct FileStorage<'a, const W: usize, const N: usize = DEFAULT_FANOUT> {
     pub banks: [RecoveryStorage<'a, N>; 2],
     pub scratch: &'a mut Block,
@@ -125,6 +126,28 @@ impl Handle<'_> {
     }
 }
 
+// Read mappings directly from the live bank until the first mutable
+// access. A pure overwrite needs neither a bank copy nor a dirty hint.
+struct Draft<'m, 'a, const N: usize> {
+    live: &'m Metadata<'a, N>,
+    private: &'m mut Metadata<'a, N>,
+    dirty: bool,
+}
+
+impl<'a, const N: usize> Draft<'_, 'a, N> {
+    fn get(&self) -> &Metadata<'a, N> {
+        if self.dirty { self.private } else { self.live }
+    }
+
+    fn modify(&mut self) -> &mut Metadata<'a, N> {
+        if !self.dirty {
+            self.private.copy_from(self.live);
+            self.dirty = true;
+        }
+        self.private
+    }
+}
+
 /// Exclusive session. No pending mutation is held between successful calls.
 pub struct FileSystem<'d, 'a, D, const W: usize, const N: usize = DEFAULT_FANOUT> {
     journal: Journal<'d, D>,
@@ -161,6 +184,23 @@ impl<'d, 'a, D: FreshImage, const W: usize, const N: usize> FileSystem<'d, 'a, D
         Self::initialize(device, volume_id, storage, handles, CatalogFormat::Paged)
     }
 
+    /// Opt in to incremental version 3. W reserves five buffers for the
+    /// installed catalog, five for staging and at least one for file data.
+    pub fn format_incremental<const H: usize>(
+        device: &'d mut D,
+        volume_id: [u8; 16],
+        storage: FileStorage<'a, W, N>,
+        handles: &'a mut HandleTable<H>,
+    ) -> Result<Self, D::Error> {
+        Self::initialize(
+            device,
+            volume_id,
+            storage,
+            handles,
+            CatalogFormat::Incremental,
+        )
+    }
+
     fn initialize<const H: usize>(
         device: &'d mut D,
         volume_id: [u8; 16],
@@ -175,7 +215,8 @@ impl<'d, 'a, D: FreshImage, const W: usize, const N: usize> FileSystem<'d, 'a, D
         let journal = Journal::initialize(
             device,
             volume_id,
-            W,
+            W.checked_sub(format.cache_slots())
+                .ok_or(FileError::InvalidBuffers)?,
             format.slots() as u64,
             format,
             storage.scratch,
@@ -228,7 +269,8 @@ impl<'d, 'a, D: BlockDevice, const W: usize, const N: usize> FileSystem<'d, 'a, 
     ) -> Result<Self, D::Error> {
         storage.validate()?;
         let journal = Journal::open(device, storage.scratch)?;
-        if W < journal.layout().catalog_format().slots() {
+        let format = journal.layout().catalog_format();
+        if W < format.slots() + format.cache_slots() {
             return Err(FileError::InvalidBuffers);
         }
         Self::start(
@@ -289,7 +331,7 @@ impl<'d, 'a, D: BlockDevice, const W: usize, const N: usize> FileSystem<'d, 'a, 
     fn edit<T>(
         &mut self,
         change: impl for<'b> FnOnce(
-            &mut Metadata<'a, N>,
+            &mut Draft<'_, 'a, N>,
             &mut [Option<Extent>],
             &mut Transaction<'_, 'd, 'b, D>,
             &'b mut [Block],
@@ -298,20 +340,51 @@ impl<'d, 'a, D: BlockDevice, const W: usize, const N: usize> FileSystem<'d, 'a, 
         let layout = self.journal.layout();
         let mut slots = [None; W];
         let mut tx = self.journal.begin_snapshot(&mut slots)?;
-        self.draft.copy_from(&self.live);
-        let (catalog, data) = self.images.split_at_mut(layout.catalog_format().slots());
-        let result = change(&mut self.draft, self.reclaim, &mut tx, data)?;
-        let view = self.draft.restart_view(self.reclaim)?;
-        let active = self
-            .draft
-            .encode_snapshot(layout, tx.sequence(), view, catalog)?;
-        let home = layout.metadata_range().start;
-        for (i, page) in catalog[..active].iter().enumerate().skip(1) {
-            tx.stage(BlockKind::Metadata, home + i as u64, page)?;
+        let mut draft = Draft {
+            live: &self.live,
+            private: &mut self.draft,
+            dirty: false,
+        };
+        let format = layout.catalog_format();
+        let (cache, staging) = self.images.split_at_mut(format.cache_slots());
+        let (catalog, data) = staging.split_at_mut(format.slots());
+        let result = change(&mut draft, self.reclaim, &mut tx, data)?;
+        let metadata_dirty = draft.dirty;
+        let sequence = tx.sequence();
+        let incremental = format == CatalogFormat::Incremental;
+        let mut refresh = 0;
+        if !incremental || metadata_dirty || sequence == 1 {
+            let view = draft.get().restart_view(self.reclaim)?;
+            let previous = if sequence == 1 { &[][..] } else { &cache[..] };
+            let active = draft
+                .get()
+                .encode_snapshot(layout, sequence, view, catalog, previous)?;
+            let home = layout.metadata_range().start;
+            for (i, page) in catalog[..active].iter().enumerate().skip(1) {
+                if !incremental || published_at(page, sequence) {
+                    tx.stage(BlockKind::Metadata, home + i as u64, page)?;
+                }
+            }
+            if !incremental || published_at(&catalog[0], sequence) {
+                tx.stage(BlockKind::Metadata, home, &catalog[0])?;
+                if incremental {
+                    refresh = active;
+                }
+            }
         }
-        tx.stage(BlockKind::Metadata, home, &catalog[0])?;
-        tx.commit(self.scratch)?;
-        core::mem::swap(&mut self.live, &mut self.draft);
+        // A change confined to a pinned, unlinked inode may have no
+        // persistent effect. Never publish an empty descriptor.
+        if !tx.is_empty() {
+            tx.commit(self.scratch)?;
+            for (old, new) in cache.iter_mut().zip(&catalog[..refresh]) {
+                if published_at(new, sequence) {
+                    old.copy_from_slice(new);
+                }
+            }
+        }
+        if metadata_dirty {
+            core::mem::swap(&mut self.live, &mut self.draft);
+        }
         Ok(result)
     }
 
@@ -322,7 +395,7 @@ impl<'d, 'a, D: BlockDevice, const W: usize, const N: usize> FileSystem<'d, 'a, 
             &mut [Option<Extent>],
         ) -> core::result::Result<T, MetadataError>,
     ) -> Result<T, D::Error> {
-        self.edit(|draft, scratch, _, _| Ok(op(draft, scratch)?))
+        self.edit(|draft, scratch, _, _| Ok(op(draft.modify(), scratch)?))
     }
 
     /// Read current attributes by volume-local ID, including a pinned inode.

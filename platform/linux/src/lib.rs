@@ -25,10 +25,15 @@ pub fn format_paged(path: &Path, blocks: u64, volume_id: [u8; 16]) -> io::Result
     create(path, blocks, volume_id, CatalogFormat::Paged)
 }
 
+/// Create a fresh image with version 3 incremental catalog publication.
+pub fn format_incremental(path: &Path, blocks: u64, volume_id: [u8; 16]) -> io::Result<()> {
+    create(path, blocks, volume_id, CatalogFormat::Incremental)
+}
+
 fn create(path: &Path, blocks: u64, volume_id: [u8; 16], format: CatalogFormat) -> io::Result<()> {
     let minimum = match format {
         CatalogFormat::Compact => MIN_BLOCKS,
-        CatalogFormat::Paged => MIN_PAGED_BLOCKS,
+        CatalogFormat::Paged | CatalogFormat::Incremental => MIN_PAGED_BLOCKS,
     };
     if blocks < minimum {
         return Err(io::Error::new(
@@ -46,6 +51,7 @@ fn create(path: &Path, blocks: u64, volume_id: [u8; 16], format: CatalogFormat) 
     match format {
         CatalogFormat::Compact => work.format(&mut device, volume_id),
         CatalogFormat::Paged => work.format_paged(&mut device, volume_id),
+        CatalogFormat::Incremental => work.format_incremental(&mut device, volume_id),
     }
     .map_err(operation_error)?;
     dir.sync_all()

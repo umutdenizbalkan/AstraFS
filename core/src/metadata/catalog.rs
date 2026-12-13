@@ -173,6 +173,7 @@ impl<'a, const N: usize> Metadata<'a, N> {
             sequence,
             self.full_view(),
             core::slice::from_mut(out),
+            &[],
         )
         .map(|_| ())
     }
@@ -183,11 +184,12 @@ impl<'a, const N: usize> Metadata<'a, N> {
         sequence: u64,
         view: CatalogView<'_>,
         images: &mut [Block],
+        previous: &[Block],
     ) -> Result<usize, JournalError<E>> {
         if self.group != Some(group) {
             return Err(JournalError::WrongGroup);
         }
-        let paged = group.catalog_format() == CatalogFormat::Paged;
+        let paged = group.catalog_format() != CatalogFormat::Compact;
         let required = group.catalog_format().slots();
         let images = images
             .get_mut(..required)
@@ -198,7 +200,9 @@ impl<'a, const N: usize> Metadata<'a, N> {
         let mappings = self.mappings.active().iter().flatten().filter(|run| {
             view.reclaimed.is_none() || self.inode(run.file()).is_ok_and(|inode| inode.links != 0)
         });
-        out[..8].copy_from_slice(if paged { pages::ROOT } else { MAGIC });
+        if !paged {
+            out[..8].copy_from_slice(MAGIC);
+        }
         out[8..16].copy_from_slice(&sequence.to_le_bytes());
         out[16..32].copy_from_slice(&group.header().volume_id);
         let fields = [
@@ -284,7 +288,7 @@ impl<'a, const N: usize> Metadata<'a, N> {
             append(&run.blocks().to_le_bytes())?;
         }
         let count = if paged {
-            pages::finish(group, out, pages, pos)
+            pages::finish(group, out, pages, pos, previous)
         } else {
             0
         };

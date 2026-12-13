@@ -119,23 +119,27 @@ Unlink and truncation do not securely erase raw device bytes.
 A write must have a representable exclusive end and a representable rounded
 block end. Sparse length and seek offsets can reach `u64::MAX`. Each nonempty
 write fits in one transaction or fails. With `W` image buffers and a journal
-of capacity `C`, at most `min(W, C) - R` distinct data blocks can be touched.
-Reserve `R = 1` for compact images and `R = 5` for [paged images](core8.md).
+of capacity `C`, at most `min(W - K, C) - R` data blocks can be touched.
+Reserve `R = 1` for compact images and `R = 5` for both paged formats.
+[Version 3](core9.md) uses `K = 5` cached blocks. Earlier versions use zero.
 An unaligned write can touch an extra block. Larger calls return
 `JournalError::Full` before writing any prefix.
 
 ## Commit and restart
 
-1. Copy live metadata to the inactive bank. Apply the change there and stage
-   whole data blocks. Build the [current catalog](journal.md#metadata-catalog)
-   with this transaction's sequence, even for an overwrite at unchanged EOF.
+1. Copy the live bank on the first metadata change. Apply edits to that
+   copy and stage whole data blocks. Versions 1 and 2 stage the complete
+   [catalog](journal.md#metadata-catalog) on every commit. [Version 3](core9.md)
+   can preserve an unchanged root and reuse individual pages.
 2. For recovery, omit zero-link files and their mappings and return their
    blocks to a temporary free map. The live allocator keeps those blocks
    reserved. Consequently a crash cannot leave a persistent orphan, and a
    new file cannot reuse a block still accessible through an open handle.
    Final close releases the live reservation without another disk write.
 3. Commit through the [redo journal](journal.md). Only swap banks after
-   checkpoint success. Invalid requests or capacity errors discard the
+   checkpoint success for persistent changes. In version 3 an edit to a
+   detached inode may have no persistent effect and need no commit.
+   Invalid requests or capacity errors discard the
    draft. A failed device operation invalidates the session. Reopen and
    inspect the result before retrying an ambiguous operation.
 4. `sync` issues an explicit flush. `fsync` checks the handle, then flushes
@@ -163,9 +167,10 @@ even if the caller never received success.
   fragmentation can cause `Space(TableFull)`, including on final close.
   A failed close leaves the handle live. Make space and retry or reopen
   with larger buffers, losing all open handles.
-- Supply one scratch block and R–251 image blocks. Exactly R images permit
-  only metadata changes. Formatting a paged image needs at least six.
-  Reopening a pending commit requires at least as many images as it contains.
+- Supply one scratch block and R + K through 251 image blocks. Exactly
+  R + K images permit only metadata changes. Formatting a paged image
+  needs at least six plus K. Reopening a pending commit also requires
+  enough images for all its entries plus K.
   The transaction also uses `W` temporary descriptors on the stack. The
   on-disk record budget is 3,996 bytes for compact images and 16,112 for
   paged images. A larger RAM pool cannot prevent `CatalogFull`.

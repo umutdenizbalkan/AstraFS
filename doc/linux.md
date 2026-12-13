@@ -68,6 +68,9 @@ After a daemon crash, detach a disconnected test mount with
 - `format IMAGE BLOCKS --paged` selects [CORE8](core8.md) and requires at
   least 48 blocks. It reserves 38 log slots, one root and four record
   pages. Inspection displays the catalog format and metadata range.
+- `format IMAGE BLOCKS --incremental` selects [CORE9](core9.md) with the
+  same disk reservations and minimum size. Only changed catalog pages
+  and new roots are written. The two format flags are mutually exclusive.
 - [Image access](../platform/linux/src/image.rs) checks the file type through
   an `O_PATH` descriptor and reopens that object through procfs. It rejects
   final symlinks, devices and non-regular files. The backend uses checked
@@ -75,7 +78,8 @@ After a daemon crash, detach a disconnected test mount with
   `sync_all`. A write or flush error may follow a partial effect.
 - [Inspection](../core/src/journal.rs) takes only `ReadBlocks`. It checks the
   headers, controls, selected catalog and every pending redo payload. It
-  reports redundancy, volume ID, sequence, inode and free-block counts.
+  reports redundancy, volume ID, journal sequence, metadata generation,
+  inode and free-block counts.
   **Recovery required** describes the validated committed state. No home
   blocks are exposed or installed. The command exits successfully for a
   valid pending transaction. A validation or I/O failure returns an error.
@@ -126,7 +130,7 @@ references. No open handle survives a restart.
 
 ## Durability and request limits
 
-Each successful core mutation includes a checkpoint. For a journal of C
+Each persistent core mutation includes a checkpoint. For a journal of C
 slots the adapter negotiates at most `min(32, C − R − 1) × 4096` bytes per
 request. Reserve R slots for metadata (one compact or five paged) and
 another for misalignment. Writable mounts require at least R + 2 slots.
@@ -169,6 +173,8 @@ daemon loss after sync. [Shared mapping and backing tests](harden2.md)
 check copied bytes, delayed errors, failed shutdown and subsequent recovery
 in both modes. The paged test grows a four-page catalog, moves a file,
 shrinks the catalog and checks its bytes across both cache modes.
+[Incremental tests](core9.md#verification) check overwrites and failed
+syncs across the same modes.
 
 The mounted tests were also exercised as UID 1000 in a disposable Debian
 Linux 6.12 x86-64 guest with ext4-backed image files. Process exit and

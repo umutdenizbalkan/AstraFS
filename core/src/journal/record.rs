@@ -4,7 +4,9 @@
 //! Two control blocks. Mismatched end tags distinguish a strict prefix tear
 //! from a complete transition, even when a checksum byte happens to match.
 
-use super::{BlockKind, CatalogFormat, JournalLayout, JournalState, RecordError, Update};
+use super::{
+    BlockKind, CatalogFormat, JournalLayout, JournalState, MAX_CATALOG_PAGES, RecordError, Update,
+};
 use crate::{BLOCK_SIZE, Block, Header, checksum::crc32c};
 
 pub(super) const CHECKPOINT: u64 = 2;
@@ -12,12 +14,118 @@ pub(super) const COMMIT: u64 = 3;
 pub(super) const PAYLOAD: u64 = 4;
 const COMPACT: u16 = 1;
 const PAGED: u16 = 2;
+const INCREMENTAL: u16 = 3;
 const MAGIC: &[u8; 7] = b"AFSJRNL";
 const FIRST: usize = 64;
 const WIDTH: usize = 16;
 const LAST: usize = BLOCK_SIZE - 1;
 const CRC: usize = LAST - 4;
 pub(super) const LIMIT: usize = (CRC - FIRST) / WIDTH;
+
+// Version 3 leaves room for both bindings even at maximum capacity.
+const BINDINGS: usize = 4064;
+const _: () = assert!(FIRST + (LIMIT - 1 - MAX_CATALOG_PAGES) * WIDTH <= BINDINGS);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Binding {
+    pub generation: u64,
+    pub crc: u32,
+}
+
+impl Binding {
+    fn read(b: &Block, at: usize) -> Self {
+        Self {
+            generation: u64::from_le_bytes(field(b, at)),
+            crc: u32::from_le_bytes(field(b, at + 8)),
+        }
+    }
+
+    fn write(self, b: &mut Block, at: usize) {
+        b[at..at + 8].copy_from_slice(&self.generation.to_le_bytes());
+        b[at + 8..at + 12].copy_from_slice(&self.crc.to_le_bytes());
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Publication {
+    pub root: Binding,
+    pub prior: Binding,
+    pub changed: u8,
+}
+
+impl Publication {
+    fn legacy(generation: u64, crc: u32) -> Self {
+        Self {
+            root: Binding { generation, crc },
+            ..Self::default()
+        }
+    }
+
+    fn decode(
+        b: &Block,
+        layout: JournalLayout,
+        sequence: u64,
+        count: usize,
+    ) -> Result<Self, RecordError> {
+        use RecordError::*;
+        let root = Binding::read(b, BINDINGS);
+        let prior = Binding::read(b, BINDINGS + 12);
+        let changed = b[BINDINGS + 24];
+        let publication = Self {
+            root,
+            prior,
+            changed,
+        };
+        if b[BINDINGS + 25..CRC].iter().any(|&v| v != 0) {
+            return Err(NonzeroReserved);
+        }
+        if sequence == 0 {
+            return if publication == Self::default() {
+                Ok(publication)
+            } else {
+                Err(BadControl)
+            };
+        }
+        if prior.generation >= sequence
+            || (prior.generation == 0) != (sequence == 1)
+            || (sequence == 1 && prior.crc != 0)
+            || root.generation == 0
+            || changed >> MAX_CATALOG_PAGES != 0
+        {
+            return Err(BadControl);
+        }
+        let publishes = root.generation == sequence;
+        if !publishes && (root != prior || changed != 0) {
+            return Err(Conflict);
+        }
+        if count != 0 {
+            // Require an exact suffix of changed pages in ascending order
+            // and then the new root. No metadata at all for data-only redo.
+            let home = layout.metadata_range().start;
+            let data = count
+                .checked_sub(changed.count_ones() as usize + usize::from(publishes))
+                .ok_or(BadTarget)?;
+            if data > layout.data_capacity()
+                || (0..data).any(|i| entry(b, i).0 < layout.data_range().start)
+            {
+                return Err(BadTarget);
+            }
+            let mut slot = data;
+            for i in 0..MAX_CATALOG_PAGES {
+                if changed & (1 << i) != 0 {
+                    if entry(b, slot).0 != home + 1 + i as u64 {
+                        return Err(BadTarget);
+                    }
+                    slot += 1;
+                }
+            }
+            if publishes && entry(b, slot) != (home, root.crc) {
+                return Err(BadTarget);
+            }
+        }
+        Ok(publication)
+    }
+}
 
 fn tag(sequence: u64) -> u8 {
     if sequence.is_multiple_of(2) {
@@ -27,11 +135,11 @@ fn tag(sequence: u64) -> u8 {
     }
 }
 
-// A full CRC-protected codeword has a constant CRC residue. In version
-// 2, bind the content before its embedded checksum instead. The filesystem
+// A full CRC-protected codeword has a constant CRC residue. In versions
+// 2 and 3, bind the content before its embedded checksum instead. The filesystem
 // decoder independently verifies the stored trailer of every metadata block.
 pub(super) fn payload_crc(layout: JournalLayout, home: u64, bytes: &Block) -> u32 {
-    if layout.format == CatalogFormat::Paged && layout.metadata_range().contains(&home) {
+    if layout.format != CatalogFormat::Compact && layout.metadata_range().contains(&home) {
         crc32c(&bytes[..BLOCK_SIZE - 4])
     } else {
         crc32c(bytes)
@@ -43,12 +151,13 @@ pub(super) fn encode(
     role: u64,
     sequence: u64,
     updates: &[Option<Update<'_>>],
-    checkpoint_crc: u32,
+    current: Publication,
     out: &mut Block,
-) -> u32 {
+) -> Publication {
     let version = match layout.format {
         CatalogFormat::Compact => COMPACT,
         CatalogFormat::Paged => PAGED,
+        CatalogFormat::Incremental => INCREMENTAL,
     };
     out.fill(0);
     out[0] = tag(sequence);
@@ -69,18 +178,39 @@ pub(super) fn encode(
             .copy_from_slice(&payload_crc(layout, update.home, update.bytes).to_le_bytes());
         out[pos + 12] = update.kind as u8;
     }
-    let root_crc = if version == PAGED && role == CHECKPOINT {
-        out[FIRST..FIRST + 4].copy_from_slice(&checkpoint_crc.to_le_bytes());
-        checkpoint_crc
+    let publication = if version == INCREMENTAL {
+        let mut next = current;
+        if role == COMMIT {
+            next.prior = current.root;
+            next.changed = 0;
+            let home = layout.metadata_range().start;
+            for (i, update) in updates.iter().flatten().enumerate() {
+                if update.home == home {
+                    next.root = Binding {
+                        generation: sequence,
+                        crc: entry(out, i).1,
+                    };
+                } else if update.kind == BlockKind::Metadata {
+                    next.changed |= 1 << (update.home - home - 1);
+                }
+            }
+        }
+        next.root.write(out, BINDINGS);
+        next.prior.write(out, BINDINGS + 12);
+        out[BINDINGS + 24] = next.changed;
+        next
+    } else if version == PAGED && role == CHECKPOINT {
+        out[FIRST..FIRST + 4].copy_from_slice(&current.root.crc.to_le_bytes());
+        current
     } else if version == PAGED && !updates.is_empty() {
-        entry(out, updates.len() - 1).1
+        Publication::legacy(sequence, entry(out, updates.len() - 1).1)
     } else {
-        0
+        Publication::legacy(sequence, 0)
     };
     let crc = crc32c(&out[..CRC]);
     out[CRC..LAST].copy_from_slice(&crc.to_le_bytes());
     out[LAST] = tag(sequence);
-    root_crc
+    publication
 }
 
 fn field<const N: usize>(b: &Block, at: usize) -> [u8; N] {
@@ -103,7 +233,7 @@ pub(super) enum Record {
     Complete {
         sequence: u64,
         count: usize,
-        root_crc: u32,
+        publication: Publication,
     },
     Prefix {
         first: u8,
@@ -124,6 +254,7 @@ pub(super) fn decode(
     let format = match u16::from_le_bytes(field(b, 8)) {
         COMPACT => CatalogFormat::Compact,
         PAGED => CatalogFormat::Paged,
+        INCREMENTAL => CatalogFormat::Incremental,
         _ => return Err(UnsupportedVersion),
     };
     if b[16..32] != header.volume_id
@@ -168,7 +299,12 @@ pub(super) fn decode(
     } else {
         FIRST + count * WIDTH
     };
-    if b[end..CRC].iter().any(|&byte| byte != 0) {
+    let padding_end = if format == CatalogFormat::Incremental {
+        BINDINGS
+    } else {
+        CRC
+    };
+    if b[end..padding_end].iter().any(|&byte| byte != 0) {
         return Err(NonzeroReserved);
     }
     for i in 0..count {
@@ -186,8 +322,10 @@ pub(super) fn decode(
             return Err(NonzeroReserved);
         }
     }
-    let root_crc = if checkpoint_crc {
-        u32::from_le_bytes(field(b, FIRST))
+    let publication = if format == CatalogFormat::Incremental {
+        Publication::decode(b, layout, sequence, count)?
+    } else if checkpoint_crc {
+        Publication::legacy(sequence, u32::from_le_bytes(field(b, FIRST)))
     } else if format == CatalogFormat::Paged && count != 0 {
         // Require data first, then every active page in order and the root
         // last. The root itself must agree with this page count at recovery.
@@ -203,56 +341,67 @@ pub(super) fn decode(
                 return Err(BadTarget);
             }
         }
-        entry(b, count - 1).1
+        Publication::legacy(sequence, entry(b, count - 1).1)
     } else {
-        0
+        Publication::legacy(sequence, 0)
     };
     Ok((
         layout,
         Record::Complete {
             sequence,
             count,
-            root_crc,
+            publication,
         },
     ))
 }
 
 pub(super) fn select(
+    format: CatalogFormat,
     checkpoint: Record,
     commit: Record,
-) -> Result<(JournalState, u32), RecordError> {
+) -> Result<(JournalState, Publication), RecordError> {
     use Record::*;
     match (checkpoint, commit) {
         (
             Complete {
                 sequence: k,
-                root_crc,
+                publication,
                 ..
             },
             Complete {
                 sequence,
-                root_crc: other,
+                publication: other,
                 ..
             },
-        ) if k == sequence && root_crc == other => Ok((JournalState::Clean { sequence }, root_crc)),
+        ) if k == sequence && publication == other => {
+            Ok((JournalState::Clean { sequence }, publication))
+        }
         (
-            Complete { sequence: k, .. },
+            Complete {
+                sequence: k,
+                publication: old,
+                ..
+            },
             Complete {
                 sequence,
                 count,
-                root_crc,
+                publication,
             },
-        ) if k.checked_add(1) == Some(sequence) => {
-            Ok((JournalState::Committed { sequence, count }, root_crc))
+        ) if k.checked_add(1) == Some(sequence)
+            && (format != CatalogFormat::Incremental || publication.prior == old.root) =>
+        {
+            Ok((JournalState::Committed { sequence, count }, publication))
         }
         // A prefix of the next commit cannot have changed any home block.
         (
             Complete {
-                sequence, root_crc, ..
+                sequence,
+                publication,
+                ..
             },
             Prefix { first, last },
         ) if sequence != u64::MAX && last == tag(sequence) && first == tag(sequence + 1) => {
-            Ok((JournalState::Clean { sequence }, root_crc))
+            Ok((JournalState::Clean { sequence }, publication))
         }
         // A prefix of the next checkpoint leaves a complete commit to redo.
         (
@@ -260,10 +409,10 @@ pub(super) fn select(
             Complete {
                 sequence,
                 count,
-                root_crc,
+                publication,
             },
         ) if sequence != 0 && first == tag(sequence) && last == tag(sequence - 1) => {
-            Ok((JournalState::Committed { sequence, count }, root_crc))
+            Ok((JournalState::Committed { sequence, count }, publication))
         }
         _ => Err(RecordError::Conflict),
     }

@@ -10,16 +10,13 @@ The [Linux guide](linux.md) describes the first working mount. See
 [Linux integration](#linux-integration) for remaining checks and the
 [pre-Linux review](pre-linux1-review.md) for baseline device traffic.
 
-## Milestone order after CORE8
+## Milestone order after CORE9
 
 Keep the [CORE7 operation counts](pre-linux1-review.md#what-one-operation-costs-today)
 as a regression reference. Defer [AFS-PERF1](#performance-and-storage-experiments)
 until the correctness and concurrency checks below pass. Separate reviews
 can refine this sequence.
 
-- [ ] **AFS-CORE9** — Support incremental metadata updates. Define the
-  relationship between journal sequence and metadata generation before
-  omitting unchanged catalog pages from data-only transactions.
 - [ ] **AFS-CONC1** — Support concurrent readers with independent buffers
   and a serialized writer. Specify consistent views, physical block lifetime,
   transaction reservation and [lock order](#transactions-recovery-and-operations).
@@ -54,7 +51,13 @@ can refine this sequence.
 - [x] **AFS-CORE8** — Add an opt-in [durable root and up to four
   checksummed pages](core8.md). Verify full-snapshot publication, bounded
   recovery, stale page reuse and [commit and replay cuts](../platform/simulator/tests/paged.rs).
-  Keep version 1 readable and writable. Incremental commits remain in CORE9.
+  Keep version 1 readable and writable.
+- [x] **AFS-CORE9** — Add [incremental publication](core9.md) in opt-in
+  version 3. Bind the journal sequence to a root generation and exact
+  page set. Preserve unchanged pages and omit the catalog on data-only
+  writes. Verify [commit and replay cuts](../platform/simulator/tests/paged/incremental.rs)
+  and [failed syncs](../platform/linux/tests/mounted/backing.rs) for
+  one exclusive session. Versions 1 and 2 retain full snapshots.
 - [ ] Define a migration path and support metadata beyond the fixed page
   reservation. Specify page ownership, reachability and safe reclamation
   before introducing shared or dynamically allocated metadata.
@@ -91,8 +94,8 @@ can refine this sequence.
   mutation to one transaction. Support open handles across rename and
   unlink, and explicit group synchronization.
   [Read and write](../core/src/fs/io.rs) sparse files, initialize recycled
-  storage and update clipped tails in place. Include the current catalog in
-  every transaction, even data-only overwrites. Verify [file semantics](../platform/simulator/tests/files.rs)
+  storage and update clipped tails in place. Versions 1 and 2 include the
+  catalog on data-only overwrites. Verify [file semantics](../platform/simulator/tests/files.rs)
   and [crash outcomes](../platform/simulator/tests/files/crash.rs).
 - [ ] Support writes larger than a single journal transaction. Define short
   write and error semantics before splitting a request across commits.
@@ -161,7 +164,8 @@ can refine this sequence.
   Define isolation for same-size edits during writes and timestamp collisions
   before accepting untrusted inputs.
 - [x] Recheck [aggregate bounds](core8.md#bounds-and-recovery) and exercise
-  [page crossings](../fuzz/fuzz_targets/paged.rs) on paged images.
+  [page crossings](../fuzz/fuzz_targets/paged.rs) on paged images. Check
+  [publication clocks and bytes](../fuzz/fuzz_targets/publication.rs) on version 3.
 - [x] Map Linux inode IDs, attributes, offsets and access modes in the
   [adapter](../platform/linux/src/mount.rs). Track lookup references, open
   files and directory snapshots separately. Serialize requests, reserve

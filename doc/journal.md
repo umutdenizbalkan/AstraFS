@@ -126,12 +126,14 @@ and checkpoints it. Another interruption can repeat the same full-block
 writes. Replay on a clean group performs no I/O. This is physical block
 replay. Use [CORE6 filesystem recovery](recovery.md) directly when
 rebuilding a live namespace. It checks catalog semantics before installation
-and requires a catalog with the current transaction sequence.
+and checks the selected generation against the journal controls.
 
 ## Experimental layout
 
 This section describes version 1. See [CORE8](core8.md) for version 2,
 including its root checksum, page order and restrictions on raw access.
+[CORE9](core9.md) specifies version 3 bindings, sparse metadata updates
+and recovery of a data-only transaction.
 
 `Journal::format` initializes a version 1 journal on a fresh image. It validates
 the layout before claiming the image, runs the [v0 format](v0.md), writes

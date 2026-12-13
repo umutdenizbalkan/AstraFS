@@ -622,3 +622,61 @@ fn paged_format_is_explicit_and_preserves_the_misaligned_linux_request_budget() 
     assert_eq!(fs.read_at(f, 4095, &mut out).unwrap(), out.len());
     assert_eq!(out, data);
 }
+
+#[test]
+fn incremental_cli_keeps_33_data_slots_and_exposes_the_last_metadata_change() {
+    use astrafs_core::journal::CatalogFormat;
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("incremental");
+    assert!(astrafs_linux::format_incremental(&path, 47, VOLUME).is_err());
+    assert!(!path.exists());
+    assert!(
+        Command::new(BIN)
+            .arg("format")
+            .arg(&path)
+            .args(["128", "--incremental"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let report = inspect(&path).unwrap();
+    assert_eq!(report.layout.catalog_format(), CatalogFormat::Incremental);
+    assert_eq!(report.layout.data_capacity(), 33);
+    assert_eq!(report.metadata_generation, 1);
+
+    let mut workspace = Workspace::default();
+    let mut data = vec![0x19; 128 * 1024];
+    for (i, byte) in [0x19, 0x57, 0x80].into_iter().enumerate() {
+        let mut device = Image::open(&path).unwrap();
+        let mut fs = workspace.reopen(&mut device).unwrap();
+        let handle = if i == 0 {
+            fs.create(ROOT, b"file", Access::ReadWrite).unwrap()
+        } else {
+            let handle = fs.open(ROOT, b"file", Access::ReadWrite).unwrap();
+            let mut got = vec![0; data.len()];
+            assert_eq!(fs.read_at(handle, 4095, &mut got).unwrap(), data.len());
+            assert_eq!(got, data);
+            handle
+        };
+        data.fill(byte);
+        assert_eq!(fs.write_at(handle, 4095, &data).unwrap(), data.len());
+    }
+    let before = fs::read(&path).unwrap();
+    let summary = Command::new(BIN)
+        .arg("inspect")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(summary.status.success());
+    let text = String::from_utf8(summary.stdout).unwrap();
+    for expected in [
+        "catalog=Incremental metadata=42..47",
+        "metadata_generation=3",
+        "clean sequence=5",
+    ] {
+        assert!(text.contains(expected), "{text}");
+    }
+    assert!(astrafs_linux::format_incremental(&path, 128, VOLUME).is_err());
+    assert_eq!(before, fs::read(&path).unwrap());
+}

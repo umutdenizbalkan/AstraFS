@@ -199,7 +199,7 @@ fn corrupt_or_impossible_records_fail_closed_even_with_valid_crc() {
     let base = sim.into_durable();
     for (at, value, error) in [
         (1, 1, BadControl),
-        (8, 3, UnsupportedVersion),
+        (8, 4, UnsupportedVersion),
         (10, 2, BadControl),
         (11, 1, BadControl),
         (12, 0, BadLayout),
