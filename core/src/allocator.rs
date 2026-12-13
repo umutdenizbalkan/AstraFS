@@ -81,6 +81,15 @@ impl Extent {
         self.end() - self.start
     }
 
+    /// Split at a block count relative to the beginning, clipping to this run.
+    pub(crate) fn split(self, keep: u64) -> (Option<Self>, Option<Self>) {
+        let boundary = self.start + keep.min(self.blocks());
+        (
+            Self::between(self.start, boundary),
+            Self::between(boundary, self.end()),
+        )
+    }
+
     // An extent created for a larger device can be passed to a smaller one.
     fn check_end(self, geometry: Geometry) -> Result<(), AllocError> {
         if self.end() > geometry.blocks() {
@@ -178,6 +187,18 @@ impl<'a> FreeSpace<'a> {
     /// relative to block zero. Choose the lowest start representable in the
     /// available slots, preserving all alignment padding as free space.
     pub fn allocate(&mut self, blocks: u64, alignment: u64) -> Result<Extent, AllocError> {
+        let (i, run, taken) = self.find_run(blocks, alignment)?;
+        self.carve(i, run, taken)?;
+        Ok(taken)
+    }
+
+    // Allow file mappings to check metadata capacity and initialize data
+    // before publishing the exact same allocation with reserve().
+    pub(crate) fn candidate(&self, blocks: u64, alignment: u64) -> Result<Extent, AllocError> {
+        self.find_run(blocks, alignment).map(|(_, _, taken)| taken)
+    }
+
+    fn find_run(&self, blocks: u64, alignment: u64) -> Result<(usize, Extent, Extent), AllocError> {
         if blocks == 0 {
             return Err(AllocError::ZeroLength);
         }
@@ -210,8 +231,7 @@ impl<'a> FreeSpace<'a> {
                 start = last;
             }
             let taken = Extent::new(self.geometry, start, blocks)?;
-            self.carve(i, run, taken)?;
-            return Ok(taken);
+            return Ok((i, run, taken));
         }
         Err(failure)
     }
@@ -270,6 +290,43 @@ impl<'a> FreeSpace<'a> {
             (None, None) => self.insert(i, extent)?,
         }
         self.free_blocks += extent.blocks();
+        Ok(())
+    }
+
+    // Truncate can return many disjoint runs. Validate the whole batch on
+    // scratch first, so even a late TableFull leaves the live map untouched.
+    pub(crate) fn release_many(
+        &mut self,
+        mut runs: impl Iterator<Item = Extent>,
+        scratch: &mut [Option<Extent>],
+    ) -> Result<(), AllocError> {
+        let Some(first) = runs.next() else {
+            return Ok(());
+        };
+        let Some(second) = runs.next() else {
+            return self.release(first);
+        };
+        if scratch.len() < self.used {
+            return Err(AllocError::TableFull);
+        }
+        scratch[..self.used].copy_from_slice(self.active());
+        let mut trial = FreeSpace {
+            geometry: self.geometry,
+            slots: scratch,
+            used: self.used,
+            free_blocks: self.free_blocks,
+        };
+        trial.release(first)?;
+        trial.release(second)?;
+        for run in runs {
+            trial.release(run)?;
+        }
+        if trial.used > self.slots.len() {
+            return Err(AllocError::TableFull);
+        }
+        self.slots[..trial.used].copy_from_slice(trial.active());
+        self.used = trial.used;
+        self.free_blocks = trial.free_blocks;
         Ok(())
     }
 

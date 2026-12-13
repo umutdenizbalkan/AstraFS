@@ -10,10 +10,15 @@ mod btree;
 mod checksum;
 mod device;
 mod header;
+mod metadata;
 mod volume;
 
 pub use allocator::{AllocError, Extent, FreeSpace, FreeSpaceIndex, SizeIndexPage};
 pub use btree::{BPlusTree, TreeError, TreePage};
 pub use device::{BLOCK_SIZE, Block, BlockDevice, FreshImage, Geometry, GeometryError, ReadBlocks};
 pub use header::{Damage, DecodeError, Header};
+pub use metadata::{
+    Allocation, DirEntry, FileExtent, Inode, InodeId, InodeKind, InodeSlot, MAX_NAME_LEN, Mapping,
+    Metadata, MetadataError,
+};
 pub use volume::{Error, Probe, Redundancy, format, probe};

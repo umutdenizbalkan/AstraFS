@@ -11,7 +11,7 @@ use core::ops::{Bound, RangeBounds};
 mod tests;
 
 const END: usize = usize::MAX;
-const DEFAULT_FANOUT: usize = 254;
+pub(crate) const DEFAULT_FANOUT: usize = 254;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TreeError {

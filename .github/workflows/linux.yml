@@ -61,10 +61,10 @@ jobs:
       - run: cargo check -p astrafs-core --no-default-features
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
-      - name: Test allocator and tree examples
+      - name: Test allocator, tree and metadata examples
         run: |
           cargo build --locked -p astrafs-core
-          for guide in doc/allocator.md doc/btree.md
+          for guide in doc/allocator.md doc/btree.md doc/metadata.md
           do
             rustdoc --test --edition=2024 "$guide" \
               --extern astrafs_core=target/debug/libastrafs_core.rlib -L dependency=target/debug/deps
