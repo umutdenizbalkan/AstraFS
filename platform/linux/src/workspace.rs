@@ -101,6 +101,8 @@ impl Workspace {
         Ok(())
     }
 
+    /// Enforce the Linux offset and minimum request limits before replay.
+    /// Read-only inspection can still diagnose a portable image outside them.
     pub fn reopen<'d, 'a, D: BlockDevice>(
         &'a mut self,
         device: &'d mut D,
@@ -116,6 +118,8 @@ impl Workspace {
                 .map_err(|_| FileError::InvalidBuffers)?,
             reclaim: &mut self.reclaim,
         };
-        FileSystem::reopen(device, storage, &mut self.handles)
+        FileSystem::reopen_if(device, storage, &mut self.handles, |layout, state| {
+            layout.capacity() >= 3 && state.max_file_size() <= i64::MAX as u64
+        })
     }
 }

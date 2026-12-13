@@ -228,3 +228,59 @@ fn a_lost_write_acknowledgement_changes_visibility_but_does_not_flush() {
         assert_eq!(buf, ZERO);
     }
 }
+
+#[test]
+fn interrupted_flush_selects_sectors_from_latest_writes_only() {
+    for mask in 0..=u8::MAX {
+        let mut dev = Simulator::new(3).unwrap();
+        dev.write(1, &[3; BLOCK_SIZE]).unwrap();
+        dev.flush().unwrap();
+        dev.write(0, &[4; BLOCK_SIZE]).unwrap();
+        dev.write(1, &[5; BLOCK_SIZE]).unwrap();
+        let latest = std::array::from_fn(|i| 16 + (i / 512) as u8);
+        dev.write(1, &latest).unwrap();
+        dev.write(2, &[6; BLOCK_SIZE]).unwrap();
+        dev.inject_flush_cut_at(6, &[(2, 0xff), (1, mask)]).unwrap();
+        assert_eq!(dev.flush(), Err(SimError::PowerLoss));
+        assert_eq!(dev.capacity(), Err(SimError::PoweredOff));
+        let mut dev = Simulator::reopen(dev.into_durable());
+        let mut buf = ZERO;
+        dev.read(0, &mut buf).unwrap();
+        assert_eq!(buf, ZERO);
+        dev.read(1, &mut buf).unwrap();
+        for (i, sector) in buf.as_chunks::<512>().0.iter().enumerate() {
+            let value = if mask & (1 << i) == 0 {
+                3
+            } else {
+                16 + i as u8
+            };
+            assert_eq!(*sector, [value; 512]);
+        }
+        dev.read(2, &mut buf).unwrap();
+        assert_eq!(buf, [6; BLOCK_SIZE]);
+    }
+}
+
+#[test]
+fn invalid_sector_schedule_cannot_partially_persist() {
+    let mut dev = Simulator::new(3).unwrap();
+    dev.write(0, &[7; BLOCK_SIZE]).unwrap();
+    let invalid = Err(SimError::InvalidSchedule);
+    assert_eq!(dev.inject_flush_cut_at(0, &[]), invalid);
+    assert_eq!(dev.inject_flush_cut_at(1, &[(0, 1), (0, 2)]), invalid);
+    assert!(matches!(
+        dev.inject_flush_cut_at(1, &[(3, 1)]),
+        Err(SimError::Geometry(_))
+    ));
+    dev.inject_flush_cut_at(1, &[(0, 255), (1, 1)]).unwrap();
+    assert_eq!(dev.inject_at(1, Fault::Io(Edge::Before)), invalid);
+    assert_eq!(dev.flush(), invalid);
+    dev.inject_flush_cut_at(2, &[]).unwrap();
+    assert_eq!(dev.capacity(), Err(SimError::InvalidSchedule));
+    let mut buf = ZERO;
+    dev.read(0, &mut buf).unwrap();
+    assert_eq!(buf, [7; BLOCK_SIZE]);
+    let mut dev = Simulator::reopen(dev.into_durable());
+    dev.read(0, &mut buf).unwrap();
+    assert_eq!(buf, ZERO);
+}

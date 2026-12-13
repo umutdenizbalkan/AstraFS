@@ -197,6 +197,15 @@ impl<'a, const N: usize> Metadata<'a, N> {
         self.index.len()
     }
 
+    /// Largest logical length, including sparse tails. Walk only live records.
+    pub fn max_file_size(&self) -> u64 {
+        self.index
+            .range(..)
+            .map(|(_, slot)| self.record(slot as usize).size_bytes)
+            .max()
+            .unwrap_or(0)
+    }
+
     fn slot(&self, id: InodeId) -> Result<usize, MetadataError> {
         // Index values are exclusively populated from local slot numbers.
         self.index

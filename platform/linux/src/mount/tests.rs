@@ -118,3 +118,22 @@ fn handle_exhaustion_cannot_publish_a_new_name() {
         assert!(a.fs.lookup(InodeId::ROOT, b"no").is_err());
     });
 }
+
+#[test]
+fn sparse_seek_checks_handles_and_offsets() {
+    session(CacheMode::WriteThrough, |a| {
+        let (attr, fh) = a.create_file(1, OsStr::new("x"), libc::O_WRONLY).unwrap();
+        let ino = attr.ino;
+        assert_eq!(
+            a.sparse_seek(ino, fh, -1, libc::SEEK_DATA),
+            Err(libc::EINVAL)
+        );
+        assert_eq!(a.sparse_seek(ino, fh, 0, libc::SEEK_CUR), Err(libc::EINVAL));
+        assert_eq!(a.sparse_seek(ino, fh, 0, libc::SEEK_HOLE), Err(libc::ENXIO));
+        assert_eq!(a.sparse_seek(1, fh, 0, libc::SEEK_DATA), Err(libc::EBADF));
+        a.write_file(ino, fh, 4096, b"x", false).unwrap();
+        assert_eq!(a.sparse_seek(ino, fh, 0, libc::SEEK_DATA), Ok(4096));
+        a.release_file(ino, fh).unwrap();
+        assert_eq!(a.sparse_seek(ino, fh, 0, libc::SEEK_DATA), Err(libc::EBADF));
+    });
+}

@@ -77,6 +77,9 @@ After a daemon crash, detach a disconnected test mount with
   blocks are exposed or installed. The command exits successfully for a
   valid pending transaction. A validation or I/O failure returns an error.
   Inspection does not check all stored file data or authenticate an image.
+- Before replay, [writable reopen](hardening.md#image-admission) verifies
+  that the journal has at least three slots and every logical file size
+  fits a signed 64-bit offset. An incompatible snapshot remains inspectable.
 - `mount` opens the image for writing and may replay a committed log before
   attaching FUSE. This can change the image even if a later mount step
   fails. It never repairs headers automatically. Stop on a device error
@@ -84,7 +87,9 @@ After a daemon crash, detach a disconnected test mount with
 - Readers share an advisory file lock. A writer requires an exclusive lock.
   Other programs can ignore these locks. Keep the image and mountpoint in
   a trusted directory and avoid external edits, path replacement and
-  additional mounts. Size checks cannot protect against all such races.
+  additional mounts. Changes visible in length, mtime or ctime between
+  operations invalidate the session. These checks can miss concurrent edits
+  and coarse timestamps. They cost extra metadata queries per block.
 
 ## Linux behavior
 
@@ -100,6 +105,7 @@ report the Unix epoch. Use this for single-user testing only.
 | --- | --- |
 | Lookup, attributes, readdir | Raw byte names, monotonic inode IDs, zero entry/attribute TTL, per-open directory listing and stable offsets. |
 | Create, open, read, write, truncate | Regular files, access modes, positional I/O, zero-filled holes and safe tail reuse. Negative offsets fail with `EINVAL`. Oversized writes fail with `EFBIG`. |
+| Sparse seek | Write-through uses the [core mappings](files.md#byte-io) for `SEEK_DATA` and `SEEK_HOLE`. Writeback uses Linux's conservative size-based fallback. Both return `ENXIO` at and beyond EOF. |
 | Links and directory changes | Hard links, mkdir, rmdir, unlink and atomic in-group rename including replacement and `RENAME_NOREPLACE`. Directory cycles fail with `EINVAL`. Unsupported rename flags return `EOPNOTSUPP`. |
 | Capacity | Data or catalog exhaustion returns `ENOSPC`. The single 4 KiB catalog may fill first. Statfs reports data blocks and leaves inode limits unspecified. |
 | Handles | 256 simultaneous user opens including directories. Exhaustion returns `EMFILE`. Unknown or mismatched handles return `EBADF`. A separate limit of 1024 distinct retained lookup IDs bounds directory tombstones. |
@@ -142,11 +148,13 @@ cargo test --locked -p astrafs-linux --test mounted -- --ignored --test-threads=
 
 The ordinary suite runs [image and recovery tests](../platform/linux/tests/images.rs)
 and [adapter tests](../platform/linux/src/mount/tests.rs) without FUSE access.
-The second command runs four [kernel mount tests](../platform/linux/tests/mounted.rs).
+The second command runs seven [kernel mount tests](../platform/linux/tests/mounted.rs).
 [Linux CI](../.github/workflows/linux.yml) runs these in a dedicated job.
 They cover both cache modes, replacement of an open file, cross-directory
-rename, hard links, partial writes, truncation, remount, space exhaustion
-and daemon loss after sync.
+rename and flags, hard links, exclusive creation, competing appenders,
+sparse seeks, partial writes, truncation, remount, space exhaustion and
+daemon loss after sync. [One test](hardening.md#backing-file-errors)
+deliberately provokes a failed shutdown in both modes.
 
 The mounted tests were also exercised as UID 1000 in a disposable Debian
 Linux 6.12 x86-64 guest with ext4-backed image files. Process exit and

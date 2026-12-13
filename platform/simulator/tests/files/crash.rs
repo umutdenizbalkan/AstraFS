@@ -362,3 +362,123 @@ fn live_reopen_fences_a_visible_commit_after_lost_acknowledgement() {
     assert_eq!(fs.read_at(h, (B - 2) as u64, &mut buf), Ok(4));
     assert_eq!(&buf, b"ZZcd");
 }
+
+// Extend changes two data blocks and the catalog. Select persistence at
+// the flush itself so even later writes can survive ahead of earlier ones.
+fn cut_extension(image: &Image, phase: Phase, sectors: &[(u64, u8)]) -> Image {
+    let mut sim = Simulator::reopen(image.clone());
+    let last_write = match phase {
+        Phase::Log => Write(6),
+        Phase::Publish => Write(3),
+        Phase::Install => Write(9),
+        Phase::Checkpoint => Write(2),
+        _ => unreachable!(),
+    };
+    let trace = Change::Extend.trace();
+    let at = trace.iter().position(|op| *op == last_write).unwrap() + 1;
+    assert_eq!(trace[at], Flush);
+    sim.inject_flush_cut_at(OPEN.len() + at, sectors).unwrap();
+    let mut pool = Pool::<5>::default();
+    let mut table = HandleTable::<1>::default();
+    let mut fs = FileSystem::reopen(&mut sim, pool.storage(), &mut table).unwrap();
+    let src = fs.open(ROOT, b"a", ReadWrite).unwrap();
+    assert_eq!(
+        fs.write_at(src, (2 * B - 2) as u64, b"abcd"),
+        Err(Error::Journal(JournalError::Io {
+            phase,
+            source: SimError::PowerLoss
+        }))
+    );
+    assert_eq!(fs.state(), JournalState::ReopenRequired { phase });
+    assert_eq!(&sim.trace()[OPEN.len()..], &trace[..=at]);
+    sim.into_durable()
+}
+
+#[test]
+fn every_block_subset_and_rotated_sector_masks_at_log_and_home_flushes() {
+    let image = seed();
+    for (phase, blocks) in [(Phase::Log, [4, 5, 6]), (Phase::Install, [11, 13, 9])] {
+        let run = |masks: [u8; 3]| {
+            let sectors = std::array::from_fn::<_, 3, _>(|i| (blocks[i], masks[i]));
+            let cut = cut_extension(&image, phase, &sectors);
+            Change::Extend.check(cut, phase == Phase::Install);
+        };
+        for subset in 0..8 {
+            run(std::array::from_fn(|i| {
+                if subset & (1 << i) != 0 { 255 } else { 0 }
+            }));
+        }
+        for mask in 0..=u8::MAX {
+            run([mask, mask.rotate_left(3), !mask]);
+        }
+    }
+}
+
+#[test]
+fn control_sector_subsets_recover_or_refuse_without_writes() {
+    use astrafs_core::journal::RecordError;
+    let image = seed();
+    for (phase, block) in [(Phase::Publish, 3), (Phase::Checkpoint, 2)] {
+        for mask in 0..=u8::MAX {
+            let cut = cut_extension(&image, phase, &[(block, mask)]);
+            // In this three-entry transaction the changed fields are all
+            // in sector 0 and the checksum and final tag are in sector 7.
+            if mask & 0x81 == 0x80 {
+                let mut sim = Simulator::reopen(cut);
+                let mut pool = Pool::<5>::default();
+                let mut table = HandleTable::<1>::default();
+                let result = FileSystem::reopen(&mut sim, pool.storage(), &mut table);
+                assert_eq!(
+                    result.err(),
+                    Some(Error::Journal(JournalError::InvalidRecord(
+                        RecordError::Conflict
+                    )))
+                );
+                assert_eq!(sim.trace(), &OPEN[..5]);
+            } else {
+                let committed = phase == Phase::Checkpoint || mask & 0x81 == 0x81;
+                Change::Extend.check(cut, committed);
+            }
+        }
+    }
+}
+
+#[test]
+fn repeated_partial_home_flushes_keep_the_committed_redo_available() {
+    use astrafs_core::RecoveryError;
+    let mut cut = cut_extension(&seed(), Phase::Install, &[(9, 0xff)]);
+    let replay = [
+        Capacity,
+        Read(0),
+        Read(1),
+        Read(2),
+        Read(3),
+        Read(3),
+        Read(4),
+        Read(5),
+        Read(6),
+        Flush,
+        Write(11),
+        Write(13),
+        Write(9),
+        Flush,
+    ];
+    for mask in [0x02, 0x40, 0x55, 0xaa, 0xff] {
+        let mut sim = Simulator::reopen(cut);
+        sim.inject_flush_cut_at(replay.len() - 1, &[(11, mask), (13, !mask), (9, mask)])
+            .unwrap();
+        let mut pool = Pool::<5>::default();
+        let mut table = HandleTable::<1>::default();
+        let result = FileSystem::reopen(&mut sim, pool.storage(), &mut table);
+        assert_eq!(
+            result.err(),
+            Some(Error::Recovery(RecoveryError::Journal(JournalError::Io {
+                phase: Phase::Install,
+                source: SimError::PowerLoss,
+            })))
+        );
+        assert_eq!(sim.trace(), replay);
+        cut = sim.into_durable();
+        Change::Extend.check(cut.clone(), true);
+    }
+}

@@ -422,7 +422,20 @@ impl<'d, D: BlockDevice> Journal<'d, D> {
         images: &mut [Block],
         storage: RecoveryStorage<'a, N>,
     ) -> Result<Metadata<'a, N>, RecoveryError<D::Error>> {
+        self.recover_if(scratch, images, storage, |_, _| true)
+    }
+
+    pub(crate) fn recover_if<'a, const N: usize>(
+        &mut self,
+        scratch: &mut Block,
+        images: &mut [Block],
+        storage: RecoveryStorage<'a, N>,
+        accept: impl FnOnce(JournalLayout, &Metadata<'_, N>) -> bool,
+    ) -> Result<Metadata<'a, N>, RecoveryError<D::Error>> {
         let (metadata, redo) = self.validate_snapshot(scratch, images, storage)?;
+        if !accept(self.layout, &metadata) {
+            return Err(RecoveryError::RejectedSnapshot);
+        }
         if let Some(redo) = redo {
             self.install_redo(redo)?;
         }

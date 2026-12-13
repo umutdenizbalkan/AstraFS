@@ -11,7 +11,9 @@ use crate::{
     Block, BlockDevice, DirEntry, Extent, FreshImage, Inode, InodeId, InodeKind, Metadata,
     MetadataError, RecoveryError, RecoveryStorage,
     btree::DEFAULT_FANOUT,
-    journal::{BlockKind, Journal, JournalError, JournalState, MAX_UPDATES, Transaction},
+    journal::{
+        BlockKind, Journal, JournalError, JournalLayout, JournalState, MAX_UPDATES, Transaction,
+    },
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,7 +151,16 @@ impl<'d, 'a, D: FreshImage, const W: usize, const N: usize> FileSystem<'d, 'a, D
             return Err(FileError::InvalidBuffers);
         }
         let journal = Journal::format(device, volume_id, W, 1, storage.scratch)?;
-        let mut fs = Self::start(journal, storage, handles, true)?;
+        let mut fs = Self::start(journal, storage, handles, |journal, _, _, a| {
+            Ok(Metadata::for_empty_group(
+                journal.layout(),
+                a.pages,
+                a.inodes,
+                a.entries,
+                a.mappings,
+                a.free,
+            )?)
+        })?;
         fs.edit(|_, _, _, _| Ok(()))?;
         Ok(fs)
     }
@@ -162,16 +173,38 @@ impl<'d, 'a, D: BlockDevice, const W: usize, const N: usize> FileSystem<'d, 'a, 
         storage: FileStorage<'a, W, N>,
         handles: &'a mut HandleTable<H>,
     ) -> Result<Self, D::Error> {
+        Self::reopen_if(device, storage, handles, |_, _| true)
+    }
+
+    /// Check platform limits against the validated checkpoint or committed
+    /// snapshot. Rejection leaves the device untouched. If accepted, replay
+    /// uses precisely the already validated buffers, without a second read.
+    pub fn reopen_if<const H: usize>(
+        device: &'d mut D,
+        storage: FileStorage<'a, W, N>,
+        handles: &'a mut HandleTable<H>,
+        accept: impl FnOnce(JournalLayout, &Metadata<'_, N>) -> bool,
+    ) -> Result<Self, D::Error> {
         storage.validate()?;
         let journal = Journal::open(device, storage.scratch)?;
-        Self::start(journal, storage, handles, false)
+        Self::start(
+            journal,
+            storage,
+            handles,
+            |journal, scratch, images, bank| Ok(journal.recover_if(scratch, images, bank, accept)?),
+        )
     }
 
     fn start<const H: usize>(
         mut journal: Journal<'d, D>,
         storage: FileStorage<'a, W, N>,
         handles: &'a mut HandleTable<H>,
-        fresh: bool,
+        load: impl FnOnce(
+            &mut Journal<'d, D>,
+            &mut Block,
+            &mut [Block],
+            RecoveryStorage<'a, N>,
+        ) -> Result<Metadata<'a, N>, D::Error>,
     ) -> Result<Self, D::Error> {
         let FileStorage {
             banks: [a, b],
@@ -179,18 +212,7 @@ impl<'d, 'a, D: BlockDevice, const W: usize, const N: usize> FileSystem<'d, 'a, 
             images,
             reclaim,
         } = storage;
-        let live = if fresh {
-            Metadata::for_empty_group(
-                journal.layout(),
-                a.pages,
-                a.inodes,
-                a.entries,
-                a.mappings,
-                a.free,
-            )?
-        } else {
-            journal.recover(scratch, images, a)?
-        };
+        let live = load(&mut journal, scratch, images, a)?;
         let draft = live.draft(b.pages, b.inodes, b.entries, b.mappings, b.free)?;
         handles.volume = journal.layout().header().volume_id;
         handles.slots.fill(None);

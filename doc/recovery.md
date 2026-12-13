@@ -6,6 +6,11 @@ editable [namespace](metadata.md) and the exact free map in caller-owned
 memory. It never initializes a missing catalog or infers free space from
 device size.
 
+[FileSystem::reopen_if](../core/src/fs.rs) lets a caller check the validated
+layout and metadata before the first replay write or flush. Rejection returns
+`RecoveryError::RejectedSnapshot`. The Linux backend uses this to enforce
+[its limits](hardening.md#image-admission) on both clean and pending images.
+
 ## Recover after a lost commit acknowledgement
 
 This example cuts power just after the commit flush, before the first home
@@ -156,4 +161,4 @@ These checks establish structural consistency under the [simulator fault
 model](v0.md#limits). They cannot prove the caller staged every data change,
 detect a complete rollback of the entire device, authenticate contents or
 check file data after checkpointing. Multi-page metadata, concurrent access,
-mounts and real-device testing remain [open](TODO.md).
+production mounts and real-device testing remain [open](TODO.md).

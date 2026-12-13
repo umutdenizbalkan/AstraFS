@@ -82,6 +82,9 @@ The [Linux guide](linux.md) describes the first working mount. See
   [Linux FUSE](linux.md) with write-through and opt-in writeback.
   [Test both modes](../platform/linux/tests/mounted.rs) using a real Linux
   kernel, including unmount, remount, space exhaustion and daemon loss.
+- [x] **AFS-HARDEN1** — Check Linux limits before replay, stop on observed
+  image changes, test backing errors and partial persistence, and implement
+  sparse seeks. See the [results and limits](hardening.md).
 
 ### Image access and inspection
 
@@ -93,8 +96,13 @@ The [Linux guide](linux.md) describes the first working mount. See
   corrupt and interrupted images without writing or flushing.
 - [x] [Compare image bytes with the simulator](../platform/linux/tests/images.rs)
   after file I/O and rename. Test process exit after sync and interrupted replay.
-- [ ] Inject short transfers, EINTR and delayed backing-file I/O errors at
-  the Linux syscall boundary. Verify recovery and error delivery on remount.
+- [x] Inject short transfers, zero progress, EINTR, partial-write EIO and
+  errors after real syncs in [descriptor tests](../platform/linux/src/image/tests.rs).
+  Verify replacement and space ownership after reopening at each barrier.
+- [x] Check [journal capacity and logical file sizes](hardening.md#image-admission)
+  before replay. Preserve read-only inspection of incompatible snapshots.
+- [ ] Exercise kernel-originated delayed backing errors and failed syncs with
+  unknown persistence on a controlled fault-injection backend.
 
 ### First writable mount
 
@@ -103,9 +111,10 @@ The [Linux guide](linux.md) describes the first working mount. See
 - [x] Exercise 512 deterministic mutations of headers, controls, log payloads
   and a pending catalog, including recomputed checksums. Check bounded reads
   and zero installation on rejected transactions in the [image tests](../platform/linux/tests/images.rs).
-- [ ] Extend this corpus with coverage-guided fuzzing, concurrent external
-  modification tests and hostile-image resource limits before considering
-  use with untrusted inputs.
+- [x] Stop on visible external edits and [verify EIO at file and directory
+  sync and failed shutdown](../platform/linux/tests/mounted.rs) in both modes.
+- [ ] Extend the corpus with coverage-guided fuzzing, races during transfers
+  and hostile-image resource limits before considering untrusted inputs.
 - [x] Map Linux inode IDs, attributes, offsets and access modes in the
   [adapter](../platform/linux/src/mount.rs). Track lookup references, open
   files and directory snapshots separately. Serialize requests, reserve
@@ -126,9 +135,13 @@ The [Linux guide](linux.md) describes the first working mount. See
   the [initial operation and errno matrix](linux.md#linux-behavior).
 - [ ] Stress shared mmap, cache invalidation, truncate races, delayed EIO
   and error delivery during sync and teardown.
-- [ ] Extend Linux compatibility tests for rename flags, atomic append,
-  exclusive creation, symlinks and loops, `O_TMPFILE`, sparse seek and
-  hole punching. Verify unsupported operations and errno mappings.
+- [x] [Test exclusive creation, competing small appends, no-replace rename
+  and unsupported exchange](../platform/linux/tests/mounted.rs). Test precise
+  write-through sparse seeks and the conservative writeback fallback before
+  sync, after sync and after remount.
+- [ ] Test larger appends across request boundaries, symlinks and loops,
+  `O_TMPFILE` and hole punching. Check unsupported operations and errno.
+  Investigate precise writeback sparse seeks with dirty pages.
 - [ ] Define ownership, modes, timestamps, xattrs, ACLs and quotas. Test
   authorization, accounting and rollback across restart and failed updates.
 - [ ] Isolate any FFI and unsafe code in platform adapters. Audit lifetimes,
@@ -142,9 +155,11 @@ The [Linux guide](linux.md) describes the first working mount. See
   [Linux CLI](../platform/linux/src/main.rs).
 - [ ] Provide consistency checking (`fsck`) and benchmarking tools. Separate
   diagnosis from opt-in repair. Test repeated and interrupted repairs on copies.
-- [ ] Extend crash and corruption tests to reordered writes between barriers,
-  non-prefix sector tears, stale reads, correlated damage and repeated recovery.
-  Check atomicity and space ownership. Model broken flush promises separately.
+- [x] Test [reordered block and sector persistence](hardening.md#interrupted-flushes)
+  at log, commit, home and checkpoint flushes, including repeated interruption
+  of the same recovery. Check atomicity, space ownership and safe refusal.
+- [ ] Extend the fault model to stale reads, correlated damage and competing
+  pending versions of a block. Model broken flush promises separately.
   Validate against real OS caches and storage behavior before hardware claims.
 - [ ] Decide how to detect file data corruption after checkpoint and whether
   any deployment needs authenticated images. Specify evidence and recovery

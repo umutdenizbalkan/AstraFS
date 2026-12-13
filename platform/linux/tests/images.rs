@@ -422,3 +422,100 @@ fn inspect_and_recovery_refuse_the_same_malformed_transactions_before_writes() {
     }
     assert!(rejected > 300);
 }
+
+#[test]
+fn linux_declines_oversized_committed_file_before_replay() {
+    use astrafs_core::{RecoveryError, fs::FileError};
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("image");
+    format(&path, BLOCKS, VOLUME).unwrap();
+    let home = inspect(&path).unwrap().layout.metadata_range().start;
+    let mut work = Workspace::default();
+    {
+        let mut image = Image::open(&path).unwrap();
+        let mut fs = work.reopen(&mut image).unwrap();
+        let f = fs.create(ROOT, b"sparse", Access::Write).unwrap();
+        fs.truncate(f, i64::MAX as u64).unwrap();
+        let mut stop = Stop { image, at: home };
+        let mut fs = work.reopen(&mut stop).unwrap();
+        let f = fs.open(ROOT, b"sparse", Access::Write).unwrap();
+        assert!(fs.truncate(f, i64::MAX as u64 + 1).is_err());
+    }
+    let before = fs::read(&path).unwrap();
+    let report = inspect(&path).unwrap();
+    assert!(matches!(report.state, JournalState::Committed { .. }));
+    assert!(matches!(
+        work.reopen(&mut Image::open(&path).unwrap()),
+        Err(FileError::Recovery(RecoveryError::RejectedSnapshot))
+    ));
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(inspect(&path).unwrap(), report);
+}
+
+#[test]
+fn maximum_misaligned_write_cannot_replay_a_mixed_descriptor() {
+    use astrafs_core::{
+        fs::FileError,
+        journal::{JournalError, Phase, RecordError},
+    };
+    use astrafs_simulator::{Operation::*, SimError};
+
+    let mut work = Workspace::default();
+    let mut sim = Simulator::new(BLOCKS).unwrap();
+    work.format(&mut sim, VOLUME).unwrap();
+    let mut fs = work.reopen(&mut sim).unwrap();
+    fs.create(ROOT, b"max", Access::ReadWrite).unwrap();
+    let free = fs.free_blocks().unwrap();
+    let seed = sim.into_durable();
+    let data = vec![0x6d; 128 * 1024];
+    // Six reads including capacity, one fence, 34 log images, flush,
+    // descriptor write, then the interrupted publication flush.
+    let publish = 6 + 1 + 34 + 2;
+    // Only sectors 0, 1 and 7 change. Exercise all eight combinations.
+    for mask in [0, 1, 2, 3, 0x80, 0x81, 0x82, 0x83] {
+        let mut sim = Simulator::reopen(seed.clone());
+        sim.inject_flush_cut_at(publish, &[(3, mask)]).unwrap();
+        let mut fs = work.reopen(&mut sim).unwrap();
+        let f = fs.open(ROOT, b"max", Access::ReadWrite).unwrap();
+        assert_eq!(
+            fs.write_at(f, 1, &data),
+            Err(FileError::Journal(JournalError::Io {
+                phase: Phase::Publish,
+                source: SimError::PowerLoss,
+            }))
+        );
+        assert_eq!(&sim.trace()[publish - 1..], &[Write(3), Flush]);
+
+        let mut sim = Simulator::reopen(sim.into_durable());
+        let reopened = work.reopen(&mut sim);
+        let rejection = match mask {
+            2 | 0x81 => Some(RecordError::BadChecksum),
+            0x80 | 0x82 => Some(RecordError::Conflict),
+            _ => None,
+        };
+        if let Some(reason) = rejection {
+            assert_eq!(
+                reopened.err(),
+                Some(FileError::Journal(JournalError::InvalidRecord(reason)))
+            );
+            assert!(
+                sim.trace()
+                    .iter()
+                    .all(|op| matches!(op, Capacity | Read(_)))
+            );
+            continue;
+        }
+        let mut fs = reopened.unwrap();
+        let f = fs.open(ROOT, b"max", Access::Read).unwrap();
+        if mask == 0x83 {
+            let mut actual = vec![0xff; data.len() + 1];
+            assert_eq!(fs.read(f, &mut actual), Ok(data.len() + 1));
+            assert_eq!(actual[0], 0);
+            assert_eq!(actual[1..], data);
+            assert_eq!(fs.free_blocks(), Ok(free - 33));
+        } else {
+            assert_eq!(fs.stat(f).unwrap().size_bytes, 0);
+            assert_eq!(fs.free_blocks(), Ok(free));
+        }
+    }
+}

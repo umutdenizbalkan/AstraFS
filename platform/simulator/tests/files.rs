@@ -487,3 +487,77 @@ fn short_reclaim_storage_cannot_expose_an_unrecoverable_unlink() {
     assert_eq!(fs.read(file, &mut buf), Ok(4));
     assert_eq!(&buf, b"keep");
 }
+
+#[test]
+fn sparse_queries_follow_logical_runs_and_keep_the_cursor() {
+    let mut sim = Simulator::new(32).unwrap();
+    let mut pool = Pool::<5>::default();
+    let mut handles = HandleTable::<2>::default();
+    let mut fs = FileSystem::format(&mut sim, ID, pool.storage(), &mut handles).unwrap();
+    let f = fs.create(ROOT, b"a", Write).unwrap();
+    let other = fs.create(ROOT, b"gap", Write).unwrap();
+    assert_eq!(fs.next_data(f, 0), Ok(None));
+    assert_eq!(fs.next_hole(f, 0), Ok(None));
+    let b = B as u64;
+    fs.seek(f, 73).unwrap();
+    fs.write_at(f, 0, &[0; B]).unwrap();
+    fs.write_at(other, 0, b"x").unwrap();
+    fs.write_at(f, b, &[1; B]).unwrap();
+    fs.write_at(f, 3 * b, b"z").unwrap();
+    assert_eq!(fs.next_data(f, 17), Ok(Some(17)));
+    assert_eq!(fs.next_hole(f, 0), Ok(Some(2 * b)));
+    assert_eq!(fs.next_hole(f, 2 * b + 7), Ok(Some(2 * b + 7)));
+    assert_eq!(fs.next_data(f, 2 * b), Ok(Some(3 * b)));
+    assert_eq!(fs.next_hole(f, 3 * b), Ok(Some(3 * b + 1)));
+    assert_eq!(fs.next_data(f, 3 * b + 1), Ok(None));
+    assert_eq!(fs.next_hole(f, 3 * b + 1), Ok(None));
+    fs.truncate(f, b + 7).unwrap();
+    fs.truncate(f, u64::MAX).unwrap();
+    fs.unlink(ROOT, b"a").unwrap();
+    assert_eq!(fs.next_hole(f, 1), Ok(Some(b + 7)));
+    assert_eq!(fs.next_data(f, b + 7), Ok(None));
+    assert_eq!(fs.next_data(f, u64::MAX - 1), Ok(None));
+    assert_eq!(fs.next_hole(f, u64::MAX), Ok(None));
+    assert_eq!(fs.position(f), Ok(73));
+    fs.close(f).unwrap();
+    assert_eq!(fs.next_hole(f, 0), Err(Error::InvalidHandle));
+    assert_eq!(fs.next_data(f, 0), Err(Error::InvalidHandle));
+}
+
+#[test]
+fn declined_pending_snapshot_does_no_device_mutations() {
+    use astrafs_core::RecoveryError;
+    use astrafs_simulator::{Edge, Fault, Operation::*};
+
+    let mut sim = Simulator::new(32).unwrap();
+    let mut pool = Pool::<2>::default();
+    let mut handles = HandleTable::<2>::default();
+    FileSystem::format(&mut sim, ID, pool.storage(), &mut handles).unwrap();
+    // Clean open reads capacity, both headers, both controls and the catalog.
+    // Fence, log, flush, commit, then cut just after publication.
+    let mut sim = Simulator::reopen(sim.into_durable());
+    sim.inject_at(10, Fault::PowerCut(Edge::After)).unwrap();
+    let mut fs = FileSystem::reopen(&mut sim, pool.storage(), &mut handles).unwrap();
+    assert!(fs.create(ROOT, b"pending", ReadWrite).is_err());
+    let mut sim = Simulator::reopen(sim.into_durable());
+    let result = FileSystem::reopen_if(
+        &mut sim,
+        pool.storage(),
+        &mut handles,
+        |layout, snapshot| {
+            assert_eq!(snapshot.inode_count(), 2);
+            layout.capacity() >= 3
+        },
+    );
+    assert_eq!(
+        result.err(),
+        Some(Error::Recovery(RecoveryError::RejectedSnapshot))
+    );
+    assert!(
+        sim.trace()
+            .iter()
+            .all(|op| matches!(op, Capacity | Read(_)))
+    );
+    let fs = FileSystem::reopen(&mut sim, pool.storage(), &mut handles).unwrap();
+    assert!(fs.lookup(ROOT, b"pending").is_ok());
+}
