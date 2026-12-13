@@ -7,7 +7,7 @@ mod callbacks;
 
 use crate::{Image, Workspace, operation_error, workspace::OPEN_LIMIT};
 use astrafs_core::{
-    AllocError, BLOCK_SIZE, Inode, InodeId, InodeKind, MetadataError as Meta,
+    AllocError, BLOCK_SIZE, Inode, InodeId, InodeKind, MetadataError as Meta, RecoveryError,
     fs::{Access, FileError as Error, FileSystem, Handle},
     journal::{JournalError, MAX_UPDATES},
 };
@@ -54,7 +54,13 @@ pub fn mount(path: &Path, directory: &Path, cache: CacheMode) -> io::Result<()> 
         .map_err(|e| io::Error::new(e.kind(), format!("cannot access /dev/fuse: {e}")))?;
     let mut image = Image::open(path)?;
     let mut work = Workspace::default();
-    let mut fs = work.reopen(&mut image).map_err(operation_error)?;
+    let mut fs = work.reopen(&mut image).map_err(|err| match err {
+        Error::Recovery(RecoveryError::RejectedSnapshot) => io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "mount requires at least three journal slots and file sizes within signed 64-bit offsets",
+        ),
+        other => operation_error(other),
+    })?;
     let adapter = Adapter::new(&mut fs, cache)?;
     fuser::mount2(
         adapter,
@@ -354,6 +360,19 @@ impl<'s, 'd, 'a> Adapter<'s, 'd, 'a> {
             let close = self.fs.close(tmp);
             result.and(close).map_err(errno)
         }
+    }
+
+    fn sparse_seek(&self, ino: u64, fh: u64, offset: i64, whence: i32) -> Result<i64> {
+        let handle = self.file(ino, fh)?;
+        let offset = u64::try_from(offset).map_err(|_| libc::EINVAL)?;
+        let pos = match whence {
+            libc::SEEK_DATA => self.fs.next_data(handle, offset),
+            libc::SEEK_HOLE => self.fs.next_hole(handle, offset),
+            _ => return Err(libc::EINVAL),
+        }
+        .map_err(errno)?
+        .ok_or(libc::ENXIO)?;
+        pos.try_into().map_err(|_| libc::EOVERFLOW)
     }
 
     fn read_file(&mut self, ino: u64, fh: u64, offset: i64, size: u32) -> Result<Vec<u8>> {

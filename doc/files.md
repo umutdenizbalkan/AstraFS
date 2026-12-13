@@ -98,6 +98,13 @@ absolute offset, even beyond EOF. Reads stop at EOF and leave the rest of
 the caller's buffer untouched on success. Discard the output on an I/O error.
 An empty write leaves length and sequence unchanged.
 
+`next_data` and `next_hole` query the first matching byte at or after a
+position without changing the cursor, reading storage or allocating blocks.
+Mapped zeros count as data. Physically separate adjacent runs have no
+logical hole between them. A query from inside a file can find the implicit
+hole at EOF. Both queries return `None` when starting at or beyond EOF.
+See [Linux behavior](linux.md#linux-behavior) for writeback restrictions.
+
 `truncate` leaves cursors alone. Sparse growth allocates nothing. Shrink
 returns whole blocks and clips the visible part of a retained block. Holes
 and clipped bytes read as zero. A partial overwrite reads the old block,

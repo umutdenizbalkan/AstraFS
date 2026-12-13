@@ -10,7 +10,7 @@ use std::{
     io::{self, ErrorKind, Result},
     os::{
         fd::AsRawFd,
-        unix::fs::{FileExt, OpenOptionsExt},
+        unix::fs::{FileExt, MetadataExt, OpenOptionsExt},
     },
     path::Path,
 };
@@ -21,9 +21,51 @@ fn invalid(reason: &'static str) -> io::Error {
     io::Error::new(ErrorKind::InvalidInput, reason)
 }
 
+// Advisory locks only coordinate cooperating processes. Check for visible
+// changes between operations as well. Reads can update atime, so exclude it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+impl Stamp {
+    fn read(file: &File, geometry: Geometry) -> Result<Self> {
+        let m = file.metadata()?;
+        if m.len() != geometry.blocks() * B {
+            return Err(io::Error::new(ErrorKind::InvalidData, "image size changed"));
+        }
+        Ok(Self {
+            modified: (m.mtime(), m.mtime_nsec()),
+            changed: (m.ctime(), m.ctime_nsec()),
+        })
+    }
+}
+
 struct Backing {
     file: File,
     geometry: Geometry,
+    stamp: Option<Stamp>,
+    #[cfg(test)]
+    faults: tests::Faults,
+}
+
+// Use the standard exact-transfer loops in both production and fault tests.
+impl FileExt for Backing {
+    fn read_at(&self, buf: &mut [u8], offset: u64) -> Result<usize> {
+        #[cfg(test)]
+        let buf = {
+            let n = self.faults.limit(tests::Call::Read, buf.len())?;
+            &mut buf[..n]
+        };
+        self.file.read_at(buf, offset)
+    }
+
+    fn write_at(&self, buf: &[u8], offset: u64) -> Result<usize> {
+        #[cfg(test)]
+        let buf = &buf[..self.faults.limit(tests::Call::Write, buf.len())?];
+        self.file.write_at(buf, offset)
+    }
 }
 
 impl Drop for Backing {
@@ -35,6 +77,17 @@ impl Drop for Backing {
 }
 
 impl Backing {
+    fn new(file: File, geometry: Geometry) -> Result<Self> {
+        let stamp = Some(Stamp::read(&file, geometry)?);
+        Ok(Self {
+            file,
+            geometry,
+            stamp,
+            #[cfg(test)]
+            faults: tests::Faults::default(),
+        })
+    }
+
     fn open(path: &Path, writable: bool) -> Result<Self> {
         // Pin the inode without invoking any device's open method, following
         // a final symlink or blocking on a FIFO. Reopen that exact object.
@@ -58,28 +111,60 @@ impl Backing {
         if !len.is_multiple_of(B) {
             return Err(invalid("image length is not a multiple of 4096"));
         }
-        Ok(Self {
-            file,
-            geometry: geometry(len / B)?,
-        })
+        Self::new(file, geometry(len / B)?)
     }
 
-    fn check(&self) -> Result<()> {
-        if self.file.metadata()?.len() != self.geometry.blocks() * B {
-            return Err(io::Error::new(ErrorKind::InvalidData, "image size changed"));
+    // Leave the stamp absent on failure. Even restoring the old size or
+    // timestamps must not let a failed session resume.
+    fn check(&mut self) -> Result<()> {
+        let expected = self.stamp.take();
+        if expected.is_none() || expected != Some(Stamp::read(&self.file, self.geometry)?) {
+            return Err(io::Error::new(
+                ErrorKind::InvalidData,
+                "image changed or I/O failed, reopen required",
+            ));
         }
+        self.stamp = expected;
         Ok(())
     }
 
-    fn offset(&self, block: u64) -> Result<u64> {
+    fn offset(&mut self, block: u64) -> Result<u64> {
         self.check()?;
         self.geometry
             .byte_offset(block)
             .map_err(|_| invalid("block outside image"))
     }
 
-    fn read(&self, block: u64, out: &mut Block) -> Result<()> {
-        self.file.read_exact_at(out, self.offset(block)?)
+    fn read(&mut self, block: u64, out: &mut Block) -> Result<()> {
+        let offset = self.offset(block)?;
+        self.read_exact_at(out, offset)
+            .inspect_err(|_| self.stamp = None)?;
+        self.check()
+    }
+
+    fn write(&mut self, block: u64, data: &Block) -> Result<()> {
+        let offset = self.offset(block)?;
+        self.stamp = None;
+        self.write_all_at(data, offset)?;
+        self.stamp = Some(Stamp::read(&self.file, self.geometry)?);
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        self.check()?;
+        loop {
+            let result = self.file.sync_all();
+            #[cfg(test)]
+            let result = result.and_then(|_| self.faults.limit(tests::Call::Sync, 0).map(|_| ()));
+            match result {
+                Ok(()) => return self.check(),
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    self.stamp = None;
+                    return Err(e);
+                }
+            }
+        }
     }
 }
 
@@ -132,7 +217,7 @@ impl Image {
         file.try_lock()?;
         file.set_len(blocks * B)?;
         Ok(Self {
-            backing: Backing { file, geometry },
+            backing: Backing::new(file, geometry)?,
             fresh: true,
         })
     }
@@ -161,13 +246,11 @@ impl ReadBlocks for Image {
 impl BlockDevice for Image {
     fn write(&mut self, block: u64, data: &Block) -> Result<()> {
         self.fresh = false;
-        let offset = self.backing.offset(block)?;
-        self.backing.file.write_all_at(data, offset)
+        self.backing.write(block, data)
     }
 
     fn flush(&mut self) -> Result<()> {
-        self.backing.check()?;
-        self.backing.file.sync_all()
+        self.backing.flush()
     }
 }
 
@@ -177,3 +260,6 @@ impl FreshImage for Image {
         Ok(std::mem::take(&mut self.fresh))
     }
 }
+
+#[cfg(test)]
+mod tests;

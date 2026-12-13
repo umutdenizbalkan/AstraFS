@@ -4,7 +4,7 @@
 use super::*;
 use fuser::{
     Filesystem, KernelConfig, ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory, ReplyEmpty,
-    ReplyEntry, ReplyOpen, ReplyStatfs, ReplyWrite, Request, TimeOrNow, consts,
+    ReplyEntry, ReplyLseek, ReplyOpen, ReplyStatfs, ReplyWrite, Request, TimeOrNow, consts,
 };
 use std::time::{Duration, SystemTime};
 
@@ -178,6 +178,25 @@ impl Filesystem for Adapter<'_, '_, '_> {
     fn open(&mut self, _: &Request<'_>, ino: u64, flags: i32, reply: ReplyOpen) {
         let fh = get!(reply, self.open_file(ino, flags));
         reply.opened(fh, 0);
+    }
+
+    fn lseek(
+        &mut self,
+        _: &Request<'_>,
+        ino: u64,
+        fh: u64,
+        offset: i64,
+        whence: i32,
+        reply: ReplyLseek,
+    ) {
+        // Dirty writeback pages can extend the file or fill holes before
+        // the daemon sees any write. ENOSYS selects Linux's size-based
+        // fallback for the whole connection, including subsequent seeks.
+        if self.cache == CacheMode::Writeback {
+            return reply.error(libc::ENOSYS);
+        }
+        let position = get!(reply, self.sparse_seek(ino, fh, offset, whence));
+        reply.offset(position);
     }
 
     fn read(

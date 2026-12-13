@@ -53,13 +53,18 @@ pub enum SimError {
     PoweredOff,
 }
 
+enum Scheduled {
+    Single(Fault),
+    FlushCut(BTreeMap<u64, u8>),
+}
+
 pub struct Simulator {
     durable: Image,
     pending: Blocks,
     fresh: bool,
     powered: bool,
     trace: Vec<Operation>,
-    fault: Option<(usize, Fault)>,
+    fault: Option<(usize, Scheduled)>,
 }
 
 impl Simulator {
@@ -100,19 +105,68 @@ impl Simulator {
     /// Arm one fault at an absolute zero-based trace index, including capacity.
     /// A format on a new device uses indices 1..=4 for write, flush, write, flush.
     pub fn inject_at(&mut self, index: usize, fault: Fault) -> Result<(), SimError> {
+        if let Fault::Tear(n) = fault
+            && n > BLOCK_SIZE
+        {
+            return Err(SimError::InvalidPrefix(n));
+        }
+        self.schedule(index, Scheduled::Single(fault))
+    }
+
+    /// Cut power during this flush, persisting only selected sectors of
+    /// the latest pending block values. Bit i selects bytes 512*i..512*(i+1).
+    /// Omitted blocks lose all pending bytes. No successful flush is weakened.
+    pub fn inject_flush_cut_at(
+        &mut self,
+        index: usize,
+        sectors: &[(u64, u8)],
+    ) -> Result<(), SimError> {
+        let mut selected = BTreeMap::new();
+        for &(block, mask) in sectors {
+            self.durable
+                .geometry
+                .byte_offset(block)
+                .map_err(SimError::Geometry)?;
+            if selected.insert(block, mask).is_some() {
+                return Err(SimError::InvalidSchedule);
+            }
+        }
+        self.schedule(index, Scheduled::FlushCut(selected))
+    }
+
+    fn schedule(&mut self, index: usize, fault: Scheduled) -> Result<(), SimError> {
         if !self.powered {
             return Err(SimError::PoweredOff);
         }
         if self.fault.is_some() || index < self.trace.len() {
             return Err(SimError::InvalidSchedule);
         }
-        if let Fault::Tear(n) = fault
-            && n > BLOCK_SIZE
-        {
-            return Err(SimError::InvalidPrefix(n));
-        }
         self.fault = Some((index, fault));
         Ok(())
+    }
+
+    fn cut_flush(&mut self, op: Operation, sectors: BTreeMap<u64, u8>) -> SimError {
+        // Validate all targets first. A bad script must never persist a subset.
+        if op != Operation::Flush || sectors.keys().any(|n| !self.pending.contains_key(n)) {
+            return SimError::InvalidSchedule;
+        }
+        for (block, mask) in sectors {
+            if mask == 0 {
+                continue;
+            }
+            let written = &self.pending[&block];
+            let stable = self
+                .durable
+                .blocks
+                .entry(block)
+                .or_insert_with(|| Box::new([0; BLOCK_SIZE]));
+            for (i, sector) in stable.as_chunks_mut::<512>().0.iter_mut().enumerate() {
+                if mask & (1 << i) != 0 {
+                    sector.copy_from_slice(&written[i * 512..(i + 1) * 512]);
+                }
+            }
+        }
+        self.cut_power()
     }
 
     fn cut_power(&mut self) -> SimError {
@@ -135,6 +189,10 @@ impl Simulator {
         self.trace.push(op);
         let Some((_, fault)) = self.fault.take_if(|(at, _)| *at == index) else {
             return effect(self);
+        };
+        let fault = match fault {
+            Scheduled::Single(fault) => fault,
+            Scheduled::FlushCut(sectors) => return Err(self.cut_flush(op, sectors)),
         };
         match fault {
             Fault::Io(Edge::Before) => Err(SimError::InjectedIo),

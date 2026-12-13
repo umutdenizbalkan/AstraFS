@@ -203,8 +203,10 @@ I/O errors and cuts, all 32,776 prefixes across eight writes, interrupted
 replay, repeated torn attempts and live reopen after lost acknowledgements.
 A second durable reopen checks the checkpoint and each home block.
 
-The model assumes exclusive access, ordered effects, honest flushes and
-prefix tears. The tag test cannot distinguish damage that exactly mimics
+The prefix guarantee assumes exclusive access, ordered effects, honest
+flushes and prefix tears. [HARDEN1](hardening.md#interrupted-flushes)
+also tests selected sector tears and reordering between barriers. Some
+incomplete controls require refusing recovery. The tag test cannot distinguish damage that exactly mimics
 a prefix. Arbitrary sector subsets, reordered persistence, correlated damage,
 CRC collisions and real device behavior are outside this guarantee. The
 format provides no authentication. Multi-page catalogs, concurrent groups,

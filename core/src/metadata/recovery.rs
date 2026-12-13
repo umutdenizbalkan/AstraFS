@@ -56,6 +56,8 @@ pub enum RecoveryError<E> {
     Catalog(CatalogError),
     /// Caller buffers are insufficient or have an invalid tree fanout.
     Storage(MetadataError),
+    /// The caller declined this validated snapshot before replay.
+    RejectedSnapshot,
 }
 
 impl<E> From<JournalError<E>> for RecoveryError<E> {

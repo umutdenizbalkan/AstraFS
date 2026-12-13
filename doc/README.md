@@ -9,6 +9,10 @@ FUSE, write a file and read it back after remount. The default uses
 write-through caching. Writeback is experimental. The v0 headers, journal
 and one-block catalog are unchanged. Use private test images only.
 
+[AFS-HARDEN1](hardening.md) checks Linux limits before replay, detects
+visible backing-file changes and adds sparse seek support. Its crash tests
+cover partial persistence of multiple blocks at a single flush.
+
 See the [work checklist](TODO.md) for completed milestones and remaining work.
 
 ## Licensing and contributions

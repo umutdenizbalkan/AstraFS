@@ -23,6 +23,37 @@ impl<D: BlockDevice, const W: usize, const N: usize> FileSystem<'_, '_, D, W, N>
         Ok(())
     }
 
+    /// First mapped byte at or after offset. This query leaves the cursor
+    /// alone. Mapped zeros are data, including initialized block padding.
+    pub fn next_data(&self, handle: Handle<'_>, offset: u64) -> Result<Option<u64>, D::Error> {
+        let id = self.file(handle)?.id;
+        match self.live.map_offset(id, offset)? {
+            Mapping::Eof => Ok(None),
+            Mapping::Data { .. } => Ok(Some(offset)),
+            Mapping::Hole { bytes } => {
+                let end = offset.checked_add(bytes).ok_or(FileError::OffsetOverflow)?;
+                Ok((end < self.live.inode(id)?.size_bytes).then_some(end))
+            }
+        }
+    }
+
+    /// First hole at or after offset, including an implicit hole at EOF
+    /// only when starting inside the file. Leaves the cursor alone.
+    pub fn next_hole(&self, handle: Handle<'_>, offset: u64) -> Result<Option<u64>, D::Error> {
+        let id = self.file(handle)?.id;
+        let mut pos = offset;
+        loop {
+            match self.live.map_offset(id, pos)? {
+                Mapping::Eof => return Ok((pos != offset).then_some(pos)),
+                Mapping::Hole { .. } => return Ok(Some(pos)),
+                // Physically separate runs can be logically adjacent.
+                Mapping::Data { bytes, .. } => {
+                    pos = pos.checked_add(bytes).ok_or(FileError::OffsetOverflow)?;
+                }
+            }
+        }
+    }
+
     /// Change length without changing the cursor. Growth creates holes.
     pub fn truncate(&mut self, handle: Handle<'_>, size: u64) -> Result<(), D::Error> {
         let file = self.file(handle)?;
