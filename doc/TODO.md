@@ -10,15 +10,13 @@ The [Linux guide](linux.md) describes the first working mount. See
 [Linux integration](#linux-integration) for remaining checks and the
 [pre-Linux review](pre-linux1-review.md) for baseline device traffic.
 
-## Milestone order after HARDEN2
+## Milestone order after HARDEN3
 
 Keep the [CORE7 operation counts](pre-linux1-review.md#what-one-operation-costs-today)
 as a regression reference. Defer [AFS-PERF1](#performance-and-storage-experiments)
 until the correctness and concurrency checks below pass. Separate reviews
 can refine this sequence.
 
-- [ ] **AFS-HARDEN3** — Extend parser testing and bounds on work for
-  [untrusted images](#first-writable-mount).
 - [ ] **AFS-CORE8** — Introduce [checksummed metadata pages and durable
   roots](#foundation-and-metadata). Specify format compatibility, recovery
   and safe reclamation before changing the catalog.
@@ -151,8 +149,15 @@ can refine this sequence.
   and zero installation on rejected transactions in the [image tests](../platform/linux/tests/images.rs).
 - [x] Stop on visible external edits and [verify EIO at file and directory
   sync and failed shutdown](../platform/linux/tests/mounted.rs) in both modes.
-- [ ] Extend the corpus with coverage-guided fuzzing, races during transfers
-  and hostile-image resource limits before considering untrusted inputs.
+- [x] **AFS-HARDEN3** — Bound v0 inspection and recovery with
+  [seven admission limits](harden3.md#admission-limits). Test clean and
+  pending snapshots, rejection before installation and retry.
+- [x] Run [coverage-guided checks](harden3.md#evidence) for headers,
+  directory and extent decoding, interrupted commits and replay. Exercise
+  visible external changes during short positional reads and writes.
+- [ ] Extend campaigns and retain regression cases for more metadata graphs.
+  Define isolation for same-size edits during writes and timestamp collisions
+  before accepting untrusted inputs. Revisit aggregate work limits for CORE8.
 - [x] Map Linux inode IDs, attributes, offsets and access modes in the
   [adapter](../platform/linux/src/mount.rs). Track lookup references, open
   files and directory snapshots separately. Serialize requests, reserve

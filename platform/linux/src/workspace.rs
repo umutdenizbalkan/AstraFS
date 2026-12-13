@@ -3,7 +3,7 @@
 
 use astrafs_core::{
     BLOCK_SIZE, Block, BlockDevice, DirEntry, Extent, FileExtent, FreshImage, InodeSlot,
-    ReadBlocks, RecoveryError, RecoveryStorage, TreePage,
+    ReadBlocks, RecoveryError, RecoveryLimits, RecoveryStorage, TreePage,
     fs::{FileError, FileStorage, FileSystem, HandleTable},
     journal::{self, Inspection, MAX_UPDATES},
 };
@@ -50,6 +50,7 @@ impl Bank {
 /// Buffers live outside the portable core. Allocate the largest replay set on
 /// the heap, even when creating new volumes with a smaller journal.
 pub struct Workspace {
+    limits: RecoveryLimits,
     banks: [Bank; 2],
     scratch: Block,
     images: Vec<Block>,
@@ -61,6 +62,7 @@ pub struct Workspace {
 impl Default for Workspace {
     fn default() -> Self {
         Self {
+            limits: RecoveryLimits::default(),
             banks: [Bank::new(), Bank::new()],
             scratch: [0; BLOCK_SIZE],
             images: vec![[0; BLOCK_SIZE]; MAX_UPDATES],
@@ -71,15 +73,22 @@ impl Default for Workspace {
 }
 
 impl Workspace {
+    /// Set admission limits for both inspect and reopen. These limits do
+    /// not restrict edits after opening or change fixed buffer sizes.
+    pub fn set_recovery_limits(&mut self, limits: RecoveryLimits) {
+        self.limits = limits;
+    }
+
     pub fn inspect<D: ReadBlocks>(
         &mut self,
         device: &mut D,
     ) -> Result<Inspection, RecoveryError<D::Error>> {
-        journal::inspect(
+        journal::inspect_with_limits(
             device,
             &mut self.scratch,
             &mut self.images,
             self.banks[0].storage(),
+            self.limits,
         )
     }
 
@@ -118,8 +127,12 @@ impl Workspace {
                 .map_err(|_| FileError::InvalidBuffers)?,
             reclaim: &mut self.reclaim,
         };
-        FileSystem::reopen_if(device, storage, &mut self.handles, |layout, state| {
-            layout.capacity() >= 3 && state.max_file_size() <= i64::MAX as u64
-        })
+        FileSystem::reopen_with_policy(
+            device,
+            storage,
+            &mut self.handles,
+            self.limits,
+            |layout, state| layout.capacity() >= 3 && state.max_file_size() <= i64::MAX as u64,
+        )
     }
 }

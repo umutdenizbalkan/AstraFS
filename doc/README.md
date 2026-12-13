@@ -9,6 +9,9 @@ FUSE, write a file and read it back after remount. The default uses
 write-through caching. Writeback is experimental. The v0 headers, journal
 and one-block catalog are unchanged. Use private test images only.
 
+[AFS-HARDEN3](harden3.md) adds admission limits for inspection and recovery
+and checks header, catalog and journal behavior with coverage-guided tests.
+
 [AFS-HARDEN2](harden2.md) fixes a sparse-copy omission with writable shared
 mappings. Both cache modes report all bytes below EOF as data. A failed
 shutdown identifies the journal phase and warns about ambiguous commits.
@@ -86,13 +89,15 @@ cargo build -p astrafs-core --no-default-features --target x86_64-unknown-none
 
 ## Project map
 
-Three crates share one workspace. Future work includes parallel storage
-groups and a journal per group.
+Three crates share the stable workspace. The [test workspace](harden3.md#evidence)
+keeps nightly instrumentation separate. Future work includes parallel
+storage groups and a journal per group.
 
-| Area | Working through AFS-HARDEN2 | Planned |
+| Area | Working through AFS-HARDEN3 | Planned |
 | --- | --- | --- |
 | `core/` | device, checksum, header, volume, allocator, btree, inode, directory, file extents, transaction, journal, recovery, header repair, file operations | snapshot |
 | `platform/` | simulator, Linux file images and FUSE | yarm |
+| `fuzz/` | header, catalog and recovery properties | multi-page metadata |
 | `tools/` | format, inspect and mount in the Linux CLI | fsck, benchmark |
 | `tests/` | File, metadata, tree, allocator, crash and corruption tests live in their owning crates | shared crash, concurrency and corruption suites |
 

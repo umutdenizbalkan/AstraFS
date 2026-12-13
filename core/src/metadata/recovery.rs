@@ -4,6 +4,12 @@
 //! Decode the compact catalog into private, caller-owned storage. Never
 //! construct a free map from device size or trust serialized memory indexes.
 
+mod limits;
+
+use RecoveryResource as Resource;
+use limits::{ENTRY_PREFIX, FREE_BYTES, INODE_BYTES, MAPPING_BYTES, MAX_SLOTS, RECORD_BYTES};
+pub use limits::{RecoveryLimits, RecoveryResource};
+
 use super::{
     DirEntry, FileExtent, Inode, InodeId, InodeKind, InodeSlot, Metadata, MetadataError, Table,
     catalog::{CRC, MAGIC},
@@ -58,6 +64,13 @@ pub enum RecoveryError<E> {
     Storage(MetadataError),
     /// The caller declined this validated snapshot before replay.
     RejectedSnapshot,
+    /// First observation over a caller's admission budget. The rest of
+    /// the snapshot may be unvalidated. This is not a corruption verdict.
+    LimitExceeded {
+        resource: RecoveryResource,
+        limit: usize,
+        observed: usize,
+    },
 }
 
 impl<E> From<JournalError<E>> for RecoveryError<E> {
@@ -137,6 +150,7 @@ impl<'a, const N: usize> RecoveryStorage<'a, N> {
         group: JournalLayout,
         sequence: u64,
         bytes: &Block,
+        limits: RecoveryLimits,
     ) -> Result<Metadata<'a, N>, RecoveryError<E>> {
         use RecoveryError::Storage;
         if bytes.iter().all(|&b| b == 0) {
@@ -168,8 +182,16 @@ impl<'a, const N: usize> RecoveryStorage<'a, N> {
 
         // Reject impossible counts before sizing buffers or entering loops.
         // A name needs two IDs, one length byte and at least one name byte.
-        let mut remaining = input.0.len();
-        for (count, width) in [(inodes, 48), (entries, 18), (mappings, 40), (runs, 16)] {
+        if input.0.len() != RECORD_BYTES {
+            return Err(Bad::Length.into());
+        }
+        let mut remaining = RECORD_BYTES;
+        for (count, width) in [
+            (inodes, INODE_BYTES),
+            (entries, ENTRY_PREFIX + 1),
+            (mappings, MAPPING_BYTES),
+            (runs, FREE_BYTES),
+        ] {
             if count > remaining / width {
                 return Err(Bad::Length.into());
             }
@@ -178,6 +200,10 @@ impl<'a, const N: usize> RecoveryStorage<'a, N> {
         if inodes == 0 {
             return Err(Bad::Inode.into());
         }
+        Resource::Inodes.check(limits.inodes, inodes)?;
+        Resource::Entries.check(limits.entries, entries)?;
+        Resource::Mappings.check(limits.mappings, mappings)?;
+        Resource::FreeRuns.check(limits.free_runs, runs)?;
         if inodes > self.inodes.len() {
             return Err(Storage(MetadataError::InodesFull));
         }
@@ -189,6 +215,20 @@ impl<'a, const N: usize> RecoveryStorage<'a, N> {
         }
         if runs > self.free.len() {
             return Err(Storage(MetadataError::Space(AllocError::TableFull)));
+        }
+
+        // Walk only the name framing before constructing even a private
+        // index. Reserve the minimum bytes of all remaining records above.
+        let mut framing = Reader(input.0);
+        framing.take(inodes * INODE_BYTES)?;
+        let mut names = 0;
+        for _ in 0..entries {
+            let len = usize::from(framing.take(ENTRY_PREFIX)?[ENTRY_PREFIX - 1]);
+            let extra = len.checked_sub(1).ok_or(Bad::Name)?;
+            remaining = remaining.checked_sub(extra).ok_or(Bad::Length)?;
+            names += len;
+            Resource::NameBytes.check(limits.name_bytes, names)?;
+            framing.take(len)?;
         }
 
         let index_error = |e| Storage(MetadataError::Index(e));
@@ -229,6 +269,7 @@ impl<'a, const N: usize> RecoveryStorage<'a, N> {
             free,
         };
         state.restore_names(&mut input, entries)?;
+        state.check_directory_depths(limits.directory_depth)?;
         state.restore_space(&mut input, group, mappings, runs, free_blocks)?;
         if input.0.iter().any(|&b| b != 0) {
             return Err(Bad::NonzeroPadding.into());
@@ -243,6 +284,11 @@ fn overlaps(a: Extent, b: Extent) -> bool {
 
 impl<const N: usize> Metadata<'_, N> {
     fn restore_names(&mut self, input: &mut Reader<'_>, count: usize) -> Result<(), Bad> {
+        // The index contains only local slots from the preflighted prefix.
+        // Even a file with every name in the block fits in a byte.
+        const { assert!(RecoveryLimits::V0.entries < u8::MAX as usize) };
+        let mut incoming = [0u8; MAX_SLOTS];
+        incoming[0] = 1; // root
         for i in 0..count {
             let parent = input.id()?;
             let target = input.id()?;
@@ -263,8 +309,9 @@ impl<const N: usize> Metadata<'_, N> {
             ) {
                 return Err(Bad::Parent);
             }
-            if let InodeKind::Directory { parent: expected } =
-                self.inode(target).map_err(|_| Bad::Reference)?.kind
+            let slot = self.slot(target).map_err(|_| Bad::Reference)?;
+            incoming[slot] += 1;
+            if let InodeKind::Directory { parent: expected } = self.record(slot).kind
                 && expected != Some(parent)
             {
                 return Err(Bad::Parent);
@@ -274,36 +321,53 @@ impl<const N: usize> Metadata<'_, N> {
 
         for (_, slot) in self.index.range(..) {
             let inode = self.record(slot as usize);
-            let incoming = self
-                .entries
-                .active()
-                .iter()
-                .flatten()
-                .filter(|e| e.target() == inode.id)
-                .count();
-            let links = incoming as u64 + u64::from(inode.id == InodeId::ROOT);
-            if links == 0 || links != inode.links {
+            let links = u64::from(incoming[slot as usize]);
+            if links == 0
+                || links != inode.links
+                || (matches!(inode.kind, InodeKind::Directory { .. }) && links != 1)
+            {
                 return Err(Bad::Links);
             }
-            if let InodeKind::Directory { parent } = inode.kind {
-                if links != 1 {
-                    return Err(Bad::Links);
-                }
-                // One incoming edge per directory does not rule out a
-                // disconnected cycle. Every parent chain must reach root.
-                let mut current = parent;
-                for _ in 0..self.inode_count() {
-                    let Some(id) = current else { break };
-                    let InodeKind::Directory { parent } =
-                        self.inode(id).map_err(|_| Bad::Parent)?.kind
-                    else {
-                        return Err(Bad::Parent);
-                    };
-                    current = parent;
-                }
-                if current.is_some() {
-                    return Err(Bad::DirectoryCycle);
-                }
+        }
+        Ok(())
+    }
+
+    // Resolve each directory once, including when parents have larger IDs.
+    // A walk either hits a cached depth or revisits a node on its own path.
+    fn check_directory_depths<E>(&self, limit: usize) -> Result<(), RecoveryError<E>> {
+        const UNKNOWN: u8 = u8::MAX;
+        const VISITING: u8 = UNKNOWN - 1;
+        const { assert!(MAX_SLOTS < VISITING as usize) };
+        let mut depths = [UNKNOWN; MAX_SLOTS];
+        depths[0] = 0;
+        let mut path = [0u8; MAX_SLOTS];
+        for (_, slot) in self.index.range(..) {
+            let mut current = slot as usize;
+            if self.record(current).kind == InodeKind::File {
+                continue;
+            }
+            let mut len = 0;
+            while depths[current] == UNKNOWN {
+                let InodeKind::Directory {
+                    parent: Some(parent),
+                } = self.record(current).kind
+                else {
+                    return Err(Bad::Parent.into());
+                };
+                // Only distinct non-root slots can enter the path.
+                depths[current] = VISITING;
+                path[len] = current as u8;
+                len += 1;
+                Resource::DirectoryDepth.check(limit, len)?;
+                current = self.slot(parent).map_err(|_| Bad::Parent)?;
+            }
+            if depths[current] == VISITING {
+                return Err(Bad::DirectoryCycle.into());
+            }
+            let total = len + usize::from(depths[current]);
+            Resource::DirectoryDepth.check(limit, total)?;
+            for (i, &visited) in path[..len].iter().enumerate() {
+                depths[visited as usize] = (total - i) as u8;
             }
         }
         Ok(())
@@ -351,16 +415,14 @@ impl<const N: usize> Metadata<'_, N> {
             allocated += physical.blocks();
             self.mappings.insert(i, run);
         }
+        // Both tables have already passed the ascending inode order check.
+        let mut mappings = self.mappings.active().iter().flatten().peekable();
         for (_, slot) in self.index.range(..) {
             let inode = self.record(slot as usize);
-            let blocks = self
-                .mappings
-                .active()
-                .iter()
-                .flatten()
-                .filter(|e| e.file() == inode.id)
-                .map(|e| e.physical().blocks())
-                .sum::<u64>();
+            let mut blocks = 0;
+            while let Some(run) = mappings.next_if(|e| e.file() == inode.id) {
+                blocks += run.physical().blocks();
+            }
             if inode.allocated_blocks != blocks {
                 return Err(Bad::BlockCount);
             }

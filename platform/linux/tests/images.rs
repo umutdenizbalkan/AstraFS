@@ -519,3 +519,48 @@ fn maximum_misaligned_write_cannot_replay_a_mixed_descriptor() {
         }
     }
 }
+
+#[test]
+fn linux_applies_the_same_pending_limits_before_inspection_and_installation() {
+    use astrafs_core::{RecoveryError, RecoveryLimits, RecoveryResource, fs::FileError};
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("image");
+    pending(&path);
+    let bytes = fs::read(&path).unwrap();
+    let mut work = Workspace::default();
+    for (resource, limit, reads) in [
+        (RecoveryResource::RedoImages, 1, 4),
+        (RecoveryResource::NameBytes, 6, 7),
+    ] {
+        let mut limits = RecoveryLimits::default();
+        match resource {
+            RecoveryResource::RedoImages => limits.redo_images = limit,
+            RecoveryResource::NameBytes => limits.name_bytes = limit,
+            _ => unreachable!(),
+        }
+        work.set_recovery_limits(limits);
+        let mut device = AuditDevice {
+            bytes: &bytes,
+            reads: 0,
+            mutations: 0,
+        };
+        let expected = RecoveryError::LimitExceeded {
+            resource,
+            limit,
+            observed: limit + 1,
+        };
+        assert_eq!(work.inspect(&mut device).err(), Some(expected));
+        assert_eq!((device.reads, device.mutations), (reads, 0));
+        assert_eq!(
+            work.reopen(&mut device).err(),
+            Some(FileError::Recovery(expected))
+        );
+        assert_eq!((device.reads, device.mutations), (reads * 2, 0));
+    }
+    work.set_recovery_limits(RecoveryLimits::default());
+    work.reopen(&mut Image::open(&path).unwrap()).unwrap();
+    assert_eq!(
+        inspect(&path).unwrap().state,
+        JournalState::Clean { sequence: 3 }
+    );
+}

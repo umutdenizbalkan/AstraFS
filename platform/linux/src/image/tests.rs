@@ -22,28 +22,35 @@ pub(super) enum Call {
 
 type Response = std::result::Result<usize, i32>;
 
+enum Step {
+    Transfer(Response),
+    Between(Box<dyn FnOnce() + Send>),
+}
+
 // Script one call type at a time for a single descriptor. Positive short
 // transfers go through the actual file. Sync errors follow the real sync.
 #[derive(Default)]
-pub(super) struct Faults(Mutex<VecDeque<(Call, Response)>>);
+pub(super) struct Faults(Mutex<VecDeque<(Call, Step)>>);
 
 impl Faults {
     fn queue(&self, call: Call, script: &[Response]) {
         self.0
             .lock()
             .unwrap()
-            .extend(script.iter().map(|r| (call, *r)));
+            .extend(script.iter().map(|r| (call, Step::Transfer(*r))));
     }
 
     pub(super) fn limit(&self, call: Call, len: usize) -> Result<usize> {
         let mut steps = self.0.lock().unwrap();
         if steps.front().is_some_and(|(which, _)| *which == call) {
-            return steps
-                .pop_front()
-                .unwrap()
-                .1
-                .map(|n| len.min(n))
-                .map_err(io::Error::from_raw_os_error);
+            match steps.pop_front().unwrap().1 {
+                Step::Transfer(result) => {
+                    return result
+                        .map(|n| len.min(n))
+                        .map_err(io::Error::from_raw_os_error);
+                }
+                Step::Between(change) => change(),
+            }
         }
         Ok(len)
     }
@@ -70,6 +77,53 @@ fn short_and_interrupted_transfers_finish_at_the_right_offsets() {
     for block in [1, 3] {
         image.read(block, &mut out).unwrap();
         assert_eq!(out, [0; BLOCK_SIZE]);
+    }
+}
+
+#[test]
+fn visible_external_changes_between_short_transfers_poison_the_session() {
+    let dir = tempdir().unwrap();
+    for call in [Call::Read, Call::Write] {
+        let path = dir
+            .path()
+            .join(if call == Call::Read { "read" } else { "write" });
+        let mut image = Image::create(&path, 4).unwrap();
+        let external = OpenOptions::new().write(true).open(&path).unwrap();
+        // Run the second descriptor after 128 bytes have transferred, before
+        // the exact-transfer loop issues its next positional I/O.
+        image.backing.faults.queue(call, &[Ok(128)]);
+        image.backing.faults.0.lock().unwrap().push_back((
+            call,
+            Step::Between(Box::new(move || {
+                if call == Call::Read {
+                    external.write_all_at(&[7; BLOCK_SIZE], 2 * B).unwrap();
+                    external.set_modified(std::time::UNIX_EPOCH).unwrap();
+                } else {
+                    external.set_len(5 * B).unwrap();
+                }
+            })),
+        ));
+        if call == Call::Read {
+            let mut buf = [0; BLOCK_SIZE];
+            assert_eq!(
+                image.read(2, &mut buf).unwrap_err().kind(),
+                ErrorKind::InvalidData
+            );
+            // A discarded read really did span two versions.
+            assert_eq!(buf[..128], [0; 128]);
+            assert!(buf[128..].iter().all(|&b| b == 7));
+        } else {
+            assert_eq!(
+                image.write(2, &[9; BLOCK_SIZE]).unwrap_err().kind(),
+                ErrorKind::InvalidData
+            );
+            image.backing.file.set_len(4 * B).unwrap();
+        }
+        assert!(image.capacity().is_err());
+        assert!(image.flush().is_err());
+        assert!(image.write(1, &[3; BLOCK_SIZE]).is_err());
+        let data = std::fs::read(&path).unwrap();
+        assert!(data[BLOCK_SIZE..2 * BLOCK_SIZE].iter().all(|&b| b == 0));
     }
 }
 

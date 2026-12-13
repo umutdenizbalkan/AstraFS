@@ -8,8 +8,9 @@ device size.
 
 [FileSystem::reopen_if](../core/src/fs.rs) lets a caller check the validated
 layout and metadata before the first replay write or flush. Rejection returns
-`RecoveryError::RejectedSnapshot`. The Linux backend uses this to enforce
-[its limits](hardening.md#image-admission) on both clean and pending images.
+`RecoveryError::RejectedSnapshot`. The Linux backend uses
+`FileSystem::reopen_with_policy` to combine [admission budgets](harden3.md)
+with [platform checks](hardening.md#image-admission) on clean and pending images.
 
 ## Recover after a lost commit acknowledgement
 
@@ -124,6 +125,7 @@ empty root. `FileSystem::format` includes that commit.
   Check the recorded free count separately. The single-block catalog bounds
   pairwise scans by record count, independent of device size.
 
+`RecoveryError::LimitExceeded` identifies an exceeded [work budget](harden3.md#failure-and-retry).
 `RecoveryError::Storage` identifies a caller pool or tree capacity problem.
 Supply larger buffers and retry. `RecoveryError::Catalog` identifies a
 missing, foreign or inconsistent snapshot. Preserve the image for inspection.

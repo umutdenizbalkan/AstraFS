@@ -9,7 +9,7 @@ mod io;
 
 use crate::{
     Block, BlockDevice, DirEntry, Extent, FreshImage, Inode, InodeId, InodeKind, Metadata,
-    MetadataError, RecoveryError, RecoveryStorage,
+    MetadataError, RecoveryError, RecoveryLimits, RecoveryStorage,
     btree::DEFAULT_FANOUT,
     journal::{
         BlockKind, Journal, JournalError, JournalLayout, JournalState, MAX_UPDATES, Transaction,
@@ -185,13 +185,27 @@ impl<'d, 'a, D: BlockDevice, const W: usize, const N: usize> FileSystem<'d, 'a, 
         handles: &'a mut HandleTable<H>,
         accept: impl FnOnce(JournalLayout, &Metadata<'_, N>) -> bool,
     ) -> Result<Self, D::Error> {
+        Self::reopen_with_policy(device, storage, handles, RecoveryLimits::default(), accept)
+    }
+
+    /// Apply budgets during parsing, then check the validated snapshot
+    /// against platform policy before any installation.
+    pub fn reopen_with_policy<const H: usize>(
+        device: &'d mut D,
+        storage: FileStorage<'a, W, N>,
+        handles: &'a mut HandleTable<H>,
+        limits: RecoveryLimits,
+        accept: impl FnOnce(JournalLayout, &Metadata<'_, N>) -> bool,
+    ) -> Result<Self, D::Error> {
         storage.validate()?;
         let journal = Journal::open(device, storage.scratch)?;
         Self::start(
             journal,
             storage,
             handles,
-            |journal, scratch, images, bank| Ok(journal.recover_if(scratch, images, bank, accept)?),
+            |journal, scratch, images, bank| {
+                Ok(journal.recover_if(scratch, images, bank, limits, accept)?)
+            },
         )
     }
 

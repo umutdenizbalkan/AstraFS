@@ -48,12 +48,14 @@ jobs:
               if any(line.lstrip().startswith(extra_notices) for line in lines[2:]):
                   errors.append(f"{path}: additional license or copyright notice")
 
-          metadata = subprocess.check_output([
-              "cargo", "metadata", "--no-deps", "--locked", "--format-version", "1"
-          ])
-          for package in json.loads(metadata)["packages"]:
-              if package["license"] != license_id:
-                  errors.append(f"{package['name']}: expected {license_id}")
+          for manifest in ("Cargo.toml", "fuzz/Cargo.toml"):
+              metadata = subprocess.check_output([
+                  "cargo", "metadata", "--manifest-path", manifest,
+                  "--no-deps", "--locked", "--format-version", "1"
+              ])
+              for package in json.loads(metadata)["packages"]:
+                  if package["license"] != license_id:
+                      errors.append(f"{package['name']}: expected {license_id}")
           if errors:
               raise SystemExit("\n".join(errors))
           PY
@@ -76,6 +78,31 @@ jobs:
           for target in x86_64-unknown-none aarch64-unknown-none riscv64gc-unknown-none-elf
           do
             cargo build -p astrafs-core --no-default-features --target "$target"
+          done
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check the separate test workspace
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          cargo +stable fmt --manifest-path fuzz/Cargo.toml -- --check
+          cargo +stable clippy --manifest-path fuzz/Cargo.toml --locked --bins -- -D warnings
+      - name: Install the coverage runner
+        run: |
+          rustup toolchain install nightly --profile minimal
+          cargo +stable install cargo-fuzz --locked --version 0.13.2
+      - name: Check v0 header, catalog and recovery properties
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: |
+          for target in header catalog recovery
+          do
+            cargo +nightly fuzz run "$target" -- -runs=4096 -max_len=4097 \
+              -len_control=0 -seed=13 -timeout=10 -rss_limit_mb=1024
           done
   mounted:
     runs-on: ubuntu-latest

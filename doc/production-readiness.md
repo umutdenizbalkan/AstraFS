@@ -8,7 +8,9 @@ milestone history and implementation tasks in the [work checklist](TODO.md).
 
 - [ ] Establish bounded parsing and recovery on untrusted images, including
   resource budgets, malformed graphs and failure before installation.
-  Current coverage includes [deterministic input tests](../platform/linux/tests/images.rs).
+  Evidence so far includes [v0 admission limits, transfer races and short
+  coverage-guided runs](harden3.md#evidence). Extend testing beyond these
+  fixtures and address concurrent backing changes before marking this complete.
 - [ ] Demonstrate atomic publication, restart and safe block reuse for
   multi-page metadata and incremental transactions. The current
   [single-page catalog](journal.md#metadata-catalog) limits scale.

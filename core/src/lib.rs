@@ -21,6 +21,7 @@ pub use device::{BLOCK_SIZE, Block, BlockDevice, FreshImage, Geometry, GeometryE
 pub use header::{Damage, DecodeError, Header};
 pub use metadata::{
     Allocation, CatalogError, DirEntry, FileExtent, Inode, InodeId, InodeKind, InodeSlot,
-    MAX_NAME_LEN, Mapping, Metadata, MetadataError, RecoveryError, RecoveryStorage,
+    MAX_NAME_LEN, Mapping, Metadata, MetadataError, RecoveryError, RecoveryLimits,
+    RecoveryResource, RecoveryStorage,
 };
 pub use volume::{Error, HeaderRepair, Probe, Redundancy, format, probe, repair_header};
