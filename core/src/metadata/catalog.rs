@@ -11,7 +11,8 @@ use crate::{
     journal::{JournalError, JournalLayout},
 };
 
-const CRC: usize = BLOCK_SIZE - 4;
+pub(super) const MAGIC: &[u8; 8] = b"AFSCAT01";
+pub(super) const CRC: usize = BLOCK_SIZE - 4;
 
 impl<'a, const N: usize> Metadata<'a, N> {
     /// Initialize a known empty journaled group. The v0-only constructor
@@ -109,7 +110,7 @@ impl<'a, const N: usize> Metadata<'a, N> {
             pos = end;
             Ok(())
         };
-        append(b"AFSCAT01")?;
+        append(MAGIC)?;
         append(&sequence.to_le_bytes())?;
         append(&group.header().volume_id)?;
         for field in [

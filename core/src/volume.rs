@@ -3,13 +3,18 @@
 
 use core::num::NonZeroU64;
 
-use crate::{Block, Damage, DecodeError, FreshImage, Geometry, GeometryError, Header, ReadBlocks};
+use crate::{
+    Block, BlockDevice, Damage, DecodeError, FreshImage, Geometry, GeometryError, Header,
+    ReadBlocks,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error<E> {
     Io(E),
     Geometry(GeometryError),
     NotFresh,
+    UnexpectedHeader,
+    RepairVerificationFailed,
     InvalidHeader { block: u64, reason: DecodeError },
     NoValidHeader([Damage; 2]),
     IdentityConflict,
@@ -127,4 +132,43 @@ pub fn probe<D: ReadBlocks>(device: &mut D, scratch: &mut Block) -> Result<Probe
         selected_block,
         redundancy,
     })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeaderRepair {
+    /// Both copies were readable. Never overwrite a valid older generation.
+    Unchanged,
+    Repaired {
+        block: u64,
+        damage: Damage,
+    },
+}
+
+/// Explicitly restore one blank or checksum-damaged v0 header. Re-probe
+/// under the exclusive borrow and require the caller's expected identity,
+/// geometry and generation. Never guess between conflicting valid copies.
+/// On any I/O error inspect again before deciding whether to retry.
+pub fn repair_header<D: BlockDevice>(
+    device: &mut D,
+    expected: Header,
+    scratch: &mut Block,
+) -> Result<HeaderRepair, Error<D::Error>> {
+    let observed = probe(device, scratch)?;
+    if observed.header != expected {
+        return Err(Error::UnexpectedHeader);
+    }
+    let Redundancy::Degraded(damage) = observed.redundancy else {
+        return Ok(HeaderRepair::Unchanged);
+    };
+    let block = 1 - observed.selected_block;
+    // The surviving header may itself be a pending write on a live device.
+    device.flush().map_err(Error::Io)?;
+    expected.encode(scratch);
+    device.write(block, scratch).map_err(Error::Io)?;
+    device.flush().map_err(Error::Io)?;
+    device.read(block, scratch).map_err(Error::Io)?;
+    if Header::decode(scratch) != Ok(expected) {
+        return Err(Error::RepairVerificationFailed);
+    }
+    Ok(HeaderRepair::Repaired { block, damage })
 }

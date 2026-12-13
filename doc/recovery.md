@@ -1,0 +1,158 @@
+# AFS-CORE6 filesystem recovery
+
+Use [`Journal::recover`](../core/src/journal.rs) to reopen a filesystem
+from its [CORE5 catalog](journal.md#metadata-catalog). It rebuilds an
+editable [namespace](metadata.md) and the exact free map in caller-owned
+memory. It never initializes a missing catalog or infers free space from
+device size.
+
+## Recover after a lost commit acknowledgement
+
+This example cuts power just after the commit flush, before the first home
+write. The new session has only durable device bytes and fresh buffers.
+
+```rust
+use astrafs_core::{
+    BLOCK_SIZE, InodeId, InodeSlot, Mapping, Metadata, RecoveryStorage, TreePage,
+    journal::{BlockKind, Journal, JournalError, JournalState, Phase},
+};
+use astrafs_simulator::{Edge, Fault, SimError, Simulator};
+
+let mut sim = Simulator::new(16).unwrap();
+// Eight format operations, two payloads, flush, descriptor, commit flush.
+sim.inject_at(12, Fault::PowerCut(Edge::After)).unwrap();
+{
+    let mut scratch = [0; BLOCK_SIZE];
+    let mut j = Journal::format(&mut sim, [7; 16], 2, 1, &mut scratch).unwrap();
+    let mut pages = [TreePage::<u64, 4>::default()];
+    let mut inodes = [InodeSlot::default(); 2];
+    let mut names = [None];
+    let mut mappings = [None];
+    let mut free = [None];
+    let mut draft = Metadata::for_empty_group(
+        j.layout(), &mut pages, &mut inodes, &mut names, &mut mappings, &mut free,
+    ).unwrap();
+    let id = draft.create_file(InodeId::ROOT, b"hello").unwrap();
+    let plan = draft.prepare_allocation(id, 0, 1, 1).unwrap();
+    let home = plan.extent().start();
+    let data = [0x41; BLOCK_SIZE];
+    plan.publish().unwrap();
+    let mut catalog = [0; BLOCK_SIZE];
+    let mut slots = [None; 2];
+    let mut tx = j.begin(&mut slots).unwrap();
+    tx.stage(BlockKind::Data, home, &data).unwrap();
+    tx.stage_catalog(&draft, &mut catalog).unwrap();
+    assert_eq!(tx.commit(&mut scratch), Err(JournalError::Io {
+        phase: Phase::Publish, source: SimError::PowerLoss,
+    }));
+}
+
+let mut sim = Simulator::reopen(sim.into_durable());
+let mut scratch = [0; BLOCK_SIZE];
+let mut j = Journal::open(&mut sim, &mut scratch).unwrap();
+assert_eq!(j.state(), JournalState::Committed { sequence: 1, count: 2 });
+let mut pages = [TreePage::<u64, 4>::default()];
+let mut inodes = [InodeSlot::default(); 2];
+let mut entries = [None];
+let mut mappings = [None];
+let mut free = [None];
+let storage = RecoveryStorage {
+    pages: &mut pages, inodes: &mut inodes, entries: &mut entries,
+    mappings: &mut mappings, free: &mut free,
+};
+let fs = j.recover(&mut scratch, &mut [[0; BLOCK_SIZE]; 2], storage).unwrap();
+assert_eq!(j.state(), JournalState::Clean { sequence: 1 });
+let id = fs.lookup(InodeId::ROOT, b"hello").unwrap();
+let Mapping::Data { device_offset, bytes } = fs.map_offset(id, 0).unwrap()
+    else { panic!("missing file data") };
+assert_eq!(bytes, BLOCK_SIZE as u64);
+j.read_home(device_offset / BLOCK_SIZE as u64, &mut scratch).unwrap();
+assert_eq!(scratch, [0x41; BLOCK_SIZE]);
+assert_eq!(fs.free_space().free_blocks(), 8);
+```
+
+## Admission and publication
+
+1. Open the journal under exclusive device access. The [v0 probe](v0.md)
+   and control inspection are read-only. A clean checkpoint needs one
+   catalog read and an empty replay slice suffices.
+2. For a pending commit, supply at least `count` image buffers. Recovery
+   shares the descriptor and payload checks with physical replay. It selects
+   the image addressed to the first metadata home, regardless of staging
+   order. It never substitutes an older home catalog for a missing log image.
+3. [Decode and validate](../core/src/metadata/recovery.rs) into private
+   storage. Malformed metadata and short buffers stop recovery before any
+   home write or flush. Only a fully validated pending transaction proceeds
+   through the journal's fence, installation and checkpoint barriers.
+4. Return the live namespace after successful checkpointing. An interruption
+   during installation can leave mixed home blocks. Reopen and recover again.
+   The next clean recovery performs no writes or flushes.
+
+Every filesystem transaction must include `stage_catalog`, including an
+update that changes only data. The catalog sequence must match the selected
+journal sequence exactly. Plain block transactions remain possible through
+CORE5. A newer raw transaction that omits the catalog makes filesystem
+recovery fail closed. Use `recover` directly for filesystem recovery.
+Calling `replay` first bypasses semantic validation before installation.
+A newly formatted journal needs its first catalog commit, even for an
+empty root.
+
+## Validation rules
+
+- Verify CRC32C, format, nonzero sequence, volume ID, capacity and first
+  data block. Bound every count against the remaining bytes. Read variable
+  names within the checksummed body and require zero padding.
+- Rebuild the B+ tree from strictly increasing nonzero IDs, starting with
+  root directory 1. Preserve gaps and the next ID, including the zero
+  exhaustion sentinel. Only the root can be a parentless directory.
+- Check raw byte names, strict ordering within parents, live references,
+  exact link counts and directory parent relationships. Every parent chain
+  must reach the root within the inode count. A cycle can have locally
+  correct link counts.
+- Check file ownership, visible byte ranges, EOF, block alignment, occupied
+  ends, coalescing and per-file block counts. A partially visible final block
+  remains occupied. Reject aliases across files and overlap with reserved
+  storage or free space.
+- Import ordered, maximally coalesced free runs into an initially empty map.
+  Disjoint occupied and free runs must exactly cover the data range.
+  Check the recorded free count separately. The single-block catalog bounds
+  pairwise scans by record count, independent of device size.
+
+`RecoveryError::Storage` identifies a caller pool or tree capacity problem.
+Supply larger buffers and retry. `RecoveryError::Catalog` identifies a
+missing, foreign or inconsistent snapshot. Preserve the image for inspection.
+`RecoveryError::Journal` retains device and log errors, including a short
+replay slice. After session I/O failure, reopen before retrying. Discard
+scratch contents on every failure.
+
+## Explicit repair
+
+Only the v0 headers have redundant copies. Neither probe nor filesystem
+recovery repairs them. With exclusive access, inspect the header and compare
+it with the intended volume before calling [`repair_header`](../core/src/volume.rs).
+The function re-probes and requires the expected identity, geometry and
+generation. Two valid copies are left alone, even across generations.
+Conflicts, unsupported checksummed formats, two damaged copies and device
+errors stop the operation.
+
+For one blank or checksum-damaged copy, repair flushes the observed survivor,
+writes only the damaged slot, flushes again and verifies that slot by reading
+it back. A flush can also make other pending writes durable. Use a quiescent
+device. On error, reopen and inspect again. There is no automatic reconstruction
+of a damaged catalog, journal control or payload.
+
+## Evidence and limits
+
+[Crash tests](../platform/simulator/tests/journal_crash.rs) check the live
+namespace and durable bytes across 52 commit boundary faults, 32,776 write
+prefixes and 64 interruptions during recovery. [Catalog tests](../platform/simulator/tests/recovery.rs)
+include independently encoded records, resealed corruptions, capacity
+failures, full and sparse volumes, and 257 consecutive recovery and commit
+cycles. [Repair tests](../platform/simulator/tests/header_repair.rs) cover
+both targets, 8,194 torn prefixes, lost acknowledgements and failed readback.
+
+These checks establish structural consistency under the [simulator fault
+model](v0.md#limits). They cannot prove the caller staged every data change,
+detect a complete rollback of the entire device, authenticate contents or
+check file data after checkpointing. Multi-page metadata, concurrent access,
+mounts and real-device testing remain [open](TODO.md).

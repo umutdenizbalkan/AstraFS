@@ -19,7 +19,7 @@ pub use btree::{BPlusTree, TreeError, TreePage};
 pub use device::{BLOCK_SIZE, Block, BlockDevice, FreshImage, Geometry, GeometryError, ReadBlocks};
 pub use header::{Damage, DecodeError, Header};
 pub use metadata::{
-    Allocation, DirEntry, FileExtent, Inode, InodeId, InodeKind, InodeSlot, MAX_NAME_LEN, Mapping,
-    Metadata, MetadataError,
+    Allocation, CatalogError, DirEntry, FileExtent, Inode, InodeId, InodeKind, InodeSlot,
+    MAX_NAME_LEN, Mapping, Metadata, MetadataError, RecoveryError, RecoveryStorage,
 };
-pub use volume::{Error, Probe, Redundancy, format, probe};
+pub use volume::{Error, HeaderRepair, Probe, Redundancy, format, probe, repair_header};

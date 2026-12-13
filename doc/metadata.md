@@ -9,7 +9,8 @@ no metadata root or allocation state. A successful probe cannot authorize
 reinitialization. Flushing payloads alone leaves names and mappings volatile.
 For a fresh [journaled group](journal.md), use `for_empty_group` to reserve
 the log and metadata homes. Work on a private draft and stage its catalog
-alongside the changed blocks. Reconstructing live objects is still pending.
+alongside the changed blocks. For existing groups, use
+[filesystem recovery](recovery.md) to rebuild the live namespace.
 
 ## A sparse file
 
@@ -63,8 +64,9 @@ fn main() -> Result<(), MetadataError> {
 - The root is inode 1. A [B+ tree](btree.md) maps nonzero 64-bit IDs to
   caller-owned slots. A free list recycles slots in constant time. IDs increase
   monotonically through `u64::MAX`, then creation returns `IdExhausted`.
-  Failed insertions consume neither a slot nor an ID. Each instance has its
-  own ID space. Never carry IDs across volumes or restarts.
+  Failed insertions consume neither a slot nor an ID. Recovery preserves
+  committed IDs and the next ID within the same volume. Never use a bare
+  ID as proof of ownership or carry it across volumes.
 - Records hold the type, link count, byte length, allocated block count and,
   for a directory, its parent. Directory sizes and allocated counts are zero.
   Every directory has one incoming reference, implicit for the root. Only
@@ -169,5 +171,5 @@ thresholds. The current implementation makes no scaling claim.
   leave both raw blocks durable with no published mapping. A reuse test
   checks hidden tail bytes and complete reinitialization. Both headers
   survive reopening. [CORE5](journal.md) adds catalog persistence and
-  block replay. Filesystem recovery, concurrent access and real-device
-  ordering remain [open work](TODO.md).
+  block replay. [CORE6](recovery.md) validates and reconstructs the namespace.
+  Concurrent access and real-device ordering remain [open work](TODO.md).

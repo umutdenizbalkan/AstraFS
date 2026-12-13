@@ -8,7 +8,10 @@
 mod record;
 mod transaction;
 
-use crate::{Block, BlockDevice, FreshImage, Header, checksum::crc32c, probe, volume};
+use crate::{
+    Block, BlockDevice, CatalogError, FreshImage, Header, Metadata, RecoveryError, RecoveryStorage,
+    checksum::crc32c, probe, volume,
+};
 use core::{num::NonZeroU64, ops::Range};
 use record::{CHECKPOINT, COMMIT, PAYLOAD, Record};
 pub use transaction::{Transaction, Update};
@@ -136,6 +139,13 @@ impl<E> From<RecordError> for JournalError<E> {
     fn from(error: RecordError) -> Self {
         Self::InvalidRecord(error)
     }
+}
+
+// Keep validated destinations paired with exactly the payloads they describe.
+struct Redo<'a> {
+    sequence: u64,
+    descriptor: &'a mut Block,
+    images: &'a [Block],
 }
 
 /// Exclusive access to one group. Keep all device traffic behind this borrow.
@@ -284,6 +294,50 @@ impl<'d, D: BlockDevice> Journal<'d, D> {
         descriptor: &mut Block,
         images: &mut [Block],
     ) -> Result<Option<u64>, JournalError<D::Error>> {
+        let Some(redo) = self.load_redo(descriptor, images)? else {
+            return Ok(None);
+        };
+        let sequence = redo.sequence;
+        self.install_redo(redo)?;
+        Ok(Some(sequence))
+    }
+
+    /// Rebuild a live namespace from a complete filesystem transaction.
+    /// Validate a pending catalog in private storage before writing any
+    /// home block. Return the namespace only after successful checkpointing.
+    /// On a clean journal this reads just the catalog and performs no writes.
+    pub fn recover<'a, const N: usize>(
+        &mut self,
+        scratch: &mut Block,
+        images: &mut [Block],
+        storage: RecoveryStorage<'a, N>,
+    ) -> Result<Metadata<'a, N>, RecoveryError<D::Error>> {
+        let home = self.layout.metadata_range().start;
+        if let Some(redo) = self.load_redo(scratch, images)? {
+            let catalog = redo
+                .images
+                .iter()
+                .enumerate()
+                .find(|(i, _)| record::entry(redo.descriptor, *i).0 == home)
+                .map(|(_, bytes)| bytes)
+                .ok_or(CatalogError::Missing)?;
+            let state = storage.decode(self.layout, redo.sequence, catalog)?;
+            self.install_redo(redo)?;
+            Ok(state)
+        } else {
+            let sequence = self.clean_sequence()?;
+            self.read_home(home, scratch)?;
+            storage.decode(self.layout, sequence, scratch)
+        }
+    }
+
+    // Check the entire descriptor and all payloads before the first write.
+    // The returned slice excludes spare caller buffers.
+    fn load_redo<'a>(
+        &mut self,
+        descriptor: &'a mut Block,
+        images: &'a mut [Block],
+    ) -> Result<Option<Redo<'a>>, JournalError<D::Error>> {
         let (sequence, count) = match self.state {
             JournalState::Clean { .. } => return Ok(None),
             JournalState::ReopenRequired { .. } => return Err(JournalError::ReopenRequired),
@@ -303,13 +357,25 @@ impl<'d, D: BlockDevice> Journal<'d, D> {
                 return Err(RecordError::PayloadChecksum { slot: i }.into());
             }
         }
+        Ok(Some(Redo {
+            sequence,
+            descriptor,
+            images,
+        }))
+    }
+
+    fn install_redo(&mut self, redo: Redo<'_>) -> Result<(), JournalError<D::Error>> {
+        let Redo {
+            sequence,
+            descriptor,
+            images,
+        } = redo;
         self.fence()?;
         // Reuse the descriptor for the checkpoint after the last home write.
         for (i, image) in images.iter().enumerate() {
             let (home, _) = record::entry(descriptor, i);
             self.io(Phase::Install, |d| d.write(home, image))?;
         }
-        self.finish_checkpoint(sequence, descriptor)?;
-        Ok(Some(sequence))
+        self.finish_checkpoint(sequence, descriptor)
     }
 }
