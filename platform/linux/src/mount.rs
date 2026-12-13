@@ -9,7 +9,7 @@ use crate::{Image, Workspace, operation_error, workspace::OPEN_LIMIT};
 use astrafs_core::{
     AllocError, BLOCK_SIZE, Inode, InodeId, InodeKind, MetadataError as Meta, RecoveryError,
     fs::{Access, FileError as Error, FileSystem, Handle},
-    journal::{JournalError, MAX_UPDATES},
+    journal::{JournalError, JournalState, MAX_UPDATES, Phase},
 };
 use fuser::{FileAttr, FileType, MountOption};
 use nix::{
@@ -75,6 +75,18 @@ pub fn mount(path: &Path, directory: &Path, cache: CacheMode) -> io::Result<()> 
             MountOption::RW,
         ],
     )?;
+    // Preserve the first failed phase at shutdown. A generic sync on this
+    // session would only report ReopenRequired, hiding an ambiguous commit.
+    if let JournalState::ReopenRequired { phase } = fs.state() {
+        let outcome = match phase {
+            Phase::Publish => "The commit outcome is unknown.",
+            Phase::Install | Phase::Checkpoint => "The commit was already published.",
+            _ => "The session stopped.",
+        };
+        return Err(io::Error::other(format!(
+            "Backing I/O failed during {phase:?}. {outcome} Inspect a copy before retrying."
+        )));
+    }
     fs.sync().map_err(operation_error)
 }
 
@@ -362,19 +374,6 @@ impl<'s, 'd, 'a> Adapter<'s, 'd, 'a> {
         }
     }
 
-    fn sparse_seek(&self, ino: u64, fh: u64, offset: i64, whence: i32) -> Result<i64> {
-        let handle = self.file(ino, fh)?;
-        let offset = u64::try_from(offset).map_err(|_| libc::EINVAL)?;
-        let pos = match whence {
-            libc::SEEK_DATA => self.fs.next_data(handle, offset),
-            libc::SEEK_HOLE => self.fs.next_hole(handle, offset),
-            _ => return Err(libc::EINVAL),
-        }
-        .map_err(errno)?
-        .ok_or(libc::ENXIO)?;
-        pos.try_into().map_err(|_| libc::EOVERFLOW)
-    }
-
     fn read_file(&mut self, ino: u64, fh: u64, offset: i64, size: u32) -> Result<Vec<u8>> {
         let h = self.file(ino, fh)?;
         let offset = offset.try_into().map_err(|_| libc::EINVAL)?;
@@ -414,9 +413,10 @@ impl<'s, 'd, 'a> Adapter<'s, 'd, 'a> {
         if bytes.len() > self.max_write as usize || offset + bytes.len() as u64 > i64::MAX as u64 {
             return Err(libc::EFBIG);
         }
-        // Only the kernel's writeback flag permits an inode-based write.
-        // The file handle supplied for such an operation can be a guess.
-        let h = if delayed && self.cache == CacheMode::Writeback {
+        // FUSE_WRITE_CACHE identifies page-cache writes, including dirty
+        // shared mappings on write-through mounts. The kernel can supply a
+        // guessed file handle. Only these writes may use the inode pin.
+        let h = if delayed {
             self.pin(ino)?
         } else {
             self.file(ino, fh)?

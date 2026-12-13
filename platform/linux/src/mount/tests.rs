@@ -85,22 +85,17 @@ fn negotiated_request_limit_allows_unaligned_full_payload() {
 }
 
 #[test]
-fn cache_fill_and_guessed_handles_are_scoped_to_writeback() {
+fn partial_page_reads_through_write_only_handles_require_writeback() {
     for mode in [CacheMode::WriteThrough, CacheMode::Writeback] {
         session(mode, |a| {
             let (attr, fh) = a.create_file(1, OsStr::new("x"), libc::O_WRONLY).unwrap();
-            let ino = attr.ino;
-            a.write_file(ino, fh, 0, b"abc", false).unwrap();
-            let delayed = a.write_file(ino, 0, 1, b"!", true);
-            let read = a.read_file(ino, fh, 0, 3);
+            a.write_file(attr.ino, fh, 0, b"abc", false).unwrap();
+            let read = a.read_file(attr.ino, fh, 0, 3);
             if mode == CacheMode::Writeback {
-                assert_eq!(delayed, Ok(1));
-                assert_eq!(read.unwrap(), b"a!c");
+                assert_eq!(read.unwrap(), b"abc");
             } else {
-                assert_eq!(delayed, Err(libc::EBADF));
                 assert_eq!(read, Err(libc::EBADF));
             }
-            assert_eq!(a.write_file(ino, 0, 0, b"x", false), Err(libc::EBADF));
         });
     }
 }
@@ -120,20 +115,27 @@ fn handle_exhaustion_cannot_publish_a_new_name() {
 }
 
 #[test]
-fn sparse_seek_checks_handles_and_offsets() {
-    session(CacheMode::WriteThrough, |a| {
-        let (attr, fh) = a.create_file(1, OsStr::new("x"), libc::O_WRONLY).unwrap();
-        let ino = attr.ino;
-        assert_eq!(
-            a.sparse_seek(ino, fh, -1, libc::SEEK_DATA),
-            Err(libc::EINVAL)
-        );
-        assert_eq!(a.sparse_seek(ino, fh, 0, libc::SEEK_CUR), Err(libc::EINVAL));
-        assert_eq!(a.sparse_seek(ino, fh, 0, libc::SEEK_HOLE), Err(libc::ENXIO));
-        assert_eq!(a.sparse_seek(1, fh, 0, libc::SEEK_DATA), Err(libc::EBADF));
-        a.write_file(ino, fh, 4096, b"x", false).unwrap();
-        assert_eq!(a.sparse_seek(ino, fh, 0, libc::SEEK_DATA), Ok(4096));
-        a.release_file(ino, fh).unwrap();
-        assert_eq!(a.sparse_seek(ino, fh, 0, libc::SEEK_DATA), Err(libc::EBADF));
-    });
+fn only_kernel_delayed_writes_may_use_the_target_inode_pin() {
+    for mode in [CacheMode::WriteThrough, CacheMode::Writeback] {
+        session(mode, |a| {
+            let (target, fh) = a
+                .create_file(1, OsStr::new("target"), libc::O_RDWR)
+                .unwrap();
+            let (other, guessed) = a.create_file(1, OsStr::new("other"), libc::O_RDWR).unwrap();
+            let ino = target.ino;
+            a.write_file(ino, fh, 0, b"abc", false).unwrap();
+            a.release_file(ino, fh).unwrap();
+            assert_eq!(a.write_file(ino, guessed, 0, b"?", false), Err(libc::EBADF));
+            assert_eq!(a.write_file(ino, fh, 0, b"?", false), Err(libc::EBADF));
+            assert_eq!(a.write_file(ino, guessed, 1, b"!", true), Ok(1));
+            assert_eq!(a.write_file(ino, 0, 2, b"z", true), Ok(1));
+            assert_eq!(a.attr(other.ino).unwrap().size, 0);
+            let reader = a.open_file(ino, libc::O_RDONLY).unwrap();
+            assert_eq!(a.read_file(ino, reader, 0, 3).unwrap(), b"a!z");
+            assert_eq!(a.write_file(ino, reader, 0, b"?", false), Err(libc::EBADF));
+            a.forget_refs(ino, 1);
+            assert_eq!(a.write_file(ino, guessed, 0, b"?", true), Err(libc::ESTALE));
+            assert_eq!(a.read_file(ino, reader, 0, 3).unwrap(), b"a!z");
+        });
+    }
 }
