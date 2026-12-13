@@ -105,7 +105,7 @@ report the Unix epoch. Use this for single-user testing only.
 | --- | --- |
 | Lookup, attributes, readdir | Raw byte names, monotonic inode IDs, zero entry/attribute TTL, per-open directory listing and stable offsets. |
 | Create, open, read, write, truncate | Regular files, access modes, positional I/O, zero-filled holes and safe tail reuse. Negative offsets fail with `EINVAL`. Oversized writes fail with `EFBIG`. |
-| Sparse seek | Write-through uses the [core mappings](files.md#byte-io) for `SEEK_DATA` and `SEEK_HOLE`. Writeback uses Linux's conservative size-based fallback. Both return `ENXIO` at and beyond EOF. |
+| Sparse seek | [Both cache modes](harden2.md#sparse-copy-correctness) report all bytes below EOF as data. `SEEK_DATA` returns the starting offset and `SEEK_HOLE` returns EOF. Both fail with `ENXIO` at and beyond EOF. Sparse copies may consume more space. |
 | Links and directory changes | Hard links, mkdir, rmdir, unlink and atomic in-group rename including replacement and `RENAME_NOREPLACE`. Directory cycles fail with `EINVAL`. Unsupported rename flags return `EOPNOTSUPP`. |
 | Capacity | Data or catalog exhaustion returns `ENOSPC`. The single 4 KiB catalog may fill first. Statfs reports data blocks and leaves inode limits unspecified. |
 | Handles | 256 simultaneous user opens including directories. Exhaustion returns `EMFILE`. Unknown or mismatched handles return `EBADF`. A separate limit of 1024 distinct retained lookup IDs bounds directory tombstones. |
@@ -134,9 +134,17 @@ after rename, including both parents of a cross-directory move.
 With [writeback caching](https://docs.kernel.org/filesystems/fuse/fuse-io.html),
 a successful application write may only have dirtied a kernel page. The
 kernel can request a partial-page fill on a write-only open. The adapter
-uses a private inode pin for that read and for kernel-marked delayed writes
-whose handle may be a guess. Check sync errors, including delayed
-`ENOSPC`. Unsynced dirty data can disappear on daemon loss. Neither mode
+uses a private inode pin for that read. In either mode, writable shared
+mappings can dirty pages. Only kernel-marked delayed writes may use the
+target inode pin in place of a guessed handle. Check `msync(MS_SYNC)`
+and file sync for delayed errors including `ENOSPC`. Unsynced dirty data
+can disappear on daemon loss.
+
+On backing I/O failure, stop using the session and check the daemon's
+exit status after unmount. [A failed publication](harden2.md#backing-errors)
+can leave either the old checkpoint or a committed transaction. Preserve
+the image and inspect a copy before deciding how to recover. Blindly
+resubmitting an operation can repeat a committed change. Neither mode
 protects against a backing store that breaks flush ordering.
 
 ## Verification
@@ -148,13 +156,15 @@ cargo test --locked -p astrafs-linux --test mounted -- --ignored --test-threads=
 
 The ordinary suite runs [image and recovery tests](../platform/linux/tests/images.rs)
 and [adapter tests](../platform/linux/src/mount/tests.rs) without FUSE access.
-The second command runs seven [kernel mount tests](../platform/linux/tests/mounted.rs).
+The second command runs twelve [kernel mount tests](../platform/linux/tests/mounted.rs).
+The backing fault tests require two simultaneous user FUSE mounts.
 [Linux CI](../.github/workflows/linux.yml) runs these in a dedicated job.
 They cover both cache modes, replacement of an open file, cross-directory
 rename and flags, hard links, exclusive creation, competing appenders,
 sparse seeks, partial writes, truncation, remount, space exhaustion and
-daemon loss after sync. [One test](hardening.md#backing-file-errors)
-deliberately provokes a failed shutdown in both modes.
+daemon loss after sync. [Shared mapping and backing tests](harden2.md)
+check copied bytes, delayed errors, failed shutdown and subsequent recovery
+in both modes.
 
 The mounted tests were also exercised as UID 1000 in a disposable Debian
 Linux 6.12 x86-64 guest with ext4-backed image files. Process exit and

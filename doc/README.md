@@ -9,11 +9,13 @@ FUSE, write a file and read it back after remount. The default uses
 write-through caching. Writeback is experimental. The v0 headers, journal
 and one-block catalog are unchanged. Use private test images only.
 
-[AFS-HARDEN1](hardening.md) checks Linux limits before replay, detects
-visible backing-file changes and adds sparse seek support. Its crash tests
-cover partial persistence of multiple blocks at a single flush.
+[AFS-HARDEN2](harden2.md) fixes a sparse-copy omission with writable shared
+mappings. Both cache modes report all bytes below EOF as data. A failed
+shutdown identifies the journal phase and warns about ambiguous commits.
+[HARDEN1](hardening.md) covers image admission and partial persistence.
 
-See the [work checklist](TODO.md) for completed milestones and remaining work.
+See the [work checklist](TODO.md) for milestone scopes and the
+[production readiness checklist](production-readiness.md) for open gates.
 
 ## Licensing and contributions
 
@@ -87,7 +89,7 @@ cargo build -p astrafs-core --no-default-features --target x86_64-unknown-none
 Three crates share one workspace. Future work includes parallel storage
 groups and a journal per group.
 
-| Area | Working in AFS-LINUX1 | Planned |
+| Area | Working through AFS-HARDEN2 | Planned |
 | --- | --- | --- |
 | `core/` | device, checksum, header, volume, allocator, btree, inode, directory, file extents, transaction, journal, recovery, header repair, file operations | snapshot |
 | `platform/` | simulator, Linux file images and FUSE | yarm |

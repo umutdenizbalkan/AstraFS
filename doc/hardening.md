@@ -1,5 +1,8 @@
 # AFS-HARDEN1
 
+This page records the original milestone. [HARDEN2](harden2.md) supersedes
+the mounted sparse-seek policy below and adds Linux writeback error tests.
+
 Use disposable, privately controlled images. The v0 on-disk format and
 successful commit order are unchanged. This pass covers Linux image
 admission, backing I/O errors, interrupted flushes and sparse seeks.
@@ -94,15 +97,16 @@ are outside this model.
 
 ## Linux seek and namespace checks
 
-[Write-through](linux.md#linux-behavior) reports logical data and holes.
-In writeback mode a pre-sync seek initially missed dirty data in the kernel
-cache. The daemon now returns `ENOSYS` for the FUSE seek request in that
+At HARDEN1, write-through reported logical data and holes for ordinary
+writes. A pre-sync seek initially missed dirty writeback data in the kernel
+cache. HARDEN1 returned `ENOSYS` for the FUSE seek request in writeback
 mode. [Linux FUSE](https://codebrowser.dev/linux/linux/fs/fuse/file.c.html#fuse_lseek)
 then uses its size-based fallback for the connection. The application sees
 all bytes below EOF as data and the implicit hole at EOF, even after sync.
 This conservative [seek behavior](https://man7.org/linux/man-pages/man2/lseek.2.html)
-can increase the size of a sparse copy. Shared writable mappings and
-concurrent truncation still need separate validation.
+can increase the size of a sparse copy. HARDEN1 left shared writable
+mappings and concurrent truncation unverified. [AFS-F01](harden2.md#sparse-copy-correctness)
+showed that a dirty shared mapping also affects write-through.
 
 The [mounted suite](../platform/linux/tests/mounted.rs) exercises both
 cache modes before sync, after sync and after remount. It also checks

@@ -1,12 +1,38 @@
 # AstraFS work checklist
 
 Checked items are implemented and verified on this branch. They can still be
-under review. Keep partial work open and record the remaining part explicitly.
+under review. Each check covers only its stated scope. Keep partial work
+open and record the remaining part explicitly. Track broader release gates
+in the [production readiness checklist](production-readiness.md).
 See the [update rule](AI_AGENT_RULES.md#work-checklist).
 
 The [Linux guide](linux.md) describes the first working mount. See
 [Linux integration](#linux-integration) for remaining checks and the
 [pre-Linux review](pre-linux1-review.md) for baseline device traffic.
+
+## Milestone order after HARDEN2
+
+Keep the [CORE7 operation counts](pre-linux1-review.md#what-one-operation-costs-today)
+as a regression reference. Defer [AFS-PERF1](#performance-and-storage-experiments)
+until the correctness and concurrency checks below pass. Separate reviews
+can refine this sequence.
+
+- [ ] **AFS-HARDEN3** — Extend parser testing and bounds on work for
+  [untrusted images](#first-writable-mount).
+- [ ] **AFS-CORE8** — Introduce [checksummed metadata pages and durable
+  roots](#foundation-and-metadata). Specify format compatibility, recovery
+  and safe reclamation before changing the catalog.
+- [ ] **AFS-CORE9** — Support incremental metadata updates. Define the
+  relationship between journal sequence and metadata generation before
+  omitting unchanged catalog pages from data-only transactions.
+- [ ] **AFS-CONC1** — Support concurrent readers with independent buffers
+  and a serialized writer. Specify consistent views, physical block lifetime,
+  transaction reservation and [lock order](#transactions-recovery-and-operations).
+- [ ] **AFS-CONC2** — Test independent storage-group writers, cross-group
+  ordering, failure boundaries and progress under contention.
+- [ ] **AFS-FSCK1** — Provide offline, read-only structural diagnosis.
+- [ ] **AFS-FSCK2** — Require explicit repair and test each action on
+  interrupted and repeatedly repaired copies. Refuse ambiguous repairs.
 
 ## Foundation and metadata
 
@@ -60,8 +86,10 @@ The [Linux guide](linux.md) describes the first working mount. See
 - [x] [Repair a degraded header explicitly](recovery.md#explicit-repair).
   Keep probe read-only and [exercise both copies](../platform/simulator/tests/header_repair.rs)
   under torn writes, power loss and I/O errors.
-- [x] **AFS-CORE7** — Implement [file and directory operations](files.md),
-  open handles across rename and unlink, and explicit group synchronization.
+- [x] **AFS-CORE7** — Implement [file and directory operations](files.md)
+  in one exclusive session. Serialize requests and limit each core
+  mutation to one transaction. Support open handles across rename and
+  unlink, and explicit group synchronization.
   [Read and write](../core/src/fs/io.rs) sparse files, initialize recycled
   storage and update clipped tails in place. Include the current catalog in
   every transaction, even data-only overwrites. Verify [file semantics](../platform/simulator/tests/files.rs)
@@ -79,12 +107,18 @@ The [Linux guide](linux.md) describes the first working mount. See
 - [x] Review CORE7 before Linux integration. Record [simulator I/O counts,
   current guarantees and gaps](pre-linux1-review.md). Hardware timing remains open.
 - [x] **AFS-LINUX1** — Mount disposable regular files through
-  [Linux FUSE](linux.md) with write-through and opt-in writeback.
+  [Linux FUSE](linux.md) with a single-user, serialized adapter, write-through
+  and opt-in writeback. Concurrent applications can queue requests.
   [Test both modes](../platform/linux/tests/mounted.rs) using a real Linux
   kernel, including unmount, remount, space exhaustion and daemon loss.
 - [x] **AFS-HARDEN1** — Check Linux limits before replay, stop on observed
-  image changes, test backing errors and partial persistence, and implement
-  sparse seeks. See the [results and limits](hardening.md).
+  image changes and test partial persistence. Scope covers injected
+  descriptor errors after real syncs and ordinary sparse writes. See the
+  [original results and limits](hardening.md) and the AFS-F01 correction below.
+- [x] **AFS-HARDEN2** — [Fix AFS-F01](harden2.md), verify mapped writes,
+  conservative mounted seeks, Linux-delivered delayed write errors and both
+  outcomes of failed publication in a controlled backing filesystem.
+  Physical storage failures and concurrent truncate races remain open.
 
 ### Image access and inspection
 
@@ -101,8 +135,12 @@ The [Linux guide](linux.md) describes the first working mount. See
   Verify replacement and space ownership after reopening at each barrier.
 - [x] Check [journal capacity and logical file sizes](hardening.md#image-admission)
   before replay. Preserve read-only inspection of incompatible snapshots.
-- [ ] Exercise kernel-originated delayed backing errors and failed syncs with
-  unknown persistence on a controlled fault-injection backend.
+- [x] [Exercise delayed backing errors through Linux writeback](../platform/linux/tests/mounted/backing.rs).
+  A second FUSE mount controls the fault. Test identical sync errors with
+  both lost and retained commit descriptors. Verify failure reporting and
+  reopen from the surviving bytes.
+- [ ] Qualify real backing filesystems and devices under writeback failures,
+  cache loss and interrupted barriers before extending durability claims.
 
 ### First writable mount
 
@@ -133,15 +171,21 @@ The [Linux guide](linux.md) describes the first working mount. See
 - [x] Verify write-through and writeback with partial-page writes through
   a write-only open, truncate, sparse growth and ENOSPC by sync. Document
   the [initial operation and errno matrix](linux.md#linux-behavior).
-- [ ] Stress shared mmap, cache invalidation, truncate races, delayed EIO
-  and error delivery during sync and teardown.
+- [x] [AFS-F01](harden2.md#sparse-copy-correctness) — Verify that sparse
+  copies include dirty shared mappings in both modes. Check writer close,
+  truncation after unmap, zero-filled regrowth and ENOSPC at msync.
+- [x] Check [error propagation and shutdown](harden2.md#backing-errors) at
+  data-only, file and directory sync, including the failing journal phase.
+- [ ] Stress overlapping shared mappings, cache invalidation, concurrent
+  truncation and cancellation under memory pressure.
 - [x] [Test exclusive creation, competing small appends, no-replace rename
-  and unsupported exchange](../platform/linux/tests/mounted.rs). Test precise
-  write-through sparse seeks and the conservative writeback fallback before
-  sync, after sync and after remount.
+  and unsupported exchange](../platform/linux/tests/mounted.rs). Test
+  conservative mounted seeks before sync, after sync and after remount.
+  Keep precise [portable extent queries](files.md#byte-io) in the core.
 - [ ] Test larger appends across request boundaries, symlinks and loops,
   `O_TMPFILE` and hole punching. Check unsupported operations and errno.
-  Investigate precise writeback sparse seeks with dirty pages.
+  Require dirty-range reconciliation and sparse-copy regressions before
+  enabling precise mounted sparse seeks in either cache mode.
 - [ ] Define ownership, modes, timestamps, xattrs, ACLs and quotas. Test
   authorization, accounting and rollback across restart and failed updates.
 - [ ] Isolate any FFI and unsafe code in platform adapters. Audit lifetimes,

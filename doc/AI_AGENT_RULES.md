@@ -37,4 +37,7 @@ Read [the work checklist](TODO.md) before starting a milestone. Update it in
 the same change that implements a tracked item. Mark verified work complete
 and link its implementation, tests or documentation. Split partial deliveries
 so unfinished work stays unchecked. Record newly deferred work and keep the
-project guide consistent. Preserve completed entries for review.
+project guide consistent. Preserve completed entries for review. State
+what each milestone verifies and name significant exclusions. Review
+[production readiness](production-readiness.md) separately when a change
+affects a release gate. Link evidence for any gate marked complete.

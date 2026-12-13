@@ -180,23 +180,11 @@ impl Filesystem for Adapter<'_, '_, '_> {
         reply.opened(fh, 0);
     }
 
-    fn lseek(
-        &mut self,
-        _: &Request<'_>,
-        ino: u64,
-        fh: u64,
-        offset: i64,
-        whence: i32,
-        reply: ReplyLseek,
-    ) {
-        // Dirty writeback pages can extend the file or fill holes before
-        // the daemon sees any write. ENOSYS selects Linux's size-based
-        // fallback for the whole connection, including subsequent seeks.
-        if self.cache == CacheMode::Writeback {
-            return reply.error(libc::ENOSYS);
-        }
-        let position = get!(reply, self.sparse_seek(ino, fh, offset, whence));
-        reply.offset(position);
+    fn lseek(&mut self, _: &Request<'_>, _: u64, _: u64, _: i64, _: i32, reply: ReplyLseek) {
+        // AFS-F01: even in write-through mode, MAP_SHARED can dirty a
+        // hole before the daemon sees any write. Select Linux's size-based
+        // SEEK_DATA/SEEK_HOLE fallback for the entire connection.
+        reply.error(libc::ENOSYS);
     }
 
     fn read(

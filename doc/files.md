@@ -103,7 +103,9 @@ position without changing the cursor, reading storage or allocating blocks.
 Mapped zeros count as data. Physically separate adjacent runs have no
 logical hole between them. A query from inside a file can find the implicit
 hole at EOF. Both queries return `None` when starting at or beyond EOF.
-See [Linux behavior](linux.md#linux-behavior) for writeback restrictions.
+These queries see only core state. Both Linux mount modes use the
+[conservative seek policy](harden2.md#sparse-copy-correctness) because
+dirty pages may exist outside the core.
 
 `truncate` leaves cursors alone. Sparse growth allocates nothing. Shrink
 returns whole blocks and clips the visible part of a retained block. Holes

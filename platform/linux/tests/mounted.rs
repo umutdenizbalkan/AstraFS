@@ -9,7 +9,7 @@ use std::{
     io::{Read, Seek, SeekFrom, Write},
     os::unix::fs::{FileExt, MetadataExt},
     path::{Path, PathBuf},
-    process::{Child, Command},
+    process::{Child, Command, Stdio},
     thread::sleep,
     time::Duration,
 };
@@ -25,7 +25,7 @@ impl Mounted {
     fn start(image: &Path, dir: &Path, writeback: bool) -> Self {
         let dev = dir.metadata().unwrap().dev();
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_astrafs-linux"));
-        cmd.arg("mount").arg(image).arg(dir);
+        cmd.arg("mount").arg(image).arg(dir).stderr(Stdio::piped());
         if writeback {
             cmd.arg("--writeback");
         }
@@ -36,7 +36,7 @@ impl Mounted {
         };
         for _ in 0..200 {
             if let Some(status) = guard.daemon.try_wait().unwrap() {
-                panic!("mount exited early: {status}");
+                panic!("mount exited early: {status} {}", guard.diagnostics());
             }
             if dir.metadata().is_ok_and(|m| m.dev() != dev) {
                 return guard;
@@ -46,11 +46,22 @@ impl Mounted {
         panic!("timed out waiting for FUSE");
     }
 
-    fn finish(self) {
-        self.unmount(true);
+    fn diagnostics(&mut self) -> String {
+        let mut log = String::new();
+        self.daemon
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut log)
+            .unwrap();
+        log
     }
 
-    fn unmount(mut self, expect_success: bool) {
+    fn finish(self) {
+        self.unmount(None);
+    }
+
+    fn unmount(mut self, expected_error: Option<&str>) {
         assert!(
             Command::new("fusermount3")
                 .arg("-u")
@@ -60,7 +71,16 @@ impl Mounted {
                 .success()
         );
         self.active = false;
-        assert_eq!(self.daemon.wait().unwrap().success(), expect_success);
+        let status = self.daemon.wait().unwrap();
+        let log = self.diagnostics();
+        assert_eq!(
+            status.code(),
+            Some(i32::from(expected_error.is_some())),
+            "{log}"
+        );
+        if let Some(message) = expected_error {
+            assert!(log.contains(message), "expected {message:?} in {log:?}");
+        }
     }
 }
 
@@ -242,31 +262,17 @@ fn sparse_seek_survives_remount() {
                 assert_eq!(lseek(file.as_raw_fd(), 0, SeekHole), Err(Errno::ENXIO));
                 file.write_all_at(&[1; 4096], 4096).unwrap();
                 file.write_all_at(&[2; 4096], 16384).unwrap();
-                // Before fsync, writeback data can exist only in the kernel.
-                assert_eq!(
-                    lseek(file.as_raw_fd(), 0, SeekData),
-                    Ok(if writeback { 0 } else { 4096 })
-                );
-                assert_eq!(
-                    lseek(file.as_raw_fd(), 4096, SeekHole),
-                    Ok(if writeback { 20480 } else { 8192 })
-                );
+                assert_eq!(lseek(file.as_raw_fd(), 0, SeekData), Ok(0));
+                assert_eq!(lseek(file.as_raw_fd(), 4096, SeekHole), Ok(20480));
                 file.sync_all().unwrap();
                 file
             } else {
                 File::open(&path).unwrap()
             };
             let fd = file.as_raw_fd();
-            if writeback {
-                assert_eq!(lseek(fd, 0, SeekData), Ok(0));
-                assert_eq!(lseek(fd, 7, SeekHole), Ok(20480));
-                assert_eq!(lseek(fd, 8192, SeekData), Ok(8192));
-            } else {
-                assert_eq!(lseek(fd, 0, SeekData), Ok(4096));
-                assert_eq!(lseek(fd, 7, SeekHole), Ok(7));
-                assert_eq!(lseek(fd, 4300, SeekHole), Ok(8192));
-                assert_eq!(lseek(fd, 8192, SeekData), Ok(16384));
-            }
+            assert_eq!(lseek(fd, 0, SeekData), Ok(0));
+            assert_eq!(lseek(fd, 7, SeekHole), Ok(20480));
+            assert_eq!(lseek(fd, 8192, SeekData), Ok(8192));
             assert_eq!(lseek(fd, 4300, SeekData), Ok(4300));
             assert_eq!(lseek(fd, 16384, SeekHole), Ok(20480));
             for mode in [SeekData, SeekHole] {
@@ -377,10 +383,16 @@ fn observed_external_change_fails_sync_and_shutdown() {
             );
         }
         drop((file, parent));
-        mount.unmount(false);
+        mount.unmount(Some("Backing I/O failed during Sync"));
         assert_eq!(fs::read(&image).unwrap(), before);
         let mount = Mounted::start(&image, &dir, writeback);
         assert_eq!(fs::read(path).unwrap(), b"keep");
         mount.finish();
     }
 }
+
+#[path = "mounted/sparse.rs"]
+mod sparse;
+
+#[path = "mounted/backing.rs"]
+mod backing;
