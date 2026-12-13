@@ -1,0 +1,43 @@
+# Keep the instrumentation runtime out of the portable workspace.
+[workspace]
+members = ["."]
+resolver = "3"
+
+[workspace.package]
+license = "GPL-2.0-only OR Apache-2.0"
+
+[package]
+name = "astrafs-properties"
+version = "0.0.0"
+edition = "2024"
+license.workspace = true
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+astrafs-core = { path = "../core" }
+astrafs-simulator = { path = "../platform/simulator" }
+libfuzzer-sys = "=0.4.13"
+
+[[bin]]
+name = "header"
+path = "fuzz_targets/header.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "catalog"
+path = "fuzz_targets/catalog.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "recovery"
+path = "fuzz_targets/recovery.rs"
+test = false
+doc = false
+bench = false

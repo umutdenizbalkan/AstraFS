@@ -645,3 +645,239 @@ fn variable_length_name_cannot_consume_the_crc_or_run_off_the_block() {
     seal(&mut b);
     reject(b, Bad::Length);
 }
+
+#[test]
+fn inspection_and_recovery_share_inclusive_budgets_before_installation() {
+    use astrafs_core::{RecoveryLimits, RecoveryResource::*, journal::inspect_with_limits};
+    for pending in [false, true] {
+        let image = fixture(&catalog(), pending);
+        let exact = RecoveryLimits {
+            redo_images: if pending { 4 } else { 0 },
+            inodes: 4,
+            entries: 4,
+            name_bytes: 4,
+            mappings: 3,
+            free_runs: 3,
+            directory_depth: 1,
+        };
+        let mut scratch = ZERO;
+        let mut images = [ZERO; 4];
+        let mut pool = Pool::default();
+        let mut sim = Simulator::reopen(image.clone());
+        let info = inspect_with_limits(&mut sim, &mut scratch, &mut images, pool.storage(), exact)
+            .unwrap();
+        assert_eq!(info.inodes, 4);
+        read_only(&sim);
+        for resource in [
+            RedoImages,
+            Inodes,
+            Entries,
+            NameBytes,
+            Mappings,
+            FreeRuns,
+            DirectoryDepth,
+        ] {
+            let mut limits = exact;
+            let field = match resource {
+                RedoImages if !pending => continue,
+                RedoImages => &mut limits.redo_images,
+                Inodes => &mut limits.inodes,
+                Entries => &mut limits.entries,
+                NameBytes => &mut limits.name_bytes,
+                Mappings => &mut limits.mappings,
+                FreeRuns => &mut limits.free_runs,
+                DirectoryDepth => &mut limits.directory_depth,
+            };
+            *field -= 1;
+            let expected = Error::LimitExceeded {
+                resource,
+                limit: *field,
+                observed: *field + 1,
+            };
+            let mut sim = Simulator::reopen(image.clone());
+            assert_eq!(
+                inspect_with_limits(&mut sim, &mut scratch, &mut images, pool.storage(), limits)
+                    .err(),
+                Some(expected)
+            );
+            read_only(&sim);
+            // Capacity, two headers and two controls. A permitted redo
+            // adds the descriptor and four payloads. A clean open adds one home.
+            let calls = if resource == RedoImages {
+                5
+            } else if pending {
+                10
+            } else {
+                6
+            };
+            assert_eq!(sim.trace().len(), calls);
+            let mut recovery = Simulator::reopen(image.clone());
+            let mut journal = Journal::open(&mut recovery, &mut scratch).unwrap();
+            assert_eq!(
+                journal
+                    .recover_with_limits(&mut scratch, &mut images, pool.storage(), limits)
+                    .err(),
+                Some(expected)
+            );
+            assert_eq!(journal.state(), info.state);
+            assert_eq!(recovery.trace(), sim.trace());
+            assert_eq!(recovery.into_durable(), image);
+
+            // Retry on the same journal, reusing the discarded private bank.
+            let mut sim = Simulator::reopen(image.clone());
+            let mut journal = Journal::open(&mut sim, &mut scratch).unwrap();
+            assert_eq!(
+                journal
+                    .recover_with_limits(&mut scratch, &mut images, pool.storage(), limits)
+                    .err(),
+                Some(expected)
+            );
+            let fs = journal
+                .recover_with_limits(&mut scratch, &mut images, pool.storage(), exact)
+                .unwrap();
+            assert_eq!(fs.inode_count(), 4);
+            assert_eq!(journal.state(), JournalState::Clean { sequence: 1 });
+        }
+    }
+}
+
+// The compact format fits 60 directories, 59 one-byte names and a free run.
+// Encode both index orders so depth checks must handle cached and new paths.
+fn chain(reverse: bool, cycle: bool) -> Block {
+    let mut bytes = ZERO;
+    bytes[..8].copy_from_slice(b"AFSCAT01");
+    bytes[8] = 1;
+    bytes[16..32].fill(0xab);
+    put(&mut bytes, 32, &[61, 14, 60, 59, 0, 1, 10, 24]);
+    put(&mut bytes, 96, &[1, 2, 0, 1, 0, 0]);
+    let mut pos = 96 + 60 * 48;
+    for i in 0..59 {
+        let (parent, target) = match (reverse, i) {
+            (false, _) => (i + 1, i + 2),
+            (true, 0) => (if cycle { 2 } else { 1 }, 60),
+            (true, _) => (i + 2, i + 1),
+        };
+        put(
+            &mut bytes,
+            96 + (target as usize - 1) * 48,
+            &[target, 2, parent, 1, 0, 0],
+        );
+        put(&mut bytes, pos, &[parent, target]);
+        bytes[pos + 16..pos + 18].copy_from_slice(&[1, b'x']);
+        pos += 18;
+    }
+    put(&mut bytes, pos, &[10, 14]);
+    seal(&mut bytes);
+    bytes
+}
+
+#[test]
+fn depth_is_measured_to_root_in_both_orders_and_disconnected_cycles_fail() {
+    use astrafs_core::{RecoveryLimits, RecoveryResource};
+    for pending in [false, true] {
+        for (reverse, cycle) in [(false, false), (true, false), (true, true)] {
+            for directory_depth in [58, 59] {
+                let mut sim = Simulator::reopen(fixture(&chain(reverse, cycle), pending));
+                let mut scratch = ZERO;
+                let mut journal = Journal::open(&mut sim, &mut scratch).unwrap();
+                let mut pages = [TreePage::<u64>::default()];
+                let storage = RecoveryStorage {
+                    pages: &mut pages,
+                    inodes: &mut [InodeSlot::default(); 60],
+                    entries: &mut [None; 59],
+                    mappings: &mut [],
+                    free: &mut [None],
+                };
+                let limits = RecoveryLimits {
+                    directory_depth,
+                    ..RecoveryLimits::default()
+                };
+                let result = journal
+                    .recover_with_limits(&mut scratch, &mut [ZERO; 4], storage, limits)
+                    .map(|fs| fs.inode_count());
+                if directory_depth == 58 {
+                    assert_eq!(
+                        result,
+                        Err(Error::LimitExceeded {
+                            resource: RecoveryResource::DirectoryDepth,
+                            limit: 58,
+                            observed: 59
+                        })
+                    );
+                } else if cycle {
+                    assert_eq!(result, Err(Error::Catalog(Bad::DirectoryCycle)));
+                } else {
+                    assert_eq!(result, Ok(60));
+                    continue;
+                }
+                read_only(&sim);
+            }
+        }
+    }
+}
+
+#[test]
+fn name_framing_reserves_the_trailing_mapping_and_free_tables_before_indexing() {
+    let mut b = catalog();
+    // Fourteen records fit before the CRC, but the 168-byte tail cannot.
+    put(&mut b, 56, &[14]);
+    for i in 0..14 {
+        let pos = DIR + i * 265;
+        b[pos + 16] = 248;
+    }
+    seal(&mut b);
+    reject(b, Bad::Length);
+}
+
+#[test]
+fn full_catalog_counts_links_by_local_slot_and_keeps_the_last_free_run() {
+    use astrafs_core::RecoveryLimits;
+    // Two inodes, 215 aliases and one free run leave 14 extra name bytes.
+    let mut b = ZERO;
+    b[..8].copy_from_slice(b"AFSCAT01");
+    b[8] = 1;
+    b[16..32].fill(0xab);
+    put(&mut b, 32, &[0, 14, 2, 215, 0, 1, 10, 24]);
+    put(&mut b, 96, &[1, 2, 0, 1, 0, 0]);
+    put(&mut b, 144, &[u64::MAX, 1, 0, 215, 0, 0]);
+    let mut pos = 192;
+    for byte in (1..=u8::MAX).filter(|&n| n != b'/' && n != b'.').take(215) {
+        put(&mut b, pos, &[1, u64::MAX]);
+        b[pos + 16..pos + 18].copy_from_slice(&[1, byte]);
+        pos += 18;
+    }
+    let last_len = pos - 2;
+    b[last_len] = 15;
+    b[pos..pos + 14].fill(b'z');
+    assert_eq!(pos + 14 + 16, 4092);
+    put(&mut b, pos + 14, &[10, 14]);
+    seal(&mut b);
+    let mut sim = Simulator::reopen(fixture(&b, false));
+    let mut scratch = ZERO;
+    let mut journal = Journal::open(&mut sim, &mut scratch).unwrap();
+    let mut pages = [TreePage::<u64>::default()];
+    let storage = RecoveryStorage {
+        pages: &mut pages,
+        inodes: &mut [InodeSlot::default(); 2],
+        entries: &mut [None; 215],
+        mappings: &mut [],
+        free: &mut [None],
+    };
+    let limits = RecoveryLimits {
+        redo_images: 0,
+        inodes: 2,
+        entries: 215,
+        mappings: 0,
+        free_runs: 1,
+        name_bytes: 229,
+        directory_depth: 0,
+    };
+    let state = journal
+        .recover_with_limits(&mut scratch, &mut [], storage, limits)
+        .unwrap();
+    let file = state.lookup(ROOT, &[1]).unwrap();
+    assert_eq!(file.get(), u64::MAX);
+    assert_eq!(state.inode(file).unwrap().links, 215);
+    assert_eq!(state.free_space().free_blocks(), 14);
+    read_only(&sim);
+}

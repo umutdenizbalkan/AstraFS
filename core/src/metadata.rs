@@ -11,7 +11,9 @@ mod recovery;
 
 pub use directory::{DirEntry, MAX_NAME_LEN};
 pub use extent::{Allocation, FileExtent, Mapping};
-pub use recovery::{CatalogError, RecoveryError, RecoveryStorage};
+pub use recovery::{
+    CatalogError, RecoveryError, RecoveryLimits, RecoveryResource, RecoveryStorage,
+};
 
 use crate::{
     AllocError, BPlusTree, Extent, FreeSpace, Geometry, TreeError, TreePage, btree::DEFAULT_FANOUT,

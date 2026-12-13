@@ -10,7 +10,8 @@ mod transaction;
 
 use crate::{
     Block, BlockDevice, CatalogError, FreshImage, Header, Metadata, Probe, ReadBlocks,
-    RecoveryError, RecoveryStorage, checksum::crc32c, probe, volume,
+    RecoveryError, RecoveryLimits, RecoveryResource, RecoveryStorage, checksum::crc32c, probe,
+    volume,
 };
 use core::{num::NonZeroU64, ops::Range};
 use record::{CHECKPOINT, COMMIT, PAYLOAD, Record};
@@ -214,9 +215,20 @@ pub fn inspect<D: ReadBlocks, const N: usize>(
     images: &mut [Block],
     storage: RecoveryStorage<'_, N>,
 ) -> Result<Inspection, RecoveryError<D::Error>> {
+    inspect_with_limits(device, scratch, images, storage, RecoveryLimits::default())
+}
+
+/// Apply the same admission budgets as [Journal::recover_with_limits].
+pub fn inspect_with_limits<D: ReadBlocks, const N: usize>(
+    device: &mut D,
+    scratch: &mut Block,
+    images: &mut [Block],
+    storage: RecoveryStorage<'_, N>,
+    limits: RecoveryLimits,
+) -> Result<Inspection, RecoveryError<D::Error>> {
     let volume = probe(device, scratch).map_err(JournalError::Volume)?;
     let mut journal = Journal::from_probe(device, scratch, volume)?;
-    let (metadata, _) = journal.validate_snapshot(scratch, images, storage)?;
+    let (metadata, _) = journal.validate_snapshot(scratch, images, storage, limits)?;
     Ok(Inspection {
         volume,
         layout: journal.layout,
@@ -309,11 +321,18 @@ impl<'d, D: ReadBlocks> Journal<'d, D> {
         scratch: &'b mut Block,
         images: &'b mut [Block],
         storage: RecoveryStorage<'a, N>,
+        limits: RecoveryLimits,
     ) -> Result<(Metadata<'a, N>, Option<Redo<'b>>), RecoveryError<D::Error>> {
         let home = self.layout.metadata_range().start;
         if let JournalState::Clean { sequence } = self.state {
             self.read_home(home, scratch)?;
-            return Ok((storage.decode(self.layout, sequence, scratch)?, None));
+            return Ok((
+                storage.decode(self.layout, sequence, scratch, limits)?,
+                None,
+            ));
+        }
+        if let JournalState::Committed { count, .. } = self.state {
+            RecoveryResource::RedoImages.check(limits.redo_images, count)?;
         }
         let redo = self
             .load_redo(scratch, images)?
@@ -325,7 +344,7 @@ impl<'d, D: ReadBlocks> Journal<'d, D> {
             .find(|(i, _)| record::entry(redo.descriptor, *i).0 == home)
             .map(|(_, bytes)| bytes)
             .ok_or(CatalogError::Missing)?;
-        let state = storage.decode(self.layout, redo.sequence, catalog)?;
+        let state = storage.decode(self.layout, redo.sequence, catalog, limits)?;
         Ok((state, Some(redo)))
     }
 
@@ -422,7 +441,19 @@ impl<'d, D: BlockDevice> Journal<'d, D> {
         images: &mut [Block],
         storage: RecoveryStorage<'a, N>,
     ) -> Result<Metadata<'a, N>, RecoveryError<D::Error>> {
-        self.recover_if(scratch, images, storage, |_, _| true)
+        self.recover_with_limits(scratch, images, storage, RecoveryLimits::default())
+    }
+
+    /// Limit work before installation. A budget refusal leaves the durable
+    /// image and journal state unchanged, so a larger budget can be retried.
+    pub fn recover_with_limits<'a, const N: usize>(
+        &mut self,
+        scratch: &mut Block,
+        images: &mut [Block],
+        storage: RecoveryStorage<'a, N>,
+        limits: RecoveryLimits,
+    ) -> Result<Metadata<'a, N>, RecoveryError<D::Error>> {
+        self.recover_if(scratch, images, storage, limits, |_, _| true)
     }
 
     pub(crate) fn recover_if<'a, const N: usize>(
@@ -430,9 +461,10 @@ impl<'d, D: BlockDevice> Journal<'d, D> {
         scratch: &mut Block,
         images: &mut [Block],
         storage: RecoveryStorage<'a, N>,
+        limits: RecoveryLimits,
         accept: impl FnOnce(JournalLayout, &Metadata<'_, N>) -> bool,
     ) -> Result<Metadata<'a, N>, RecoveryError<D::Error>> {
-        let (metadata, redo) = self.validate_snapshot(scratch, images, storage)?;
+        let (metadata, redo) = self.validate_snapshot(scratch, images, storage, limits)?;
         if !accept(self.layout, &metadata) {
             return Err(RecoveryError::RejectedSnapshot);
         }
