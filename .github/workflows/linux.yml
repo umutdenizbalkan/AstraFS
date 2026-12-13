@@ -22,6 +22,41 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup target add x86_64-unknown-none aarch64-unknown-none riscv64gc-unknown-none-elf
+      - name: Check source headers and package licenses
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          license_id = "GPL-2.0-only OR Apache-2.0"
+          header = [
+              f"// SPDX-License-Identifier: {license_id}",
+              "// Copyright 2026 Umut Deniz Balkan",
+          ]
+          extra_notices = ("// SPDX-License-Identifier:", "// Copyright ", "// Licensed under ")
+          errors = []
+          files = subprocess.check_output(["git", "ls-files", "-z", "--", "*.rs"])
+          for name in files.split(b"\0"):
+              if not name:
+                  continue
+              path = Path(os.fsdecode(name))
+              lines = path.read_text(encoding="utf-8").splitlines()
+              if lines[:2] != header:
+                  errors.append(f"{path}: expected the canonical header on lines 1 and 2")
+              if any(line.lstrip().startswith(extra_notices) for line in lines[2:]):
+                  errors.append(f"{path}: additional license or copyright notice")
+
+          metadata = subprocess.check_output([
+              "cargo", "metadata", "--no-deps", "--locked", "--format-version", "1"
+          ])
+          for package in json.loads(metadata)["packages"]:
+              if package["license"] != license_id:
+                  errors.append(f"{package['name']}: expected {license_id}")
+          if errors:
+              raise SystemExit("\n".join(errors))
+          PY
       - run: cargo fmt --all -- --check
       - run: cargo check -p astrafs-core --no-default-features
       - run: cargo clippy --workspace --all-targets -- -D warnings

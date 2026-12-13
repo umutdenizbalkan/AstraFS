@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+// Copyright 2026 Umut Deniz Balkan
+
 //! Sparse, deterministic block device. Only an Image crosses a power cycle.
 //! There are no files, clocks, background workers or probabilistic faults.
 #![forbid(unsafe_code)]

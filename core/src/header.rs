@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+// Copyright 2026 Umut Deniz Balkan
+
 //! Canonical little-endian encoding. Only fixed offsets index a full Block.
 use core::num::NonZeroU64;
 
