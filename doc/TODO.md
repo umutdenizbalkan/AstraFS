@@ -4,10 +4,9 @@ Checked items are implemented and verified on this branch. They can still be
 under review. Keep partial work open and record the remaining part explicitly.
 See the [update rule](AI_AGENT_RULES.md#work-checklist).
 
-**Next up** — [Linux integration](#linux-integration). The
-[pre-Linux review](pre-linux1-review.md) explains the priorities and records
-CORE7 device call counts. The proposed first step is a disposable file
-backend with a read-only inspection path. No Linux backend exists yet.
+The [Linux guide](linux.md) describes the first working mount. See
+[Linux integration](#linux-integration) for remaining checks and the
+[pre-Linux review](pre-linux1-review.md) for baseline device traffic.
 
 ## Foundation and metadata
 
@@ -79,56 +78,57 @@ backend with a read-only inspection path. No Linux backend exists yet.
 
 - [x] Review CORE7 before Linux integration. Record [simulator I/O counts,
   current guarantees and gaps](pre-linux1-review.md). Hardware timing remains open.
-- [ ] **AFS-LINUX1** — Bring up block I/O, mount, unmount and writeback in
-  stages. Validate on disposable images before any real-device testing.
+- [x] **AFS-LINUX1** — Mount disposable regular files through
+  [Linux FUSE](linux.md) with write-through and opt-in writeback.
+  [Test both modes](../platform/linux/tests/mounted.rs) using a real Linux
+  kernel, including unmount, remount, space exhaustion and daemon loss.
 
-### First step — image access and inspection
+### Image access and inspection
 
-- [ ] Implement the synchronous [device contract](../core/src/device.rs)
-  for exclusively held regular files. Check geometry, signed offset limits,
-  short I/O, interruption, truncation, delayed errors and durable flushes.
-  Require explicit fresh creation for format. Reject raw devices in this path.
-- [ ] Separate read-only inspection from replay and repair. Check clean,
-  pending, degraded, corrupt and unsupported images. Require unchanged
-  image bytes and zero writes or flushes. Report when recovery is needed.
-- [ ] Exercise format, write, sync, process exit, reopen and interrupted replay
-  on disposable copies. Compare results with the simulator. Document the
-  difference between a daemon crash and loss of device power.
+- [x] Implement the [regular-file device](../platform/linux/src/image.rs).
+  Check signed offsets, geometry, size changes, locking and fresh creation.
+  Use positional whole-block transfers and durable flushes. Reject device nodes.
+- [x] Separate [read-only inspection](../core/src/journal.rs) from replay and
+  repair. Report pending recovery. Verify clean, degraded, unsupported,
+  corrupt and interrupted images without writing or flushing.
+- [x] [Compare image bytes with the simulator](../platform/linux/tests/images.rs)
+  after file I/O and rename. Test process exit after sync and interrupted replay.
+- [ ] Inject short transfers, EINTR and delayed backing-file I/O errors at
+  the Linux syscall boundary. Verify recovery and error delivery on remount.
 
 ### First writable mount
 
-- [ ] Define the trust boundary for images, credentials and cached data.
-  Start with owner-only access and minimal daemon privileges if using FUSE.
-  Keep the backing file outside the mount. Prevent concurrent external edits.
-- [ ] Fuzz headers, controls, log payloads, catalog records and recovery
-  together. Include valid-CRC mutations, bad lengths, extreme counts,
-  inconsistent references and unsupported flags. Require bounded work,
-  no panics and no installation of a rejected transaction. Keep regression cases.
-- [ ] Map Linux inode IDs, attributes, request offsets, access modes and
-  errors explicitly. Track lookup/forget references, open files, directories
-  and pending requests independently. Test unlink and rename over live
-  references, repeated flush, final release and forced unmount. Guarantee
-  sufficient capacity for last-close reclamation.
-- [ ] Set a safe write size for unaligned requests and the catalog slot.
-  Cover both sides of the [transaction limit](pre-linux1-review.md#what-can-a-successful-write-promise),
-  catalog exhaustion, sparse holes, partial pages and error reporting.
-- [ ] Specify persistence for file sync, data-only sync, directory sync,
-  create, link, rename, unlink and unmount. Test interrupted replacement
-  across two parents and lost acknowledgements. Distinguish descriptor
-  flush and final release from a durability request.
-- [ ] Mount a disposable image, create and sync a file, rename it, sync
-  its parent, unmount and verify contents and names after remount. Exercise
-  interrupted requests, clean shutdown and daemon loss.
+- [x] Define [single-user mount restrictions](linux.md#image-ownership-and-recovery).
+  Use advisory locks, owner-only FUSE access and a separate empty mountpoint.
+- [x] Exercise 512 deterministic mutations of headers, controls, log payloads
+  and a pending catalog, including recomputed checksums. Check bounded reads
+  and zero installation on rejected transactions in the [image tests](../platform/linux/tests/images.rs).
+- [ ] Extend this corpus with coverage-guided fuzzing, concurrent external
+  modification tests and hostile-image resource limits before considering
+  use with untrusted inputs.
+- [x] Map Linux inode IDs, attributes, offsets and access modes in the
+  [adapter](../platform/linux/src/mount.rs). Track lookup references, open
+  files and directory snapshots separately. Serialize requests, reserve
+  final-close capacity and test unlink, replacement, dup and daemon loss.
+- [x] Negotiate a safe request size for misalignment and the catalog slot.
+  Test both sides of the [limit](../platform/linux/src/mount/tests.rs),
+  sparse writes, partial pages and full volumes.
+- [x] Specify [persistence and error behavior](linux.md#durability-and-request-limits).
+  Verify file, data-only and directory sync, two-parent rename, clean
+  shutdown and remount. Separate flush, release and durability requests.
+- [ ] Test interrupted Linux requests during cross-parent replacement,
+  lost replies, forced unmount under load and lookup/forget races.
 
 ### Writeback and wider Linux behavior
 
-- [ ] Verify a write-through baseline before enabling writeback caching.
-  Test partial-page reads on write-only opens, mmap, cache invalidation,
-  truncate races, delayed ENOSPC/EIO and error delivery on sync and teardown.
-- [ ] Publish a supported-operation and errno matrix. Test hard-link counts,
-  directory cycle rejection, symlink loops, rename flags, atomic append,
-  exclusive creation, `O_TMPFILE`, sparse seek and hole punching. Check
-  unsupported operations explicitly and compare supported cases with Linux.
+- [x] Verify write-through and writeback with partial-page writes through
+  a write-only open, truncate, sparse growth and ENOSPC by sync. Document
+  the [initial operation and errno matrix](linux.md#linux-behavior).
+- [ ] Stress shared mmap, cache invalidation, truncate races, delayed EIO
+  and error delivery during sync and teardown.
+- [ ] Extend Linux compatibility tests for rename flags, atomic append,
+  exclusive creation, symlinks and loops, `O_TMPFILE`, sparse seek and
+  hole punching. Verify unsupported operations and errno mappings.
 - [ ] Define ownership, modes, timestamps, xattrs, ACLs and quotas. Test
   authorization, accounting and rollback across restart and failed updates.
 - [ ] Isolate any FFI and unsafe code in platform adapters. Audit lifetimes,
@@ -138,9 +138,10 @@ backend with a read-only inspection path. No Linux backend exists yet.
 
 ## Tools and durability verification
 
-- [ ] Provide userspace tools for formatting (`mkfs`), inspection, consistency
-  checking (`fsck`) and benchmarking. Separate diagnosis from opt-in repair.
-  Test repeated and interrupted repairs on copies with known expected contents.
+- [x] Provide fresh-image formatting and read-only inspection in the
+  [Linux CLI](../platform/linux/src/main.rs).
+- [ ] Provide consistency checking (`fsck`) and benchmarking tools. Separate
+  diagnosis from opt-in repair. Test repeated and interrupted repairs on copies.
 - [ ] Extend crash and corruption tests to reordered writes between barriers,
   non-prefix sector tears, stale reads, correlated damage and repeated recovery.
   Check atomicity and space ownership. Model broken flush promises separately.

@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+// Copyright 2026 Umut Deniz Balkan
+
+//! Run explicitly on Linux with access to /dev/fuse and fusermount3.
+use astrafs_core::journal::JournalState;
+use astrafs_linux::{format, inspect};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{Read, Seek, SeekFrom, Write},
+    os::unix::fs::{FileExt, MetadataExt},
+    path::{Path, PathBuf},
+    process::{Child, Command},
+    thread::sleep,
+    time::Duration,
+};
+use tempfile::tempdir;
+
+struct Mounted {
+    daemon: Child,
+    dir: PathBuf,
+    active: bool,
+}
+
+impl Mounted {
+    fn start(image: &Path, dir: &Path, writeback: bool) -> Self {
+        let dev = dir.metadata().unwrap().dev();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_astrafs-linux"));
+        cmd.arg("mount").arg(image).arg(dir);
+        if writeback {
+            cmd.arg("--writeback");
+        }
+        let mut guard = Self {
+            daemon: cmd.spawn().unwrap(),
+            dir: dir.into(),
+            active: true,
+        };
+        for _ in 0..200 {
+            if let Some(status) = guard.daemon.try_wait().unwrap() {
+                panic!("mount exited early: {status}");
+            }
+            if dir.metadata().is_ok_and(|m| m.dev() != dev) {
+                return guard;
+            }
+            sleep(Duration::from_millis(25));
+        }
+        panic!("timed out waiting for FUSE");
+    }
+
+    fn finish(mut self) {
+        assert!(
+            Command::new("fusermount3")
+                .arg("-u")
+                .arg(&self.dir)
+                .status()
+                .unwrap()
+                .success()
+        );
+        self.active = false;
+        assert!(self.daemon.wait().unwrap().success());
+    }
+}
+
+impl Drop for Mounted {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = self.daemon.kill();
+            let _ = self.daemon.wait();
+            let _ = Command::new("fusermount3")
+                .arg("-uz")
+                .arg(&self.dir)
+                .status();
+        }
+    }
+}
+
+fn exercise(writeback: bool) {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path().join("mount");
+    let image = tmp.path().join("image");
+    fs::create_dir(&dir).unwrap();
+    format(&image, 256, [9; 16]).unwrap();
+    let mount = Mounted::start(&image, &dir, writeback);
+    assert!(inspect(&image).is_err());
+    let sub = dir.join("sub");
+    fs::create_dir(&sub).unwrap();
+    let from = dir.join("a");
+    let to = sub.join("b");
+    let mut expected = vec![7; 160 * 1024];
+    {
+        let mut file = File::create(&from).unwrap();
+        file.write_all(&expected).unwrap();
+        file.sync_data().unwrap();
+    }
+    // In writeback mode the kernel can request a read for this O_WRONLY update.
+    let f = OpenOptions::new().write(true).open(&from).unwrap();
+    f.write_all_at(b"hello", 4094).unwrap();
+    expected[4094..4099].copy_from_slice(b"hello");
+    f.sync_all().unwrap();
+    drop(f.try_clone().unwrap());
+    f.set_len(5000).unwrap();
+    f.set_len(160 * 1024).unwrap();
+    expected[5000..].fill(0);
+    f.write_all_at(b"z", 159 * 1024).unwrap();
+    expected[159 * 1024] = b'z';
+    f.sync_all().unwrap();
+    drop(f);
+    fs::write(&to, b"replaced").unwrap();
+    let mut old = File::open(&to).unwrap();
+    fs::rename(&from, &to).unwrap();
+    assert!(!from.exists());
+    let mut buf = String::new();
+    old.read_to_string(&mut buf).unwrap();
+    assert_eq!(buf, "replaced");
+    assert_eq!(old.metadata().unwrap().nlink(), 0);
+    drop(old);
+    fs::hard_link(&to, &from).unwrap();
+    assert_eq!(to.metadata().unwrap().nlink(), 2);
+    fs::remove_file(&from).unwrap();
+    assert_eq!(
+        fs::read_dir(&sub)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .file_name(),
+        "b"
+    );
+    for path in [&dir, &sub] {
+        File::open(path).unwrap().sync_all().unwrap();
+    }
+    mount.finish();
+    assert!(matches!(
+        inspect(&image).unwrap().state,
+        JournalState::Clean { .. }
+    ));
+    let mount = Mounted::start(&image, &dir, writeback);
+    assert_eq!(fs::read(&to).unwrap(), expected);
+    assert_eq!(to.metadata().unwrap().nlink(), 1);
+    let mut open = OpenOptions::new().read(true).write(true).open(&to).unwrap();
+    fs::remove_file(&to).unwrap();
+    fs::remove_dir(&sub).unwrap();
+    open.write_all(b"detached").unwrap();
+    open.sync_all().unwrap();
+    open.seek(SeekFrom::Start(0)).unwrap();
+    let mut bytes = [0; 8];
+    open.read_exact(&mut bytes).unwrap();
+    assert_eq!(&bytes, b"detached");
+    drop(open);
+    mount.finish();
+    let report = inspect(&image).unwrap();
+    assert_eq!(report.inodes, 1);
+    assert_eq!(report.free_blocks, 256 - report.layout.data_range().start);
+}
+
+#[test]
+#[ignore = "requires /dev/fuse"]
+fn kernel_write_through() {
+    exercise(false);
+}
+
+#[test]
+#[ignore = "requires /dev/fuse"]
+fn kernel_writeback() {
+    exercise(true);
+}
+
+#[test]
+#[ignore = "requires /dev/fuse"]
+fn daemon_loss_after_sync() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path().join("mount");
+    let image = tmp.path().join("image");
+    fs::create_dir(&dir).unwrap();
+    format(&image, 80, [5; 16]).unwrap();
+    let mount = Mounted::start(&image, &dir, false);
+    let name = dir.join("synced");
+    let mut file = File::create(&name).unwrap();
+    file.write_all(b"persist").unwrap();
+    file.sync_all().unwrap();
+    File::open(&dir).unwrap().sync_all().unwrap();
+    drop(mount); // kill while file is open and detach the dead mount
+    drop(file);
+    let mount = Mounted::start(&image, &dir, false);
+    assert_eq!(fs::read(name).unwrap(), b"persist");
+    mount.finish();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse"]
+fn full_volume_reports_space_error_by_sync() {
+    for writeback in [false, true] {
+        let tmp = tempdir().unwrap();
+        let dir = tmp.path().join("mount");
+        let image = tmp.path().join("image");
+        fs::create_dir(&dir).unwrap();
+        format(&image, astrafs_linux::MIN_BLOCKS, [1; 16]).unwrap();
+        let mount = Mounted::start(&image, &dir, writeback);
+        let path = dir.join("full");
+        let mut file = File::create(&path).unwrap();
+        file.write_all(&[0x55; 4096]).unwrap();
+        file.sync_all().unwrap();
+        let error = file
+            .write_all(b"x")
+            .and_then(|_| file.sync_all())
+            .unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(nix::libc::ENOSPC));
+        drop(file);
+        mount.finish();
+        let mount = Mounted::start(&image, &dir, false);
+        assert_eq!(fs::read(&path).unwrap(), [0x55; 4096]);
+        mount.finish();
+    }
+}

@@ -9,8 +9,8 @@ mod record;
 mod transaction;
 
 use crate::{
-    Block, BlockDevice, CatalogError, FreshImage, Header, Metadata, RecoveryError, RecoveryStorage,
-    checksum::crc32c, probe, volume,
+    Block, BlockDevice, CatalogError, FreshImage, Header, Metadata, Probe, ReadBlocks,
+    RecoveryError, RecoveryStorage, checksum::crc32c, probe, volume,
 };
 use core::{num::NonZeroU64, ops::Range};
 use record::{CHECKPOINT, COMMIT, PAYLOAD, Record};
@@ -195,11 +195,51 @@ impl<'d, D: FreshImage> Journal<'d, D> {
     }
 }
 
-impl<'d, D: BlockDevice> Journal<'d, D> {
+/// Validated filesystem summary. A committed log still needs installation
+/// before reading home blocks. Inspection never authorizes using mixed homes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Inspection {
+    pub volume: Probe,
+    pub layout: JournalLayout,
+    pub state: JournalState,
+    pub inodes: usize,
+    pub free_blocks: u64,
+}
+
+/// Validate the same catalog and pending payloads as recovery, using only
+/// read capability. Return no live namespace, never replay or repair.
+pub fn inspect<D: ReadBlocks, const N: usize>(
+    device: &mut D,
+    scratch: &mut Block,
+    images: &mut [Block],
+    storage: RecoveryStorage<'_, N>,
+) -> Result<Inspection, RecoveryError<D::Error>> {
+    let volume = probe(device, scratch).map_err(JournalError::Volume)?;
+    let mut journal = Journal::from_probe(device, scratch, volume)?;
+    let (metadata, _) = journal.validate_snapshot(scratch, images, storage)?;
+    Ok(Inspection {
+        volume,
+        layout: journal.layout,
+        state: journal.state,
+        inodes: metadata.inode_count(),
+        free_blocks: metadata.free_space().free_blocks(),
+    })
+}
+
+impl<'d, D: ReadBlocks> Journal<'d, D> {
     /// Inspect without writing or flushing. A committed record blocks reads
     /// and transactions until replay validates and installs its after-images.
     pub fn open(device: &'d mut D, scratch: &mut Block) -> Result<Self, JournalError<D::Error>> {
-        let header = probe(device, scratch).map_err(JournalError::Volume)?.header;
+        let volume = probe(device, scratch).map_err(JournalError::Volume)?;
+        Self::from_probe(device, scratch, volume)
+    }
+
+    fn from_probe(
+        device: &'d mut D,
+        scratch: &mut Block,
+        volume: Probe,
+    ) -> Result<Self, JournalError<D::Error>> {
+        let header = volume.header;
         if header.geometry.blocks() <= PAYLOAD {
             return Err(JournalError::InvalidLayout);
         }
@@ -242,15 +282,6 @@ impl<'d, D: BlockDevice> Journal<'d, D> {
         }
     }
 
-    /// Explicit durability barrier for a clean group, including a group
-    /// reopened on a live device. A failed barrier requires reopening.
-    pub fn sync(&mut self) -> Result<(), JournalError<D::Error>> {
-        self.clean_sequence()?;
-        self.io(Phase::Sync, D::flush)?;
-        self.needs_fence = false;
-        Ok(())
-    }
-
     /// Never expose partially installed data through a journal session.
     pub fn read_home(&mut self, home: u64, out: &mut Block) -> Result<(), JournalError<D::Error>> {
         self.clean_sequence()?;
@@ -271,6 +302,75 @@ impl<'d, D: BlockDevice> Journal<'d, D> {
             self.state = JournalState::ReopenRequired { phase };
             JournalError::Io { phase, source }
         })
+    }
+
+    fn validate_snapshot<'a, 'b, const N: usize>(
+        &mut self,
+        scratch: &'b mut Block,
+        images: &'b mut [Block],
+        storage: RecoveryStorage<'a, N>,
+    ) -> Result<(Metadata<'a, N>, Option<Redo<'b>>), RecoveryError<D::Error>> {
+        let home = self.layout.metadata_range().start;
+        if let JournalState::Clean { sequence } = self.state {
+            self.read_home(home, scratch)?;
+            return Ok((storage.decode(self.layout, sequence, scratch)?, None));
+        }
+        let redo = self
+            .load_redo(scratch, images)?
+            .ok_or(JournalError::ReplayRequired)?;
+        let catalog = redo
+            .images
+            .iter()
+            .enumerate()
+            .find(|(i, _)| record::entry(redo.descriptor, *i).0 == home)
+            .map(|(_, bytes)| bytes)
+            .ok_or(CatalogError::Missing)?;
+        let state = storage.decode(self.layout, redo.sequence, catalog)?;
+        Ok((state, Some(redo)))
+    }
+
+    // Check the entire descriptor and all payloads before the first write.
+    // The returned slice excludes spare caller buffers.
+    fn load_redo<'a>(
+        &mut self,
+        descriptor: &'a mut Block,
+        images: &'a mut [Block],
+    ) -> Result<Option<Redo<'a>>, JournalError<D::Error>> {
+        let (sequence, count) = match self.state {
+            JournalState::Clean { .. } => return Ok(None),
+            JournalState::ReopenRequired { .. } => return Err(JournalError::ReopenRequired),
+            JournalState::Committed { sequence, count } => (sequence, count),
+        };
+        let images = images
+            .get_mut(..count)
+            .ok_or(JournalError::ScratchTooSmall { required: count })?;
+        self.io(Phase::Inspect, |d| d.read(COMMIT, descriptor))?;
+        let (layout, record) = record::decode(descriptor, COMMIT, self.layout.header)?;
+        if layout != self.layout || record != (Record::Complete { sequence, count }) {
+            return Err(RecordError::Conflict.into());
+        }
+        for (i, image) in images.iter_mut().enumerate() {
+            self.io(Phase::Inspect, |d| d.read(PAYLOAD + i as u64, image))?;
+            if crc32c(image) != record::entry(descriptor, i).1 {
+                return Err(RecordError::PayloadChecksum { slot: i }.into());
+            }
+        }
+        Ok(Some(Redo {
+            sequence,
+            descriptor,
+            images,
+        }))
+    }
+}
+
+impl<'d, D: BlockDevice> Journal<'d, D> {
+    /// Explicit durability barrier for a clean group, including a group
+    /// reopened on a live device. A failed barrier requires reopening.
+    pub fn sync(&mut self) -> Result<(), JournalError<D::Error>> {
+        self.clean_sequence()?;
+        self.io(Phase::Sync, D::flush)?;
+        self.needs_fence = false;
+        Ok(())
     }
 
     // A failed write may still be visible to reads. Fence an observed
@@ -322,56 +422,11 @@ impl<'d, D: BlockDevice> Journal<'d, D> {
         images: &mut [Block],
         storage: RecoveryStorage<'a, N>,
     ) -> Result<Metadata<'a, N>, RecoveryError<D::Error>> {
-        let home = self.layout.metadata_range().start;
-        if let Some(redo) = self.load_redo(scratch, images)? {
-            let catalog = redo
-                .images
-                .iter()
-                .enumerate()
-                .find(|(i, _)| record::entry(redo.descriptor, *i).0 == home)
-                .map(|(_, bytes)| bytes)
-                .ok_or(CatalogError::Missing)?;
-            let state = storage.decode(self.layout, redo.sequence, catalog)?;
+        let (metadata, redo) = self.validate_snapshot(scratch, images, storage)?;
+        if let Some(redo) = redo {
             self.install_redo(redo)?;
-            Ok(state)
-        } else {
-            let sequence = self.clean_sequence()?;
-            self.read_home(home, scratch)?;
-            storage.decode(self.layout, sequence, scratch)
         }
-    }
-
-    // Check the entire descriptor and all payloads before the first write.
-    // The returned slice excludes spare caller buffers.
-    fn load_redo<'a>(
-        &mut self,
-        descriptor: &'a mut Block,
-        images: &'a mut [Block],
-    ) -> Result<Option<Redo<'a>>, JournalError<D::Error>> {
-        let (sequence, count) = match self.state {
-            JournalState::Clean { .. } => return Ok(None),
-            JournalState::ReopenRequired { .. } => return Err(JournalError::ReopenRequired),
-            JournalState::Committed { sequence, count } => (sequence, count),
-        };
-        let images = images
-            .get_mut(..count)
-            .ok_or(JournalError::ScratchTooSmall { required: count })?;
-        self.io(Phase::Inspect, |d| d.read(COMMIT, descriptor))?;
-        let (layout, record) = record::decode(descriptor, COMMIT, self.layout.header)?;
-        if layout != self.layout || record != (Record::Complete { sequence, count }) {
-            return Err(RecordError::Conflict.into());
-        }
-        for (i, image) in images.iter_mut().enumerate() {
-            self.io(Phase::Inspect, |d| d.read(PAYLOAD + i as u64, image))?;
-            if crc32c(image) != record::entry(descriptor, i).1 {
-                return Err(RecordError::PayloadChecksum { slot: i }.into());
-            }
-        }
-        Ok(Some(Redo {
-            sequence,
-            descriptor,
-            images,
-        }))
+        Ok(metadata)
     }
 
     fn install_redo(&mut self, redo: Redo<'_>) -> Result<(), JournalError<D::Error>> {

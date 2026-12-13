@@ -69,8 +69,8 @@ pub trait BlockDevice: ReadBlocks {
     fn flush(&mut self) -> Result<(), Self::Error>;
 }
 
-/// Additional capability required by the experimental formatter. Only the
-/// simulator implements it. Never infer freshness by scanning two blank blocks.
+/// Additional capability required by the experimental formatter.
+/// Never infer freshness by scanning two blank blocks.
 pub trait FreshImage: BlockDevice {
     /// True exactly once on a newly allocated, never written, never reopened
     /// image. A claim remains spent even if a later write or flush fails.

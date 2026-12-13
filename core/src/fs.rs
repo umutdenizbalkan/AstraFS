@@ -255,6 +255,16 @@ impl<'d, 'a, D: BlockDevice, const W: usize, const N: usize> FileSystem<'d, 'a, 
         self.edit(|draft, scratch, _, _| Ok(op(draft, scratch)?))
     }
 
+    /// Read current attributes by volume-local ID, including a pinned inode.
+    pub fn inode(&self, id: InodeId) -> Result<Inode, D::Error> {
+        self.ready()?;
+        Ok(*self.live.inode(id)?)
+    }
+
+    pub fn layout(&self) -> crate::journal::JournalLayout {
+        self.journal.layout()
+    }
+
     pub fn lookup(&self, parent: InodeId, name: &[u8]) -> Result<InodeId, D::Error> {
         self.ready()?;
         Ok(self.live.lookup(parent, name)?)
@@ -387,6 +397,13 @@ impl<'d, 'a, D: BlockDevice, const W: usize, const N: usize> FileSystem<'d, 'a, 
         access: Access,
     ) -> Result<Handle<'a>, D::Error> {
         let id = self.lookup(parent, name)?;
+        self.open_inode(id, access)
+    }
+
+    /// Open an inode already resolved by a trusted namespace adapter.
+    /// The caller is responsible for access policy and reference lifetime.
+    pub fn open_inode(&mut self, id: InodeId, access: Access) -> Result<Handle<'a>, D::Error> {
+        self.ready()?;
         if self.live.inode(id)?.kind != InodeKind::File {
             return Err(MetadataError::NotFile.into());
         }

@@ -77,3 +77,20 @@ jobs:
           do
             cargo build -p astrafs-core --no-default-features --target "$target"
           done
+  mounted:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Prepare FUSE 3 on the disposable runner
+        run: |
+          if ! command -v fusermount3 >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y fuse3
+          fi
+          if [ ! -c /dev/fuse ]; then sudo modprobe fuse; fi
+          test -r /dev/fuse && test -w /dev/fuse
+      - name: Mount, sync, unmount, remount and restart after daemon loss
+        run: cargo +stable test --locked -p astrafs-linux --test mounted -- --ignored --test-threads=1 --nocapture
