@@ -61,6 +61,14 @@ pub trait ReadBlocks {
     fn read(&mut self, block: u64, out: &mut Block) -> Result<(), Self::Error>;
 }
 
+/// Opt-in positional reads of one device through shared references.
+/// Multiple calls can overlap. They must observe the same bytes as
+/// ReadBlocks::read, use only the supplied output, and finish all access
+/// to it before returning. Writers still need exclusive access.
+pub trait SharedReadBlocks: ReadBlocks + Sync {
+    fn read_shared(&self, block: u64, out: &mut Block) -> Result<(), Self::Error>;
+}
+
 /// A successful write is visible to reads but may still be volatile. A successful
 /// flush makes all prior writes durable. A failed operation can have taken effect.
 /// Callers must not infer durability or rollback from an error.

@@ -17,7 +17,10 @@ mod volume;
 
 pub use allocator::{AllocError, Extent, FreeSpace, FreeSpaceIndex, SizeIndexPage};
 pub use btree::{BPlusTree, TreeError, TreePage};
-pub use device::{BLOCK_SIZE, Block, BlockDevice, FreshImage, Geometry, GeometryError, ReadBlocks};
+pub use device::{
+    BLOCK_SIZE, Block, BlockDevice, FreshImage, Geometry, GeometryError, ReadBlocks,
+    SharedReadBlocks,
+};
 pub use header::{Damage, DecodeError, Header};
 pub use metadata::{
     Allocation, CatalogError, DirEntry, FileExtent, Inode, InodeId, InodeKind, InodeSlot,

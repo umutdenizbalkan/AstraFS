@@ -1,0 +1,239 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+// Copyright 2026 Umut Deniz Balkan
+
+use super::*;
+use crate::{CacheMode, Image, Workspace, format_incremental};
+use astrafs_core::InodeId;
+use std::{
+    collections::BTreeSet,
+    ffi::OsStr,
+    sync::{
+        TryLockError,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+use tempfile::tempdir;
+
+const WAIT: Duration = Duration::from_secs(5);
+type Dispatch<'g, 's, 'd, 'a> = Dispatcher<'g, Adapter<'s, 'd, 'a>>;
+
+fn session(test: impl FnOnce(Dispatch<'_, '_, '_, '_>, Read)) {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("volume");
+    format_incremental(&path, 64, [3; 16]).unwrap();
+    let mut image = Image::open(&path).unwrap();
+    let mut work = Workspace::default();
+    let mut fs = work.reopen(&mut image).unwrap();
+    let mut adapter = Adapter::new(&mut fs, CacheMode::WriteThrough).unwrap();
+    let (attr, fh) = adapter
+        .create_file(1, OsStr::new("x"), libc::O_RDWR)
+        .unwrap();
+    let ino = attr.ino;
+    for i in 0..WORKERS {
+        adapter
+            .write_file(
+                ino,
+                fh,
+                (i * BLOCK_SIZE) as i64,
+                &[1 + i as u8; BLOCK_SIZE],
+                false,
+            )
+            .unwrap();
+    }
+    run(adapter, |d| {
+        test(
+            d,
+            Read {
+                ino,
+                fh,
+                offset: 0,
+                size: BLOCK_SIZE as u32,
+            },
+        );
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn all_workers_keep_distinct_buffers_and_release_before_the_next_writer() {
+    session(|mut d, request| {
+        let (tx, rx) = mpsc::channel();
+        let mut unblock = Vec::new();
+        let completed = Arc::new(AtomicUsize::new(0));
+        for i in 0..WORKERS {
+            let (release, wait) = mpsc::channel();
+            unblock.push(release);
+            let tx = tx.clone();
+            let count = completed.clone();
+            d.submit(
+                Read {
+                    offset: (i * BLOCK_SIZE) as i64,
+                    ..request
+                },
+                move |result| {
+                    let bytes = result.unwrap();
+                    tx.send(bytes.as_ptr() as usize).unwrap();
+                    wait.recv_timeout(WAIT).unwrap();
+                    assert_eq!(bytes, &[1 + i as u8; BLOCK_SIZE]);
+                    count.fetch_add(1, Ordering::Release);
+                },
+            );
+        }
+        let buffers: BTreeSet<_> = (0..WORKERS)
+            .map(|_| rx.recv_timeout(WAIT).unwrap())
+            .collect();
+        assert_eq!(buffers.len(), WORKERS);
+        assert!(matches!(
+            d.session.try_write(),
+            Err(TryLockError::WouldBlock)
+        ));
+        let (enter, waiting) = mpsc::channel();
+        thread::scope(|s| {
+            // The dispatcher blocks at this writer. No later read can
+            // barge in between the reservation and the exclusive guard.
+            s.spawn(|| {
+                enter.send(()).unwrap();
+                let mut writer = d.exclusive().unwrap();
+                assert_eq!(completed.load(Ordering::Acquire), WORKERS);
+                writer.resize(request.ino, Some(request.fh), 0).unwrap();
+                writer
+                    .write_file(request.ino, request.fh, 0, b"after", false)
+                    .unwrap();
+            });
+            waiting.recv_timeout(WAIT).unwrap();
+            for release in unblock.into_iter().rev() {
+                release.send(()).unwrap();
+            }
+        });
+        let (tx, rx) = mpsc::channel();
+        d.submit(request, move |result| {
+            tx.send(result.unwrap().to_vec()).unwrap()
+        });
+        assert_eq!(rx.recv_timeout(WAIT).unwrap(), b"after");
+    });
+}
+
+#[test]
+fn abandoned_reply_cannot_reach_a_reused_handle_or_keep_the_group_locked() {
+    session(|mut d, request| {
+        let (client, receiver) = mpsc::channel::<Vec<u8>>();
+        drop(receiver);
+        let (tx, rx) = mpsc::channel();
+        d.submit(request, move |result| {
+            assert!(client.send(result.unwrap().to_vec()).is_err());
+            tx.send(()).unwrap();
+        });
+        {
+            let mut writer = d.exclusive().unwrap();
+            rx.try_recv().unwrap();
+            writer.fs.unlink(InodeId::ROOT, b"x").unwrap();
+            writer.release_file(request.ino, request.fh).unwrap();
+            writer.forget_refs(request.ino, 1);
+            let (_, fh) = writer
+                .create_file(1, OsStr::new("y"), libc::O_RDWR)
+                .unwrap();
+            assert_ne!(request.fh, fh);
+        }
+        let (tx, rx) = mpsc::channel();
+        for (r, error) in [
+            (request, libc::EBADF),
+            (
+                Read {
+                    ino: request.ino + 1,
+                    ..request
+                },
+                libc::EBADF,
+            ),
+        ] {
+            let tx = tx.clone();
+            d.submit(r, move |result| tx.send(result.unwrap_err()).unwrap());
+            assert_eq!(rx.recv_timeout(WAIT).unwrap(), error);
+        }
+    });
+}
+
+#[test]
+fn shutdown_drains_admitted_reads_and_never_reuses_a_reply() {
+    let count = Arc::new(AtomicUsize::new(0));
+    let completed = count.clone();
+    session(|mut d, request| {
+        // No caller waits for individual completions. Returning from serve
+        // must still wait until the last worker finishes with its storage.
+        for i in 0..64 {
+            let count = count.clone();
+            let request = Read {
+                size: if i % 2 == 0 { 17 } else { u32::MAX },
+                ..request
+            };
+            d.submit(request, move |result| {
+                if i % 2 == 0 {
+                    assert_eq!(result.unwrap(), [1; 17]);
+                } else {
+                    assert_eq!(result.unwrap_err(), libc::EINVAL);
+                }
+                count.fetch_add(1, Ordering::Release);
+            });
+        }
+    });
+    assert_eq!(completed.load(Ordering::Acquire), 64);
+}
+
+#[test]
+fn saturated_pool_backpressures_the_next_read_and_drains_on_serve_error() {
+    let (done, observed) = mpsc::channel();
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("image");
+    format_incremental(&path, 64, [1; 16]).unwrap();
+    let mut image = Image::open(&path).unwrap();
+    let mut work = Workspace::default();
+    let mut fs = work.reopen(&mut image).unwrap();
+    let mut adapter = Adapter::new(&mut fs, CacheMode::WriteThrough).unwrap();
+    let (attr, fh) = adapter
+        .create_file(1, OsStr::new("y"), libc::O_RDWR)
+        .unwrap();
+    adapter.write_file(attr.ino, fh, 0, b"safe", false).unwrap();
+    let request = Read {
+        ino: attr.ino,
+        fh,
+        offset: 0,
+        size: 32,
+    };
+    let result = run(adapter, |mut d| {
+        let mut releases = Vec::new();
+        for _ in 0..WORKERS {
+            let (release, wait) = mpsc::channel();
+            releases.push(release);
+            let done = done.clone();
+            d.submit(request, move |bytes| {
+                assert_eq!(bytes.unwrap(), b"safe");
+                wait.recv_timeout(WAIT).unwrap();
+                done.send(()).unwrap();
+            });
+        }
+        let (started, waiting) = mpsc::channel();
+        let (submitted, accepted) = mpsc::channel();
+        thread::scope(|scope| {
+            scope.spawn(move || {
+                started.send(()).unwrap();
+                d.submit(request, move |bytes| {
+                    assert_eq!(bytes.unwrap(), b"safe");
+                    done.send(()).unwrap();
+                });
+                submitted.send(()).unwrap();
+            });
+            waiting.recv_timeout(WAIT).unwrap();
+            assert_eq!(accepted.try_recv(), Err(mpsc::TryRecvError::Empty));
+            releases.pop().unwrap().send(()).unwrap();
+            accepted.recv_timeout(WAIT).unwrap();
+            for release in releases {
+                release.send(()).unwrap();
+            }
+        });
+        Err(io::Error::from_raw_os_error(libc::EINTR))
+    });
+    assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EINTR));
+    assert_eq!(observed.try_iter().count(), WORKERS + 1);
+    fs.sync().unwrap();
+}

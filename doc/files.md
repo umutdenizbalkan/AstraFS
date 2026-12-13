@@ -174,10 +174,10 @@ even if the caller never received success.
   The transaction also uses `W` temporary descriptors on the stack. The
   on-disk record budget is 3,996 bytes for compact images and 16,112 for
   paged images. A larger RAM pool cannot prevent `CatalogFull`.
-- The session serializes calls and copies metadata per edit. This is a
-  correctness baseline shared by the simulator and [Linux](linux.md).
-  Concurrency, group-specific scheduling and larger transactions remain
-  [open](TODO.md).
+- Use [shared positional reads](conc1.md) with a thread-safe backend and
+  a separate scratch block per reader. Cursor updates, handle changes and
+  mutations require exclusive access. Independent group writers and larger
+  transactions remain [open](TODO.md).
 
 ## Verification
 
@@ -197,5 +197,5 @@ A complete descriptor publishes the new state. A strict prefix of that
 descriptor leaves the previous state authoritative. Recovery installs all
 committed after-images even if a home block tore. These guarantees depend
 on ordered flushes and the simulator's single-prefix failure model. They
-do not cover arbitrary sector reordering, concurrent access, real caches,
-media decay or hardware durability.
+do not cover arbitrary sector reordering, real caches, media decay or
+hardware durability. See the [separate concurrency tests](conc1.md#verification).

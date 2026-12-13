@@ -43,7 +43,11 @@ impl Faults {
     pub(super) fn limit(&self, call: Call, len: usize) -> Result<usize> {
         let mut steps = self.0.lock().unwrap();
         if steps.front().is_some_and(|(which, _)| *which == call) {
-            match steps.pop_front().unwrap().1 {
+            // A scripted transfer may wait for another concurrent read.
+            // Never hold the script lock across the callback.
+            let step = steps.pop_front().unwrap().1;
+            drop(steps);
+            match step {
                 Step::Transfer(result) => {
                     return result
                         .map(|n| len.min(n))
@@ -235,4 +239,37 @@ fn sync_error_after_each_barrier_of_cross_parent_replacement() {
         assert_eq!(fs.read(f, &mut buf).unwrap(), 6);
         assert_eq!(&buf, if committed { b"source" } else { b"target" });
     }
+}
+
+#[test]
+fn an_overlapping_short_read_cannot_clear_another_readers_failure() {
+    use std::{sync::mpsc, thread, time::Duration};
+    let tmp = tempdir().unwrap();
+    let mut image = Image::create(tmp.path().join("concurrent"), 4).unwrap();
+    let (paused, ready) = mpsc::channel();
+    let (proceed, wait) = mpsc::channel();
+    let timeout = Duration::from_secs(5);
+    image.backing.faults.queue(Call::Read, &[Ok(128)]);
+    image.backing.faults.0.lock().unwrap().push_back((
+        Call::Read,
+        Step::Between(Box::new(move || {
+            paused.send(()).unwrap();
+            wait.recv_timeout(timeout).unwrap();
+        })),
+    ));
+    image.backing.faults.queue(Call::Read, &[Err(libc::EIO)]);
+    thread::scope(|scope| {
+        let first = scope.spawn(|| image.read_shared(2, &mut [0; BLOCK_SIZE]));
+        ready.recv_timeout(timeout).unwrap();
+        let error = image.read_shared(3, &mut [0; BLOCK_SIZE]).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::EIO));
+        proceed.send(()).unwrap();
+        assert_eq!(
+            first.join().unwrap().unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+    });
+    assert!(image.read_shared(2, &mut [0; BLOCK_SIZE]).is_err());
+    assert!(image.write(3, &[9; BLOCK_SIZE]).is_err());
+    assert!(image.flush().is_err());
 }

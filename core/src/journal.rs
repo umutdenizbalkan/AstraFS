@@ -14,6 +14,8 @@ use crate::{
     Block, BlockDevice, CatalogError, FreshImage, Header, Metadata, Probe, ReadBlocks,
     RecoveryError, RecoveryLimits, RecoveryResource, RecoveryStorage, probe, volume,
 };
+#[cfg(target_has_atomic = "8")]
+use core::sync::atomic::{AtomicBool, Ordering};
 use core::{num::NonZeroU64, ops::Range};
 use record::{CHECKPOINT, COMMIT, PAYLOAD, Publication, Record};
 pub use transaction::{Transaction, Update};
@@ -213,6 +215,10 @@ pub struct Journal<'d, D> {
     layout: JournalLayout,
     state: JournalState,
     needs_fence: bool,
+    // Only shared reads may fail without an exclusive journal borrow.
+    // A new session is the sole way to clear this terminal condition.
+    #[cfg(target_has_atomic = "8")]
+    read_failed: AtomicBool,
     // Selected by the controls, including while the root home is torn.
     publication: Publication,
 }
@@ -269,6 +275,8 @@ impl<'d, D: FreshImage> Journal<'d, D> {
             layout,
             state: JournalState::Clean { sequence: 0 },
             needs_fence: false,
+            #[cfg(target_has_atomic = "8")]
+            read_failed: AtomicBool::new(false),
             publication: Publication::default(),
         })
     }
@@ -312,7 +320,7 @@ pub fn inspect_with_limits<D: ReadBlocks, const N: usize>(
     Ok(Inspection {
         volume,
         layout: journal.layout,
-        state: journal.state,
+        state: journal.state(),
         metadata_generation: journal.publication.root.generation,
         inodes: metadata.inode_count(),
         free_blocks: metadata.free_space().free_blocks(),
@@ -356,6 +364,8 @@ impl<'d, D: ReadBlocks> Journal<'d, D> {
             layout,
             state,
             needs_fence: true,
+            #[cfg(target_has_atomic = "8")]
+            read_failed: AtomicBool::new(false),
             publication,
         })
     }
@@ -365,11 +375,15 @@ impl<'d, D: ReadBlocks> Journal<'d, D> {
     }
 
     pub fn state(&self) -> JournalState {
+        #[cfg(target_has_atomic = "8")]
+        if self.read_failed.load(Ordering::Acquire) {
+            return JournalState::ReopenRequired { phase: Phase::Read };
+        }
         self.state
     }
 
     pub(crate) fn clean_sequence(&self) -> Result<u64, JournalError<D::Error>> {
-        match self.state {
+        match self.state() {
             JournalState::Clean { sequence } => Ok(sequence),
             JournalState::Committed { .. } => Err(JournalError::ReplayRequired),
             JournalState::ReopenRequired { .. } => Err(JournalError::ReopenRequired),
@@ -385,6 +399,28 @@ impl<'d, D: ReadBlocks> Journal<'d, D> {
             return Err(JournalError::InvalidTarget(home));
         }
         self.io(Phase::Read, |d| d.read(home, out))
+    }
+
+    #[cfg(target_has_atomic = "8")]
+    pub(crate) fn read_data_shared(
+        &self,
+        home: u64,
+        out: &mut Block,
+    ) -> Result<(), JournalError<D::Error>>
+    where
+        D: crate::SharedReadBlocks,
+    {
+        self.clean_sequence()?;
+        if !self.layout.data_range().contains(&home) {
+            return Err(JournalError::InvalidTarget(home));
+        }
+        self.device.read_shared(home, out).map_err(|source| {
+            self.read_failed.store(true, Ordering::Release);
+            JournalError::Io {
+                phase: Phase::Read,
+                source,
+            }
+        })
     }
 
     fn io(
@@ -449,7 +485,7 @@ impl<'d, D: ReadBlocks> Journal<'d, D> {
         limits: RecoveryLimits,
     ) -> Result<(Metadata<'a, N>, Option<Redo<'b>>), RecoveryError<D::Error>> {
         let home = self.layout.metadata_range().start;
-        let count = match self.state {
+        let count = match self.state() {
             JournalState::Committed { count, .. } => {
                 RecoveryResource::RedoImages.check(limits.redo_images, count)?;
                 count
@@ -463,7 +499,7 @@ impl<'d, D: ReadBlocks> Journal<'d, D> {
             return Err(JournalError::ScratchTooSmall { required }.into());
         }
         let (cache, images) = images.split_at_mut(cache_slots);
-        if let JournalState::Clean { sequence } = self.state {
+        if let JournalState::Clean { sequence } = self.state() {
             if self.layout.format != CatalogFormat::Incremental {
                 self.read_home(home, scratch)?;
             }
@@ -530,7 +566,7 @@ impl<'d, D: ReadBlocks> Journal<'d, D> {
         descriptor: &'a mut Block,
         images: &'a mut [Block],
     ) -> Result<Option<Redo<'a>>, JournalError<D::Error>> {
-        let (sequence, count) = match self.state {
+        let (sequence, count) = match self.state() {
             JournalState::Clean { .. } => return Ok(None),
             JournalState::ReopenRequired { .. } => return Err(JournalError::ReopenRequired),
             JournalState::Committed { sequence, count } => (sequence, count),

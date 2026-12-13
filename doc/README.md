@@ -8,6 +8,10 @@ A future YARM userspace server should be able to reuse the same core.
 FUSE, write a file and read it back after remount. The default uses
 write-through caching. Writeback is experimental. Use private test images only.
 
+[AFS-CONC1](conc1.md) lets four file reads overlap on one mount. Each
+reader keeps a consistent view through its reply. Writers wait for earlier
+reads before updating or reusing storage. All image versions support this.
+
 [AFS-CORE9](core9.md) adds incremental publication on fresh images.
 Use `format IMAGE BLOCKS --incremental` for version 3. Overwrites of
 visible data preserve the metadata generation. The [CORE8](core8.md)
@@ -98,14 +102,14 @@ Three crates share the stable workspace. The [test workspace](harden3.md#evidenc
 keeps nightly instrumentation separate. Future work includes parallel
 storage groups and a journal per group.
 
-| Area | Working through AFS-CORE9 | Planned |
+| Area | Working through AFS-CONC1 | Planned |
 | --- | --- | --- |
-| `core/` | device, checksum, header, volume, allocator, btree, inode, directory, file extents, transaction, journal, recovery, header repair, file operations, paged catalog, incremental updates | dynamic metadata, snapshot |
-| `platform/` | simulator, Linux file images and FUSE | yarm |
+| `core/` | device, checksum, header, volume, allocator, btree, inode, directory, file extents, transaction, journal, recovery, header repair, file operations, paged catalog, incremental updates, shared positional reads | dynamic metadata, snapshot |
+| `platform/` | simulator, Linux file images, FUSE read workers | yarm |
 | `fuzz/` | header, compact and paged catalogs, recovery, incremental publication | broader metadata graphs |
 | `tools/` | format, inspect and mount in the Linux CLI | fsck, benchmark |
-| `tests/` | File, metadata, tree, allocator, crash and corruption tests live in their owning crates | shared crash, concurrency and corruption suites |
+| `tests/` | File, metadata, tree, allocator, crash, corruption and single-group concurrency tests | cross-group contention |
 
 The [pre-Linux review](pre-linux1-review.md) records CORE7 device traffic.
-The [work checklist](TODO.md) tracks remaining Linux semantics, concurrent
-access, metadata scaling and performance measurements.
+The [work checklist](TODO.md) tracks remaining Linux semantics, cross-group
+coordination, metadata scaling and performance measurements.
