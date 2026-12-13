@@ -3,10 +3,10 @@
 AstraFS is an independent Rust filesystem engine. Linux is the first OS target.
 A future YARM userspace server should be able to reuse the same core.
 
-**AFS-CORE1 is an experiment in durable volume identification.** It can format
-a fresh memory image, lose power, reopen from durable bytes and inspect the two
-superblocks. It cannot mount a filesystem or store files. The v0 format can
-change. There is no real-device backend.
+**AFS-CORE2 adds an in-memory extent allocator.** AstraFS can format and
+probe a simulated volume, allocate aligned block ranges and coalesce released
+space. Allocation state is volatile. The v0 header format is experimental.
+There is no mount path, file API or real-device backend.
 
 ## Licensing and contributions
 
@@ -20,17 +20,20 @@ contributing.
 
 ## Start here
 
-Run the crash suite with stable Rust from the workspace root. No external
-crates or devices are needed.
+Run the allocator and crash suites with stable Rust from the workspace
+root. No external crates or devices are needed.
 
 ```sh
-cargo test -p astrafs-simulator --test crash
+cargo test -p astrafs-core --test allocator --test allocator_model
+cargo test -p astrafs-simulator --test allocator --test crash
 ```
 
 - [Core](../core/src/lib.rs) provides a fixed-block I/O contract, checked geometry,
-  CRC32C, a canonical header codec, guarded format and read-only probe. It uses
-  one caller-supplied 4 KiB scratch buffer and requires neither an allocator nor
-  an OS. It forbids unsafe Rust.
+  CRC32C, a canonical header codec, guarded format and read-only probe. Header
+  operations reuse one caller-supplied 4 KiB scratch buffer. The core forbids
+  unsafe Rust and requires neither heap allocation nor an OS.
+- [Free-space management](allocator.md) covers the usable range, caller-owned
+  storage, alignment, exact reservations and release semantics.
 - [Simulator](../platform/simulator/src/lib.rs) separates pending writes from durable
   bytes. Its operation trace and explicit fault positions make failures reproducible.
   This synchronous test interface leaves future Linux I/O scheduling open.
@@ -61,16 +64,15 @@ cargo build -p astrafs-core --no-default-features --target x86_64-unknown-none
 
 ## Project map
 
-Only the two crates above exist. The roadmap leaves room for extent-based
-allocation, parallel storage groups and a journal per group.
+Only the two crates above exist. Future work includes parallel storage groups
+and a journal per group.
 
-| Area | Working in CORE1 | Planned |
+| Area | Working in CORE2 | Planned |
 | --- | --- | --- |
-| `core/` | device, checksum, header, volume | allocator, btree, directory, extent, inode, journal, transaction, snapshot, recovery |
+| `core/` | device, checksum, header, volume, allocator, extent | btree, directory, inode, journal, transaction, snapshot, recovery |
 | `platform/` | simulator | linux, yarm |
 | `tools/` | — | mkfs, fsck, inspect, benchmark |
-| `tests/` | Crash and corruption tests live in their owning crates | shared crash, concurrency and corruption suites |
+| `tests/` | Allocator, crash and corruption tests live in their owning crates | shared crash, concurrency and corruption suites |
 
-The next design decision is how to describe the usable block range without
-letting allocation overlap either superblock. No allocation metadata is frozen
-in v0.
+The next step is a metadata B+ tree. The in-memory allocator provides a
+reference for comparing free-space queries before choosing a durable layout.

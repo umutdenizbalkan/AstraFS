@@ -6,6 +6,9 @@
 pub const BLOCK_SIZE: usize = 4096;
 pub type Block = [u8; BLOCK_SIZE];
 
+// v0 reserves the leading two blocks for the redundant volume header.
+const FIRST_DATA_BLOCK: u64 = 2;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GeometryError {
     TooSmall,
@@ -19,7 +22,7 @@ pub struct Geometry(u64);
 
 impl Geometry {
     pub fn new(blocks: u64) -> Result<Self, GeometryError> {
-        if blocks < 2 {
+        if blocks < FIRST_DATA_BLOCK {
             return Err(GeometryError::TooSmall);
         }
         blocks
@@ -30,6 +33,12 @@ impl Geometry {
 
     pub fn blocks(self) -> u64 {
         self.0
+    }
+
+    /// Potential data blocks in v0, excluding both superblocks. This range
+    /// is empty on the smallest legal device. It says nothing about usage.
+    pub fn data_range(self) -> core::ops::Range<u64> {
+        FIRST_DATA_BLOCK..self.0
     }
 
     /// The constructor checked the size of the entire volume, so any smaller

@@ -5,11 +5,13 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+mod allocator;
 mod checksum;
 mod device;
 mod header;
 mod volume;
 
+pub use allocator::{AllocError, Extent, FreeSpace};
 pub use device::{BLOCK_SIZE, Block, BlockDevice, FreshImage, Geometry, GeometryError, ReadBlocks};
 pub use header::{Damage, DecodeError, Header};
 pub use volume::{Error, Probe, Redundancy, format, probe};
