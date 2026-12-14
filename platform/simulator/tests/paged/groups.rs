@@ -608,3 +608,132 @@ fn a_later_device_flush_can_persist_an_ambiguous_sibling_commit() {
         verified(&base, sim.into_durable(), later_flush);
     }
 }
+
+#[test]
+fn group_scan_limit_refuses_before_first_control_or_partial_report() {
+    use journal::repair::{self, Action};
+    let base = pending(&seed(), 2);
+    let mut p = pool();
+    let limits = RecoveryLimits {
+        scan_groups: 2,
+        ..RecoveryLimits::default()
+    };
+    let expected = RecoveryError::LimitExceeded {
+        resource: RecoveryResource::ScanGroups,
+        limit: 2,
+        observed: 3,
+    };
+    for diagnose in [true, false] {
+        let mut sim = Simulator::reopen(base.clone());
+        let err = if diagnose {
+            journal::fsck_volume(
+                &mut sim,
+                &mut p.scratch,
+                &mut p.images,
+                p.banks[0].storage(),
+                limits,
+                |_| panic!("partial report"),
+            )
+        } else {
+            journal::inspect_volume(
+                &mut sim,
+                &mut p.scratch,
+                &mut p.images,
+                p.banks[0].storage(),
+                limits,
+                |_| panic!("partial report"),
+            )
+        }
+        .unwrap_err();
+        assert_eq!(err.source, expected);
+        assert_eq!(err.group, None);
+        assert_eq!(sim.trace(), [Capacity, Read(0), Read(1)]);
+    }
+    for action in [
+        Action::Header,
+        Action::Replay { group: Some(2) },
+        Action::Catalog { group: Some(3) },
+    ] {
+        let mut sim = Simulator::reopen(base.clone());
+        let mut spare = ZERO;
+        let mut buffers = repair::Buffers {
+            scratch: &mut p.scratch,
+            spare: &mut spare,
+            images: &mut p.images,
+            storage: p.banks[0].storage(),
+            limits,
+        };
+        assert!(
+            matches!(buffers.apply(&mut sim,action),Err(repair::Error::Check(err)) if err.source==expected)
+        );
+        assert_eq!(sim.trace(), [Capacity, Read(0), Read(1)]);
+        assert_eq!(sim.into_durable(), base);
+    }
+    let mut seen = 0;
+    let mut sim = Simulator::reopen(base);
+    journal::fsck_volume(
+        &mut sim,
+        &mut p.scratch,
+        &mut p.images,
+        p.banks[0].storage(),
+        RecoveryLimits {
+            scan_groups: 3,
+            ..limits
+        },
+        |_| seen += 1,
+    )
+    .unwrap();
+    assert_eq!(seen, 3);
+    reads_only(&sim);
+}
+
+#[test]
+fn grouped_page_budget_applies_to_inherited_and_logged_pages_before_redo() {
+    let source = seed();
+    for (image, id) in [
+        (source.clone(), 2),
+        (pending(&source, 2), 2),
+        (pending(&source, 3), 3),
+    ] {
+        let mut sim = Simulator::reopen(image.clone());
+        let mut p = pool();
+        let mut handles = HandleTable::<1>::default();
+        let limits = RecoveryLimits {
+            catalog_pages: 0,
+            ..RecoveryLimits::default()
+        };
+        assert_eq!(
+            GroupFs::reopen_group_with_policy(
+                &mut sim,
+                id,
+                p.storage(),
+                &mut handles,
+                limits,
+                |_, _| false
+            )
+            .err(),
+            Some(Error::Recovery(RecoveryError::LimitExceeded {
+                resource: RecoveryResource::CatalogPages,
+                limit: 0,
+                observed: 1
+            }))
+        );
+        reads_only(&sim);
+        assert!(!sim.trace().contains(&Read(if id == 2 { 35 } else { 56 })));
+        assert_eq!(sim.into_durable(), image);
+        let mut sim = Simulator::reopen(image);
+        GroupFs::reopen_group_with_policy(
+            &mut sim,
+            id,
+            p.storage(),
+            &mut handles,
+            RecoveryLimits {
+                catalog_pages: 1,
+                ..limits
+            },
+            |_, _| true,
+        )
+        .unwrap();
+        assert!(check(&sim.into_durable()).is_ok());
+    }
+}

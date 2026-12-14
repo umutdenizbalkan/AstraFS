@@ -195,3 +195,66 @@ fn one_pending_group_is_diagnosed_and_only_its_own_reopen_may_install_it() {
     let split = second.checkpoint() as usize * B;
     assert_eq!(&fs::read(&path).unwrap()[..split], &original[..split]);
 }
+
+#[test]
+fn volume_scan_and_selected_journal_have_separate_budgets() {
+    use astrafs_core::journal::repair::{Action, Error};
+    let dir = tempdir().unwrap();
+    let mut work = Workspace::default();
+    for (i, create) in [
+        format,
+        astrafs_linux::format_paged,
+        astrafs_linux::format_incremental,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = dir.path().join(i.to_string());
+        create(&path, BLOCKS, VOLUME).unwrap();
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[..B].fill(0);
+        fs::write(&path, &bytes).unwrap();
+        let mut image = Image::open(&path).unwrap();
+        let limits = RecoveryLimits {
+            scan_groups: 0,
+            catalog_pages: 0,
+            ..RecoveryLimits::default()
+        };
+        work.set_recovery_limits(limits);
+        assert_eq!(
+            work.inspect_volume(&mut image).unwrap_err().kind(),
+            CheckFailure::ResourceLimit
+        );
+        assert!(
+            matches!(work.apply_repair(&mut image,Action::Header),Err(Error::Check(e)) if e.kind()==CheckFailure::ResourceLimit)
+        );
+        work.set_recovery_limits(RecoveryLimits {
+            scan_groups: 1,
+            ..limits
+        });
+        if i == 0 {
+            work.fsck_volume(&mut image).unwrap();
+        } else {
+            assert_eq!(
+                work.fsck_volume(&mut image).unwrap_err().kind(),
+                CheckFailure::ResourceLimit
+            );
+            assert!(work.reopen(&mut image).is_err());
+            assert!(work.apply_repair(&mut image, Action::Header).is_err());
+        }
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+    let path = dir.path().join("groups");
+    format_grouped(&path, 192, VOLUME, 2).unwrap();
+    let mut image = Image::open(&path).unwrap();
+    work.set_recovery_limits(RecoveryLimits {
+        scan_groups: 1,
+        catalog_pages: 1,
+        ..RecoveryLimits::default()
+    });
+    assert_eq!(
+        work.fsck_volume(&mut image).unwrap_err().kind(),
+        CheckFailure::ResourceLimit
+    );
+    work.reopen_group(&mut image, 2).unwrap();
+}

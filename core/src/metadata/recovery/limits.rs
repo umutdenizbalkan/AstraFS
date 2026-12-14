@@ -19,6 +19,11 @@ pub(super) const MAX_SLOTS: usize = RECORD_BYTES / INODE_BYTES;
 /// later edit. Raising a field cannot relax format or storage checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecoveryLimits {
+    /// Maximum groups for a whole-volume scan or repair. A legacy volume
+    /// counts as one. A single selected journal never traverses siblings.
+    pub scan_groups: usize,
+    /// Active record pages per group, excluding the root. Compact uses none.
+    pub catalog_pages: usize,
     pub redo_images: usize,
     pub inodes: usize,
     pub entries: usize,
@@ -36,8 +41,18 @@ impl RecoveryLimits {
     /// Version 2 record bytes span all four reserved page bodies.
     pub const PAGED: Self = Self::for_bytes(RECORD_BYTES);
 
+    pub(crate) fn check_scan<E>(
+        self,
+        table: Option<crate::group::GroupTable>,
+    ) -> Result<(), RecoveryError<E>> {
+        RecoveryResource::ScanGroups
+            .check(self.scan_groups, table.map_or(1, |t| t.count() as usize))
+    }
+
     const fn for_bytes(bytes: usize) -> Self {
         Self {
+            scan_groups: crate::group::MAX_GROUPS as usize,
+            catalog_pages: MAX_CATALOG_PAGES,
             redo_images: MAX_UPDATES,
             inodes: bytes / INODE_BYTES,
             entries: bytes / (ENTRY_PREFIX + 1),
@@ -57,6 +72,8 @@ impl Default for RecoveryLimits {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecoveryResource {
+    ScanGroups,
+    CatalogPages,
     RedoImages,
     Inodes,
     Entries,

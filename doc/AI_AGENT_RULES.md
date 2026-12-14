@@ -46,7 +46,7 @@ affects a release gate. Link evidence for any gate marked complete.
 
 Review any new dependency in the portable core and preserve the crate-level
 unsafe bans in production code. The [Linux boundary audit](harden4.md) identifies
-the four test-only mapping operations. Review new FFI, lint exceptions,
+the five test-only mapping operations. Review new FFI, lint exceptions,
 changes to the audited dependencies and buffer or reply lifetime changes
 in the same PR. Update the audit, tests and [CI check](../.github/workflows/linux.yml)
 together. Recheck these assumptions before allowing untrusted images or

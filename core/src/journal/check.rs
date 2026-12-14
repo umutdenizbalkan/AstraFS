@@ -276,6 +276,9 @@ fn scan<D: ReadBlocks, const N: usize>(
     };
     let (volume, table) = crate::discover(&mut reader, scratch)
         .map_err(|e| reader.failure(None, JournalError::Volume(e).into()))?;
+    limits
+        .check_scan(table)
+        .map_err(|e| reader.failure(None, e))?;
     let mut check = |group: Option<crate::group::Group>| {
         read_selected(
             &mut reader,

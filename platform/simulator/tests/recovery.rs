@@ -767,6 +767,8 @@ fn inspection_and_recovery_share_inclusive_budgets_before_installation() {
     for pending in [false, true] {
         let image = fixture(&catalog(), pending);
         let exact = RecoveryLimits {
+            scan_groups: 1,
+            catalog_pages: 0,
             redo_images: if pending { 4 } else { 0 },
             inodes: 4,
             entries: 4,
@@ -794,6 +796,7 @@ fn inspection_and_recovery_share_inclusive_budgets_before_installation() {
         ] {
             let mut limits = exact;
             let field = match resource {
+                ScanGroups | CatalogPages => unreachable!("single compact journal"),
                 RedoImages if !pending => continue,
                 RedoImages => &mut limits.redo_images,
                 Inodes => &mut limits.inodes,
@@ -992,6 +995,8 @@ fn full_catalog_counts_links_by_local_slot_and_keeps_the_last_free_run() {
         free: &mut [None],
     };
     let limits = RecoveryLimits {
+        scan_groups: 1,
+        catalog_pages: 0,
         redo_images: 0,
         inodes: 2,
         entries: 215,

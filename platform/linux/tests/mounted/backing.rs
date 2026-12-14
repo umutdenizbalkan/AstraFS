@@ -374,36 +374,8 @@ fn check_backing_errors(incremental: bool) {
 #[test]
 #[ignore = "requires /dev/fuse"]
 fn two_mounted_readers_reach_storage_before_either_reply() {
-    let tmp = tempdir().unwrap();
-    let image = tmp.path().join("seed");
-    astrafs_linux::format_incremental(&image, 96, [0x2d; 16]).unwrap();
-    {
-        let mut device = Image::open(&image).unwrap();
-        let mut work = Workspace::default();
-        let mut fs = work.reopen(&mut device).unwrap();
-        assert_eq!(fs.layout().data_range().start, 47);
-        for byte in *b"ab" {
-            let f = fs.create(InodeId::ROOT, &[byte], Access::Write).unwrap();
-            fs.write(f, &[byte; BLOCK_SIZE]).unwrap();
-        }
-    }
     for writeback in [false, true] {
-        let dir = tempdir().unwrap();
-        let lower = tempdir().unwrap();
-        let (tx, rx) = mpsc::channel();
-        let seed = fs::read(&image).unwrap();
-        let backing = Backing {
-            media: Arc::new(Mutex::new(Media {
-                stable: seed.clone(),
-                failed: None,
-                writes_after_failure: 0,
-                published: false,
-            })),
-            pending: Mutex::new(seed),
-            held: Some(tx),
-            fault: None,
-        };
-        let session = fuser::spawn_mount(backing, lower.path(), &backing_config()).unwrap();
+        let (dir, lower, session, rx) = held_reads(b"ab");
         let mount = Mounted::start(&lower.path().join("image"), dir.path(), writeback);
         // Complete both opens before either data request. The backing
         // server will withhold the first reply until the second arrives.
@@ -509,5 +481,112 @@ fn both_mounts_stop_on_ambiguous_publication_and_restart_from_surviving_bytes() 
                 .iter()
                 .all(|r| matches!(r.inspection.state, JournalState::Clean { .. }))
         );
+    }
+}
+
+type Held = mpsc::Receiver<(u64, Vec<u8>, ReplyData)>;
+
+fn held_reads(
+    names: &[u8],
+) -> (
+    tempfile::TempDir,
+    tempfile::TempDir,
+    fuser::BackgroundSession,
+    Held,
+) {
+    let tmp = tempdir().unwrap();
+    let image = tmp.path().join("seed");
+    astrafs_linux::format_incremental(&image, 96, [0x2d; 16]).unwrap();
+    {
+        let mut device = Image::open(&image).unwrap();
+        let mut work = Workspace::default();
+        let mut fs = work.reopen(&mut device).unwrap();
+        assert_eq!(fs.layout().data_range().start, 47);
+        for &byte in names {
+            let f = fs.create(InodeId::ROOT, &[byte], Access::Write).unwrap();
+            fs.write(f, &[byte; BLOCK_SIZE]).unwrap();
+        }
+    }
+
+    let dir = tempdir().unwrap();
+    let lower = tempdir().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let seed = fs::read(&image).unwrap();
+    let backing = Backing {
+        media: Arc::new(Mutex::new(Media {
+            stable: seed.clone(),
+            failed: None,
+            writes_after_failure: 0,
+            published: false,
+        })),
+        pending: Mutex::new(seed),
+        held: Some(tx),
+        fault: None,
+    };
+    let session = fuser::spawn_mount(backing, lower.path(), &backing_config()).unwrap();
+
+    (dir, lower, session, rx)
+}
+
+#[test]
+#[ignore = "requires /dev/fuse"]
+fn interrupted_reader_with_all_workers_busy_does_not_cancel_its_neighbors() {
+    use nix::fcntl::{PosixFadviseAdvice::POSIX_FADV_RANDOM, posix_fadvise};
+    use std::os::unix::process::ExitStatusExt;
+    for writeback in [false, true] {
+        let (dir, lower, session, rx) = held_reads(b"abcd");
+        let image = lower.path().join("image");
+        let mount = Mounted::start(&image, dir.path(), writeback);
+        let path = dir.path().join("a");
+        let victim = File::open(&path).unwrap();
+        posix_fadvise(&victim, 0, 0, POSIX_FADV_RANDOM).unwrap();
+        // No opens or releases between the first and last read admission.
+        let others = ["b", "c", "d"].map(|name| File::open(dir.path().join(name)).unwrap());
+        let mut client = Command::new("cat")
+            .stdin(victim.try_clone().unwrap())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        std::thread::scope(|scope| {
+            for (file, byte) in others.iter().zip(*b"bcd") {
+                scope.spawn(move || {
+                    let mut buf = [0; BLOCK_SIZE];
+                    file.read_exact_at(&mut buf, 0).unwrap();
+                    assert_eq!(buf, [byte; BLOCK_SIZE]);
+                });
+            }
+            let mut requests = Vec::new();
+            for _ in 0..4 {
+                requests.push(rx.recv_timeout(Duration::from_secs(10)).unwrap());
+            }
+            requests.sort_by_key(|r| r.0);
+            assert_eq!(requests[0].0, 47 * BLOCK_SIZE as u64);
+            client.kill().unwrap();
+            // The task can exit before its backing read completes. Keep
+            // the descriptor open in this process until every worker drains.
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let mut exited = false;
+            while std::time::Instant::now() < deadline {
+                if client.try_wait().unwrap().is_some() {
+                    exited = true;
+                    break;
+                }
+                sleep(Duration::from_millis(10));
+            }
+            for (_, bytes, reply) in requests.into_iter().rev() {
+                reply.data(&bytes);
+            }
+            assert_eq!(client.wait().unwrap().signal(), Some(libc::SIGKILL));
+            assert!(exited, "client still blocked on its held backing read");
+        });
+        drop((victim, others));
+        let writer = OpenOptions::new().write(true).open(path).unwrap();
+        writer.set_len(0).unwrap();
+        writer.sync_all().unwrap();
+        drop(writer);
+        mount.finish();
+        let check = astrafs_linux::fsck_volume(&image).unwrap();
+        assert_eq!(check[0].accounting.allocated_blocks, 3);
+        session.umount_and_join().unwrap();
     }
 }

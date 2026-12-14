@@ -2,19 +2,27 @@
 // Copyright 2026 Umut Deniz Balkan
 
 //! The only raw memory operations in the AstraFS test suite. Only the
-//! sparse fixture can construct this guard. It keeps the file at a fixed
-//! length until unmap and never forms Rust references into mapped pages.
+//! sparse fixture can construct this guard. The marker pages stay below the minimum EOF.
+//! Never form Rust references into mapped pages.
 
-use super::{LEN, MARK};
+use super::{LEN, MARK, SECOND, SHORT, TAIL};
 use nix::libc;
 use std::{fs::File, io, os::fd::AsRawFd, thread};
 
-const _: () = assert!(MARK < LEN && LEN <= isize::MAX as usize);
+const _: () = assert!(
+    MARK < SECOND && SECOND < SHORT && SHORT < TAIL && TAIL < LEN && LEN <= isize::MAX as usize
+);
 
 pub(super) struct Mapping(*mut libc::c_void);
 
 impl Mapping {
     pub(super) fn dirty(file: &File) -> io::Result<Self> {
+        let mapping = Self::map(file)?;
+        mapping.store(false, b'Z');
+        Ok(mapping)
+    }
+
+    pub(super) fn map(file: &File) -> io::Result<Self> {
         let meta = file.metadata()?;
         if !meta.is_file() || meta.len() != LEN as u64 {
             return Err(io::Error::new(
@@ -44,13 +52,27 @@ impl Mapping {
         if ptr.is_null() {
             return Err(io::Error::other("cannot write a mapping at address zero"));
         }
-        // SAFETY: MARK is in this live writable region. This thread alone
-        // writes the initialized byte. The other descriptor reads afterwards.
+        Ok(mapping)
+    }
+
+    pub(super) fn store(&self, second: bool, value: u8) {
+        let offset = if second { SECOND } else { MARK };
+        // SAFETY: Each thread owns one distinct marker in the live prefix.
+        // Neither marker is touched by the resizer or any concurrent reader.
         #[expect(unsafe_code, reason = "dirty a shared page without a write syscall")]
         unsafe {
-            ptr.cast::<u8>().add(MARK).write_volatile(b'Z')
+            self.0.cast::<u8>().add(offset).write_volatile(value)
         };
-        Ok(mapping)
+    }
+
+    pub(super) fn tail(&self) -> u8 {
+        // SAFETY: The sparse fixture calls this only at full length, before
+        // shrink or after regrowth and join, with no writer to the tail.
+        // The address belongs to the original live mapping in both cases.
+        #[expect(unsafe_code, reason = "read the regrown mapped tail")]
+        unsafe {
+            self.0.cast::<u8>().add(TAIL).read_volatile()
+        }
     }
 
     pub(super) fn sync(&self) -> io::Result<()> {

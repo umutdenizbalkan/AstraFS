@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 // Copyright 2026 Umut Deniz Balkan
 
+mod pending;
 use super::*;
 use fuser::{
     BsdFileFlags, Errno, FileHandle, Filesystem, FopenFlags, Generation, InitFlags, KernelConfig,
     LockOwner, OpenFlags, Owner, RenameFlags, ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory,
-    ReplyEmpty, ReplyEntry, ReplyLseek, ReplyOpen, ReplyStatfs, ReplyWrite, Request, TimeOrNow,
-    WriteFlags,
+    ReplyEmpty, ReplyEntry, ReplyLseek, ReplyOpen, ReplyStatfs, ReplyWrite, Request, RequestId,
+    TimeOrNow, WriteFlags,
 };
+use pending::Pending;
 use std::{
     os::unix::ffi::OsStringExt,
-    sync::mpsc,
+    sync::{Arc, mpsc},
     thread,
     time::{Duration, SystemTime},
 };
@@ -36,6 +38,7 @@ type Command = Box<dyn FnOnce(&mut readers::Dispatcher<'_, Adapter<'_, '_, '_>>)
 
 pub(super) struct Server {
     send: mpsc::SyncSender<Command>,
+    pending: Arc<Pending<ReplyData>>,
     max_write: u32,
     cache: CacheMode,
 }
@@ -60,6 +63,7 @@ pub(super) fn run(
                 }
             })?;
         let result = serve(Server {
+            pending: Arc::default(),
             send,
             max_write,
             cache,
@@ -322,6 +326,30 @@ impl Filesystem for Server {
         });
     }
 
+    // Direct rejections have no session side effects. In particular a
+    // failed hole punch must never edit extents beneath dirty pages.
+    fn fallocate(
+        &self,
+        _: &Request,
+        _: INodeNo,
+        _: FileHandle,
+        _: u64,
+        _: u64,
+        _: i32,
+        reply: ReplyEmpty,
+    ) {
+        reply.error(Errno::EOPNOTSUPP);
+    }
+
+    fn interrupt(&self, _: &Request, id: RequestId) -> std::result::Result<(), Errno> {
+        // No storage or dispatcher lock here. Non-reads (especially
+        // mutations) and requests already completing keep their outcome.
+        if let Some(reply) = self.pending.interrupt(id) {
+            reply.error(Errno::EINTR);
+        }
+        Ok(())
+    }
+
     fn lseek(&self, _: &Request, _: INodeNo, _: FileHandle, _: i64, _: i32, reply: ReplyLseek) {
         // AFS-F01: even in write-through mode, MAP_SHARED can dirty a
         // hole before the daemon sees any write. Select Linux's size-based
@@ -331,7 +359,7 @@ impl Filesystem for Server {
 
     fn read(
         &self,
-        _: &Request,
+        request: &Request,
         INodeNo(ino): INodeNo,
         FileHandle(fh): FileHandle,
         offset: u64,
@@ -341,6 +369,10 @@ impl Filesystem for Server {
         reply: ReplyData,
     ) {
         let offset = get!(reply, i64::try_from(offset).map_err(|_| libc::EINVAL));
+        let ticket = match self.pending.register(request.unique(), reply) {
+            Ok(ticket) => ticket,
+            Err(reply) => return reply.error(Errno::EIO),
+        };
         self.dispatch(move |d| {
             d.submit(
                 readers::Read {
@@ -349,9 +381,12 @@ impl Filesystem for Server {
                     offset,
                     size,
                 },
-                move |result| match result {
-                    Ok(bytes) => reply.data(bytes),
-                    Err(error) => reply.error(Errno::from_i32(error)),
+                move |result| {
+                    let Some(reply) = ticket.take() else { return };
+                    match result {
+                        Ok(bytes) => reply.data(bytes),
+                        Err(error) => reply.error(Errno::from_i32(error)),
+                    }
                 },
             );
         });

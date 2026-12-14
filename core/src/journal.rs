@@ -599,6 +599,7 @@ impl<'d, D: ReadBlocks> Journal<'d, D> {
         sequence: u64,
         cache: &'a mut [Block],
         redo: Option<&Redo<'_>>,
+        page_limit: usize,
     ) -> Result<Snapshot<'a>, RecoveryError<D::Error>> {
         let home = self.layout.metadata_range().start;
         let Publication {
@@ -615,6 +616,7 @@ impl<'d, D: ReadBlocks> Journal<'d, D> {
             self.io(Phase::Inspect, |d| d.read(home, bytes))?;
         }
         let root = Root::parse(self.layout, binding.generation, binding.crc, bytes)?;
+        RecoveryResource::CatalogPages.check(page_limit, root.count())?;
         if changed >> root.count() != 0 {
             return Err(CatalogError::PageReference.into());
         }
@@ -663,11 +665,14 @@ impl<'d, D: ReadBlocks> Journal<'d, D> {
             }
             let snapshot = match self.layout.format {
                 CatalogFormat::Compact => Snapshot::Compact(scratch),
-                CatalogFormat::Incremental => self.incremental_snapshot(sequence, cache, None)?,
+                CatalogFormat::Incremental => {
+                    self.incremental_snapshot(sequence, cache, None, limits.catalog_pages)?
+                }
                 CatalogFormat::Paged => {
                     let root =
                         Root::parse(self.layout, sequence, self.publication.root.crc, scratch)?;
                     let required = root.count();
+                    RecoveryResource::CatalogPages.check(limits.catalog_pages, required)?;
                     let pages = images
                         .get_mut(..required)
                         .ok_or(JournalError::ScratchTooSmall { required })?;
@@ -689,7 +694,7 @@ impl<'d, D: ReadBlocks> Journal<'d, D> {
             .ok_or(JournalError::ReplayRequired)?;
         let snapshot = match self.layout.format {
             CatalogFormat::Incremental => {
-                self.incremental_snapshot(redo.sequence, cache, Some(&redo))?
+                self.incremental_snapshot(redo.sequence, cache, Some(&redo), limits.catalog_pages)?
             }
             CatalogFormat::Compact => Snapshot::Compact(
                 redo.images
@@ -705,6 +710,7 @@ impl<'d, D: ReadBlocks> Journal<'d, D> {
                 let (bytes, rest) = redo.images.split_last().ok_or(CatalogError::Missing)?;
                 let root =
                     Root::parse(self.layout, redo.sequence, self.publication.root.crc, bytes)?;
+                RecoveryResource::CatalogPages.check(limits.catalog_pages, root.count())?;
                 let start = rest
                     .len()
                     .checked_sub(root.count())

@@ -10,18 +10,14 @@ The [Linux guide](linux.md) describes the first working mount. See
 [Linux integration](#linux-integration) for remaining checks and the
 [pre-Linux review](pre-linux1-review.md) for baseline device traffic.
 
-## Milestone order after FSCK2
+## Milestone order after HARDEN5
 
 Keep the [CORE7 operation counts](pre-linux1-review.md#what-one-operation-costs-today)
 and [CORE9 publication traces](core9.md#verification) as regression references.
 Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
 
-- [ ] **AFS-HARDEN5** — Exercise concurrent mapping, invalidation, truncate,
-  cancellation and pressure in both cache modes. Check hole-punch behavior,
-  extend bounded recovery and coverage-guided tests and retain regressions.
-  Keep conservative sparse seeks until dirty-range reconciliation is verified.
 - [ ] Run [AFS-PERF1](#performance-and-storage-experiments) after the
-  correctness and concurrency checks above pass. Include the cost of
+  scoped correctness and concurrency checks pass. Include the cost of
   command handoff and owned request copies introduced in HARDEN4.
 
 ## Foundation and metadata
@@ -208,20 +204,26 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
   truncation after unmap, zero-filled regrowth and ENOSPC at msync.
 - [x] Check [error propagation and shutdown](harden2.md#backing-errors) at
   data-only, file and directory sync, including the failing journal phase.
-- [ ] Stress overlapping shared mappings, cache invalidation, concurrent
-  truncation and cancellation under memory pressure.
+- [x] **AFS-HARDEN5** — [Exercise overlapping mappings, invalidation and
+  concurrent truncate](harden5.md#mapped-bytes-and-invalidation) under
+  bounded pressure in both cache modes. Verify hole-punch refusal, read
+  cancellation with all workers occupied and progress after backing I/O
+  drains. Extend [admission and grouped repair properties](harden5.md#recovery-admission).
+- [ ] Exercise repeated signals during handoff, forced teardown with blocked
+  storage, prolonged reclaim and mixed dirty-range races across operations.
 - [x] [Test exclusive creation, competing small appends, no-replace rename
   and unsupported exchange](../platform/linux/tests/mounted.rs). Test
   conservative mounted seeks before sync, after sync and after remount.
   Keep precise [portable extent queries](files.md#byte-io) in the core.
 - [ ] Test larger appends across request boundaries, symlinks and loops,
-  `O_TMPFILE` and hole punching. Check unsupported operations and errno.
+  and `O_TMPFILE`. Implement hole punching only with verified invalidation
+  and crash-safe deallocation. Retain the unsupported-operation tests.
   Require dirty-range reconciliation and sparse-copy regressions before
   enabling precise mounted sparse seeks in either cache mode.
 - [ ] Define ownership, modes, timestamps, xattrs, ACLs and quotas. Test
   authorization, accounting and rollback across restart and failed updates.
 - [x] **AFS-HARDEN4** — [Audit the current Linux boundary](harden4.md).
-  Isolate the four test-only mapping operations and enforce the unsafe
+  Isolate the original four test-only mapping operations and enforce the unsafe
   policy and reviewed Linux dependencies in [CI](../.github/workflows/linux.yml).
   Verify [owned callbacks and drainage](../platform/linux/src/mount/callbacks/tests.rs),
   [pin preflight and read buffers](../platform/linux/src/mount/tests.rs)
@@ -250,6 +252,18 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
 - [ ] Define any broader salvage policy separately. Keep ambiguous metadata,
   lost journal evidence and checkpointed file-data reconstruction out of
   automatic repair.
+- [x] Exercise [multi-gigabyte streams](harden5.md#large-files) through the
+  image adapter and sparse high offsets through FUSE in both cache modes.
+- [ ] Make [`astrafs` the primary CLI](management.md) for format, inspect,
+  read-only check and explicit repair. Keep current commands compatible.
+- [ ] Add thin `mkfs.astrafs` and `fsck.astrafs` helpers sharing the same
+  library. Verify [flag, exit and boot integration](management.md#compatibility-gate)
+  with util-linux and systemd before enabling automatic checks.
+- [ ] Qualify safe device admission and removal on disposable virtual media,
+  then [copy, verify and play multi-gigabyte media from USB](management.md#removable-media-acceptance)
+  after sync, unmount and reconnect.
+- [ ] Defer resize, subvolumes and tuning until correctness and concurrency
+  gates pass. [Separate online settings and persistent properties](management.md#deferred-management-features).
 - [ ] Provide the [AFS-PERF1 benchmark tools](#performance-and-storage-experiments).
 - [x] Test [reordered block and sector persistence](hardening.md#interrupted-flushes)
   at log, commit, home and checkpoint flushes, including repeated interruption
