@@ -5,7 +5,7 @@ use astrafs_core::{
     BLOCK_SIZE, Block, BlockDevice, DirEntry, Extent, FileExtent, FreshImage, InodeSlot,
     ReadBlocks, RecoveryError, RecoveryLimits, RecoveryStorage, TreePage,
     fs::{FileError, FileStorage, FileSystem, HandleTable},
-    journal::{self, CatalogFormat, CheckError, CheckReport, Inspection, MAX_UPDATES},
+    journal::{self, CatalogFormat, CheckError, CheckReport, Inspection, MAX_UPDATES, repair},
 };
 
 // 128 KiB, one more block for a misaligned start and one catalog.
@@ -78,7 +78,7 @@ impl Default for Workspace {
 }
 
 impl Workspace {
-    /// Set admission limits for inspect, fsck and reopen. These limits do
+    /// Set admission limits for inspect, fsck, repair and reopen. These limits do
     /// not restrict edits after opening or change fixed buffer sizes.
     pub fn set_recovery_limits(&mut self, limits: RecoveryLimits) {
         self.limits = limits;
@@ -95,6 +95,36 @@ impl Workspace {
             self.banks[0].storage(),
             self.limits,
         )
+    }
+
+    fn repair_buffers<'a>(&'a mut self, spare: &'a mut Block) -> repair::Buffers<'a> {
+        repair::Buffers {
+            scratch: &mut self.scratch,
+            spare,
+            images: &mut self.images,
+            storage: self.banks[0].storage(),
+            limits: self.limits,
+        }
+    }
+
+    /// Preview the selected action without mutation or replay.
+    pub fn preview_repair<D: ReadBlocks>(
+        &mut self,
+        device: &mut D,
+        action: repair::Action,
+    ) -> Result<repair::Report, repair::Error<D::Error>> {
+        self.repair_buffers(&mut [0; BLOCK_SIZE])
+            .preview(device, action)
+    }
+
+    /// Recheck and apply one action under exclusive offline ownership.
+    pub fn apply_repair<D: BlockDevice>(
+        &mut self,
+        device: &mut D,
+        action: repair::Action,
+    ) -> Result<repair::Report, repair::Error<D::Error>> {
+        self.repair_buffers(&mut [0; BLOCK_SIZE])
+            .apply(device, action)
     }
 
     /// Diagnose the selected restart view without replay or repair.

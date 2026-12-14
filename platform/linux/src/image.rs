@@ -307,6 +307,20 @@ pub struct Image {
 }
 
 impl Image {
+    pub(crate) fn open_repair(path: &Path) -> std::result::Result<Self, OpenError> {
+        let backing = Backing::open_checked(path, true)?;
+        if backing.file.metadata()?.nlink() != 1 {
+            return Err(
+                invalid("repair requires an independent image copy without hard links").into(),
+            );
+        }
+        Ok(Self {
+            backing: Arc::new(backing),
+            group: None,
+            fresh: false,
+        })
+    }
+
     /// Atomically create a private image. Never truncate an existing path.
     pub fn create(path: impl AsRef<Path>, blocks: u64) -> Result<Self> {
         let geometry = geometry(blocks)?;

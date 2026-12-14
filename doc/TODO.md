@@ -10,14 +10,12 @@ The [Linux guide](linux.md) describes the first working mount. See
 [Linux integration](#linux-integration) for remaining checks and the
 [pre-Linux review](pre-linux1-review.md) for baseline device traffic.
 
-## Milestone order after CONC2
+## Milestone order after FSCK2
 
 Keep the [CORE7 operation counts](pre-linux1-review.md#what-one-operation-costs-today)
 and [CORE9 publication traces](core9.md#verification) as regression references.
 Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
 
-- [ ] **AFS-FSCK2** — Require explicit opt-in for each supported repair.
-  Test interrupted and repeated repairs on copies. Refuse ambiguous repairs.
 - [ ] **AFS-HARDEN5** — Exercise concurrent mapping, invalidation, truncate,
   cancellation and pressure in both cache modes. Check hole-punch behavior,
   extend bounded recovery and coverage-guided tests and retain regressions.
@@ -245,8 +243,13 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
   healthy, degraded, pending, corrupt, unsupported, resource-limited and
   I/O failure cases. Allocation reuse generations and file-data integrity
   remain open.
-- [ ] Add explicit opt-in repair in FSCK2 and test repeated and interrupted
-  runs on copies. Keep the diagnosis command read-only.
+- [x] **AFS-FSCK2** — [Preview and explicitly apply](repair.md) one header
+  restoration, validated replay or descriptor-backed catalog block repair
+  on an offline copy. Keep diagnosis read-only. [Verify refusal, interruption,
+  retry and repeat behavior](repair.md#verification) across the supported scope.
+- [ ] Define any broader salvage policy separately. Keep ambiguous metadata,
+  lost journal evidence and checkpointed file-data reconstruction out of
+  automatic repair.
 - [ ] Provide the [AFS-PERF1 benchmark tools](#performance-and-storage-experiments).
 - [x] Test [reordered block and sector persistence](hardening.md#interrupted-flushes)
   at log, commit, home and checkpoint flushes, including repeated interruption

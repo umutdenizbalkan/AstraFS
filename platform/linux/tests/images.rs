@@ -5,6 +5,8 @@
 mod fsck;
 #[path = "images/groups.rs"]
 mod groups;
+#[path = "images/repair.rs"]
+mod repair;
 
 use astrafs_core::{
     BLOCK_SIZE as B, Block, BlockDevice, Damage, FreshImage, InodeId, ReadBlocks, Redundancy,

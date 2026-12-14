@@ -3,6 +3,9 @@
 
 //! Version 4 uses absolute block numbers and one shared flush domain.
 
+#[path = "repair.rs"]
+mod repair;
+
 use super::*;
 use astrafs_core::{
     Damage, DecodeError, Geometry, Redundancy, discover,

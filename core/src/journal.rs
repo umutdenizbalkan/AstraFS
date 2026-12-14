@@ -7,6 +7,7 @@
 
 mod check;
 mod record;
+pub mod repair;
 mod transaction;
 
 use crate::group::Group;
@@ -789,6 +790,15 @@ impl<'d, D: BlockDevice> Journal<'d, D> {
         scratch: &mut Block,
     ) -> Result<(), JournalError<D::Error>> {
         self.io(Phase::Install, D::flush)?;
+        self.publish_checkpoint(sequence, scratch)
+    }
+
+    // Only after the home barrier, including the repair readback path.
+    fn publish_checkpoint(
+        &mut self,
+        sequence: u64,
+        scratch: &mut Block,
+    ) -> Result<(), JournalError<D::Error>> {
         record::encode(
             self.layout,
             CHECKPOINT,
@@ -870,18 +880,17 @@ impl<'d, D: BlockDevice> Journal<'d, D> {
         Ok(metadata)
     }
 
-    fn install_redo(&mut self, redo: Redo<'_>) -> Result<(), JournalError<D::Error>> {
-        let Redo {
-            sequence,
-            descriptor,
-            images,
-        } = redo;
+    fn write_homes(&mut self, redo: &Redo<'_>) -> Result<(), JournalError<D::Error>> {
         self.fence()?;
-        // Reuse the descriptor for the checkpoint after the last home write.
-        for (i, image) in images.iter().enumerate() {
-            let (home, _) = record::entry(descriptor, i);
+        for (i, image) in redo.images.iter().enumerate() {
+            let (home, _) = record::entry(redo.descriptor, i);
             self.io(Phase::Install, |d| d.write(home, image))?;
         }
-        self.finish_checkpoint(sequence, descriptor)
+        self.io(Phase::Install, D::flush)
+    }
+
+    fn install_redo(&mut self, redo: Redo<'_>) -> Result<(), JournalError<D::Error>> {
+        self.write_homes(&redo)?;
+        self.publish_checkpoint(redo.sequence, redo.descriptor)
     }
 }

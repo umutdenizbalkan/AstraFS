@@ -3,6 +3,8 @@
 
 #![forbid(unsafe_code)]
 
+mod repair;
+
 use astrafs_core::{
     Redundancy,
     journal::{CheckFailure, JournalState},
@@ -23,37 +25,42 @@ const USAGE: &str =
     "usage: astrafs-linux format IMAGE BLOCKS [--paged | --incremental | --groups COUNT]
        astrafs-linux inspect IMAGE
        astrafs-linux fsck IMAGE
+       astrafs-linux repair COPY --header [--apply]
+       astrafs-linux repair COPY (--replay | --catalog) [--group ID] [--apply]
+         Preview by default. --apply changes the supplied offline copy in place.
        astrafs-linux mount IMAGE EMPTY_DIRECTORY [--group ID] [--writeback]
        astrafs-linux mount-groups IMAGE ID DIRECTORY ID DIRECTORY [ID DIRECTORY ...] [--writeback]
 unmount each root with fusermount3 -u DIRECTORY";
 
+fn check_failure(err: FsckError) -> io::Result<ExitCode> {
+    let (status, code) = match err.kind() {
+        CheckFailure::Corrupt => ("corrupt", 4),
+        CheckFailure::Unsupported => ("unsupported", 8),
+        CheckFailure::ResourceLimit => ("resource_limit", 16),
+        CheckFailure::Io => ("io_error", 32),
+    };
+    let mut out = io::stderr().lock();
+    write!(out, "status={status}")?;
+    match err {
+        FsckError::Open(e) => writeln!(out, " open={e}")?,
+        FsckError::InvalidLength { bytes } => writeln!(out, " invalid_length={bytes}")?,
+        FsckError::Check(e) => {
+            if let Some(group) = e.group {
+                write!(out, " group={group}")?;
+            }
+            if let Some(block) = e.block {
+                write!(out, " block={block}")?;
+            }
+            writeln!(out, " cause={:?}", e.source)?;
+        }
+    }
+    Ok(ExitCode::from(code))
+}
+
 fn check(path: &Path) -> io::Result<ExitCode> {
     let reports = match fsck_volume(path) {
         Ok(report) => report,
-        Err(err) => {
-            let (status, code) = match err.kind() {
-                CheckFailure::Corrupt => ("corrupt", 4),
-                CheckFailure::Unsupported => ("unsupported", 8),
-                CheckFailure::ResourceLimit => ("resource_limit", 16),
-                CheckFailure::Io => ("io_error", 32),
-            };
-            let mut out = io::stderr().lock();
-            write!(out, "status={status}")?;
-            match err {
-                FsckError::Open(e) => writeln!(out, " open={e}")?,
-                FsckError::InvalidLength { bytes } => writeln!(out, " invalid_length={bytes}")?,
-                FsckError::Check(e) => {
-                    if let Some(group) = e.group {
-                        write!(out, " group={group}")?;
-                    }
-                    if let Some(block) = e.block {
-                        write!(out, " block={block}")?;
-                    }
-                    writeln!(out, " cause={:?}", e.source)?;
-                }
-            }
-            return Ok(ExitCode::from(code));
-        }
+        Err(err) => return check_failure(err),
     };
     let info = reports
         .first()
@@ -172,6 +179,12 @@ fn run() -> io::Result<ExitCode> {
                 _ => return Err(usage()),
             }?;
             println!("Created {blocks} blocks");
+        }
+        [cmd, args @ ..] if cmd == "repair" => {
+            return repair::run(args).or_else(|e| {
+                eprintln!("status=io_error output={e} Recheck the copy before reuse.");
+                Ok(ExitCode::from(32))
+            });
         }
         [cmd, path] if cmd == "fsck" && !path.as_encoded_bytes().starts_with(b"-") => {
             return check(Path::new(path)).or_else(|e| {
