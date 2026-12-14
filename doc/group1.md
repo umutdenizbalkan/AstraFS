@@ -191,6 +191,6 @@ A digest alone gives no trusted replacement for damaged data.
   the same name across remounts in both cache modes.
 
 These checks cover bounded examples on simulated media and private
-regular files. Broad hostile-image qualification, repair, physical power
-loss and performance measurements remain on the
-[work checklist](TODO.md#milestone-order-after-conc2).
+regular files. See [FSCK2](repair.md) for offline group repair. Broad
+hostile-image qualification, physical power loss and performance
+measurements remain on the [work checklist](TODO.md#milestone-order-after-fsck2).

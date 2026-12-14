@@ -14,7 +14,9 @@ pub use mount::{CacheMode, mount, mount_group, mount_groups};
 mod workspace;
 pub use workspace::{MIN_BLOCKS, MIN_PAGED_BLOCKS, Workspace};
 
-use astrafs_core::journal::{CatalogFormat, CheckError, CheckFailure, CheckReport, Inspection};
+use astrafs_core::journal::{
+    CatalogFormat, CheckError, CheckFailure, CheckReport, Inspection, repair,
+};
 use std::{fs::File, io, path::Path};
 
 /// Create a new volume, commit the empty root and sync the containing directory.
@@ -128,11 +130,49 @@ pub fn fsck_volume(path: &Path) -> Result<Vec<CheckReport>, FsckError> {
         .map_err(FsckError::Check)
 }
 
+impl From<image::OpenError> for FsckError {
+    fn from(err: image::OpenError) -> Self {
+        match err {
+            image::OpenError::Io(e) => Self::Open(e),
+            image::OpenError::Length(bytes) => Self::InvalidLength { bytes },
+        }
+    }
+}
+
 fn checked_image(path: &Path) -> Result<ReadOnlyImage, FsckError> {
-    ReadOnlyImage::open_checked(path).map_err(|err| match err {
-        image::OpenError::Io(e) => FsckError::Open(e),
-        image::OpenError::Length(bytes) => FsckError::InvalidLength { bytes },
-    })
+    ReadOnlyImage::open_checked(path).map_err(Into::into)
+}
+
+#[derive(Debug)]
+pub enum RepairError {
+    Diagnosis(FsckError),
+    Refused(repair::Refusal),
+    Io(io::Error),
+    VerificationFailed { block: Option<u64> },
+}
+
+impl From<repair::Error<io::Error>> for RepairError {
+    fn from(err: repair::Error<io::Error>) -> Self {
+        match err {
+            repair::Error::Check(e) => Self::Diagnosis(FsckError::Check(e)),
+            repair::Error::Refused(reason) => Self::Refused(reason),
+            repair::Error::Io(e) => Self::Io(e),
+            repair::Error::VerificationFailed { block } => Self::VerificationFailed { block },
+        }
+    }
+}
+
+/// Examine an offline image under a shared lock. Never writes.
+pub fn preview_repair(path: &Path, action: repair::Action) -> Result<repair::Report, RepairError> {
+    let mut image = checked_image(path).map_err(RepairError::Diagnosis)?;
+    Ok(Workspace::default().preview_repair(&mut image, action)?)
+}
+
+/// Lock an offline working copy exclusively. Recompute, apply and verify one
+/// action in place. An error does not imply the image is unchanged.
+pub fn apply_repair(path: &Path, action: repair::Action) -> Result<repair::Report, RepairError> {
+    let mut image = Image::open_repair(path).map_err(|e| RepairError::Diagnosis(e.into()))?;
+    Ok(Workspace::default().apply_repair(&mut image, action)?)
 }
 
 fn operation_error(error: impl std::fmt::Debug) -> io::Error {

@@ -168,7 +168,8 @@ escape detection. Only cooperating processes honor advisory locks.
   uses only the chosen surviving bytes.
 
 This evidence covers selected schedules on Linux regular files.
-[Remaining work](TODO.md#milestone-order-after-conc2) includes offline
-repair, cancellation, broader pressure tests and performance measurement.
+[FSCK2](repair.md) handles offline repair after all mounts stop.
+[Remaining work](TODO.md#milestone-order-after-fsck2) includes cancellation,
+broader pressure tests and performance measurement.
 It does not qualify physical power loss, hostile images or cross-group
 atomicity.

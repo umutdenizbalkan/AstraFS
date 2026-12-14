@@ -83,6 +83,9 @@ After a daemon crash, detach a disconnected test mount with
   accepts additional ID and directory pairs and an optional final
   `--writeback`. Unmount each root and wait for the daemon to exit.
   A failed shared barrier requires stopping every writer.
+- [Offline repair](repair.md) previews one action on a private working copy.
+  Unmount every group first. Only the final `--apply` flag authorizes writes.
+  The diagnosis command stays read-only.
 - [Image access](../platform/linux/src/image.rs) checks the file type through
   an `O_PATH` descriptor and reopens that object through procfs. It rejects
   final symlinks, devices and non-regular files. The backend uses checked

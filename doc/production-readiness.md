@@ -27,9 +27,13 @@ milestone history and implementation tasks in the [work checklist](TODO.md).
 - [x] Check [v4 group ownership](group1.md#verification) in read-only
   diagnosis, including the shared directory, local reservations, redo
   destinations and complete data partition in each group.
-- [ ] Define the file data integrity policy and demonstrate repeatable,
-  interruption-safe opt-in repair. FSCK1 checks active redo payloads.
-  Checkpointed file contents have no persistent integrity guarantee.
+- [x] Demonstrate [repeatable opt-in offline repair](repair.md#verification)
+  on disposable copies for one header, validated replay or a single
+  catalog home certified by the current descriptor. Exercise interruptions
+  in the simulator and before checkpoint on Linux image copies.
+- [ ] Define the file data integrity policy. FSCK1 checks active redo payloads
+  and FSCK2 compares replayed homes before checkpoint. Checkpointed file
+  contents have no persistent integrity guarantee.
 
 ## Platform boundaries
 

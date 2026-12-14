@@ -16,7 +16,11 @@ and journal. Mount one root with `mount IMAGE DIRECTORY --group ID`.
 `mount-groups IMAGE 1 DIR1 2 DIR2` for two separate mounts under one daemon.
 The image has one advisory lock and one shared failure domain. Concurrent
 writes within a group and atomic cross-root changes remain outside this scope.
-[AFS-FSCK2](TODO.md#milestone-order-after-conc2) is next for opt-in repair.
+
+[AFS-FSCK2](repair.md) previews a single offline repair on a working copy.
+Choose header restoration, validated replay or a recoverable catalog block.
+Only a final `--apply` changes the supplied copy. [AFS-HARDEN5](TODO.md#milestone-order-after-fsck2)
+is next for Linux cache behavior and recovery limits.
 
 [AFS-FSCK1](fsck.md) adds `astrafs-linux fsck IMAGE` for unmounted images.
 It checks every group's restart view, counts reachable names and verifies
@@ -121,12 +125,12 @@ cargo build -p astrafs-core --no-default-features --target x86_64-unknown-none
 Three crates share the stable workspace. The [test workspace](harden3.md#evidence)
 keeps nightly instrumentation separate.
 
-| Area | Working through AFS-CONC2 | Planned |
+| Area | Working through AFS-FSCK2 | Planned |
 | --- | --- | --- |
-| `core/` | device, checksum, header, volume, allocator, btree, inode, directory, file extents, transaction, journal, recovery, header repair, file operations, paged catalog, incremental updates, shared positional reads, storage groups, offline diagnosis | dynamic metadata, snapshot |
+| `core/` | device, checksum, header, volume, allocator, btree, inode, directory, file extents, transaction, journal, recovery, header repair, file operations, paged catalog, incremental updates, shared positional reads, storage groups, offline diagnosis and repair | dynamic metadata, snapshot |
 | `platform/` | simulator, Linux file images, FUSE read workers, parallel group writers | yarm |
 | `fuzz/` | header, compact and paged catalogs, recovery, incremental publication | broader metadata graphs |
-| `tools/` | format, inspect, fsck and mount in the Linux CLI | opt-in repair, benchmark |
+| `tools/` | format, inspect, fsck, repair and mount in the Linux CLI | benchmark |
 | `tests/` | File, metadata, tree, allocator, crash, corruption, group isolation and concurrent reader and writer tests | sustained pressure and cancellation |
 
 The [pre-Linux review](pre-linux1-review.md) records CORE7 device traffic.
