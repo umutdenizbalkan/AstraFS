@@ -279,10 +279,30 @@ fn changed(pending: bool) -> Image {
     sim.into_durable()
 }
 
+// Run diagnosis against the exact same crash image, before any recovery.
+// Include the entire operation trace so a flush cannot hide behind equal bytes.
+fn diagnose(
+    image: &Image,
+    pool: &mut Pool,
+    probe: &Simulator,
+) -> Result<journal::CheckReport, RecoveryError<SimError>> {
+    let mut sim = Simulator::reopen(image.clone());
+    let result = journal::fsck(
+        &mut sim,
+        &mut pool.scratch,
+        &mut pool.images,
+        pool.banks[0].storage(),
+    );
+    reads_only(&sim);
+    assert_eq!(sim.trace(), probe.trace());
+    assert_eq!(sim.into_durable(), *image);
+    result.map_err(|err| err.source)
+}
+
 fn verify(mut image: Image, new: bool, pool: &mut Pool) {
     let sequence = if new { 60 } else { 59 };
     let mut handles = HandleTable::<1>::default();
-    let mut sim = Simulator::reopen(image);
+    let mut sim = Simulator::reopen(image.clone());
     let info = journal::inspect(
         &mut sim,
         &mut pool.scratch,
@@ -291,6 +311,10 @@ fn verify(mut image: Image, new: bool, pool: &mut Pool) {
     )
     .unwrap();
     reads_only(&sim);
+    let check = diagnose(&image, pool, &sim).unwrap();
+    assert_eq!(check.inspection, info);
+    assert_eq!(check.accounting.files, 58);
+    assert_eq!(check.accounting.allocated_blocks, u64::from(new));
     assert_eq!(info.inodes, 59);
     assert_eq!(info.free_blocks, 47 - u64::from(new));
     image = sim.into_durable();
@@ -389,6 +413,7 @@ fn rejected(image: Image) -> RecoveryError<SimError> {
     .unwrap_err();
     reads_only(&probe);
     assert!(probe.trace().len() <= 10);
+    assert_eq!(diagnose(&image, &mut pool, &probe), Err(expected));
     let mut sim = Simulator::reopen(image.clone());
     let mut handles = HandleTable::<1>::default();
     let err = Fs::reopen(&mut sim, pool.storage(), &mut handles)
@@ -728,5 +753,35 @@ fn matching_control_sequences_also_require_matching_root_checksums() {
     assert_eq!(
         rejected(sim.into_durable()),
         RecoveryError::Journal(JournalError::InvalidRecord(journal::RecordError::Conflict))
+    );
+}
+
+#[test]
+fn fsck_requires_every_v2_page_in_a_complete_matching_descriptor() {
+    let mut sim = Simulator::reopen(changed(false));
+    let mut desc = block(&mut sim, 3);
+    // Omit the second of two pages while retaining a well-formed suffix
+    // and the original checkpoint's root CRC.
+    desc.copy_within(112..128, 96);
+    desc[112..128].fill(0);
+    desc[14] = 3;
+    seal(&mut desc, CRC - 1);
+    sim.write(3, &desc).unwrap();
+    sim.flush().unwrap();
+    let image = sim.into_durable();
+    let mut p = Pool::new();
+    let mut probe = Simulator::reopen(image.clone());
+    journal::inspect(
+        &mut probe,
+        &mut p.scratch,
+        &mut p.images,
+        p.banks[0].storage(),
+    )
+    .unwrap();
+    assert_eq!(
+        diagnose(&image, &mut p, &probe),
+        Err(RecoveryError::Journal(JournalError::InvalidRecord(
+            journal::RecordError::Conflict
+        )))
     );
 }

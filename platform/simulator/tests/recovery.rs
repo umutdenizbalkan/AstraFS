@@ -8,7 +8,9 @@ use astrafs_core::{
     AllocError, BLOCK_SIZE, Block, CatalogError as Bad, DirEntry, Extent, FileExtent, InodeId,
     InodeSlot, Mapping, Metadata, MetadataError, RecoveryError, RecoveryStorage, TreeError,
     TreePage,
-    journal::{BlockKind, Journal, JournalError, JournalState, Phase},
+    journal::{
+        self, Accounting, BlockKind, CheckFailure, Journal, JournalError, JournalState, Phase,
+    },
 };
 use astrafs_simulator::{Edge, Fault, Image, Operation, SimError, Simulator};
 
@@ -128,6 +130,22 @@ fn reject(bytes: Block, reason: Bad) {
     for pending in [false, true] {
         let mut sim = Simulator::reopen(fixture(&bytes, pending));
         let mut scratch = ZERO;
+        let diagnosis = journal::fsck(
+            &mut sim,
+            &mut scratch,
+            &mut [ZERO; 4],
+            Pool::default().storage(),
+        )
+        .unwrap_err();
+        assert_eq!(diagnosis.source, Error::Catalog(reason));
+        assert_eq!(
+            diagnosis.kind(),
+            if reason == Bad::UnsupportedFormat {
+                CheckFailure::Unsupported
+            } else {
+                CheckFailure::Corrupt
+            }
+        );
         let mut journal = Journal::open(&mut sim, &mut scratch).unwrap();
         let before = journal.state();
         let mut pool = Pool::default();
@@ -141,6 +159,96 @@ fn reject(bytes: Block, reason: Bad) {
         assert_eq!(journal.state(), before);
         read_only(&sim);
     }
+}
+
+#[test]
+fn fsck_counts_each_owner_once_and_preserves_every_read_error() {
+    for pending in [false, true] {
+        let image = fixture(&catalog(), pending);
+        let mut pool = Pool::default();
+        let mut images = [ZERO; 4];
+        let mut scratch = ZERO;
+        let mut sim = Simulator::reopen(image.clone());
+        let report = journal::fsck(&mut sim, &mut scratch, &mut images, pool.storage()).unwrap();
+        assert_eq!(
+            report.accounting,
+            Accounting {
+                directories: 2,
+                files: 2,
+                entries: 4,
+                mappings: 3,
+                allocated_blocks: 3,
+                free_runs: 3,
+            }
+        );
+        assert_eq!(report.inspection.free_blocks, 11);
+        assert_eq!(report.torn_control, None);
+        assert_eq!(
+            report.inspection.state,
+            if pending {
+                JournalState::Committed {
+                    sequence: 1,
+                    count: 4,
+                }
+            } else {
+                JournalState::Clean { sequence: 1 }
+            }
+        );
+        read_only(&sim);
+        for (i, op) in sim.trace().iter().enumerate() {
+            for edge in [Edge::Before, Edge::After] {
+                let mut failed = Simulator::reopen(image.clone());
+                failed.inject_at(i, Fault::Io(edge)).unwrap();
+                let err = journal::fsck(&mut failed, &mut scratch, &mut images, pool.storage())
+                    .unwrap_err();
+                assert_eq!(err.kind(), CheckFailure::Io);
+                assert_eq!(
+                    err.block,
+                    match op {
+                        Operation::Read(block) => Some(*block),
+                        Operation::Capacity => None,
+                        _ => unreachable!(),
+                    }
+                );
+                assert!(matches!(
+                    err.source,
+                    Error::Journal(
+                        JournalError::Volume(astrafs_core::Error::Io(SimError::InjectedIo))
+                            | JournalError::Io {
+                                source: SimError::InjectedIo,
+                                ..
+                            }
+                    )
+                ));
+                read_only(&failed);
+                assert_eq!(failed.into_durable(), image);
+            }
+        }
+        assert_eq!(sim.into_durable(), image);
+    }
+}
+
+#[test]
+fn fsck_short_buffers_do_not_condemn_the_image_or_install_redo() {
+    let image = fixture(&catalog(), true);
+    let mut sim = Simulator::reopen(image.clone());
+    let mut pool = Pool::default();
+    let mut scratch = ZERO;
+    let mut images = [ZERO; 4];
+    let err = journal::fsck(&mut sim, &mut scratch, &mut images[..3], pool.storage()).unwrap_err();
+    assert_eq!(
+        err.source,
+        Error::Journal(JournalError::ScratchTooSmall { required: 4 })
+    );
+    assert_eq!(err.kind(), CheckFailure::ResourceLimit);
+    let mut short = pool.storage();
+    short.inodes = &mut [];
+    let err = journal::fsck(&mut sim, &mut scratch, &mut images, short).unwrap_err();
+    assert_eq!(err.source, Error::Storage(MetadataError::InodesFull));
+    assert_eq!(err.kind(), CheckFailure::ResourceLimit);
+    journal::fsck(&mut sim, &mut scratch, &mut images, pool.storage()).unwrap();
+    read_only(&sim);
+    assert_eq!(sim.into_durable(), image);
 }
 
 #[test]
@@ -502,6 +610,9 @@ fn full_volume_and_exhausted_inode_sequence_remain_exhausted() {
     astrafs_core::BlockDevice::write(&mut sim, 6, &out).unwrap();
     astrafs_core::BlockDevice::flush(&mut sim).unwrap();
     let mut sim = Simulator::reopen(sim.into_durable());
+    let report = journal::fsck(&mut sim, &mut scratch, &mut [], base.storage()).unwrap();
+    assert_eq!(report.accounting.allocated_blocks, 1);
+    assert_eq!(report.accounting.free_runs, 0);
     let mut j = Journal::open(&mut sim, &mut scratch).unwrap();
     let mut storage = base.storage();
     storage.free = &mut [];
@@ -550,6 +661,10 @@ fn sparse_largest_volume_reconstructs_without_a_per_block_scan() {
     tx.commit(&mut scratch).unwrap();
 
     let mut sim = Simulator::reopen(sim.into_durable());
+    let report = journal::fsck(&mut sim, &mut scratch, &mut [], pool.storage()).unwrap();
+    assert_eq!(report.inspection.free_blocks, u64::MAX / B - 6);
+    assert_eq!(report.accounting.files, 8);
+    assert_eq!(sim.trace().len(), 6);
     let mut j = Journal::open(&mut sim, &mut scratch).unwrap();
     let mut short = pool.storage();
     short.pages = &mut short.pages[..1];
@@ -711,6 +826,19 @@ fn inspection_and_recovery_share_inclusive_budgets_before_installation() {
                 6
             };
             assert_eq!(sim.trace().len(), calls);
+            let mut check = Simulator::reopen(image.clone());
+            let err = journal::fsck_with_limits(
+                &mut check,
+                &mut scratch,
+                &mut images,
+                pool.storage(),
+                limits,
+            )
+            .unwrap_err();
+            assert_eq!(err.kind(), CheckFailure::ResourceLimit);
+            assert_eq!(err.source, expected);
+            assert_eq!(check.trace(), sim.trace());
+            assert_eq!(check.into_durable(), image);
             let mut recovery = Simulator::reopen(image.clone());
             let mut journal = Journal::open(&mut recovery, &mut scratch).unwrap();
             assert_eq!(

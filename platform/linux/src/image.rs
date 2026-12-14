@@ -80,6 +80,19 @@ impl Drop for Backing {
     }
 }
 
+// Keep invalid regular-file geometry distinct from open, lock and stamp
+// failures. An external change during the check remains an I/O failure.
+pub(crate) enum OpenError {
+    Io(io::Error),
+    Length(u64),
+}
+
+impl From<io::Error> for OpenError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
 impl Backing {
     fn new(file: File, geometry: Geometry) -> Result<Self> {
         let stamp = Stamp::read(&file, geometry)?;
@@ -94,6 +107,15 @@ impl Backing {
     }
 
     fn open(path: &Path, writable: bool) -> Result<Self> {
+        Self::open_checked(path, writable).map_err(|err| match err {
+            OpenError::Io(e) => e,
+            OpenError::Length(_) => {
+                invalid("invalid image length (expected at least two whole 4096-byte blocks)")
+            }
+        })
+    }
+
+    fn open_checked(path: &Path, writable: bool) -> std::result::Result<Self, OpenError> {
         // Pin the inode without invoking any device's open method, following
         // a final symlink or blocking on a FIFO. Reopen that exact object.
         let pinned = OpenOptions::new()
@@ -101,22 +123,22 @@ impl Backing {
             .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
             .open(path)?;
         if !pinned.metadata()?.is_file() {
-            return Err(invalid("expected a regular image file"));
+            return Err(invalid("expected a regular image file").into());
         }
         let file = OpenOptions::new()
             .read(true)
             .write(writable)
             .open(format!("/proc/self/fd/{}", pinned.as_raw_fd()))?;
         if writable {
-            file.try_lock()?;
+            file.try_lock().map_err(io::Error::from)?;
         } else {
-            file.try_lock_shared()?;
+            file.try_lock_shared().map_err(io::Error::from)?;
         }
         let len = file.metadata()?.len();
-        if !len.is_multiple_of(B) {
-            return Err(invalid("image length is not a multiple of 4096"));
+        if !len.is_multiple_of(B) || len < 2 * B {
+            return Err(OpenError::Length(len));
         }
-        Self::new(file, geometry(len / B)?)
+        Ok(Self::new(file, geometry(len / B)?)?)
     }
 
     // Readers can overlap pread and metadata checks. Only an exclusive
@@ -189,6 +211,10 @@ fn geometry(blocks: u64) -> Result<Geometry> {
 pub struct ReadOnlyImage(Backing);
 
 impl ReadOnlyImage {
+    pub(crate) fn open_checked(path: &Path) -> std::result::Result<Self, OpenError> {
+        Backing::open_checked(path, false).map(Self)
+    }
+
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         Backing::open(path.as_ref(), false).map(Self)
     }

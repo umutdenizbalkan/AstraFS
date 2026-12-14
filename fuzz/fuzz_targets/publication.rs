@@ -83,7 +83,8 @@ libfuzzer_sys::fuzz_target!(|input: &[u8]| {
         expected.resize(end.max(64), 0);
         expected[offset..end].copy_from_slice(bytes);
     }
-    let mut sim = Simulator::reopen(sim.into_durable());
+    let image = sim.into_durable();
+    let mut sim = Simulator::reopen(image.clone());
     let mut scratch = ZERO;
     let report = journal::inspect(
         &mut sim,
@@ -92,6 +93,17 @@ libfuzzer_sys::fuzz_target!(|input: &[u8]| {
         Bank::default().storage(),
     )
     .unwrap();
+    let mut check = Simulator::reopen(image);
+    let diagnosis = journal::fsck(
+        &mut check,
+        &mut scratch,
+        &mut [ZERO; 11],
+        Bank::default().storage(),
+    )
+    .unwrap();
+    assert_eq!(diagnosis.inspection, report);
+    assert_eq!(diagnosis.accounting.allocated_blocks, 1);
+    assert_eq!(check.trace(), sim.trace());
     assert_eq!(
         report.metadata_generation,
         if grows && published { 5 } else { 3 }

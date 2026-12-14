@@ -219,6 +219,10 @@ fn field<const N: usize>(b: &Block, at: usize) -> [u8; N] {
     result
 }
 
+pub(super) fn entry_count(b: &Block) -> usize {
+    u16::from_le_bytes(field(b, 14)) as usize
+}
+
 // Only index the checked entry prefix of a validated commit descriptor.
 pub(super) fn entry(b: &Block, i: usize) -> (u64, u32) {
     let pos = FIRST + i * WIDTH;
@@ -286,7 +290,7 @@ pub(super) fn decode(
         return Err(BadChecksum);
     }
     let sequence = u64::from_le_bytes(field(b, 56));
-    let count = u16::from_le_bytes(field(b, 14)) as usize;
+    let count = entry_count(b);
     if b[0] != tag(sequence)
         || count > layout.capacity
         || (count != 0) != (role == COMMIT && sequence != 0)

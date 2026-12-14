@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 // Copyright 2026 Umut Deniz Balkan
 
+#[path = "images/fsck.rs"]
+mod fsck;
+
 use astrafs_core::{
     BLOCK_SIZE as B, Block, BlockDevice, Damage, FreshImage, InodeId, ReadBlocks, Redundancy,
     fs::Access, journal::JournalState,
@@ -412,6 +415,14 @@ fn inspect_and_recovery_refuse_the_same_malformed_transactions_before_writes() {
         let status = work.inspect(&mut image);
         assert!(image.reads <= 7);
         assert_eq!(image.mutations, 0);
+        let inspected_reads = image.reads;
+        image.reads = 0;
+        let diagnosis = work.fsck(&mut image);
+        assert_eq!(
+            diagnosis.map(|r| r.inspection).map_err(|e| e.source),
+            status
+        );
+        assert_eq!((image.reads, image.mutations), (inspected_reads, 0));
         if status.is_err() {
             rejected += 1;
             image.reads = 0;
@@ -549,6 +560,14 @@ fn linux_applies_the_same_pending_limits_before_inspection_and_installation() {
             limit,
             observed: limit + 1,
         };
+        let err = work.fsck(&mut device).unwrap_err();
+        assert_eq!(
+            err.kind(),
+            astrafs_core::journal::CheckFailure::ResourceLimit
+        );
+        assert_eq!(err.source, expected);
+        assert_eq!((device.reads, device.mutations), (reads, 0));
+        device.reads = 0;
         assert_eq!(work.inspect(&mut device).err(), Some(expected));
         assert_eq!((device.reads, device.mutations), (reads, 0));
         assert_eq!(

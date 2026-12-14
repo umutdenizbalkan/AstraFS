@@ -1,0 +1,145 @@
+# AFS-FSCK1 · Offline consistency diagnosis
+
+Run `astrafs-linux fsck IMAGE` on a private, unmounted regular file. It
+checks the filesystem that would be visible after recovery. **The image
+stays unchanged, even when the journal needs replay.** No FUSE mount,
+device node or elevated privileges are required.
+
+## Try it
+
+From the repository root on Linux with procfs and stable Rust, create
+a disposable incremental image and compare it with an untouched copy.
+
+```sh
+set -eu
+cargo build --locked -p astrafs-linux
+afs="$PWD/target/debug/astrafs-linux"
+work=$(mktemp -d)
+"$afs" format "$work/demo.afs" 96 --incremental
+cp "$work/demo.afs" "$work/before.afs"
+"$afs" fsck "$work/demo.afs"
+cmp "$work/before.afs" "$work/demo.afs"
+```
+
+The fresh image reports `status=clean`, one root directory and no files.
+Of 96 blocks, 47 are reserved and 49 are free. A later check can report a
+nonzero status even when it validated the whole snapshot. Capture the
+exit code before using a result in a script, especially under `set -e`.
+
+## Results
+
+These exit codes belong to the AstraFS subcommand. Do not install it as
+a system boot-time checker. Scripts can use the code and `status` token.
+Other fields and detailed Rust error names may evolve.
+
+| Exit | Status | Meaning and action |
+| --- | --- | --- |
+| 0 | `clean` | Both headers are usable. The selected checkpoint passes structural checks. |
+| 1 | `degraded` | One header is blank or checksum-damaged. Preserve the image before any further work. |
+| 2 | `replay_required` | A validated commit supersedes the checkpoint. Home blocks may be mixed. |
+| 3 | `replay_required_degraded` | Both conditions apply. Preserve the log and the surviving header. |
+| 4 | `corrupt` | Invalid geometry, conflicting records, missing or broken metadata, or a failed integrity check. Stop and retain the original. |
+| 8 | `unsupported` | The decoder rejected a version, feature, block size or catalog format. Use a compatible reader. |
+| 16 | `resource_limit` | An admission budget or caller buffer prevented validation. Retry with adequate resources. |
+| 32 | `io_error` | Check the path, lock, backing file and I/O. The check could not complete. |
+| 64 | Usage | Supply exactly one path. Prefix a leading dash with `./`. Repair flags are refused. |
+
+Codes 0–3 print a summary on stdout. A recognized strict prefix tear
+also prints `torn_control=2` for a checkpoint or `torn_control=3` for a
+commit. A torn checkpoint leaves the new commit authoritative. A torn
+commit leaves the old checkpoint authoritative. These outcomes follow
+the [journal crash model](journal.md). The checker leaves the tear intact.
+
+Failures go to stderr. Validation stops at the first failure and suppresses
+the success summary. A failed read, invalid individual header, individual
+control decode or bad redo payload can include a physical `block` number.
+A conflict between records or a namespace error may have no unique location.
+An unsupported or incomplete check gives no assurance about the rest of the image.
+
+## What gets checked
+
+The [portable checker](../core/src/journal/check.rs) accepts only
+`ReadBlocks`. It shares [selection and validation](../core/src/journal.rs)
+with inspection. Both read the two headers, compare the selected identity,
+geometry and generation with both journal controls, then select the
+checkpoint or a complete pending transaction. A pending commit requires
+valid target ranges, unique destinations, matching descriptors and all
+active payload checksums. Unpublished slots, inactive pages and superseded
+homes cannot override the selected view.
+
+| Catalog | Required publication relationship |
+| --- | --- |
+| [v1 compact](recovery.md) | The catalog matches the selected sequence, volume ID and data geometry. Controls bind the header generation. |
+| [v2 paged](core8.md) | The selected root checksum, sequence and header generation bind the ordered active pages. Pending metadata supplies the full set. |
+| [v3 incremental](core9.md) | Validate the root binding, predecessor when available, changed page set and per-page generations. An unchanged page can be older than its root. A data-only commit can be newer than the entire catalog. |
+
+When both controls are complete at the same sequence, diagnosis also
+compares the descriptor's metadata claims with the installed catalog.
+It requires the compact catalog entry in v1, every active page in v2 and
+the changed pages in v3. A descriptor with a valid control checksum can
+still disagree with the installed page checksums. This yields
+`InvalidRecord(Conflict)` even if ordinary inspection can open the checkpoint.
+The check skips this comparison for a torn commit. A v1 CRC over the
+complete checksummed catalog has a constant residue, so its descriptor
+cannot independently identify the catalog contents.
+
+Recovery validation checks record framing, inode identities, next ID,
+parent chains, link counts, logical mappings, EOF, physical ownership,
+block counts and the encoded free map. Diagnosis then consumes the private
+decoded tables for two [independent checks](../core/src/metadata/check.rs).
+
+1. Walk forward from the root. Count each reachable name, verify directory
+   parents, visit each directory once and compare incoming links with every
+   inode. The root has one implicit reference. Hard links add names without
+   adding files or physical allocations.
+2. Sort file mappings by physical start in place. Merge them with ordered
+   free runs. Require each run to start at the running cursor, beginning
+   after all reservations and ending exactly at the volume boundary. This
+   detects an overlap even if a gap elsewhere balances the block totals.
+   A sparse hole consumes no blocks. An allocated partial tail still owns
+   its complete block.
+
+The data partition describes persistent owners. A pinned, unlinked file
+can still issue logged data writes during its live session. Its name and
+allocation disappear on restart. The checker verifies such payloads and
+their destinations without inventing a persistent owner.
+
+## Limits and interface
+
+- `journal::fsck` and `journal::fsck_with_limits` use caller storage, the
+  existing [recovery budgets](harden3.md) and two fixed arrays of 335
+  16-bit entries for the directory queue and link counts. The physical
+  sort uses the disposable mapping table. No heap, device-sized bitmap,
+  recursive directory walk or extra block reads are required.
+- [Workspace::fsck](../platform/linux/src/workspace.rs) honors
+  `set_recovery_limits`. [astrafs_linux::fsck](../platform/linux/src/lib.rs)
+  uses the default workspace and a [read-only image](../platform/linux/src/image.rs)
+  with a shared advisory lock. A cooperating writer prevents opening.
+  Use a stable copy. Other programs can bypass locks and timestamp checks.
+  Reads can update host access time. A successful check cannot establish
+  that pending host cache writes will survive power loss.
+- Scope is one fixed storage group. None of these formats records an
+  allocation reuse generation. The check cannot prove historical ownership,
+  authenticate an image, detect arbitrary checkpointed file-data corruption
+  or guarantee Linux mount eligibility. See [Linux admission](hardening.md#image-admission).
+  Replay, repair and any writable reopen are separate operations.
+  [FSCK2](TODO.md#milestone-order-after-fsck1) tracks opt-in repair.
+
+## Verification
+
+- [Compact simulator tests](../platform/simulator/tests/recovery.rs) check
+  independently encoded catalogs, resealed structural errors, the largest
+  sparse geometry, a full volume and resource shortages. Injected failures
+  before and after each capacity query and read retain their original cause.
+- [Paged](../platform/simulator/tests/paged.rs) and [incremental](../platform/simulator/tests/paged/incremental.rs)
+  crash tests compare diagnosis with inspection before writable recovery.
+  They check the exact operation trace and durable bytes across commit and
+  replay interruptions, reused pages and invalid generation bindings.
+- [Linux command tests](../platform/linux/tests/images/fsck.rs) compare
+  bytes before and after checks, including repeated pending and degraded
+  results, mixed homes, stale log bytes, truncation, locks and invalid options.
+  [Image tests](../platform/linux/tests/images.rs) compare results, read counts
+  and zero writes or flushes across 512 deterministic mutations.
+- The [catalog](../fuzz/fuzz_targets/catalog.rs) and [incremental publication](../fuzz/fuzz_targets/publication.rs)
+  properties also exercise diagnosis in Linux CI. These bounded runs do
+  not qualify arbitrary untrusted images or physical storage.

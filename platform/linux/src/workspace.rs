@@ -5,7 +5,7 @@ use astrafs_core::{
     BLOCK_SIZE, Block, BlockDevice, DirEntry, Extent, FileExtent, FreshImage, InodeSlot,
     ReadBlocks, RecoveryError, RecoveryLimits, RecoveryStorage, TreePage,
     fs::{FileError, FileStorage, FileSystem, HandleTable},
-    journal::{self, CatalogFormat, Inspection, MAX_UPDATES},
+    journal::{self, CatalogFormat, CheckError, CheckReport, Inspection, MAX_UPDATES},
 };
 
 // 128 KiB, one more block for a misaligned start and one catalog.
@@ -75,7 +75,7 @@ impl Default for Workspace {
 }
 
 impl Workspace {
-    /// Set admission limits for both inspect and reopen. These limits do
+    /// Set admission limits for inspect, fsck and reopen. These limits do
     /// not restrict edits after opening or change fixed buffer sizes.
     pub fn set_recovery_limits(&mut self, limits: RecoveryLimits) {
         self.limits = limits;
@@ -86,6 +86,20 @@ impl Workspace {
         device: &mut D,
     ) -> Result<Inspection, RecoveryError<D::Error>> {
         journal::inspect_with_limits(
+            device,
+            &mut self.scratch,
+            &mut self.images,
+            self.banks[0].storage(),
+            self.limits,
+        )
+    }
+
+    /// Diagnose the selected restart view without replay or repair.
+    pub fn fsck<D: ReadBlocks>(
+        &mut self,
+        device: &mut D,
+    ) -> Result<CheckReport, CheckError<D::Error>> {
+        journal::fsck_with_limits(
             device,
             &mut self.scratch,
             &mut self.images,

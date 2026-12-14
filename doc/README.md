@@ -8,10 +8,14 @@ A future YARM userspace server should be able to reuse the same core.
 FUSE, write a file and read it back after remount. The default uses
 write-through caching. Writeback is experimental. Use private test images only.
 
+[AFS-FSCK1](fsck.md) adds `astrafs-linux fsck IMAGE` for unmounted images.
+It checks the restart view, counts reachable names and verifies the data
+partition without writing, flushing or replaying. The next milestone is
+[AFS-GROUP1](TODO.md#milestone-order-after-fsck1) for persistent storage groups.
+
 [AFS-HARDEN4](harden4.md) documents the Linux FUSE and test mapping
 boundaries. It checks handle capacity before creating names and uses
 owned requests to keep kernel buffers separate from the borrowed session.
-The next milestone is [offline diagnosis](TODO.md#milestone-order-after-harden4).
 
 [AFS-CONC1](conc1.md) lets four file reads overlap on one mount. Each
 reader keeps a consistent view through its reply. Writers wait for earlier
@@ -109,12 +113,12 @@ Three crates share the stable workspace. The [test workspace](harden3.md#evidenc
 keeps nightly instrumentation separate. Future work includes parallel
 storage groups and a journal per group.
 
-| Area | Working through AFS-HARDEN4 | Planned |
+| Area | Working through AFS-FSCK1 | Planned |
 | --- | --- | --- |
-| `core/` | device, checksum, header, volume, allocator, btree, inode, directory, file extents, transaction, journal, recovery, header repair, file operations, paged catalog, incremental updates, shared positional reads | dynamic metadata, snapshot |
+| `core/` | device, checksum, header, volume, allocator, btree, inode, directory, file extents, transaction, journal, recovery, header repair, file operations, paged catalog, incremental updates, shared positional reads, offline diagnosis | dynamic metadata, snapshot |
 | `platform/` | simulator, Linux file images, FUSE read workers | yarm |
 | `fuzz/` | header, compact and paged catalogs, recovery, incremental publication | broader metadata graphs |
-| `tools/` | format, inspect and mount in the Linux CLI | fsck, benchmark |
+| `tools/` | format, inspect, fsck and mount in the Linux CLI | opt-in repair, benchmark |
 | `tests/` | File, metadata, tree, allocator, crash, corruption and single-group concurrency tests | cross-group contention |
 
 The [pre-Linux review](pre-linux1-review.md) records CORE7 device traffic.

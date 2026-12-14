@@ -10,17 +10,12 @@ The [Linux guide](linux.md) describes the first working mount. See
 [Linux integration](#linux-integration) for remaining checks and the
 [pre-Linux review](pre-linux1-review.md) for baseline device traffic.
 
-## Milestone order after HARDEN4
+## Milestone order after FSCK1
 
 Keep the [CORE7 operation counts](pre-linux1-review.md#what-one-operation-costs-today)
 and [CORE9 publication traces](core9.md#verification) as regression references.
 Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
 
-- [ ] **AFS-FSCK1** — Extend read-only inspection into offline diagnosis.
-  Check ownership and generations recorded by each format, free versus
-  allocated blocks, directory reachability, links and journal/catalog
-  consistency. Distinguish pending replay, corruption, unsupported images,
-  resource limits and I/O failures. Issue no writes or flushes.
 - [ ] **AFS-GROUP1** — Define an opt-in persistent layout with stable group
   identities, disjoint block ranges, independent allocators, journals and
   metadata roots. Preserve old formats. Extend FSCK1 to check group ownership.
@@ -239,8 +234,16 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
 
 - [x] Provide fresh-image formatting and read-only inspection in the
   [Linux CLI](../platform/linux/src/main.rs).
-- [ ] Provide consistency checking (`fsck`) and benchmarking tools. Separate
-  diagnosis from opt-in repair. Test repeated and interrupted repairs on copies.
+- [x] **AFS-FSCK1** — [Diagnose offline images](fsck.md) for one fixed
+  group across v1–v3. Check recorded generations, journal and catalog
+  consistency, directory reachability, links and block ownership against
+  the free map. [Verify read-only outcomes](fsck.md#verification) for
+  healthy, degraded, pending, corrupt, unsupported, resource-limited and
+  I/O failure cases. Allocation reuse generations and file-data integrity
+  remain open.
+- [ ] Add explicit opt-in repair in FSCK2 and test repeated and interrupted
+  runs on copies. Keep the diagnosis command read-only.
+- [ ] Provide the [AFS-PERF1 benchmark tools](#performance-and-storage-experiments).
 - [x] Test [reordered block and sector persistence](hardening.md#interrupted-flushes)
   at log, commit, home and checkpoint flushes, including repeated interruption
   of the same recovery. Check atomicity, space ownership and safe refusal.

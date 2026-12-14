@@ -22,8 +22,11 @@ milestone history and implementation tasks in the [work checklist](TODO.md).
   stack. Include physical power interruption, delayed errors, mixed writes
   and repeated recovery. [HARDEN2](harden2.md#backing-errors) controls the
   surviving bytes in a test filesystem.
-- [ ] Define the file data integrity policy, ship read-only consistency
-  diagnosis and demonstrate repeatable, interruption-safe opt-in repair.
+- [x] Ship [read-only consistency diagnosis](fsck.md#verification) for
+  single-group v1–v3 images. Extend it before admitting new layouts.
+- [ ] Define the file data integrity policy and demonstrate repeatable,
+  interruption-safe opt-in repair. FSCK1 checks active redo payloads.
+  Checkpointed file contents have no persistent integrity guarantee.
 
 ## Platform boundaries
 
