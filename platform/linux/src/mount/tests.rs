@@ -34,7 +34,7 @@ fn lookup_and_open_lifetimes_are_independent() {
     session(CacheMode::WriteThrough, |a| {
         let initial = a.fs.free_blocks().unwrap();
         let (attr, fh) = a.create_file(1, OsStr::new("x"), libc::O_RDWR).unwrap();
-        let ino = attr.ino;
+        let ino = attr.ino.0;
         a.write_file(ino, fh, 0, b"held", false).unwrap();
         a.remember(id(ino).unwrap()).unwrap();
         a.release_file(ino, fh).unwrap();
@@ -77,7 +77,7 @@ fn directory_streams_keep_stable_cookies_and_removed_attributes() {
 fn negotiated_request_limit_allows_unaligned_full_payload() {
     session(CacheMode::WriteThrough, |a| {
         let (attr, fh) = a.create_file(1, OsStr::new("x"), libc::O_RDWR).unwrap();
-        let ino = attr.ino;
+        let ino = attr.ino.0;
         let limit = a.max_write as usize;
         assert_eq!(limit, 128 * 1024);
         let data = vec![5; limit];
@@ -103,8 +103,8 @@ fn partial_page_reads_through_write_only_handles_require_writeback() {
     for mode in [CacheMode::WriteThrough, CacheMode::Writeback] {
         session(mode, |a| {
             let (attr, fh) = a.create_file(1, OsStr::new("x"), libc::O_WRONLY).unwrap();
-            a.write_file(attr.ino, fh, 0, b"abc", false).unwrap();
-            let read = read(a, attr.ino, fh, 0, 3);
+            a.write_file(attr.ino.0, fh, 0, b"abc", false).unwrap();
+            let read = read(a, attr.ino.0, fh, 0, 3);
             if mode == CacheMode::Writeback {
                 assert_eq!(read.unwrap(), b"abc");
             } else {
@@ -136,14 +136,14 @@ fn only_kernel_delayed_writes_may_use_the_target_inode_pin() {
                 .create_file(1, OsStr::new("target"), libc::O_RDWR)
                 .unwrap();
             let (other, guessed) = a.create_file(1, OsStr::new("other"), libc::O_RDWR).unwrap();
-            let ino = target.ino;
+            let ino = target.ino.0;
             a.write_file(ino, fh, 0, b"abc", false).unwrap();
             a.release_file(ino, fh).unwrap();
             assert_eq!(a.write_file(ino, guessed, 0, b"?", false), Err(libc::EBADF));
             assert_eq!(a.write_file(ino, fh, 0, b"?", false), Err(libc::EBADF));
             assert_eq!(a.write_file(ino, guessed, 1, b"!", true), Ok(1));
             assert_eq!(a.write_file(ino, 0, 2, b"z", true), Ok(1));
-            assert_eq!(a.attr(other.ino).unwrap().size, 0);
+            assert_eq!(a.attr(other.ino.0).unwrap().size, 0);
             let reader = a.open_file(ino, libc::O_RDONLY).unwrap();
             assert_eq!(read(a, ino, reader, 0, 3).unwrap(), b"a!z");
             assert_eq!(a.write_file(ino, reader, 0, b"?", false), Err(libc::EBADF));
@@ -152,4 +152,118 @@ fn only_kernel_delayed_writes_may_use_the_target_inode_pin() {
             assert_eq!(read(a, ino, reader, 0, 3).unwrap(), b"a!z");
         });
     }
+}
+
+#[test]
+fn create_needs_room_for_both_the_open_and_its_lookup_pin() {
+    session(CacheMode::WriteThrough, |a| {
+        // Deliberately exhaust the core table independently of the adapter's
+        // user-open limit. Leave room for one open, but no second pin.
+        let existing =
+            a.fs.create(InodeId::ROOT, b"existing", Access::Read)
+                .unwrap();
+        let node = a.fs.stat(existing).unwrap().id;
+        let mut handles = vec![existing];
+        loop {
+            match a.fs.open_inode(node, Access::Read) {
+                Ok(handle) => handles.push(handle),
+                Err(Error::HandlesFull) => break,
+                Err(error) => panic!("{error:?}"),
+            }
+        }
+        let before = a.fs.state();
+        assert_eq!(
+            a.link_file(InodeId::ROOT, OsStr::new("no-link"), node),
+            Err(libc::EMFILE)
+        );
+        assert_eq!(a.fs.state(), before);
+        assert_eq!(a.fs.stat(existing).unwrap().links, 1);
+        a.fs.close(handles.pop().unwrap()).unwrap();
+        assert_eq!(
+            a.create_file(1, OsStr::new("no"), libc::O_RDWR),
+            Err(libc::EMFILE)
+        );
+        assert_eq!(a.fs.state(), before);
+        assert_eq!(
+            a.fs.lookup(InodeId::ROOT, b"no").map_err(errno),
+            Err(libc::ENOENT)
+        );
+        assert!(a.opens.is_empty() && a.lookups.is_empty());
+        a.fs.close(handles.pop().unwrap()).unwrap();
+        let (attr, fh) = a.create_file(1, OsStr::new("yes"), libc::O_RDWR).unwrap();
+        a.release_file(attr.ino.0, fh).unwrap();
+        a.forget_refs(attr.ino.0, 1);
+        for handle in handles {
+            a.fs.close(handle).unwrap();
+        }
+    });
+}
+
+#[test]
+fn exhausted_lookup_counter_rejects_link_before_commit() {
+    session(CacheMode::Writeback, |a| {
+        let (attr, fh) = a.create_file(1, OsStr::new("x"), libc::O_RDWR).unwrap();
+        let ino = attr.ino.0;
+        a.lookups.get_mut(&ino).unwrap().count = u64::MAX;
+        let before = a.fs.state();
+        assert_eq!(
+            a.link_file(InodeId::ROOT, OsStr::new("no"), id(ino).unwrap()),
+            Err(libc::EOVERFLOW)
+        );
+        assert_eq!(a.fs.state(), before);
+        assert_eq!(a.attr(ino).unwrap().nlink, 1);
+        assert_eq!(a.lookups[&ino].count, u64::MAX);
+        a.forget_refs(ino, u64::MAX);
+        let linked = a
+            .link_file(InodeId::ROOT, OsStr::new("yes"), id(ino).unwrap())
+            .unwrap();
+        assert_eq!(linked.nlink, 2);
+        assert_eq!(a.lookups[&ino].count, 1);
+        a.release_file(ino, fh).unwrap();
+        a.forget_refs(ino, 1);
+    });
+}
+
+#[test]
+fn reused_reply_buffer_exposes_only_the_initialized_prefix() {
+    session(CacheMode::WriteThrough, |a| {
+        let (attr, fh) = a.create_file(1, OsStr::new("short"), libc::O_RDWR).unwrap();
+        let ino = attr.ino.0;
+        a.write_file(ino, fh, 2, b"abc", false).unwrap();
+        let mut buffers = readers::Buffers {
+            scratch: [0xff; BLOCK_SIZE],
+            data: vec![0xff; BLOCK_SIZE],
+        };
+        let request = readers::Read {
+            ino,
+            fh,
+            size: BLOCK_SIZE as u32,
+            offset: 0,
+        };
+        assert_eq!(a.read_file(request, &mut buffers).unwrap(), b"\0\0abc");
+        assert_eq!(
+            a.read_file(
+                readers::Read {
+                    offset: 5,
+                    ..request
+                },
+                &mut buffers
+            )
+            .unwrap(),
+            b""
+        );
+        assert_eq!(
+            a.read_file(
+                readers::Read {
+                    size: u32::MAX,
+                    ..request
+                },
+                &mut buffers
+            ),
+            Err(libc::EINVAL)
+        );
+        a.release_file(ino, fh).unwrap();
+        assert_eq!(a.read_file(request, &mut buffers), Err(libc::EBADF));
+        a.forget_refs(ino, 1);
+    });
 }

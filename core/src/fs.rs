@@ -492,6 +492,21 @@ impl<'d, 'a, D: BlockDevice, const W: usize, const N: usize> FileSystem<'d, 'a, 
         self.change(|draft, scratch| draft.remove_entry(parent, name, keep, scratch))
     }
 
+    /// Preflight a batch of opens before a namespace change. An adapter
+    /// must keep exclusive access and perform no intervening opens. Check
+    /// both reusable slots and the non-reusable handle serials.
+    pub fn check_handle_capacity(&self, needed: usize) -> Result<(), D::Error> {
+        self.ready()?;
+        let mut empty = self.handles.iter().filter(|slot| slot.is_none());
+        if needed > 0 && empty.nth(needed - 1).is_none() {
+            return Err(FileError::HandlesFull);
+        }
+        self.last_serial
+            .checked_add(needed as u64)
+            .ok_or(FileError::HandleExhausted)?;
+        Ok(())
+    }
+
     fn vacant(&self) -> Result<(usize, u64), D::Error> {
         self.ready()?;
         let slot = self

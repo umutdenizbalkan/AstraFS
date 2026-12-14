@@ -55,3 +55,6 @@ path = "fuzz_targets/publication.rs"
 test = false
 doc = false
 bench = false
+
+[lints.rust]
+unsafe_code = "forbid"

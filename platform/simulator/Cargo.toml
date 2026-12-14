@@ -7,3 +7,6 @@ publish.workspace = true
 
 [dependencies]
 astrafs-core = { path = "../../core" }
+
+[lints.rust]
+unsafe_code = "forbid"

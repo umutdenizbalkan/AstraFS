@@ -11,7 +11,7 @@ use astrafs_core::{
     fs::{Access, FileError as Error, FileSystem, Handle},
     journal::{JournalError, JournalState, MAX_UPDATES, Phase},
 };
-use fuser::{FileAttr, FileType, MountOption};
+use fuser::{FileAttr, FileType, INodeNo, MountOption};
 use nix::{
     libc,
     unistd::{getegid, geteuid},
@@ -62,20 +62,19 @@ pub fn mount(path: &Path, directory: &Path, cache: CacheMode) -> io::Result<()> 
         other => operation_error(other),
     })?;
     let adapter = Adapter::new(&mut fs, cache)?;
+    let mut config = fuser::Config::default();
+    config.n_threads = Some(1);
+    config.mount_options = vec![
+        MountOption::FSName("astrafs".into()),
+        MountOption::DefaultPermissions,
+        MountOption::NoDev,
+        MountOption::NoSuid,
+        MountOption::NoExec,
+        MountOption::NoAtime,
+        MountOption::RW,
+    ];
     readers::run(adapter, |dispatcher| {
-        fuser::mount2(
-            dispatcher,
-            &dir,
-            &[
-                MountOption::FSName("astrafs".into()),
-                MountOption::DefaultPermissions,
-                MountOption::NoDev,
-                MountOption::NoSuid,
-                MountOption::NoExec,
-                MountOption::NoAtime,
-                MountOption::RW,
-            ],
-        )
+        callbacks::run(dispatcher, |server| fuser::mount(server, &dir, &config))
     })?;
     // Preserve the first failed phase at shutdown. A generic sync on this
     // session would only report ReopenRequired, hiding an ambiguous commit.
@@ -224,7 +223,7 @@ impl<'s, 'd, 'a> Adapter<'s, 'd, 'a> {
             node.links.try_into().map_err(|_| libc::EOVERFLOW)?
         };
         Ok(FileAttr {
-            ino,
+            ino: INodeNo(ino),
             kind: kind(node),
             size: node.size_bytes,
             nlink,
@@ -301,6 +300,10 @@ impl<'s, 'd, 'a> Adapter<'s, 'd, 'a> {
 
     fn create_file(&mut self, parent: u64, name: &OsStr, flags: i32) -> Result<(FileAttr, u64)> {
         self.reserve_lookup()?;
+        // The create reply grants both an open and an independent lookup.
+        // The exclusive session guard keeps this preflight valid through
+        // both opens, even at the end of the serial number space.
+        self.fs.check_handle_capacity(2).map_err(errno)?;
         let fh = self.reserve_handle()?;
         let h = self
             .fs
@@ -310,6 +313,19 @@ impl<'s, 'd, 'a> Adapter<'s, 'd, 'a> {
         let attr = self.remember(node)?;
         self.opens.insert(fh, (node.get(), Open::File(h)));
         Ok((attr, fh))
+    }
+
+    fn link_file(&mut self, parent: InodeId, name: &OsStr, target: InodeId) -> Result<FileAttr> {
+        if let Some(entry) = self.lookups.get(&target.get()) {
+            entry.count.checked_add(1).ok_or(libc::EOVERFLOW)?;
+        } else {
+            self.reserve_lookup()?;
+            self.fs.check_handle_capacity(1).map_err(errno)?;
+        }
+        self.fs
+            .link(parent, name.as_bytes(), target)
+            .map_err(errno)?;
+        self.remember(target)
     }
 
     fn file(&self, ino: u64, fh: u64) -> Result<Handle<'a>> {

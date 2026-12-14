@@ -8,6 +8,11 @@ A future YARM userspace server should be able to reuse the same core.
 FUSE, write a file and read it back after remount. The default uses
 write-through caching. Writeback is experimental. Use private test images only.
 
+[AFS-HARDEN4](harden4.md) documents the Linux FUSE and test mapping
+boundaries. It checks handle capacity before creating names and uses
+owned requests to keep kernel buffers separate from the borrowed session.
+The next milestone is [offline diagnosis](TODO.md#milestone-order-after-harden4).
+
 [AFS-CONC1](conc1.md) lets four file reads overlap on one mount. Each
 reader keeps a consistent view through its reply. Writers wait for earlier
 reads before updating or reusing storage. All image versions support this.
@@ -76,8 +81,10 @@ cargo test --workspace
 ## Verification
 
 [Linux CI](../.github/workflows/linux.yml) checks the Rust source headers and the
-license declared by each workspace package. It tests allocator, tree, metadata,
-journal, recovery and file examples, including three expected compile failures
+license declared by each workspace package. It also checks the
+[unsafe policy and Linux dependencies](harden4.md#enforcement-and-evidence).
+It tests allocator, tree, metadata, journal, recovery and file examples,
+including three expected compile failures
 that exercise borrowing rules. It also runs these checks on pull requests and pushes to main.
 
 ```sh
@@ -102,7 +109,7 @@ Three crates share the stable workspace. The [test workspace](harden3.md#evidenc
 keeps nightly instrumentation separate. Future work includes parallel
 storage groups and a journal per group.
 
-| Area | Working through AFS-CONC1 | Planned |
+| Area | Working through AFS-HARDEN4 | Planned |
 | --- | --- | --- |
 | `core/` | device, checksum, header, volume, allocator, btree, inode, directory, file extents, transaction, journal, recovery, header repair, file operations, paged catalog, incremental updates, shared positional reads | dynamic metadata, snapshot |
 | `platform/` | simulator, Linux file images, FUSE read workers | yarm |

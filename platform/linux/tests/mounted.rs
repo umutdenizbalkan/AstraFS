@@ -246,7 +246,6 @@ fn sparse_seek_survives_remount() {
             lseek,
         },
     };
-    use std::os::fd::AsRawFd;
 
     for writeback in [false, true] {
         let tmp = tempdir().unwrap();
@@ -259,17 +258,17 @@ fn sparse_seek_survives_remount() {
             let mount = Mounted::start(&image, &dir, writeback);
             let file = if create {
                 let file = File::create_new(&path).unwrap();
-                assert_eq!(lseek(file.as_raw_fd(), 0, SeekHole), Err(Errno::ENXIO));
+                assert_eq!(lseek(&file, 0, SeekHole), Err(Errno::ENXIO));
                 file.write_all_at(&[1; 4096], 4096).unwrap();
                 file.write_all_at(&[2; 4096], 16384).unwrap();
-                assert_eq!(lseek(file.as_raw_fd(), 0, SeekData), Ok(0));
-                assert_eq!(lseek(file.as_raw_fd(), 4096, SeekHole), Ok(20480));
+                assert_eq!(lseek(&file, 0, SeekData), Ok(0));
+                assert_eq!(lseek(&file, 4096, SeekHole), Ok(20480));
                 file.sync_all().unwrap();
                 file
             } else {
                 File::open(&path).unwrap()
             };
-            let fd = file.as_raw_fd();
+            let fd = &file;
             assert_eq!(lseek(fd, 0, SeekData), Ok(0));
             assert_eq!(lseek(fd, 7, SeekHole), Ok(20480));
             assert_eq!(lseek(fd, 8192, SeekData), Ok(8192));
@@ -319,12 +318,12 @@ fn independent_appends_and_exclusive_names() {
         {
             use nix::{
                 errno::Errno,
-                fcntl::{RenameFlags, renameat2},
+                fcntl::{AT_FDCWD, RenameFlags, renameat2},
             };
             let source = dir.join("source");
             let target = dir.join("target");
             fs::write(&source, b"keep").unwrap();
-            let rename = |to: &Path, flags| renameat2(None, &source, None, to, flags);
+            let rename = |to: &Path, flags| renameat2(AT_FDCWD, &source, AT_FDCWD, to, flags);
             assert_eq!(
                 rename(&path, RenameFlags::RENAME_NOREPLACE),
                 Err(Errno::EEXIST)
