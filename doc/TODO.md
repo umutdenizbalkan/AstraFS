@@ -10,18 +10,12 @@ The [Linux guide](linux.md) describes the first working mount. See
 [Linux integration](#linux-integration) for remaining checks and the
 [pre-Linux review](pre-linux1-review.md) for baseline device traffic.
 
-## Milestone order after GROUP1
+## Milestone order after CONC2
 
 Keep the [CORE7 operation counts](pre-linux1-review.md#what-one-operation-costs-today)
 and [CORE9 publication traces](core9.md#verification) as regression references.
 Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
 
-- [ ] **AFS-CONC2** — Run independent writers on one [grouped volume](group1.md).
-  Coordinate in-flight operations across the shared flush and failure domain.
-  Order groups by stable ID before acquiring lower-level locks. Test
-  contention, progress with a stalled peer and ambiguous shared barriers.
-  Refuse atomic cross-group mutations until a durable coordination protocol
-  passes interrupted commit and recovery tests.
 - [ ] **AFS-FSCK2** — Require explicit opt-in for each supported repair.
   Test interrupted and repeated repairs on copies. Refuse ambiguous repairs.
 - [ ] **AFS-HARDEN5** — Exercise concurrent mapping, invalidation, truncate,
@@ -70,7 +64,7 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
   in FSCK. Verify [recovery, isolation and shared flush failures](../platform/simulator/tests/paged/groups.rs)
   and [Linux selection](../platform/linux/tests/images/groups.rs). Specify
   [future integrity metadata](group1.md#file-data-integrity-remains-open).
-  Each mount selects one root. Writers remain serialized.
+  Each mount selects one root. This milestone exercised one writer at a time.
 - [ ] Define a migration path and support metadata beyond the fixed page
   reservation. Specify page ownership, reachability and safe reclamation
   before introducing shared or dynamically allocated metadata.
@@ -119,6 +113,13 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
   [Stress lookup, cross-directory rename, truncate, allocation, reclamation
   and commit](../platform/linux/tests/concurrent.rs) with bounded progress
   checks. Exercise [worker saturation, abandoned replies and shutdown](../platform/linux/src/mount/readers/tests.rs).
+- [x] **AFS-CONC2** — Run [independent group writers](conc2.md) on one
+  locked Linux image. Reserve stable IDs together in increasing order
+  before taking local locks. Test [contention and reclamation](../platform/linux/tests/group_writers.rs),
+  [stalled transfers, shared barriers and late failures](../platform/linux/src/image/groups/tests.rs).
+  Serve [separate mounted roots](../platform/linux/src/mount/groups.rs).
+  Reject cross-root link and rename. One writer per group and one
+  device-wide sync at a time. Cross-group transactions remain disabled.
 - [ ] Test prolonged contention, stalled devices, kernel cancellation at
   each wait and forced shutdown. Establish progress bounds under pressure
   and check lock ordering when a group is split into finer locks.
@@ -305,7 +306,7 @@ until measurements and compatibility tests support a decision.
 - [ ] Design a shared namespace and group placement policy. Specify the
   behavior of full groups, online growth, balancing and crash-safe migration
   before allowing reassignment or allocation across group boundaries.
-- [ ] After GROUP1 and CONC2, evaluate circular journals, parallel recovery
+- [ ] Evaluate circular journals, parallel recovery
   and an atomic cross-group commit protocol with independently replayable
   decisions. Exercise repeated interruption before enabling cross-group rename.
 - [ ] Make `fsync` dependency-aware so unrelated operations can proceed.

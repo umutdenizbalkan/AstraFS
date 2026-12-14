@@ -208,6 +208,8 @@ pub enum Phase {
     Checkpoint,
     Read,
     Sync,
+    /// Another session sharing this device reported an I/O failure.
+    SharedDevice,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -525,6 +527,15 @@ impl<'d, D: ReadBlocks> Journal<'d, D> {
         #[cfg(target_has_atomic = "8")]
         if self.read_failed.load(Ordering::Acquire) {
             return JournalState::ReopenRequired { phase: Phase::Read };
+        }
+        // Preserve a local phase, especially an ambiguous Publish. A sibling
+        // failure also stops cache-only operations that never reach the device.
+        if !matches!(self.state, JournalState::ReopenRequired { .. })
+            && self.device.requires_reopen()
+        {
+            return JournalState::ReopenRequired {
+                phase: Phase::SharedDevice,
+            };
         }
         self.state
     }

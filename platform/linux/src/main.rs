@@ -9,7 +9,7 @@ use astrafs_core::{
 };
 use astrafs_linux::{
     CacheMode, FsckError, format, format_grouped, format_incremental, format_paged, fsck_volume,
-    inspect_volume, mount, mount_group,
+    inspect_volume, mount, mount_group, mount_groups,
 };
 use std::{
     env,
@@ -24,7 +24,8 @@ const USAGE: &str =
        astrafs-linux inspect IMAGE
        astrafs-linux fsck IMAGE
        astrafs-linux mount IMAGE EMPTY_DIRECTORY [--group ID] [--writeback]
-unmount with fusermount3 -u DIRECTORY";
+       astrafs-linux mount-groups IMAGE ID DIRECTORY ID DIRECTORY [ID DIRECTORY ...] [--writeback]
+unmount each root with fusermount3 -u DIRECTORY";
 
 fn check(path: &Path) -> io::Result<ExitCode> {
     let reports = match fsck_volume(path) {
@@ -222,6 +223,24 @@ fn run() -> io::Result<ExitCode> {
                     report.inodes, report.free_blocks
                 );
             }
+        }
+        [cmd, path, args @ ..] if cmd == "mount-groups" => {
+            let (pairs, cache) = match args {
+                [pairs @ .., flag] if flag == "--writeback" => (pairs, CacheMode::Writeback),
+                _ => (args, CacheMode::WriteThrough),
+            };
+            let (pairs, tail) = pairs.as_chunks::<2>();
+            if !tail.is_empty()
+                || !(2..=astrafs_core::group::MAX_GROUPS as usize).contains(&pairs.len())
+            {
+                return Err(usage());
+            }
+            let mut groups = Vec::with_capacity(pairs.len());
+            for [id, dir] in pairs {
+                let id = id.to_str().and_then(|n| n.parse().ok()).ok_or_else(usage)?;
+                groups.push((id, Path::new(dir)));
+            }
+            mount_groups(Path::new(path), &groups, cache)?;
         }
         [cmd, path, dir, options @ ..] if cmd == "mount" => {
             let (group, options) = match options {

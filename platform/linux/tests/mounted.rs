@@ -18,6 +18,7 @@ use tempfile::tempdir;
 struct Mounted {
     daemon: Child,
     dir: PathBuf,
+    peer: Option<PathBuf>,
     active: bool,
 }
 
@@ -27,25 +28,49 @@ impl Mounted {
     }
 
     fn start_selected(image: &Path, dir: &Path, writeback: bool, group: Option<u32>) -> Self {
-        let dev = dir.metadata().unwrap().dev();
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_astrafs-linux"));
         cmd.arg("mount").arg(image).arg(dir).stderr(Stdio::piped());
         if let Some(id) = group {
             cmd.arg("--group").arg(id.to_string());
         }
+        Self::launch(cmd, dir, None, writeback)
+    }
+
+    fn pair(image: &Path, dir: &Path, peer: &Path, writeback: bool) -> Self {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_astrafs-linux"));
+        // Supply the roots in reverse order. The IDs must stay paired with their directories.
+        cmd.arg("mount-groups")
+            .arg(image)
+            .arg("2")
+            .arg(peer)
+            .arg("1")
+            .arg(dir)
+            .stderr(Stdio::piped());
+        Self::launch(cmd, dir, Some(peer), writeback)
+    }
+
+    fn launch(mut cmd: Command, dir: &Path, peer: Option<&Path>, writeback: bool) -> Self {
+        let roots: Vec<_> = std::iter::once(dir)
+            .chain(peer)
+            .map(|path| (path, path.metadata().unwrap().dev()))
+            .collect();
         if writeback {
             cmd.arg("--writeback");
         }
         let mut guard = Self {
             daemon: cmd.spawn().unwrap(),
             dir: dir.into(),
+            peer: peer.map(Path::to_owned),
             active: true,
         };
         for _ in 0..200 {
             if let Some(status) = guard.daemon.try_wait().unwrap() {
                 panic!("mount exited early: {status} {}", guard.diagnostics());
             }
-            if dir.metadata().is_ok_and(|m| m.dev() != dev) {
+            if roots
+                .iter()
+                .all(|(p, dev)| p.metadata().is_ok_and(|m| m.dev() != *dev))
+            {
                 return guard;
             }
             sleep(Duration::from_millis(25));
@@ -68,7 +93,22 @@ impl Mounted {
         self.unmount(None);
     }
 
+    fn detach_peer(&mut self) {
+        if let Some(peer) = &self.peer {
+            assert!(
+                Command::new("fusermount3")
+                    .arg("-u")
+                    .arg(peer)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            self.peer = None;
+        }
+    }
+
     fn unmount(mut self, expected_error: Option<&str>) {
+        self.detach_peer();
         assert!(
             Command::new("fusermount3")
                 .arg("-u")
@@ -96,6 +136,9 @@ impl Drop for Mounted {
         if self.active {
             let _ = self.daemon.kill();
             let _ = self.daemon.wait();
+            if let Some(peer) = &self.peer {
+                let _ = Command::new("fusermount3").arg("-uz").arg(peer).status();
+            }
             let _ = Command::new("fusermount3")
                 .arg("-uz")
                 .arg(&self.dir)
@@ -535,4 +578,85 @@ fn grouped_mount_requires_selection_and_keeps_one_exclusive_image_lock() {
             .iter()
             .all(|c| c.accounting.files == 1 && c.accounting.allocated_blocks == 3)
     );
+}
+
+#[test]
+#[ignore = "requires /dev/fuse"]
+fn independently_mounted_groups_reject_cross_root_changes_and_drain_separately() {
+    let tmp = tempdir().unwrap();
+    let image = tmp.path().join("volume");
+    let a = tmp.path().join("one");
+    let b = tmp.path().join("two");
+    fs::create_dir(&a).unwrap();
+    fs::create_dir(&b).unwrap();
+    astrafs_linux::format_grouped(&image, 130, [0x5e; 16], 2).unwrap();
+    for writeback in [false, true] {
+        let mut daemon = Mounted::pair(&image, &a, &b, writeback);
+        assert!(astrafs_linux::Image::open(&image).is_err());
+        std::thread::scope(|s| {
+            for (root, tag) in [(&a, 0x11u8), (&b, 0x22u8)] {
+                s.spawn(move || {
+                    let file = File::create(root.join("local")).unwrap();
+                    for i in 0..6 {
+                        file.write_all_at(&[tag + i; 4097], 0).unwrap();
+                        file.sync_all().unwrap();
+                    }
+                });
+            }
+        });
+        let left = a.join("local");
+        let right = b.join("local");
+        assert_eq!(
+            fs::rename(&left, &right).unwrap_err().raw_os_error(),
+            Some(nix::libc::EXDEV)
+        );
+        assert_eq!(
+            fs::hard_link(&right, a.join("other"))
+                .unwrap_err()
+                .raw_os_error(),
+            Some(nix::libc::EXDEV)
+        );
+        assert_eq!(fs::read(&left).unwrap(), vec![0x16; 4097]);
+        assert_eq!(fs::read(&right).unwrap(), vec![0x27; 4097]);
+        daemon.detach_peer();
+        assert!(daemon.daemon.try_wait().unwrap().is_none());
+        assert!(astrafs_linux::fsck_volume(&image).is_err());
+        fs::write(a.join("last"), b"one still active").unwrap();
+        File::open(a.join("last")).unwrap().sync_all().unwrap();
+        daemon.finish();
+        let checked = astrafs_linux::fsck_volume(&image).unwrap();
+        assert_eq!(checked[0].accounting.files, 2);
+        assert_eq!(checked[1].accounting.files, 1);
+        let remount = Mounted::pair(&image, &a, &b, false);
+        assert_eq!(fs::read(left).unwrap(), vec![0x16; 4097]);
+        assert_eq!(fs::read(right).unwrap(), vec![0x27; 4097]);
+        assert_eq!(fs::read(a.join("last")).unwrap(), b"one still active");
+        assert!(!b.join("last").exists());
+        remount.finish();
+    }
+}
+
+#[test]
+#[ignore = "requires /dev/fuse"]
+fn group_mount_preflight_refuses_aliases_and_bad_selections_before_attachment() {
+    use astrafs_linux::{CacheMode, mount_groups};
+    let tmp = tempdir().unwrap();
+    let image = tmp.path().join("volume");
+    let a = tmp.path().join("a");
+    let b = tmp.path().join("b");
+    let alias = tmp.path().join("alias");
+    fs::create_dir(&a).unwrap();
+    fs::create_dir(&b).unwrap();
+    std::os::unix::fs::symlink(&a, &alias).unwrap();
+    astrafs_linux::format_grouped(&image, 130, [0x12; 16], 2).unwrap();
+    let before = fs::read(&image).unwrap();
+    for (id, dir) in [(2, &alias), (1, &b), (3, &b)] {
+        assert!(mount_groups(&image, &[(1, &a), (id, dir)], CacheMode::WriteThrough).is_err());
+        assert_eq!(
+            a.metadata().unwrap().dev(),
+            tmp.path().metadata().unwrap().dev()
+        );
+        assert_eq!(fs::read(&image).unwrap(), before);
+    }
+    astrafs_linux::fsck_volume(&image).unwrap();
 }

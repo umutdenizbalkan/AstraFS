@@ -11,8 +11,12 @@ write-through caching. Writeback is experimental. Use private test images only.
 [AFS-GROUP1](group1.md) adds `format IMAGE BLOCKS --groups COUNT` for
 2–64 persistent storage groups. Each has its own namespace, free space
 and journal. Mount one root with `mount IMAGE DIRECTORY --group ID`.
-One writer holds the whole image. [AFS-CONC2](TODO.md#milestone-order-after-group1)
-will address parallel writers and shared flush failures.
+
+[AFS-CONC2](conc2.md) lets independent groups commit concurrently. Use
+`mount-groups IMAGE 1 DIR1 2 DIR2` for two separate mounts under one daemon.
+The image has one advisory lock and one shared failure domain. Concurrent
+writes within a group and atomic cross-root changes remain outside this scope.
+[AFS-FSCK2](TODO.md#milestone-order-after-conc2) is next for opt-in repair.
 
 [AFS-FSCK1](fsck.md) adds `astrafs-linux fsck IMAGE` for unmounted images.
 It checks every group's restart view, counts reachable names and verifies
@@ -92,7 +96,7 @@ cargo test --workspace
 [Linux CI](../.github/workflows/linux.yml) checks the Rust source headers and the
 license declared by each workspace package. It also checks the
 [unsafe policy and Linux dependencies](harden4.md#enforcement-and-evidence).
-It tests allocator, tree, metadata, journal, recovery and file examples,
+It tests allocator, tree, metadata, journal, recovery, file and Linux group examples,
 including three expected compile failures
 that exercise borrowing rules. It also runs these checks on pull requests and pushes to main.
 
@@ -117,13 +121,13 @@ cargo build -p astrafs-core --no-default-features --target x86_64-unknown-none
 Three crates share the stable workspace. The [test workspace](harden3.md#evidence)
 keeps nightly instrumentation separate.
 
-| Area | Working through AFS-GROUP1 | Planned |
+| Area | Working through AFS-CONC2 | Planned |
 | --- | --- | --- |
 | `core/` | device, checksum, header, volume, allocator, btree, inode, directory, file extents, transaction, journal, recovery, header repair, file operations, paged catalog, incremental updates, shared positional reads, storage groups, offline diagnosis | dynamic metadata, snapshot |
-| `platform/` | simulator, Linux file images, FUSE read workers | yarm |
+| `platform/` | simulator, Linux file images, FUSE read workers, parallel group writers | yarm |
 | `fuzz/` | header, compact and paged catalogs, recovery, incremental publication | broader metadata graphs |
 | `tools/` | format, inspect, fsck and mount in the Linux CLI | opt-in repair, benchmark |
-| `tests/` | File, metadata, tree, allocator, crash, corruption, group isolation and single-group concurrency tests | cross-group contention |
+| `tests/` | File, metadata, tree, allocator, crash, corruption, group isolation and concurrent reader and writer tests | sustained pressure and cancellation |
 
 The [pre-Linux review](pre-linux1-review.md) records CORE7 device traffic.
 The [work checklist](TODO.md) tracks remaining Linux semantics, cross-group

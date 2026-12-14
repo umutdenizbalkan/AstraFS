@@ -57,6 +57,13 @@ impl Geometry {
 pub trait ReadBlocks {
     type Error;
 
+    /// Sticky failure in a shared I/O domain, including errors reported to
+    /// another group. Must be cheap, nonblocking and independent of disk I/O.
+    /// Cached operations also consult this before admitting new work.
+    fn requires_reopen(&self) -> bool {
+        false
+    }
+
     fn capacity(&mut self) -> Result<u64, Self::Error>;
     fn read(&mut self, block: u64, out: &mut Block) -> Result<(), Self::Error>;
 }

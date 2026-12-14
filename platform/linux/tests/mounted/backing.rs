@@ -196,7 +196,7 @@ impl Filesystem for Backing {
             return reply.error(Errno::EIO);
         }
         let pending = self.pending.lock().unwrap();
-        // Follow changed v0 controls, independent of how Linux split or
+        // Follow the first pair of controls, independent of how Linux split or
         // merged the writes. The test issues exactly one new transaction.
         let changed = |block: usize| {
             let range = block * BLOCK_SIZE..(block + 1) * BLOCK_SIZE;
@@ -436,5 +436,78 @@ fn two_mounted_readers_reach_storage_before_either_reply() {
         });
         mount.finish();
         session.umount_and_join().unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires /dev/fuse"]
+fn both_mounts_stop_on_ambiguous_publication_and_restart_from_surviving_bytes() {
+    let tmp = tempdir().unwrap();
+    let image = tmp.path().join("volume");
+    let one = tmp.path().join("one");
+    let two = tmp.path().join("two");
+    fs::create_dir(&one).unwrap();
+    fs::create_dir(&two).unwrap();
+    astrafs_linux::format_grouped(&image, 130, [0x51; 16], 2).unwrap();
+    {
+        let mut device = Image::open(&image).unwrap();
+        let mut work = Workspace::default();
+        for id in [1, 2] {
+            let mut fs = work.reopen_group(&mut device, id).unwrap();
+            let f = fs.create(InodeId::ROOT, b"local", Access::Write).unwrap();
+            fs.write(f, b"before").unwrap();
+        }
+    }
+    let seed = fs::read(&image).unwrap();
+    for fault in [Fault::LoseCommit, Fault::KeepCommit] {
+        let stable = exercise_fault(&seed, fault, |backing| {
+            let daemon = Mounted::pair(backing, &one, &two, false);
+            let file = OpenOptions::new()
+                .write(true)
+                .open(one.join("local"))
+                .unwrap();
+            let sibling = OpenOptions::new()
+                .write(true)
+                .open(two.join("local"))
+                .unwrap();
+            let parent = File::open(&two).unwrap();
+            let mut cached = fs::read_dir(&two).unwrap();
+            expect_eio(file.write_all_at(b"after!", 0));
+            expect_eio(sibling.sync_all());
+            expect_eio(sibling.write_all_at(b"denied", 0));
+            expect_eio(parent.sync_all());
+            assert_eq!(
+                cached.next().unwrap().unwrap_err().raw_os_error(),
+                Some(libc::EIO)
+            );
+            drop((file, sibling, parent, cached));
+            daemon.unmount(Some(
+                "group 1: Backing I/O failed during Publish. The commit outcome is unknown.",
+            ));
+        });
+        fs::write(&image, stable).unwrap();
+        let reports = astrafs_linux::fsck_volume(&image).unwrap();
+        let kept = fault == Fault::KeepCommit;
+        assert_eq!(
+            matches!(reports[0].inspection.state, JournalState::Committed { .. }),
+            kept
+        );
+        assert!(matches!(
+            reports[1].inspection.state,
+            JournalState::Clean { .. }
+        ));
+        let daemon = Mounted::pair(&image, &one, &two, false);
+        assert_eq!(
+            fs::read(one.join("local")).unwrap(),
+            if kept { b"after!" } else { b"before" }
+        );
+        assert_eq!(fs::read(two.join("local")).unwrap(), b"before");
+        daemon.finish();
+        assert!(
+            astrafs_linux::fsck_volume(&image)
+                .unwrap()
+                .iter()
+                .all(|r| matches!(r.inspection.state, JournalState::Clean { .. }))
+        );
     }
 }

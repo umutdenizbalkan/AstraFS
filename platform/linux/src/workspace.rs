@@ -224,6 +224,26 @@ impl Workspace {
         FileSystem::reopen_with_policy(device, storage, handles, limits, admit)
     }
 
+    pub(crate) fn reopen_claimed<'d, 'a>(
+        &'a mut self,
+        device: &'d mut crate::Image,
+        group: astrafs_core::group::Group,
+        header: astrafs_core::Header,
+    ) -> Result<FileSystem<'d, 'a, crate::Image, MAX_UPDATES>, FileError<std::io::Error>> {
+        let limits = self.limits;
+        let (storage, handles) = self.buffers()?;
+        FileSystem::reopen_group_with_policy(
+            device,
+            group.id(),
+            storage,
+            handles,
+            limits,
+            |layout, state| {
+                layout.group() == Some(group) && layout.header() == header && admit(layout, state)
+            },
+        )
+    }
+
     /// Resolve a stable group ID under the exclusive volume borrow.
     pub fn reopen_group<'d, 'a, D: BlockDevice>(
         &'a mut self,

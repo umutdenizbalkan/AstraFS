@@ -76,8 +76,13 @@ After a daemon crash, detach a disconnected test mount with
   2–64 groups and at least `2 + 46 * COUNT` blocks. Format options are
   mutually exclusive. Use `mount IMAGE DIRECTORY --group ID` with a
   one-based ID and optional trailing `--writeback`. Each group has its own
-  root. Unmount before switching groups. A writer still locks the entire
-  image. Both `inspect` and `fsck` check all groups while offline.
+  root. Unmount before switching a single mount to another group.
+  Both `inspect` and `fsck` check all groups while offline.
+- [`mount-groups IMAGE 1 DIR1 2 DIR2`](conc2.md#mount-two-roots) serves
+  independent roots concurrently under one exclusive lock. The daemon
+  accepts additional ID and directory pairs and an optional final
+  `--writeback`. Unmount each root and wait for the daemon to exit.
+  A failed shared barrier requires stopping every writer.
 - [Image access](../platform/linux/src/image.rs) checks the file type through
   an `O_PATH` descriptor and reopens that object through procfs. It rejects
   final symlinks, devices and non-regular files. The backend uses checked
@@ -105,15 +110,16 @@ After a daemon crash, detach a disconnected test mount with
 - Readers share an advisory file lock. A writer requires an exclusive lock.
   Other programs can ignore these locks. Keep the image and mountpoint in
   a trusted directory and avoid external edits, path replacement and
-  additional mounts. Changes visible in length, mtime or ctime between
-  operations invalidate the session. These checks can miss concurrent edits
-  and coarse timestamps. They cost extra metadata queries per block.
+  unrelated mounts. A length change invalidates the session. Mtime and
+  ctime comparisons use [stable intervals](conc2.md#durability-and-shared-errors)
+  between local writes. These checks can miss concurrent edits and
+  coarse timestamps. They cost extra metadata queries per block.
 
 ## Linux behavior
 
 The [adapter](../platform/linux/src/mount.rs) uses one FUSE event loop,
 a [scoped dispatcher](harden4.md#ownership-and-cleanup) and
-[four read workers](conc1.md) in both cache modes. File reads may overlap
+[four read workers](conc1.md) per mounted root in both cache modes. File reads may overlap
 each other and read-only metadata queries. A mutation waits for all earlier
 read guards. Lookup also needs exclusive access to update kernel pins.
 Storage calls remain synchronous within each worker.
