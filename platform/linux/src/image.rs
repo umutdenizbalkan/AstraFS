@@ -3,6 +3,8 @@
 
 //! Positional, whole-block I/O. Never open a device node for data access.
 
+#[cfg(feature = "perf-counters")]
+use crate::perf;
 use astrafs_core::group::Group;
 use astrafs_core::{
     BLOCK_SIZE, Block, BlockDevice, FreshImage, Geometry, ReadBlocks, SharedReadBlocks,
@@ -206,6 +208,10 @@ impl Backing {
     }
 
     fn read(&self, block: u64, out: &mut Block) -> Result<()> {
+        #[cfg(feature = "perf-counters")]
+        let _elapsed = perf::timer(&perf::IO_NS);
+        #[cfg(feature = "perf-counters")]
+        perf::add(&perf::READS, 1);
         let offset = self.offset(block)?;
         self.read_exact_at(out, offset)
             .inspect_err(|_| self.failed.store(true, Ordering::Release))?;
@@ -213,6 +219,10 @@ impl Backing {
     }
 
     fn write(&self, block: u64, data: &Block) -> Result<()> {
+        #[cfg(feature = "perf-counters")]
+        let _elapsed = perf::timer(&perf::IO_NS);
+        #[cfg(feature = "perf-counters")]
+        perf::written(block);
         let offset = self.offset(block)?;
         {
             let mut state = self.changes()?;
@@ -242,11 +252,19 @@ impl Backing {
     }
 
     fn flush(&self) -> Result<()> {
+        #[cfg(feature = "perf-counters")]
+        let _elapsed = perf::timer(&perf::FLUSH_NS);
+        #[cfg(feature = "perf-counters")]
+        perf::add(&perf::FLUSHES, 1);
         // One sync_all at a time on this open file description. Publish a
         // delayed error before any queued barrier can run or report success.
         #[cfg(test)]
         self.faults.limit(tests::Call::EnterSync, 0)?;
+        #[cfg(feature = "perf-counters")]
+        let elapsed = perf::timer(&perf::LOCK_NS);
         let _barrier = self.barrier.lock().map_err(|_| self.stop())?;
+        #[cfg(feature = "perf-counters")]
+        drop(elapsed);
         self.check()?;
         loop {
             self.healthy()?;

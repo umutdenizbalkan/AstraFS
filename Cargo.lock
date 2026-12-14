@@ -14,6 +14,7 @@ dependencies = [
  "astrafs-simulator",
  "fuser",
  "nix",
+ "rustix",
  "tempfile",
 ]
 

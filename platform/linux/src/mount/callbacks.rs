@@ -3,6 +3,8 @@
 
 mod pending;
 use super::*;
+#[cfg(feature = "perf-counters")]
+use crate::perf;
 use fuser::{
     BsdFileFlags, Errno, FileHandle, Filesystem, FopenFlags, Generation, InitFlags, KernelConfig,
     LockOwner, OpenFlags, Owner, RenameFlags, ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory,
@@ -81,7 +83,18 @@ impl Server {
         command: impl FnOnce(&mut readers::Dispatcher<'_, Adapter<'_, '_, '_>>) + Send + 'static,
     ) {
         // On disconnect fuser returns EIO when the unsent reply drops.
-        let _ = self.send.send(Box::new(command));
+        #[cfg(not(feature = "perf-counters"))]
+        let command: Command = Box::new(command);
+        #[cfg(feature = "perf-counters")]
+        let command: Command = {
+            let handoff = perf::timer(&perf::HANDOFF_NS);
+            Box::new(move |d| {
+                drop(handoff);
+                perf::add(&perf::COMMANDS, 1);
+                command(d)
+            })
+        };
+        let _ = self.send.send(command);
     }
 }
 
@@ -405,12 +418,21 @@ impl Filesystem for Server {
         reply: ReplyWrite,
     ) {
         let offset = get!(reply, i64::try_from(offset).map_err(|_| libc::EINVAL));
+        #[cfg(feature = "perf-counters")]
+        let copy = perf::timer(&perf::COPY_NS);
         let data = get!(
             reply,
             owned_bytes(data, self.max_write as usize, libc::EFBIG)
         );
+        #[cfg(feature = "perf-counters")]
+        {
+            drop(copy);
+            perf::add(&perf::COPIED_BYTES, data.len() as u64);
+        }
         self.dispatch(move |d| {
             let mut session = get!(reply, d.exclusive());
+            #[cfg(feature = "perf-counters")]
+            let elapsed = perf::timer(&perf::WRITE_SYNC_NS);
             let n = get!(
                 reply,
                 session.write_file(
@@ -421,6 +443,8 @@ impl Filesystem for Server {
                     flags.contains(WriteFlags::FUSE_WRITE_CACHE)
                 )
             );
+            #[cfg(feature = "perf-counters")]
+            drop(elapsed);
             reply.written(n);
         });
     }
@@ -470,7 +494,11 @@ impl Filesystem for Server {
         self.dispatch(move |d| {
             let mut session = get!(reply, d.exclusive());
             let h = get!(reply, session.file(ino, fh));
+            #[cfg(feature = "perf-counters")]
+            let elapsed = perf::timer(&perf::WRITE_SYNC_NS);
             get!(reply, session.fs.fsync(h).map_err(errno));
+            #[cfg(feature = "perf-counters")]
+            drop(elapsed);
             reply.ok();
         });
     }
