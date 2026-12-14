@@ -3,6 +3,7 @@
 
 //! Positional, whole-block I/O. Never open a device node for data access.
 
+use astrafs_core::group::Group;
 use astrafs_core::{
     BLOCK_SIZE, Block, BlockDevice, FreshImage, Geometry, ReadBlocks, SharedReadBlocks,
 };
@@ -15,7 +16,10 @@ use std::{
         unix::fs::{FileExt, MetadataExt, OpenOptionsExt},
     },
     path::Path,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 const B: u64 = BLOCK_SIZE as u64;
@@ -45,10 +49,19 @@ impl Stamp {
     }
 }
 
+// A timestamp is comparable only across an interval with no local writes.
+// Never hold this mutex across a syscall, including metadata queries.
+struct Changes {
+    stamp: Option<Stamp>,
+    epoch: u64,
+    writers: usize,
+}
+
 struct Backing {
     file: File,
     geometry: Geometry,
-    stamp: Stamp,
+    changes: Mutex<Changes>,
+    barrier: Mutex<()>,
     failed: AtomicBool,
     #[cfg(test)]
     faults: tests::Faults,
@@ -62,12 +75,14 @@ impl FileExt for Backing {
             let n = self.faults.limit(tests::Call::Read, buf.len())?;
             &mut buf[..n]
         };
+        self.healthy()?;
         self.file.read_at(buf, offset)
     }
 
     fn write_at(&self, buf: &[u8], offset: u64) -> Result<usize> {
         #[cfg(test)]
         let buf = &buf[..self.faults.limit(tests::Call::Write, buf.len())?];
+        self.healthy()?;
         self.file.write_at(buf, offset)
     }
 }
@@ -99,7 +114,12 @@ impl Backing {
         Ok(Self {
             file,
             geometry,
-            stamp,
+            changes: Mutex::new(Changes {
+                stamp: Some(stamp),
+                epoch: 0,
+                writers: 0,
+            }),
+            barrier: Mutex::new(()),
             failed: AtomicBool::new(false),
             #[cfg(test)]
             faults: tests::Faults::default(),
@@ -141,21 +161,41 @@ impl Backing {
         Ok(Self::new(file, geometry(len / B)?)?)
     }
 
-    // Readers can overlap pread and metadata checks. Only an exclusive
-    // writer can refresh the stamp. No successful reader clears a failure.
-    fn check(&self) -> Result<()> {
-        if self.failed.load(Ordering::Acquire)
-            || self.stamp
-                != Stamp::read(&self.file, self.geometry)
-                    .inspect_err(|_| self.failed.store(true, Ordering::Release))?
-        {
-            self.failed.store(true, Ordering::Release);
-            return Err(io::Error::new(
-                ErrorKind::InvalidData,
-                "image changed or I/O failed, reopen required",
-            ));
+    fn stop(&self) -> io::Error {
+        self.failed.store(true, Ordering::Release);
+        io::Error::new(
+            ErrorKind::InvalidData,
+            "image changed or I/O failed, reopen required",
+        )
+    }
+
+    fn healthy(&self) -> Result<()> {
+        if self.failed.load(Ordering::Acquire) {
+            return Err(self.stop());
         }
         Ok(())
+    }
+
+    fn changes(&self) -> Result<std::sync::MutexGuard<'_, Changes>> {
+        self.changes.lock().map_err(|_| self.stop())
+    }
+
+    fn stamp(&self) -> Result<Stamp> {
+        Stamp::read(&self.file, self.geometry)
+            .inspect_err(|_| self.failed.store(true, Ordering::Release))
+    }
+
+    fn check(&self) -> Result<()> {
+        self.healthy()?;
+        let (epoch, baseline) = {
+            let state = self.changes()?;
+            (state.epoch, state.stamp)
+        };
+        let actual = self.stamp()?;
+        if baseline.is_some_and(|stamp| stamp != actual) && self.changes()?.epoch == epoch {
+            return Err(self.stop());
+        }
+        self.healthy()
     }
 
     fn offset(&self, block: u64) -> Result<u64> {
@@ -172,18 +212,44 @@ impl Backing {
         self.check()
     }
 
-    fn write(&mut self, block: u64, data: &Block) -> Result<()> {
+    fn write(&self, block: u64, data: &Block) -> Result<()> {
         let offset = self.offset(block)?;
-        *self.failed.get_mut() = true;
-        self.write_all_at(data, offset)?;
-        self.stamp = Stamp::read(&self.file, self.geometry)?;
-        *self.failed.get_mut() = false;
-        Ok(())
+        {
+            let mut state = self.changes()?;
+            state.epoch = state.epoch.checked_add(1).ok_or_else(|| self.stop())?;
+            state.writers += 1;
+            state.stamp = None;
+        }
+        // On failure the whole backing is unusable. In particular a late
+        // completion must never clear a sibling's error or advance its log.
+        let written = self
+            .write_all_at(data, offset)
+            .inspect_err(|_| self.failed.store(true, Ordering::Release));
+        let last = {
+            let mut state = self.changes()?;
+            state.writers -= 1;
+            (state.writers == 0).then_some(state.epoch)
+        };
+        written?;
+        let stamp = self.stamp()?;
+        if let Some(epoch) = last {
+            let mut state = self.changes()?;
+            if state.epoch == epoch {
+                state.stamp = Some(stamp);
+            }
+        }
+        self.healthy()
     }
 
-    fn flush(&mut self) -> Result<()> {
+    fn flush(&self) -> Result<()> {
+        // One sync_all at a time on this open file description. Publish a
+        // delayed error before any queued barrier can run or report success.
+        #[cfg(test)]
+        self.faults.limit(tests::Call::EnterSync, 0)?;
+        let _barrier = self.barrier.lock().map_err(|_| self.stop())?;
         self.check()?;
         loop {
+            self.healthy()?;
             let result = self.file.sync_all();
             #[cfg(test)]
             let result = result.and_then(|_| self.faults.limit(tests::Call::Sync, 0).map(|_| ()));
@@ -191,7 +257,7 @@ impl Backing {
                 Ok(()) => return self.check(),
                 Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                 Err(e) => {
-                    *self.failed.get_mut() = true;
+                    self.failed.store(true, Ordering::Release);
                     return Err(e);
                 }
             }
@@ -235,7 +301,8 @@ impl ReadBlocks for ReadOnlyImage {
 
 /// Writable regular file held under an exclusive advisory lock.
 pub struct Image {
-    backing: Backing,
+    backing: Arc<Backing>,
+    group: Option<Group>,
     fresh: bool,
 }
 
@@ -252,14 +319,16 @@ impl Image {
         file.try_lock()?;
         file.set_len(blocks * B)?;
         Ok(Self {
-            backing: Backing::new(file, geometry)?,
+            backing: Arc::new(Backing::new(file, geometry)?),
+            group: None,
             fresh: true,
         })
     }
 
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         Ok(Self {
-            backing: Backing::open(path.as_ref(), true)?,
+            backing: Arc::new(Backing::open(path.as_ref(), true)?),
+            group: None,
             fresh: false,
         })
     }
@@ -268,24 +337,34 @@ impl Image {
 impl ReadBlocks for Image {
     type Error = io::Error;
 
+    fn requires_reopen(&self) -> bool {
+        self.backing.failed.load(Ordering::Acquire)
+    }
+
     fn capacity(&mut self) -> Result<u64> {
         self.backing.check()?;
         Ok(self.backing.geometry.blocks())
     }
 
     fn read(&mut self, block: u64, out: &mut Block) -> Result<()> {
-        self.backing.read(block, out)
+        self.read_shared(block, out)
     }
 }
 
 impl SharedReadBlocks for Image {
     fn read_shared(&self, block: u64, out: &mut Block) -> Result<()> {
+        if block >= 2 && self.group.is_some_and(|g| !g.range().contains(&block)) {
+            return Err(invalid("read outside storage group"));
+        }
         self.backing.read(block, out)
     }
 }
 
 impl BlockDevice for Image {
     fn write(&mut self, block: u64, data: &Block) -> Result<()> {
+        if self.group.is_some_and(|g| !g.range().contains(&block)) {
+            return Err(invalid("write outside storage group"));
+        }
         self.fresh = false;
         self.backing.write(block, data)
     }
@@ -301,6 +380,9 @@ impl FreshImage for Image {
         Ok(std::mem::take(&mut self.fresh))
     }
 }
+
+mod groups;
+pub use groups::{GroupVolume, GroupWriter};
 
 #[cfg(test)]
 mod tests;

@@ -458,6 +458,11 @@ impl Filesystem for Server {
     ) {
         self.dispatch(move |d| {
             let session = get!(reply, d.shared());
+            // A cached directory snapshot would otherwise bypass the core's
+            // shared-device failure check. Still allow releasedir to clean up.
+            if matches!(session.fs.state(), JournalState::ReopenRequired { .. }) {
+                return reply.error(Errno::EIO);
+            }
             let dir = get!(reply, session.directory(ino, fh));
             let first = get!(reply, usize::try_from(offset).map_err(|_| libc::EINVAL));
             if first > dir.len() {

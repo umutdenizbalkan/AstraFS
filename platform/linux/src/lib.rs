@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 // Copyright 2026 Umut Deniz Balkan
 
-//! Linux regular-file images and the single-session FUSE adapter.
+//! Linux regular-file images and grouped FUSE sessions.
 #![forbid(unsafe_code)]
+// Let Cargo supply the adapter's transitive dependencies for the guide.
+#![cfg_attr(doctest, doc = include_str!("../../../doc/conc2.md"))]
 
 mod image;
 mod mount;
-pub use image::{Image, ReadOnlyImage};
-pub use mount::{CacheMode, mount, mount_group};
+pub use image::{GroupVolume, GroupWriter, Image, ReadOnlyImage};
+pub use mount::{CacheMode, mount, mount_group, mount_groups};
 
 mod workspace;
 pub use workspace::{MIN_BLOCKS, MIN_PAGED_BLOCKS, Workspace};

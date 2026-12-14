@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 // Copyright 2026 Umut Deniz Balkan
 
-//! One FUSE session with bounded parallel reads and exclusive mutations.
+//! One FUSE session per mounted root, with parallel reads and exclusive local mutations.
 mod callbacks;
+mod groups;
+pub use groups::mount_groups;
 mod readers;
 
 use crate::{Image, Workspace, operation_error, workspace::OPEN_LIMIT};
@@ -52,6 +54,20 @@ fn mount_selected(
     cache: CacheMode,
     group: Option<u32>,
 ) -> io::Result<()> {
+    let dir = mountpoint(path, directory)?;
+    let mut image = Image::open(path)?;
+    let mut work = Workspace::default();
+    let session = match group {
+        None => work.reopen(&mut image),
+        Some(id) => work.reopen_group(&mut image, id),
+    };
+    let fs = session.map_err(|err| reopen_error(err, group))?;
+    serve(fs, cache, |server, config| {
+        fuser::mount(server, &dir, config)
+    })
+}
+
+fn mountpoint(path: &Path, directory: &Path) -> io::Result<std::path::PathBuf> {
     let dir = directory.canonicalize()?;
     let meta = dir.metadata()?;
     if !meta.is_dir()
@@ -66,13 +82,11 @@ fn mount_selected(
     }
     fs::metadata("/dev/fuse")
         .map_err(|e| io::Error::new(e.kind(), format!("cannot access /dev/fuse: {e}")))?;
-    let mut image = Image::open(path)?;
-    let mut work = Workspace::default();
-    let session = match group {
-        None => work.reopen(&mut image),
-        Some(id) => work.reopen_group(&mut image, id),
-    };
-    let mut fs = session.map_err(|err| match err {
+    Ok(dir)
+}
+
+fn reopen_error(err: Error<io::Error>, group: Option<u32>) -> io::Error {
+    match err {
         Error::Journal(JournalError::Volume(astrafs_core::Error::InvalidHeader {
             reason: astrafs_core::DecodeError::UnsupportedVersion(1),
             ..
@@ -88,7 +102,14 @@ fn mount_selected(
             "mount requires two data slots in addition to the catalog and file sizes within signed 64-bit offsets",
         ),
         other => operation_error(other),
-    })?;
+    }
+}
+
+fn serve(
+    mut fs: Fs<'_, '_>,
+    cache: CacheMode,
+    start: impl FnOnce(callbacks::Server, &fuser::Config) -> io::Result<()>,
+) -> io::Result<()> {
     let adapter = Adapter::new(&mut fs, cache)?;
     let mut config = fuser::Config::default();
     config.n_threads = Some(1);
@@ -102,7 +123,7 @@ fn mount_selected(
         MountOption::RW,
     ];
     readers::run(adapter, |dispatcher| {
-        callbacks::run(dispatcher, |server| fuser::mount(server, &dir, &config))
+        callbacks::run(dispatcher, |server| start(server, &config))
     })?;
     // Preserve the first failed phase at shutdown. A generic sync on this
     // session would only report ReopenRequired, hiding an ambiguous commit.
@@ -110,6 +131,7 @@ fn mount_selected(
         let outcome = match phase {
             Phase::Publish => "The commit outcome is unknown.",
             Phase::Install | Phase::Checkpoint => "The commit was already published.",
+            Phase::SharedDevice => "Another group failed. Check all groups before retrying.",
             _ => "The session stopped.",
         };
         return Err(io::Error::other(format!(

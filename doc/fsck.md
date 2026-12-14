@@ -134,7 +134,7 @@ their destinations without inventing a persistent owner.
   authenticate an image, detect arbitrary checkpointed file-data corruption
   or guarantee Linux mount eligibility. See [Linux admission](hardening.md#image-admission).
   Replay, repair and any writable reopen are separate operations.
-  [FSCK2](TODO.md#milestone-order-after-group1) tracks opt-in repair.
+  [FSCK2](TODO.md#milestone-order-after-conc2) tracks opt-in repair.
 
 ## Verification
 

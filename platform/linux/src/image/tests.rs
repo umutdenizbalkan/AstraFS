@@ -17,6 +17,7 @@ const ROOT: InodeId = InodeId::ROOT;
 pub(super) enum Call {
     Read,
     Write,
+    EnterSync,
     Sync,
 }
 
@@ -24,6 +25,7 @@ type Response = std::result::Result<usize, i32>;
 
 enum Step {
     Transfer(Response),
+    Script(Box<dyn FnOnce() -> Response + Send>),
     Between(Box<dyn FnOnce() + Send>),
 }
 
@@ -33,7 +35,14 @@ enum Step {
 pub(super) struct Faults(Mutex<VecDeque<(Call, Step)>>);
 
 impl Faults {
-    fn queue(&self, call: Call, script: &[Response]) {
+    pub(super) fn on(&self, call: Call, action: impl FnOnce() -> Response + Send + 'static) {
+        self.0
+            .lock()
+            .unwrap()
+            .push_back((call, Step::Script(Box::new(action))));
+    }
+
+    pub(super) fn queue(&self, call: Call, script: &[Response]) {
         self.0
             .lock()
             .unwrap()
@@ -47,14 +56,17 @@ impl Faults {
             // Never hold the script lock across the callback.
             let step = steps.pop_front().unwrap().1;
             drop(steps);
-            match step {
-                Step::Transfer(result) => {
-                    return result
-                        .map(|n| len.min(n))
-                        .map_err(io::Error::from_raw_os_error);
+            let result = match step {
+                Step::Transfer(result) => result,
+                Step::Script(run) => run(),
+                Step::Between(change) => {
+                    change();
+                    Ok(len)
                 }
-                Step::Between(change) => change(),
-            }
+            };
+            return result
+                .map(|n| len.min(n))
+                .map_err(io::Error::from_raw_os_error);
         }
         Ok(len)
     }

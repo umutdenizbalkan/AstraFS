@@ -176,8 +176,8 @@ even if the caller never received success.
   paged images. A larger RAM pool cannot prevent `CatalogFull`.
 - Use [shared positional reads](conc1.md) with a thread-safe backend and
   a separate scratch block per reader. Cursor updates, handle changes and
-  mutations require exclusive access. Independent group writers and larger
-  transactions remain [open](TODO.md).
+  mutations require exclusive access within a group. [CONC2](conc2.md)
+  runs independent group writers. Larger transactions remain [open](TODO.md).
 
 ## Verification
 

@@ -53,8 +53,10 @@ milestone history and implementation tasks in the [work checklist](TODO.md).
   and bounded progress. [CONC1](conc1.md) covers parallel file reads,
   one serialized writer and bounded contention tests. [GROUP1](group1.md#publication-and-restart)
   tests isolated recovery and shared flush failures with one writer.
-  Concurrent writers, kernel interruption and progress under prolonged
-  stalls remain open.
+  [CONC2](conc2.md#verification) exercises independent writers, ordered
+  reservations and ambiguous barriers on one Linux image. Atomic
+  cross-group changes, kernel interruption, fairness and progress under
+  prolonged stalls remain open.
 
 ## Performance qualification
 

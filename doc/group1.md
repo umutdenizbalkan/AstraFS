@@ -7,9 +7,9 @@ identifies a group across restarts. Include the group ID when comparing
 inodes or sequence numbers. Two groups can each have an inode 2 named
 `note` with different contents.
 
-This experimental layout makes ownership and recovery testable before
-parallel writes. A mount exposes exactly one root and holds the exclusive
-image lock. A full group cannot borrow from a neighbor. There is no
+Each mount exposes one root. [CONC2](conc2.md) serves several roots
+concurrently under one exclusive image lock. A full group cannot borrow
+from a neighbor. There is no
 combined namespace, cross-group link, rename, transaction or online resize.
 
 ## Try it
@@ -147,8 +147,8 @@ must cover exactly the group's data range. No per-volume bitmap is needed.
    without replay. A pending commit anywhere sets the replay bit and a
    damaged shared header sets the degraded bit.
 
-**A flush covers the entire device.** The core borrows it exclusively
-and Linux locks the whole backing file. Disjoint addresses prevent a
+**A flush covers the entire device.** The core exclusively borrows
+its group view and Linux locks the whole backing file. Disjoint addresses prevent a
 group from writing a sibling's blocks. They do not isolate persistence.
 If a commit write reaches a volatile cache and its flush fails, an
 immediate power cut may lose it. A later successful barrier for a
@@ -160,8 +160,8 @@ stable storage before deciding what to retry. Reopen with fresh state.
 The journal fences reuse and installation against earlier writes.
 Never infer rollback from a failed sync or blindly repeat an append.
 Independent pending groups can restart in either order. No operation
-here requires atomic publication across two groups. Future concurrent
-writers must coordinate device errors and outstanding barriers together.
+here requires atomic publication across two groups. [CONC2](conc2.md#durability-and-shared-errors)
+coordinates failures and barriers across the open groups.
 
 ## File data integrity remains open
 
@@ -191,6 +191,6 @@ A digest alone gives no trusted replacement for damaged data.
   the same name across remounts in both cache modes.
 
 These checks cover bounded examples on simulated media and private
-regular files. Parallel writers, broad hostile-image qualification,
-repair, physical power loss and performance measurements remain on the
-[work checklist](TODO.md#milestone-order-after-group1).
+regular files. Broad hostile-image qualification, repair, physical power
+loss and performance measurements remain on the
+[work checklist](TODO.md#milestone-order-after-conc2).

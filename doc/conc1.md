@@ -96,7 +96,7 @@ acquire in increasing order and release in reverse.
 
 Within a rank order by stable object ID, deduplicate identical objects
 and acquire both rename parents in that order. Drop and revalidate before
-requesting an earlier rank. Cross-group ordering is deferred to AFS-CONC2.
+requesting an earlier rank. See [CONC2](conc2.md#admission-and-lock-order) for group admission.
 
 ## Cancellation and shutdown
 
@@ -111,8 +111,8 @@ accepted work and drops the read sender. Scoped joins drain admitted work
 before releasing the backing file or attempting the normal final sync.
 
 No request preemption, explicit kernel interrupt routing, forced unmount
-guarantee, async device completion queue or independent group writes are
-provided. The tests below exercise bounded workloads and selected schedules.
+guarantee or async device completion queue is provided. [CONC2](conc2.md)
+adds independent group writers. The tests below exercise bounded workloads and selected schedules.
 They do not establish starvation freedom under arbitrary scheduling.
 
 ## Verification
