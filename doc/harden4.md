@@ -26,7 +26,7 @@ borrowed for the call. The request parser sees only bytes actually received.
 
 The new FUSE trait requires a thread-safe, `'static` server. The
 [server](../platform/linux/src/mount/callbacks.rs) holds configuration and
-a channel sender. A scoped dispatcher borrows the adapter. No lifetime
+a channel sender plus a bounded read reply registry. A scoped dispatcher borrows the adapter. No lifetime
 extension, leaked session or raw session pointer is needed.
 
 ### Dependency scope
@@ -90,28 +90,38 @@ operation or unsafe exception was introduced.
 
 There is no registered DMA buffer or asynchronous storage operation in this
 path. The extra handoff, allocation and write copy are costs to measure in
-AFS-PERF1. The default interrupt response remains `ENOSYS`. A lost reply can
+AFS-PERF1. [HARDEN5](harden5.md#read-cancellation) lets an interrupt take
+one pending read reply by request ID under a per-mount mutex. The worker
+keeps a slot ticket until it drains. The mutex is released before sending
+or dropping the reply. No borrowed buffer enters this registry. There is
+no interrupt rollback for a mutation. A lost reply can
 leave a reference until teardown if no release or forget follows. An
 indefinitely blocked syscall can still stall shutdown.
 
-## Four test-only operations
+## Five test-only operations
 
 Only the [private mapping guard](../platform/linux/tests/mounted/mapping.rs)
 uses explicit unsafe Rust. The sparse tests own the file exclusively for
-modification, keep its length fixed while mapped and perform reads through
-another descriptor after the store. No Rust reference into those pages
-is created. The guard is neither copyable nor shared between threads.
+modification. In HARDEN5 they can shrink a mapped file while retaining
+both disjoint marker pages. Workers hold separate guards. No Rust reference
+into those pages is created. No access to a truncated tail is allowed
+until regrowth and join. The guard is neither copyable nor shared between threads.
 
 | Operation | Checked contract |
 | --- | --- |
 | `mmap` | Require a regular file of the fixture length. Offset zero is aligned. The kernel selects the address. Reject `MAP_FAILED` before taking ownership. The guard handles a null address without dereferencing it. |
-| `write_volatile` | A compile-time check keeps the marker inside the nonempty region. The one store uses a live writable pointer. Volatility grants no synchronization or durability. |
+| `write_volatile` | A compile-time check keeps the marker inside the nonempty region. Each writer touches its own marker on a retained page. Volatility grants no synchronization or durability. |
+| `read_volatile` | HARDEN5 reads a fixed in-range tail byte before shrink and after regrowth and thread join. No store or resize races the load. The original mapping remains live. |
 | `msync` | A shared borrow keeps the original aligned region alive until the synchronous request returns. Propagate the OS error, including `ENOSPC`. The mapping can outlive the file descriptor. |
 | `munmap` | The sole owner releases the original address and length once on drop, including early return and unwind. A cleanup error fails the test unless it is already unwinding. |
 
 See [mmap and munmap](https://man7.org/linux/man-pages/man2/mmap.2.html)
 and [msync](https://man7.org/linux/man-pages/man2/msync.2.html). Do not reuse
 this fixture for a concurrent truncate that can remove the page being touched.
+The mounted cancellation fixture also uses the existing safe nix wrapper
+for random-access advice and a child process that reads a private file.
+The punch test uses nix's borrowed-descriptor fallocate wrapper. The locked
+dependencies and features are unchanged.
 
 ## Enforcement and evidence
 

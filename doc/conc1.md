@@ -100,18 +100,19 @@ requesting an earlier rank. See [CONC2](conc2.md#admission-and-lock-order) for g
 
 ## Cancellation and shutdown
 
-Each Linux read job owns its request fields and the original FUSE reply object,
-which carries the kernel request ID. It has a private admission channel.
+Each Linux read job owns its request fields and a ticket for the original
+FUSE reply. [HARDEN5](harden5.md#read-cancellation) adds a bounded reply
+registry per mount. Each job has a private admission channel.
 Worker completion order is independent of admission order. A disconnected
 client cannot redirect a reply to a new handle. Finish the synchronous
-transfer and attempt the reply once, then release the guard and reuse
+transfer and reply only if the interrupt did not claim it, then release the guard and reuse
 buffers. A lost reply does not cancel an in-progress commit. On shutdown
 or dispatch error the command sender drops. The dispatcher finishes
 accepted work and drops the read sender. Scoped joins drain admitted work
 before releasing the backing file or attempting the normal final sync.
 
-No request preemption, explicit kernel interrupt routing, forced unmount
-guarantee or async device completion queue is provided. [CONC2](conc2.md)
+Backing calls remain synchronous. Forced unmount and preemption of
+in-flight I/O remain outside this scope. [CONC2](conc2.md)
 adds independent group writers. The tests below exercise bounded workloads and selected schedules.
 They do not establish starvation freedom under arbitrary scheduling.
 

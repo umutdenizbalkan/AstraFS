@@ -9,7 +9,8 @@ milestone history and implementation tasks in the [work checklist](TODO.md).
 - [ ] Establish bounded parsing and recovery on untrusted images, including
   resource budgets, malformed graphs and failure before installation.
   Evidence so far includes [v0 admission limits, transfer races and short
-  coverage-guided runs](harden3.md#evidence). Extend testing beyond these
+  coverage-guided runs](harden3.md#evidence) and [HARDEN5 group and page
+  limits](harden5.md#recovery-admission). Extend testing beyond these
   fixtures and address concurrent backing changes before marking this complete.
 - [ ] Demonstrate atomic publication, restart and safe block reuse for
   multi-page metadata and incremental transactions. [CORE8](core8.md#verification)
@@ -51,7 +52,9 @@ milestone history and implementation tasks in the [work checklist](TODO.md).
   mount lifecycle and resource exhaustion.
 - [ ] Demonstrate consistent reads and copies under concurrent mapping,
   truncate, invalidation and memory pressure. Keep the [AFS-F01 regression](harden2.md#sparse-copy-correctness)
-  in both cache modes whenever the seek policy changes.
+  in both cache modes whenever the seek policy changes. [HARDEN5](harden5.md)
+  covers selected schedules and bounded pressure. Sustained reclaim,
+  arbitrary dirty ranges and real hole punching remain open.
 - [ ] Verify publication and reclamation with parallel readers and writers,
   ordered locking, cancellation, stale completions, cross-group operations
   and bounded progress. [CONC1](conc1.md) covers parallel file reads,
@@ -59,8 +62,12 @@ milestone history and implementation tasks in the [work checklist](TODO.md).
   tests isolated recovery and shared flush failures with one writer.
   [CONC2](conc2.md#verification) exercises independent writers, ordered
   reservations and ambiguous barriers on one Linux image. Atomic
-  cross-group changes, kernel interruption, fairness and progress under
-  prolonged stalls remain open.
+  cross-group changes, mutation interruption, fairness and progress under
+  prolonged stalls remain open. [Read cancellation](harden5.md#read-cancellation)
+  releases a waiting client while the worker still drains.
+- [ ] Verify [Linux helpers and removable media](management.md) under device
+  admission, real boot checks, disconnects and full-file playback. Image
+  tests alone cannot qualify a physical device.
 
 ## Performance qualification
 

@@ -169,7 +169,7 @@ escape detection. Only cooperating processes honor advisory locks.
 
 This evidence covers selected schedules on Linux regular files.
 [FSCK2](repair.md) handles offline repair after all mounts stop.
-[Remaining work](TODO.md#milestone-order-after-fsck2) includes cancellation,
+[Remaining work](TODO.md#milestone-order-after-harden5) includes broader cancellation,
 broader pressure tests and performance measurement.
 It does not qualify physical power loss, hostile images or cross-group
 atomicity.

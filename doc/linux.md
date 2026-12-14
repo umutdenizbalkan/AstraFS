@@ -141,6 +141,8 @@ report the Unix epoch. Use this for single-user testing only.
 | Capacity | Data or catalog exhaustion returns `ENOSPC`. The fixed catalog reservation may fill first. Statfs reports data blocks and leaves inode limits unspecified. |
 | Handles | 256 simultaneous user opens including directories. Exhaustion returns `EMFILE`. Unknown or mismatched handles return `EBADF`. A separate limit of 1024 distinct retained lookup IDs bounds directory tombstones. |
 | Sync and errors | File sync, data-only sync and directory sync issue a whole-group barrier. A poisoned journal rejects further operations with `EIO`. A reported backing I/O error can require reopening. |
+| Space reservation and hole punching | `fallocate` returns `EOPNOTSUPP`. [HARDEN5](harden5.md) checks dirty and synced ranges across remount. |
+| Interrupts | A delivered interrupt can claim an outstanding read reply. Backing I/O still drains. Mutations keep their normal commit and error handling. |
 | Outside this pass | No persistent permission changes, ACLs, xattrs, quotas, symlinks, exchange rename, special files or raw-device backend. Unsupported callbacks use FUSE defaults. |
 
 [FUSE lookup references](https://libfuse.github.io/doxygen/structfuse__lowlevel__ops.html)

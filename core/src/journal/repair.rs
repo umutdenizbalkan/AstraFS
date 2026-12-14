@@ -163,6 +163,9 @@ impl<const N: usize> Buffers<'_, N> {
         action: Action,
     ) -> Result<(Directory, Inventory), D::Error> {
         let (volume, table) = directory(device, self.scratch)?;
+        self.limits
+            .check_scan(table)
+            .map_err(|e| failure(None, e))?;
         let group = select(action, table)?;
         let mut change = Change::Unchanged;
         match action {

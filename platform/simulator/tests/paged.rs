@@ -787,3 +787,59 @@ fn fsck_requires_every_v2_page_in_a_complete_matching_descriptor() {
         )))
     );
 }
+
+#[test]
+fn page_admission_precedes_clean_page_reads_and_pending_installation() {
+    for pending in [false, true] {
+        let image = changed(pending);
+        let mut p = Pool::new();
+        let mut sim = Simulator::reopen(image.clone());
+        let limits = RecoveryLimits {
+            catalog_pages: 1,
+            ..RecoveryLimits::default()
+        };
+        let err = journal::fsck_with_limits(
+            &mut sim,
+            &mut p.scratch,
+            &mut p.images,
+            p.banks[0].storage(),
+            limits,
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), journal::CheckFailure::ResourceLimit);
+        assert_eq!(
+            err.source,
+            RecoveryError::LimitExceeded {
+                resource: RecoveryResource::CatalogPages,
+                limit: 1,
+                observed: 2
+            }
+        );
+        reads_only(&sim);
+        if !pending {
+            assert_eq!(sim.trace().last(), Some(&Read(HOME)));
+        }
+        let mut retry = Simulator::reopen(image.clone());
+        let mut handles = HandleTable::<1>::default();
+        let failed =
+            Fs::reopen_with_policy(&mut retry, p.storage(), &mut handles, limits, |_, _| {
+                panic!("not admitted")
+            });
+        assert_eq!(failed.err(), Some(Error::Recovery(err.source)));
+        assert_eq!(retry.trace(), sim.trace());
+        assert_eq!(retry.into_durable(), image);
+        let mut accepted = Simulator::reopen(image);
+        Fs::reopen_with_policy(
+            &mut accepted,
+            p.storage(),
+            &mut handles,
+            RecoveryLimits {
+                catalog_pages: 2,
+                ..limits
+            },
+            |_, _| true,
+        )
+        .unwrap();
+        verify(accepted.into_durable(), true, &mut p);
+    }
+}

@@ -193,4 +193,4 @@ A digest alone gives no trusted replacement for damaged data.
 These checks cover bounded examples on simulated media and private
 regular files. See [FSCK2](repair.md) for offline group repair. Broad
 hostile-image qualification, physical power loss and performance
-measurements remain on the [work checklist](TODO.md#milestone-order-after-fsck2).
+measurements remain on the [work checklist](TODO.md#milestone-order-after-harden5).
