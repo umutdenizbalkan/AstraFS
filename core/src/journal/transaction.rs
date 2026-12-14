@@ -2,8 +2,7 @@
 // Copyright 2026 Umut Deniz Balkan
 
 use super::{
-    BlockKind, COMMIT, CatalogFormat, Journal, JournalError as Error, JournalState, PAYLOAD, Phase,
-    record,
+    BlockKind, COMMIT, CatalogFormat, Journal, JournalError as Error, JournalState, Phase, record,
 };
 use crate::{Block, BlockDevice, Metadata};
 
@@ -148,11 +147,13 @@ impl<'b, D: BlockDevice> Transaction<'_, '_, 'b, D> {
             scratch,
         );
         journal.fence()?;
+        let payload = journal.layout.payload_range().start;
+        let commit = journal.layout.commit_block();
         for (i, update) in updates.iter().flatten().enumerate() {
-            journal.io(Phase::Log, |d| d.write(PAYLOAD + i as u64, update.bytes))?;
+            journal.io(Phase::Log, |d| d.write(payload + i as u64, update.bytes))?;
         }
         journal.io(Phase::Log, D::flush)?;
-        journal.io(Phase::Publish, |d| d.write(COMMIT, scratch))?;
+        journal.io(Phase::Publish, |d| d.write(commit, scratch))?;
         journal.io(Phase::Publish, D::flush)?;
         journal.publication = publication;
         journal.state = JournalState::Committed {

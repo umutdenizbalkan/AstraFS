@@ -23,9 +23,16 @@ struct Mounted {
 
 impl Mounted {
     fn start(image: &Path, dir: &Path, writeback: bool) -> Self {
+        Self::start_selected(image, dir, writeback, None)
+    }
+
+    fn start_selected(image: &Path, dir: &Path, writeback: bool, group: Option<u32>) -> Self {
         let dev = dir.metadata().unwrap().dev();
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_astrafs-linux"));
         cmd.arg("mount").arg(image).arg(dir).stderr(Stdio::piped());
+        if let Some(id) = group {
+            cmd.arg("--group").arg(id.to_string());
+        }
         if writeback {
             cmd.arg("--writeback");
         }
@@ -482,5 +489,50 @@ fn incremental_overwrites_keep_the_root_across_cache_modes() {
         JournalState::Clean {
             sequence: after.metadata_generation
         }
+    );
+}
+
+#[test]
+#[ignore = "requires /dev/fuse"]
+fn grouped_mount_requires_selection_and_keeps_one_exclusive_image_lock() {
+    let tmp = tempdir().unwrap();
+    let image = tmp.path().join("volume");
+    let dir = tmp.path().join("mount");
+    fs::create_dir(&dir).unwrap();
+    astrafs_linux::format_grouped(&image, 256, [5; 16], 2).unwrap();
+    let before = fs::read(&image).unwrap();
+    for args in [vec![], vec!["--group", "0"], vec!["--group", "3"]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_astrafs-linux"))
+            .arg("mount")
+            .arg(&image)
+            .arg(&dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert_eq!(fs::read(&image).unwrap(), before);
+    }
+    for (id, remount) in [(2, false), (1, false), (2, true), (1, true)] {
+        let mount = Mounted::start_selected(&image, &dir, id == 2, Some(id));
+        assert!(astrafs_linux::Image::open(&image).is_err());
+        assert!(astrafs_linux::fsck_volume(&image).is_err());
+        let name = dir.join("same");
+        let bytes = vec![id as u8; 8193];
+        assert_eq!(name.exists(), remount);
+        if remount {
+            assert_eq!(fs::read(&name).unwrap(), bytes);
+        } else {
+            let mut f = File::create(&name).unwrap();
+            f.write_all(&bytes).unwrap();
+            f.sync_all().unwrap();
+        }
+        mount.finish();
+    }
+    let checks = astrafs_linux::fsck_volume(&image).unwrap();
+    assert_eq!(checks.len(), 2);
+    assert!(
+        checks
+            .iter()
+            .all(|c| c.accounting.files == 1 && c.accounting.allocated_blocks == 3)
     );
 }

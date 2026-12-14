@@ -38,6 +38,20 @@ pub enum CacheMode {
 /// Run in the foreground until the owner unmounts. Writable reopen may replay
 /// a pending log. Validate the mountpoint before allowing any such write.
 pub fn mount(path: &Path, directory: &Path, cache: CacheMode) -> io::Result<()> {
+    mount_selected(path, directory, cache, None)
+}
+
+/// Mount just one root. Keep the whole image exclusively locked until unmount.
+pub fn mount_group(path: &Path, directory: &Path, cache: CacheMode, id: u32) -> io::Result<()> {
+    mount_selected(path, directory, cache, Some(id))
+}
+
+fn mount_selected(
+    path: &Path,
+    directory: &Path,
+    cache: CacheMode,
+    group: Option<u32>,
+) -> io::Result<()> {
     let dir = directory.canonicalize()?;
     let meta = dir.metadata()?;
     if !meta.is_dir()
@@ -54,7 +68,21 @@ pub fn mount(path: &Path, directory: &Path, cache: CacheMode) -> io::Result<()> 
         .map_err(|e| io::Error::new(e.kind(), format!("cannot access /dev/fuse: {e}")))?;
     let mut image = Image::open(path)?;
     let mut work = Workspace::default();
-    let mut fs = work.reopen(&mut image).map_err(|err| match err {
+    let session = match group {
+        None => work.reopen(&mut image),
+        Some(id) => work.reopen_group(&mut image, id),
+    };
+    let mut fs = session.map_err(|err| match err {
+        Error::Journal(JournalError::Volume(astrafs_core::Error::InvalidHeader {
+            reason: astrafs_core::DecodeError::UnsupportedVersion(1),
+            ..
+        })) if group.is_none() => io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "grouped volumes require --group ID. Use inspect to list the groups",
+        ),
+        Error::Journal(JournalError::WrongGroup) => {
+            io::Error::new(io::ErrorKind::InvalidInput, "no such storage group")
+        }
         Error::Recovery(RecoveryError::RejectedSnapshot) => io::Error::new(
             io::ErrorKind::InvalidInput,
             "mount requires two data slots in addition to the catalog and file sizes within signed 64-bit offsets",

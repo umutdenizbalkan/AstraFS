@@ -15,6 +15,7 @@ pub(super) const PAYLOAD: u64 = 4;
 const COMPACT: u16 = 1;
 const PAGED: u16 = 2;
 const INCREMENTAL: u16 = 3;
+const GROUPED: u16 = 4;
 const MAGIC: &[u8; 7] = b"AFSJRNL";
 const FIRST: usize = 64;
 const WIDTH: usize = 16;
@@ -157,6 +158,7 @@ pub(super) fn encode(
     let version = match layout.format {
         CatalogFormat::Compact => COMPACT,
         CatalogFormat::Paged => PAGED,
+        CatalogFormat::Incremental if layout.group.is_some() => GROUPED,
         CatalogFormat::Incremental => INCREMENTAL,
     };
     out.fill(0);
@@ -168,7 +170,7 @@ pub(super) fn encode(
     out[14..16].copy_from_slice(&(updates.len() as u16).to_le_bytes());
     out[16..32].copy_from_slice(&layout.header.volume_id);
     out[32..40].copy_from_slice(&layout.header.geometry.blocks().to_le_bytes());
-    out[40..48].copy_from_slice(&layout.header.generation.get().to_le_bytes());
+    out[40..48].copy_from_slice(&layout.binding().to_le_bytes());
     out[48..56].copy_from_slice(&layout.metadata_blocks.to_le_bytes());
     out[56..64].copy_from_slice(&sequence.to_le_bytes());
     for (i, update) in updates.iter().flatten().enumerate() {
@@ -178,7 +180,7 @@ pub(super) fn encode(
             .copy_from_slice(&payload_crc(layout, update.home, update.bytes).to_le_bytes());
         out[pos + 12] = update.kind as u8;
     }
-    let publication = if version == INCREMENTAL {
+    let publication = if layout.format == CatalogFormat::Incremental {
         let mut next = current;
         if role == COMMIT {
             next.prior = current.root;
@@ -249,21 +251,30 @@ pub(super) fn decode(
     b: &Block,
     role: u64,
     header: Header,
+    group: Option<crate::group::Group>,
 ) -> Result<(JournalLayout, Record), RecordError> {
     use RecordError::*;
     // These fields are invariant across all rewrites, including strict tears.
     if &b[1..8] != MAGIC || b[10] != role as u8 || b[11] != 0 {
         return Err(BadControl);
     }
-    let format = match u16::from_le_bytes(field(b, 8)) {
+    let version = u16::from_le_bytes(field(b, 8));
+    if group.is_some() && matches!(version, COMPACT | PAGED | INCREMENTAL) {
+        return Err(BadLayout);
+    }
+    if (version == GROUPED) != group.is_some() {
+        return Err(UnsupportedVersion);
+    }
+    let format = match version {
         COMPACT => CatalogFormat::Compact,
         PAGED => CatalogFormat::Paged,
-        INCREMENTAL => CatalogFormat::Incremental,
+        INCREMENTAL | GROUPED => CatalogFormat::Incremental,
         _ => return Err(UnsupportedVersion),
     };
     if b[16..32] != header.volume_id
         || u64::from_le_bytes(field(b, 32)) != header.geometry.blocks()
-        || u64::from_le_bytes(field(b, 40)) != header.generation.get()
+        || u64::from_le_bytes(field(b, 40))
+            != group.map_or(header.generation.get(), |g| g.binding())
     {
         return Err(WrongVolume);
     }
@@ -272,6 +283,7 @@ pub(super) fn decode(
         u16::from_le_bytes(field(b, 12)) as usize,
         u64::from_le_bytes(field(b, 48)),
         format,
+        group,
     )
     .ok_or(BadLayout)?;
     if b[0] != b[LAST] {

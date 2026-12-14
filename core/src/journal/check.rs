@@ -5,8 +5,8 @@
 
 use super::{
     Block, CatalogError, CatalogFormat, Inspection, JournalError, JournalLayout, MAX_CATALOG_PAGES,
-    Mode, ReadBlocks, RecordError, RecoveryError, RecoveryLimits, RecoveryStorage, Snapshot,
-    read_view, record,
+    Mode, ReadBlocks, RecordError, RecoveryError, RecoveryLimits, RecoveryStorage, Snapshot, View,
+    read_selected, read_view, record,
 };
 use crate::{DecodeError, Error};
 
@@ -46,6 +46,8 @@ pub enum CheckFailure {
 /// errors, admission budgets and the affected record or catalog invariant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CheckError<E> {
+    /// Present only after a valid directory selected a named group.
+    pub group: Option<u32>,
     /// Physical location when attributable to one block. A graph or
     /// cross-record conflict need not have a unique location.
     pub block: Option<u64>,
@@ -171,7 +173,7 @@ pub fn fsck_with_limits<D: ReadBlocks, const N: usize>(
         last: None,
         failed: None,
     };
-    let view = read_view(
+    read_view(
         &mut reader,
         scratch,
         images,
@@ -179,27 +181,120 @@ pub fn fsck_with_limits<D: ReadBlocks, const N: usize>(
         limits,
         Mode::Diagnose,
     )
-    .map_err(|source| {
+    .and_then(report)
+    .map_err(|source| reader.failure(None, source))
+}
+
+impl<D: ReadBlocks> Reader<'_, D> {
+    fn failure(&self, group: Option<u32>, source: RecoveryError<D::Error>) -> CheckError<D::Error> {
         use RecoveryError::Journal;
         let block = match &source {
             Journal(JournalError::Volume(Error::InvalidHeader { block, .. })) => Some(*block),
             Journal(JournalError::InvalidRecord(RecordError::Conflict)) => None,
             // Control decode and payload CRC checks immediately follow the read.
-            Journal(JournalError::InvalidRecord(_)) => reader.last,
-            _ => reader.failed,
+            Journal(JournalError::InvalidRecord(_)) => self.last,
+            _ => self.failed,
         };
-        CheckError { block, source }
-    })?;
-    let accounting = view
-        .metadata
-        .check(view.inspection.layout)
-        .map_err(|reason| CheckError {
-            block: None,
-            source: RecoveryError::Catalog(reason),
-        })?;
+        CheckError {
+            group,
+            block,
+            source,
+        }
+    }
+}
+
+fn report<E, const N: usize>(view: View<'_, N>) -> Result<CheckReport, RecoveryError<E>> {
+    let accounting = view.metadata.check(view.inspection.layout)?;
     Ok(CheckReport {
         inspection: view.inspection,
         torn_control: view.torn_control,
         accounting,
     })
+}
+
+/// Check the complete volume with one reusable bank. The visitor receives
+/// results in ascending group order. Discard partial output on any error.
+pub fn fsck_volume<D: ReadBlocks, const N: usize>(
+    device: &mut D,
+    scratch: &mut Block,
+    images: &mut [Block],
+    storage: RecoveryStorage<'_, N>,
+    limits: RecoveryLimits,
+    mut visit: impl FnMut(CheckReport),
+) -> Result<(), CheckError<D::Error>> {
+    scan(
+        device,
+        scratch,
+        images,
+        storage,
+        limits,
+        Mode::Diagnose,
+        |view| {
+            visit(report(view)?);
+            Ok(())
+        },
+    )
+}
+
+/// Inspect every group or the legacy singleton, without installing any redo.
+/// Only a successful return validates the complete volume.
+pub fn inspect_volume<D: ReadBlocks, const N: usize>(
+    device: &mut D,
+    scratch: &mut Block,
+    images: &mut [Block],
+    storage: RecoveryStorage<'_, N>,
+    limits: RecoveryLimits,
+    mut visit: impl FnMut(Inspection),
+) -> Result<(), CheckError<D::Error>> {
+    scan(
+        device,
+        scratch,
+        images,
+        storage,
+        limits,
+        Mode::Inspect,
+        |view| {
+            visit(view.inspection);
+            Ok(())
+        },
+    )
+}
+
+fn scan<D: ReadBlocks, const N: usize>(
+    device: &mut D,
+    scratch: &mut Block,
+    images: &mut [Block],
+    mut storage: RecoveryStorage<'_, N>,
+    limits: RecoveryLimits,
+    mode: Mode,
+    mut visit: impl FnMut(View<'_, N>) -> Result<(), RecoveryError<D::Error>>,
+) -> Result<(), CheckError<D::Error>> {
+    let mut reader = Reader {
+        device,
+        last: None,
+        failed: None,
+    };
+    let (volume, table) = crate::discover(&mut reader, scratch)
+        .map_err(|e| reader.failure(None, JournalError::Volume(e).into()))?;
+    let mut check = |group: Option<crate::group::Group>| {
+        read_selected(
+            &mut reader,
+            scratch,
+            images,
+            storage.reborrow(),
+            limits,
+            mode,
+            (volume, group),
+        )
+        .and_then(&mut visit)
+        .map_err(|source| reader.failure(group.map(|g| g.id()), source))
+    };
+    if let Some(table) = table {
+        for group in table.groups() {
+            check(Some(group))?;
+        }
+    } else {
+        check(None)?;
+    }
+    Ok(())
 }

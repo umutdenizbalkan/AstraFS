@@ -2,7 +2,7 @@
 
 AstraFS can mount a disposable regular file through an unprivileged FUSE
 daemon. The [Linux crate](../platform/linux) uses the existing [file
-engine](files.md) and v0 disk layout. The default is write-through. Linux
+engine](files.md) with either header version. The default is write-through. Linux
 writeback caching is an opt-in experiment. Use only private, disposable
 images you control. Keep valuable data elsewhere.
 
@@ -71,7 +71,13 @@ After a daemon crash, detach a disconnected test mount with
   pages. Inspection displays the catalog format and metadata range.
 - `format IMAGE BLOCKS --incremental` selects [CORE9](core9.md) with the
   same disk reservations and minimum size. Only changed catalog pages
-  and new roots are written. The two format flags are mutually exclusive.
+  and new roots are written.
+- `format IMAGE BLOCKS --groups COUNT` selects [GROUP1](group1.md). Choose
+  2–64 groups and at least `2 + 46 * COUNT` blocks. Format options are
+  mutually exclusive. Use `mount IMAGE DIRECTORY --group ID` with a
+  one-based ID and optional trailing `--writeback`. Each group has its own
+  root. Unmount before switching groups. A writer still locks the entire
+  image. Both `inspect` and `fsck` check all groups while offline.
 - [Image access](../platform/linux/src/image.rs) checks the file type through
   an `O_PATH` descriptor and reopens that object through procfs. It rejects
   final symlinks, devices and non-regular files. The backend uses checked
