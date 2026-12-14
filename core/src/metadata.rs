@@ -5,6 +5,7 @@
 //! all storage. No in-memory object here is an on-disk representation.
 
 mod catalog;
+mod check;
 mod directory;
 mod extent;
 pub(crate) mod pages;

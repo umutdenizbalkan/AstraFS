@@ -6,7 +6,7 @@
 
 use astrafs_core::{
     CatalogError as Bad, RecoveryError, RecoveryLimits, RecoveryResource,
-    journal::{Journal, inspect_with_limits},
+    journal::{Journal, fsck_with_limits, inspect_with_limits},
 };
 use astrafs_properties::{Bank, File, ID, ZERO, put, read_only, seal};
 use astrafs_simulator::{Edge, Fault, Simulator};
@@ -78,6 +78,16 @@ libfuzzer_sys::fuzz_target!(|input: &[u8]| {
         expected
     );
     read_only(&sim);
+    let mut check = Simulator::reopen(image.clone());
+    let result = fsck_with_limits(
+        &mut check,
+        &mut scratch,
+        &mut images,
+        bank.storage(),
+        limits,
+    );
+    assert_eq!(result.err().map(|error| error.source), expected);
+    assert_eq!(check.trace(), sim.trace());
     let mut sim = Simulator::reopen(image.clone());
     let mut journal = Journal::open(&mut sim, &mut scratch).unwrap();
     let result = journal.recover_with_limits(&mut scratch, &mut images, bank.storage(), limits);

@@ -192,8 +192,16 @@ fn pending(base: &Image, append: bool) -> Image {
 }
 
 fn verify(mut img: Image, append: bool, published: bool, p: &mut Pool) {
-    let mut sim = Simulator::reopen(img);
+    let mut sim = Simulator::reopen(img.clone());
     let info = inspect(&mut sim, p).unwrap();
+    let check = diagnose(&img, p, &sim).unwrap();
+    assert_eq!(check.inspection, info);
+    assert_eq!(check.accounting.files, 1);
+    assert_eq!(check.accounting.entries, 49);
+    assert_eq!(
+        check.accounting.allocated_blocks,
+        1 + u64::from(append && published)
+    );
     reads_only(&sim);
     assert_eq!(info.inodes, 2);
     assert_eq!(
@@ -375,6 +383,7 @@ fn rejected(img: Image) -> RecoveryError<SimError> {
     let mut probe = Simulator::reopen(img.clone());
     let error = inspect(&mut probe, &mut p).unwrap_err();
     reads_only(&probe);
+    assert_eq!(diagnose(&img, &mut p, &probe), Err(error));
     let mut sim = Simulator::reopen(img);
     let mut handles = HandleTable::<1>::default();
     let actual = Inc::reopen(&mut sim, p.storage(), &mut handles)
@@ -636,8 +645,12 @@ fn holes_clipped_tails_and_detached_files_have_distinct_publication_rules() {
     fs.write_at(f, 0, &DATA).unwrap();
     assert_eq!(fs.state(), JournalState::Clean { sequence: 10 });
     assert_eq!(fs.free_blocks(), Ok(46));
-    let mut sim = Simulator::reopen(sim.into_durable());
+    let image = sim.into_durable();
+    let mut sim = Simulator::reopen(image.clone());
     let info = inspect(&mut sim, &mut p).unwrap();
+    let report = diagnose(&image, &mut p, &sim).unwrap();
+    assert_eq!(report.inspection, info);
+    assert_eq!(report.accounting.allocated_blocks, 0);
     assert_eq!(info.metadata_generation, 9);
     assert_eq!(info.inodes, 1);
     assert_eq!(info.free_blocks, 47);

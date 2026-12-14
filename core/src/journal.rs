@@ -5,6 +5,7 @@
 //! The caller supplies every block buffer. A successful commit includes
 //! checkpointing. On a write or flush error, reopen before doing further I/O.
 
+mod check;
 mod record;
 mod transaction;
 
@@ -14,6 +15,7 @@ use crate::{
     Block, BlockDevice, CatalogError, FreshImage, Header, Metadata, Probe, ReadBlocks,
     RecoveryError, RecoveryLimits, RecoveryResource, RecoveryStorage, probe, volume,
 };
+pub use check::{Accounting, CheckError, CheckFailure, CheckReport, fsck, fsck_with_limits};
 #[cfg(target_has_atomic = "8")]
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::{num::NonZeroU64, ops::Range};
@@ -314,16 +316,55 @@ pub fn inspect_with_limits<D: ReadBlocks, const N: usize>(
     storage: RecoveryStorage<'_, N>,
     limits: RecoveryLimits,
 ) -> Result<Inspection, RecoveryError<D::Error>> {
+    Ok(read_view(device, scratch, images, storage, limits, Mode::Inspect)?.inspection)
+}
+
+// Inspection and diagnosis must select exactly the same recovery view.
+// Neither path returns a usable filesystem over potentially mixed homes.
+struct View<'a, const N: usize> {
+    inspection: Inspection,
+    metadata: Metadata<'a, N>,
+    torn_control: Option<u64>,
+}
+
+enum Mode {
+    Inspect,
+    Diagnose,
+}
+
+fn read_view<'a, D: ReadBlocks, const N: usize>(
+    device: &mut D,
+    scratch: &mut Block,
+    images: &mut [Block],
+    storage: RecoveryStorage<'a, N>,
+    limits: RecoveryLimits,
+    mode: Mode,
+) -> Result<View<'a, N>, RecoveryError<D::Error>> {
     let volume = probe(device, scratch).map_err(JournalError::Volume)?;
-    let mut journal = Journal::from_probe(device, scratch, volume)?;
-    let (metadata, _) = journal.validate_snapshot(scratch, images, storage, limits)?;
-    Ok(Inspection {
+    let (mut journal, torn_control) = Journal::from_probe(device, scratch, volume)?;
+    // The validated commit descriptor is still in scratch. Retain only
+    // metadata claims from an intact, checkpointed version of this commit.
+    let checkpoint = if matches!(mode, Mode::Diagnose)
+        && torn_control.is_none()
+        && matches!(journal.state(), JournalState::Clean { .. })
+    {
+        Some(check::Checkpoint::capture(journal.layout, scratch))
+    } else {
+        None
+    };
+    let (metadata, _) = journal.validate_snapshot(scratch, images, storage, limits, checkpoint)?;
+    let inspection = Inspection {
         volume,
         layout: journal.layout,
         state: journal.state(),
         metadata_generation: journal.publication.root.generation,
         inodes: metadata.inode_count(),
         free_blocks: metadata.free_space().free_blocks(),
+    };
+    Ok(View {
+        inspection,
+        metadata,
+        torn_control,
     })
 }
 
@@ -332,14 +373,14 @@ impl<'d, D: ReadBlocks> Journal<'d, D> {
     /// and transactions until replay validates and installs its after-images.
     pub fn open(device: &'d mut D, scratch: &mut Block) -> Result<Self, JournalError<D::Error>> {
         let volume = probe(device, scratch).map_err(JournalError::Volume)?;
-        Self::from_probe(device, scratch, volume)
+        Self::from_probe(device, scratch, volume).map(|(journal, _)| journal)
     }
 
     fn from_probe(
         device: &'d mut D,
         scratch: &mut Block,
         volume: Probe,
-    ) -> Result<Self, JournalError<D::Error>> {
+    ) -> Result<(Self, Option<u64>), JournalError<D::Error>> {
         let header = volume.header;
         if header.geometry.blocks() <= PAYLOAD {
             return Err(JournalError::InvalidLayout);
@@ -358,8 +399,13 @@ impl<'d, D: ReadBlocks> Journal<'d, D> {
         if layout != other {
             return Err(RecordError::Conflict.into());
         }
+        let torn_control = match (&checkpoint, &commit) {
+            (Record::Prefix { .. }, _) => Some(CHECKPOINT),
+            (_, Record::Prefix { .. }) => Some(COMMIT),
+            _ => None,
+        };
         let (state, publication) = record::select(layout.format, checkpoint, commit)?;
-        Ok(Self {
+        let journal = Self {
             device,
             layout,
             state,
@@ -367,7 +413,8 @@ impl<'d, D: ReadBlocks> Journal<'d, D> {
             #[cfg(target_has_atomic = "8")]
             read_failed: AtomicBool::new(false),
             publication,
-        })
+        };
+        Ok((journal, torn_control))
     }
 
     pub fn layout(&self) -> JournalLayout {
@@ -483,6 +530,7 @@ impl<'d, D: ReadBlocks> Journal<'d, D> {
         images: &'b mut [Block],
         storage: RecoveryStorage<'a, N>,
         limits: RecoveryLimits,
+        checkpoint: Option<check::Checkpoint>,
     ) -> Result<(Metadata<'a, N>, Option<Redo<'b>>), RecoveryError<D::Error>> {
         let home = self.layout.metadata_range().start;
         let count = match self.state() {
@@ -519,10 +567,12 @@ impl<'d, D: ReadBlocks> Journal<'d, D> {
                     Snapshot::Paged(root, pages)
                 }
             };
-            return Ok((
-                storage.decode(self.layout, sequence, snapshot, limits)?,
-                None,
-            ));
+            let agrees = checkpoint.is_none_or(|c| c.matches(self.layout, &snapshot));
+            let state = storage.decode(self.layout, sequence, snapshot, limits)?;
+            if !agrees {
+                return Err(JournalError::InvalidRecord(RecordError::Conflict).into());
+            }
+            return Ok((state, None));
         }
         let redo = self
             .load_redo(scratch, images)?
@@ -697,7 +747,7 @@ impl<'d, D: BlockDevice> Journal<'d, D> {
         limits: RecoveryLimits,
         accept: impl FnOnce(JournalLayout, &Metadata<'_, N>) -> bool,
     ) -> Result<Metadata<'a, N>, RecoveryError<D::Error>> {
-        let (metadata, redo) = self.validate_snapshot(scratch, images, storage, limits)?;
+        let (metadata, redo) = self.validate_snapshot(scratch, images, storage, limits, None)?;
         if !accept(self.layout, &metadata) {
             return Err(RecoveryError::RejectedSnapshot);
         }

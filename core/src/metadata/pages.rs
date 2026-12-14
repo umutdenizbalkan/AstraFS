@@ -198,6 +198,13 @@ impl<'a> Root<'a> {
         self.count
     }
 
+    pub(crate) fn page_crc(&self, index: usize) -> u32 {
+        let at = reference(index, self.incremental) + 8;
+        let mut crc = [0; 4];
+        crc.copy_from_slice(&self.block[at..at + 4]);
+        u32::from_le_bytes(crc)
+    }
+
     pub(crate) fn page_generation(&self, index: usize) -> u64 {
         if self.incremental {
             number(self.block, reference(index, true) + 16)
@@ -211,9 +218,8 @@ impl<'a> Root<'a> {
             return Err(Bad::PageReference);
         }
         for (i, page) in pages.iter().enumerate() {
-            let at = reference(i, self.incremental);
-            let expected = &self.block[at + 8..at + 12];
-            if &page[CRC..] != expected || crc32c(&page[..CRC]).to_le_bytes() != *expected {
+            let expected = self.page_crc(i);
+            if page[CRC..] != expected.to_le_bytes() || crc32c(&page[..CRC]) != expected {
                 return Err(Bad::BadChecksum);
             }
             let len = used(self.bytes, i);

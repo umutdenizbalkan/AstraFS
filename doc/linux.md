@@ -45,6 +45,7 @@ mv "$mnt/draft" "$mnt/note"
 sync "$mnt"
 stop_astrafs
 "$afs" inspect "$image"
+"$afs" fsck "$image"
 start_astrafs
 cat "$mnt/note"
 stop_astrafs
@@ -84,6 +85,10 @@ After a daemon crash, detach a disconnected test mount with
   blocks are exposed or installed. The command exits successfully for a
   valid pending transaction. A validation or I/O failure returns an error.
   Inspection does not check all stored file data or authenticate an image.
+- [Offline diagnosis](fsck.md) adds a root walk and a physical ownership
+  sweep. Run `fsck IMAGE` while unmounted. It returns [distinct exit
+  codes](fsck.md#results) for degradation, pending replay and failures.
+  It issues no writes or flushes to the image.
 - Before replay, [writable reopen](hardening.md#image-admission) verifies
   that at least two data slots remain and every logical file size
   fits a signed 64-bit offset. An incompatible snapshot remains inspectable.

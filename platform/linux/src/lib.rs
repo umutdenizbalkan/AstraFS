@@ -12,7 +12,7 @@ pub use mount::{CacheMode, mount};
 mod workspace;
 pub use workspace::{MIN_BLOCKS, MIN_PAGED_BLOCKS, Workspace};
 
-use astrafs_core::journal::{CatalogFormat, Inspection};
+use astrafs_core::journal::{CatalogFormat, CheckError, CheckFailure, CheckReport, Inspection};
 use std::{fs::File, io, path::Path};
 
 /// Create a new volume, commit the empty root and sync the containing directory.
@@ -62,6 +62,35 @@ pub fn inspect(path: &Path) -> io::Result<Inspection> {
     Workspace::default()
         .inspect(&mut ReadOnlyImage::open(path)?)
         .map_err(operation_error)
+}
+
+/// Offline check failures preserve the underlying device or format error.
+#[derive(Debug)]
+pub enum FsckError {
+    Open(io::Error),
+    InvalidLength { bytes: u64 },
+    Check(CheckError<io::Error>),
+}
+
+impl FsckError {
+    pub fn kind(&self) -> CheckFailure {
+        match self {
+            Self::Open(_) => CheckFailure::Io,
+            Self::InvalidLength { .. } => CheckFailure::Corrupt,
+            Self::Check(e) => e.kind(),
+        }
+    }
+}
+
+/// Diagnose a regular file under a shared lock. Do not mount, replay or repair.
+pub fn fsck(path: &Path) -> Result<CheckReport, FsckError> {
+    let mut image = ReadOnlyImage::open_checked(path).map_err(|err| match err {
+        image::OpenError::Io(e) => FsckError::Open(e),
+        image::OpenError::Length(bytes) => FsckError::InvalidLength { bytes },
+    })?;
+    Workspace::default()
+        .fsck(&mut image)
+        .map_err(FsckError::Check)
 }
 
 fn operation_error(error: impl std::fmt::Debug) -> io::Error {
