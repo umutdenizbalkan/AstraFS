@@ -37,7 +37,9 @@ The mounted protocol and explicit sync behavior remain unchanged.
 
 [AFS-PERF3](perf3.md) measures the Linux read and reply path with
 controlled backing cache residency. A separate example compares independent
-arrivals with single submissions. See the [PR roadmap](roadmap.md).
+arrivals with single submissions. The [hosted Linux measurements](perf3.md#findings-on-hosted-linux)
+show a throughput gain under pressure and a latency cost at lower rates.
+See the [PR roadmap](roadmap.md).
 
 [AFS-FSCK1](fsck.md) adds `astrafs-linux fsck IMAGE` for unmounted images.
 It checks every group's restart view, counts reachable names and verifies

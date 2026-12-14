@@ -88,6 +88,30 @@ fn admission_expiry_cancel_and_close() {
 }
 
 #[test]
+fn cancelled_and_expired_members_never_reach_the_journal() {
+    let q = Queue::new(4, WINDOW);
+    let first = offer(&q, 0);
+    let cancelled = offer(&q, 2);
+    let expired = offer(&q, 4);
+    let last = offer(&q, 1);
+    assert!(cancelled.cancel());
+    q.state.lock().unwrap().pending[1].deadline = Instant::now();
+    q.close();
+
+    let mut sim = Simulator::reopen(seed());
+    serve(&q, &mut sim).unwrap();
+    rejected(cancelled, Failure::Cancelled);
+    rejected(expired, Failure::Expired);
+    let ack = once(first.ack).unwrap();
+    assert_eq!(ack.width, 2);
+    assert_eq!(ack.sequence, once(last.ack).unwrap().sequence);
+    assert_eq!(once(first.drained).unwrap(), once(last.drained).unwrap());
+    // The rejected sync did not add a caller fence. Only reopen + one commit.
+    assert_eq!(sim.trace().iter().filter(|&&op| op == Flush).count(), 5);
+    verify(sim.into_durable(), 2);
+}
+
+#[test]
 fn same_block_splits_and_receiver_loss_does_not_cancel() {
     let q = Queue::new(4, WINDOW);
     drop(offer(&q, 0));

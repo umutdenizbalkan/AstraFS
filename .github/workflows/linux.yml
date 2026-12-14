@@ -192,6 +192,8 @@ jobs:
             target/release/examples/perf reads3 "$RUNNER_TEMP" "$trial" | sed 's/^/PERF3_READ,/'
             target/release/examples/perf queue3 "$RUNNER_TEMP" "$trial" | sed 's/^/PERF3_QUEUE,/'
           done
+      - name: Recheck mounted cancellation, reply ownership and writer ordering with probes enabled
+        run: cargo +stable test --locked -p astrafs-linux --features commit-experiments --test mounted -- --ignored --test-threads=1
   fuzz:
     runs-on: ubuntu-latest
     timeout-minutes: 15

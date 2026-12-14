@@ -80,6 +80,9 @@ milestone history and implementation tasks in the [work checklist](TODO.md).
   [fault matrix](../platform/simulator/tests/paged/perf2.rs) and [guest trials](perf2.csv).
 - [x] Check [isolated queue failures](perf3.md#crash-and-concurrency-checks)
   across a group, an explicit sync and a trailing request in the simulator.
+- [x] Collect [hosted Linux measurements](perf3.md#findings-on-hosted-linux)
+  for cache-controlled reads and independently scheduled writes. The
+  queue runs only in the example on one stream per v3 image.
 - [ ] Qualify queued requests under contention, cancellation and delayed
   errors before changing acknowledgement timing on any mount.
 - [ ] Qualify throughput, tail latency, contention and write amplification

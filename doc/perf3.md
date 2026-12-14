@@ -2,7 +2,77 @@
 
 PERF3 keeps the tree, disk format, journal barriers and mounted write
 protocol unchanged. Only the measurement example can create the queue.
-Hosted Linux results are pending. See the [review sequence](roadmap.md).
+See the [review sequence](roadmap.md).
+
+## Findings on hosted Linux
+
+[Source 910575f](https://github.com/umutdenizbalkan/AstraFS/commit/910575f232adfa204c92a7b3d9b8cb6e85751843)
+ran on [one GitHub-hosted runner](https://github.com/umutdenizbalkan/AstraFS/actions/runs/49389767580/job/152010470141).
+The pull request test tree matched that revision. The runner used native
+x86-64 execution in a Microsoft VM with four available CPUs, AMD EPYC 9V74,
+Linux 7.0.0-1020-azure, ext4, util-linux 2.41.3 and Rust 1.100.1.
+This establishes a Linux VM baseline. Dedicated bare metal and physical
+drive qualification remain open. Do not infer a speedup over the
+[emulated PERF2 guest](perf2.md#first-4-kib-random-reads).
+
+Twelve trials produced [96 read rows](perf3-reads.csv) and
+[72 queue rows](perf3-queue.csv). Tables give medians across trials.
+Calculate each rate as requests divided by trial seconds. Stage times
+are per-trial means per application read. Percentiles are medians of
+per-trial percentiles. The paired comparisons below use matching trial
+numbers before taking the median. They can differ from ratios or
+differences between columns.
+
+### First and repeat reads
+
+| Path | Backing at setup | Pass | IOPS | Wall µs/read | p99 µs | Dispatch µs | Worker µs | pread µs | Reply µs | Map µs |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| API | Evicted | First | 10,786 | 92.72 | 285.22 | — | — | 90.16 | — | 0.048 |
+| FUSE | Evicted | First | 6,316 | 158.42 | 413.48 | 8.10 | 11.35 | 109.42 | 5.35 | 0.112 |
+| API | Resident | First | 325,859 | 3.07 | 3.33 | — | — | 1.05 | — | 0.035 |
+| FUSE | Resident | First | 20,563 | 48.63 | 65.08 | 7.96 | 11.09 | 1.38 | 6.01 | 0.118 |
+| API | Evicted | Repeat | 328,828 | 3.04 | 3.46 | — | — | 1.07 | — | 0.036 |
+| FUSE | Evicted | Repeat | 948,817 | 1.05 | 1.32 | — | — | — | — | — |
+| API | Resident | Repeat | 346,692 | 2.88 | 3.26 | — | — | 0.92 | — | 0.036 |
+| FUSE | Resident | Repeat | 997,907 | 1.00 | 1.23 | — | — | — | — | — |
+
+Every evicted image went from zero to 69,632 resident bytes on open.
+Every resident image stayed at 16 MiB through open. Across 98,304
+application reads, the first mounted passes had 24,576 jobs, 24,576
+worker reply attempts and 24,576 backing calls. Mounted repeats issued
+**zero** jobs and backing calls. Their rates describe the kernel cache.
+
+First-pass FUSE throughput after eviction ranged from 3,999 to 7,268
+IOPS. Backing calls dominated this case. With the image already resident,
+worker handoff alone took about 11 µs per read. Mapping took under 0.12 µs
+in both first-pass medians. Keep the tree unchanged. Compare handoff
+costs across clients and layouts before changing dispatch.
+
+### Independent write submissions
+
+| Load | Max group | Writes/s through drain | Commits | Flushes | Queue p50 µs | Ack p50 µs | Ack p99 µs | Drain p99 µs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Spaced | 1 | 818 | 128 | 512 | 12 | 411 | 19,524 | 20,131 |
+| Spaced | 4 | 830 | 110 | 440 | 308 | 680 | 17,739 | 19,351 |
+| Pressure | 1 | 1,126 | 128 | 512 | 5,387 | 7,205 | 37,570 | 37,917 |
+| Pressure | 4 | 4,405 | 32 | 128 | 1,519 | 2,546 | 8,576 | 9,028 |
+| Mixed sync | 1 | 1,230 | 128 | 528 | 5,413 | 7,171 | 30,352 | 30,695 |
+| Mixed sync | 4 | 2,971 | 51 | 220 | 2,147 | 3,324 | 12,278 | 12,623 |
+
+- Under pressure all 12 trials formed 32 full groups for 128 writes,
+  cutting flushes by 75%. The median paired throughput ratio was 3.65×
+  (range 2.02–5.27×). With 16 explicit syncs preserved per mixed trial
+  the ratio was 2.28× (1.57–4.01×). Both workloads improved in every pair.
+- At 1,200 µs spacing the paired throughput ratio was 1.00× (0.44–1.76×).
+  Only six pairs improved. Median acknowledgement latency rose in nine
+  pairs, with a median paired increase of 246 µs across all twelve.
+  Do not put a fixed waiting window on the mounted path.
+- The 9,216 writes include backpressured producers. Under pressure, median
+  scheduling slip was 40.29 ms at width one and 8.24 ms at width four.
+  Ack latency begins at actual offer. It excludes that slip. The target
+  arrival schedule does not describe achieved IOPS. Each row has just
+  128 samples, so its p99 is the second slowest observation. Repeat with
+  longer runs and explicit fairness checks before choosing a policy.
 
 ## Read measurements
 
@@ -83,7 +153,9 @@ accounting and all reopened bytes outside timing.
 
 [Queue tests](../platform/linux/examples/perf/targets/queue/tests.rs)
 exercise full admission, expiration, cancellation racing with sealing,
-repeat offsets, receiver loss, closure and error delivery. A group of
+repeat offsets, receiver loss, closure and error delivery. A separate
+reopen check verifies that cancelled and expired writes are absent and
+an expired sync adds no barrier. A group of
 four, a sync singleton and a trailing write cover **278 interruptions**.
 At each write and flush inject I/O errors and power cuts on both edges.
 Exercise six torn prefixes per write and three persistence masks per flush.

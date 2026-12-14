@@ -2,7 +2,7 @@
 // Copyright 2026 Umut Deniz Balkan
 
 //! Opt-in process-wide counters for one benchmark run at a time. Sampling
-//! assumes quiescent boundaries. These never participate in synchronization.
+//! assumes quiescent boundaries. Only the sampler waits on the probe count.
 use astrafs_core::{
     Block,
     fs::{FileError, FileSystem, Handle},

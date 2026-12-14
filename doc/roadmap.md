@@ -10,7 +10,7 @@ promised dates or reserved GitHub numbers.
 | --- | --- |
 | [#25 · PERF1](https://github.com/umutdenizbalkan/AstraFS/pull/25) | Merged buffered control and ext4, XFS and Btrfs comparison |
 | [#26 · PERF2](https://github.com/umutdenizbalkan/AstraFS/pull/26) | Five barriers, publication before drain and crash evidence for preformed groups |
-| [PERF3](perf3.md) on PERF2 | Controlled Linux reads, independent arrivals, queue failures and sync boundaries |
+| [#27 · PERF3](https://github.com/umutdenizbalkan/AstraFS/pull/27) on PERF2 | Controlled Linux reads, independent arrivals, [queue failures and sync boundaries](perf3.md) |
 
 Review PERF2 first. Compare PERF3 against PERF2 so the journal changes
 are reviewed once. Neither experiment authorizes a mounted policy change.
