@@ -9,13 +9,17 @@ mod check;
 mod record;
 mod transaction;
 
+use crate::group::Group;
 use crate::metadata::pages::{Root, Snapshot};
 
 use crate::{
     Block, BlockDevice, CatalogError, FreshImage, Header, Metadata, Probe, ReadBlocks,
     RecoveryError, RecoveryLimits, RecoveryResource, RecoveryStorage, probe, volume,
 };
-pub use check::{Accounting, CheckError, CheckFailure, CheckReport, fsck, fsck_with_limits};
+pub use check::{
+    Accounting, CheckError, CheckFailure, CheckReport, fsck, fsck_volume, fsck_with_limits,
+    inspect_volume,
+};
 #[cfg(target_has_atomic = "8")]
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::{num::NonZeroU64, ops::Range};
@@ -60,10 +64,11 @@ impl CatalogFormat {
     }
 }
 
-/// The journal covers a reserved prefix after the v0 headers. Neither the
+/// Each journal covers the reserved prefix of its own group. Neither the
 /// journal nor the metadata homes are available for file allocation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JournalLayout {
+    group: Option<Group>,
     header: Header,
     capacity: usize,
     metadata_blocks: u64,
@@ -76,7 +81,13 @@ impl JournalLayout {
         capacity: usize,
         metadata_blocks: u64,
         format: CatalogFormat,
+        group: Option<Group>,
     ) -> Option<Self> {
+        if let Some(g) = group
+            && (format != CatalogFormat::Incremental || capacity != g.capacity())
+        {
+            return None;
+        }
         if format != CatalogFormat::Compact
             && (metadata_blocks != format.slots() as u64 || capacity <= format.slots())
         {
@@ -85,16 +96,53 @@ impl JournalLayout {
         if !(1..=MAX_UPDATES - format.cache_slots()).contains(&capacity) || metadata_blocks == 0 {
             return None;
         }
-        let first_data = (PAYLOAD + capacity as u64).checked_add(metadata_blocks)?;
-        if first_data >= header.geometry.blocks() {
+        let start = group.map_or(CHECKPOINT, |g| g.range().start);
+        let end = group.map_or(header.geometry.blocks(), |g| g.range().end);
+        let first_data = (start + 2 + capacity as u64).checked_add(metadata_blocks)?;
+        if end > header.geometry.blocks() || first_data >= end {
             return None;
         }
         Some(Self {
+            group,
             header,
             capacity,
             metadata_blocks,
             format,
         })
+    }
+
+    pub(crate) fn grouped(header: Header, group: Group) -> Option<Self> {
+        let format = CatalogFormat::Incremental;
+        Self::new(
+            header,
+            group.capacity(),
+            format.slots() as u64,
+            format,
+            Some(group),
+        )
+    }
+
+    /// None identifies the original single-group formats.
+    pub fn group(self) -> Option<Group> {
+        self.group
+    }
+
+    pub(crate) fn binding(self) -> u64 {
+        self.group
+            .map_or(self.header.generation.get(), Group::binding)
+    }
+
+    pub fn checkpoint(self) -> u64 {
+        self.group.map_or(CHECKPOINT, |g| g.range().start)
+    }
+
+    pub fn commit_block(self) -> u64 {
+        self.checkpoint() + 1
+    }
+
+    pub fn payload_range(self) -> Range<u64> {
+        let start = self.checkpoint() + 2;
+        start..start + self.capacity as u64
     }
 
     pub fn header(self) -> Header {
@@ -115,12 +163,15 @@ impl JournalLayout {
     }
 
     pub fn metadata_range(self) -> Range<u64> {
-        let start = PAYLOAD + self.capacity as u64;
+        let start = self.payload_range().end;
         start..start + self.metadata_blocks
     }
 
     pub fn data_range(self) -> Range<u64> {
-        self.metadata_range().end..self.header.geometry.blocks()
+        self.metadata_range().end
+            ..self
+                .group
+                .map_or(self.header.geometry.blocks(), |g| g.range().end)
     }
 
     fn permits(self, kind: BlockKind, home: u64) -> bool {
@@ -259,17 +310,30 @@ impl<'d, D: FreshImage> Journal<'d, D> {
             volume_id,
             generation: NonZeroU64::MIN,
         };
-        let layout = JournalLayout::new(header, capacity, metadata_blocks, format)
+        let layout = JournalLayout::new(header, capacity, metadata_blocks, format, None)
             .ok_or(JournalError::InvalidLayout)?;
         volume::format_with_geometry(device, geometry, volume_id, scratch)
             .map_err(JournalError::Volume)?;
+        Self::initialize_controls(device, layout, scratch)
+    }
+}
+
+impl<'d, D: BlockDevice> Journal<'d, D> {
+    pub(crate) fn initialize_controls(
+        device: &'d mut D,
+        layout: JournalLayout,
+        scratch: &mut Block,
+    ) -> Result<Self, JournalError<D::Error>> {
         let io = |source| JournalError::Io {
             phase: Phase::Initialize,
             source,
         };
-        for role in [CHECKPOINT, COMMIT] {
+        for (role, block) in [
+            (CHECKPOINT, layout.checkpoint()),
+            (COMMIT, layout.commit_block()),
+        ] {
             record::encode(layout, role, 0, &[], Publication::default(), scratch);
-            device.write(role, scratch).map_err(io)?;
+            device.write(block, scratch).map_err(io)?;
         }
         device.flush().map_err(io)?;
         Ok(Self {
@@ -327,6 +391,7 @@ struct View<'a, const N: usize> {
     torn_control: Option<u64>,
 }
 
+#[derive(Clone, Copy)]
 enum Mode {
     Inspect,
     Diagnose,
@@ -341,7 +406,27 @@ fn read_view<'a, D: ReadBlocks, const N: usize>(
     mode: Mode,
 ) -> Result<View<'a, N>, RecoveryError<D::Error>> {
     let volume = probe(device, scratch).map_err(JournalError::Volume)?;
-    let (mut journal, torn_control) = Journal::from_probe(device, scratch, volume)?;
+    read_selected(
+        device,
+        scratch,
+        images,
+        storage,
+        limits,
+        mode,
+        (volume, None),
+    )
+}
+
+fn read_selected<'a, D: ReadBlocks, const N: usize>(
+    device: &mut D,
+    scratch: &mut Block,
+    images: &mut [Block],
+    storage: RecoveryStorage<'a, N>,
+    limits: RecoveryLimits,
+    mode: Mode,
+    (volume, group): (Probe, Option<Group>),
+) -> Result<View<'a, N>, RecoveryError<D::Error>> {
+    let (mut journal, torn_control) = Journal::from_probe(device, scratch, volume, group)?;
     // The validated commit descriptor is still in scratch. Retain only
     // metadata claims from an intact, checkpointed version of this commit.
     let checkpoint = if matches!(mode, Mode::Diagnose)
@@ -373,35 +458,50 @@ impl<'d, D: ReadBlocks> Journal<'d, D> {
     /// and transactions until replay validates and installs its after-images.
     pub fn open(device: &'d mut D, scratch: &mut Block) -> Result<Self, JournalError<D::Error>> {
         let volume = probe(device, scratch).map_err(JournalError::Volume)?;
-        Self::from_probe(device, scratch, volume).map(|(journal, _)| journal)
+        Self::from_probe(device, scratch, volume, None).map(|(journal, _)| journal)
+    }
+
+    /// Open one explicitly named group, validating the directory first.
+    pub fn open_group(
+        device: &'d mut D,
+        id: u32,
+        scratch: &mut Block,
+    ) -> Result<Self, JournalError<D::Error>> {
+        let (volume, groups) = crate::discover(device, scratch).map_err(JournalError::Volume)?;
+        let group = groups
+            .and_then(|table| table.group(id))
+            .ok_or(JournalError::WrongGroup)?;
+        Self::from_probe(device, scratch, volume, Some(group)).map(|(journal, _)| journal)
     }
 
     fn from_probe(
         device: &'d mut D,
         scratch: &mut Block,
         volume: Probe,
+        group: Option<Group>,
     ) -> Result<(Self, Option<u64>), JournalError<D::Error>> {
         let header = volume.header;
         if header.geometry.blocks() <= PAYLOAD {
             return Err(JournalError::InvalidLayout);
         }
-        let mut read = |role| -> Result<_, JournalError<D::Error>> {
+        let start = group.map_or(CHECKPOINT, |g| g.range().start);
+        let mut read = |role, block| -> Result<_, JournalError<D::Error>> {
             device
-                .read(role, scratch)
+                .read(block, scratch)
                 .map_err(|source| JournalError::Io {
                     phase: Phase::Inspect,
                     source,
                 })?;
-            Ok(record::decode(scratch, role, header)?)
+            Ok(record::decode(scratch, role, header, group)?)
         };
-        let (layout, checkpoint) = read(CHECKPOINT)?;
-        let (other, commit) = read(COMMIT)?;
+        let (layout, checkpoint) = read(CHECKPOINT, start)?;
+        let (other, commit) = read(COMMIT, start + 1)?;
         if layout != other {
             return Err(RecordError::Conflict.into());
         }
         let torn_control = match (&checkpoint, &commit) {
-            (Record::Prefix { .. }, _) => Some(CHECKPOINT),
-            (_, Record::Prefix { .. }) => Some(COMMIT),
+            (Record::Prefix { .. }, _) => Some(start),
+            (_, Record::Prefix { .. }) => Some(start + 1),
             _ => None,
         };
         let (state, publication) = record::select(layout.format, checkpoint, commit)?;
@@ -440,9 +540,7 @@ impl<'d, D: ReadBlocks> Journal<'d, D> {
     /// Never expose partially installed data through a journal session.
     pub fn read_home(&mut self, home: u64, out: &mut Block) -> Result<(), JournalError<D::Error>> {
         self.clean_sequence()?;
-        if !(self.layout.metadata_range().start..self.layout.header.geometry.blocks())
-            .contains(&home)
-        {
+        if !(self.layout.metadata_range().start..self.layout.data_range().end).contains(&home) {
             return Err(JournalError::InvalidTarget(home));
         }
         self.io(Phase::Read, |d| d.read(home, out))
@@ -624,8 +722,11 @@ impl<'d, D: ReadBlocks> Journal<'d, D> {
         let images = images
             .get_mut(..count)
             .ok_or(JournalError::ScratchTooSmall { required: count })?;
-        self.io(Phase::Inspect, |d| d.read(COMMIT, descriptor))?;
-        let (layout, record) = record::decode(descriptor, COMMIT, self.layout.header)?;
+        let commit = self.layout.commit_block();
+        let payload = self.layout.payload_range().start;
+        self.io(Phase::Inspect, |d| d.read(commit, descriptor))?;
+        let (layout, record) =
+            record::decode(descriptor, COMMIT, self.layout.header, self.layout.group)?;
         if layout != self.layout
             || record
                 != (Record::Complete {
@@ -637,7 +738,7 @@ impl<'d, D: ReadBlocks> Journal<'d, D> {
             return Err(RecordError::Conflict.into());
         }
         for (i, image) in images.iter_mut().enumerate() {
-            self.io(Phase::Inspect, |d| d.read(PAYLOAD + i as u64, image))?;
+            self.io(Phase::Inspect, |d| d.read(payload + i as u64, image))?;
             let (home, expected) = record::entry(descriptor, i);
             if record::payload_crc(layout, home, image) != expected {
                 return Err(RecordError::PayloadChecksum { slot: i }.into());
@@ -685,7 +786,8 @@ impl<'d, D: BlockDevice> Journal<'d, D> {
             self.publication,
             scratch,
         );
-        self.io(Phase::Checkpoint, |d| d.write(CHECKPOINT, scratch))?;
+        let checkpoint = self.layout.checkpoint();
+        self.io(Phase::Checkpoint, |d| d.write(checkpoint, scratch))?;
         self.io(Phase::Checkpoint, D::flush)?;
         self.state = JournalState::Clean { sequence };
         Ok(())

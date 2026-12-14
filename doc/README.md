@@ -8,10 +8,15 @@ A future YARM userspace server should be able to reuse the same core.
 FUSE, write a file and read it back after remount. The default uses
 write-through caching. Writeback is experimental. Use private test images only.
 
+[AFS-GROUP1](group1.md) adds `format IMAGE BLOCKS --groups COUNT` for
+2–64 persistent storage groups. Each has its own namespace, free space
+and journal. Mount one root with `mount IMAGE DIRECTORY --group ID`.
+One writer holds the whole image. [AFS-CONC2](TODO.md#milestone-order-after-group1)
+will address parallel writers and shared flush failures.
+
 [AFS-FSCK1](fsck.md) adds `astrafs-linux fsck IMAGE` for unmounted images.
-It checks the restart view, counts reachable names and verifies the data
-partition without writing, flushing or replaying. The next milestone is
-[AFS-GROUP1](TODO.md#milestone-order-after-fsck1) for persistent storage groups.
+It checks every group's restart view, counts reachable names and verifies
+the data partition without writing, flushing or replaying.
 
 [AFS-HARDEN4](harden4.md) documents the Linux FUSE and test mapping
 boundaries. It checks handle capacity before creating names and uses
@@ -110,16 +115,15 @@ cargo build -p astrafs-core --no-default-features --target x86_64-unknown-none
 ## Project map
 
 Three crates share the stable workspace. The [test workspace](harden3.md#evidence)
-keeps nightly instrumentation separate. Future work includes parallel
-storage groups and a journal per group.
+keeps nightly instrumentation separate.
 
-| Area | Working through AFS-FSCK1 | Planned |
+| Area | Working through AFS-GROUP1 | Planned |
 | --- | --- | --- |
-| `core/` | device, checksum, header, volume, allocator, btree, inode, directory, file extents, transaction, journal, recovery, header repair, file operations, paged catalog, incremental updates, shared positional reads, offline diagnosis | dynamic metadata, snapshot |
+| `core/` | device, checksum, header, volume, allocator, btree, inode, directory, file extents, transaction, journal, recovery, header repair, file operations, paged catalog, incremental updates, shared positional reads, storage groups, offline diagnosis | dynamic metadata, snapshot |
 | `platform/` | simulator, Linux file images, FUSE read workers | yarm |
 | `fuzz/` | header, compact and paged catalogs, recovery, incremental publication | broader metadata graphs |
 | `tools/` | format, inspect, fsck and mount in the Linux CLI | opt-in repair, benchmark |
-| `tests/` | File, metadata, tree, allocator, crash, corruption and single-group concurrency tests | cross-group contention |
+| `tests/` | File, metadata, tree, allocator, crash, corruption, group isolation and single-group concurrency tests | cross-group contention |
 
 The [pre-Linux review](pre-linux1-review.md) records CORE7 device traffic.
 The [work checklist](TODO.md) tracks remaining Linux semantics, cross-group

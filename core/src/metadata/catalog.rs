@@ -43,6 +43,13 @@ impl<'a, const N: usize> Metadata<'a, N> {
             start,
             group.data_range().start - start,
         )?)?;
+        // Exclude every later group from this allocator as well.
+        let end = group.data_range().end;
+        if end < geometry.blocks() {
+            state
+                .free
+                .reserve(Extent::new(geometry, end, geometry.blocks() - end)?)?;
+        }
         state.group = Some(group);
         Ok(state)
     }
@@ -213,7 +220,7 @@ impl<'a, const N: usize> Metadata<'a, N> {
             view.mappings as u64,
             free.free_extents().count() as u64,
             group.data_range().start,
-            self.geometry.blocks(),
+            group.data_range().end,
         ];
         for (slot, field) in out[32..PREFIX]
             .as_chunks_mut::<8>()

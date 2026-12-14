@@ -2,6 +2,8 @@
 // Copyright 2026 Umut Deniz Balkan
 
 //! Filesystem-level contracts for the version 2 and 3 controls and catalog.
+#[path = "paged/groups.rs"]
+mod groups;
 #[path = "paged/incremental.rs"]
 mod incremental;
 

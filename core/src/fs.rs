@@ -11,6 +11,7 @@ use crate::{
     Block, BlockDevice, DirEntry, Extent, FreshImage, Inode, InodeId, InodeKind, Metadata,
     MetadataError, RecoveryError, RecoveryLimits, RecoveryStorage,
     btree::DEFAULT_FANOUT,
+    group::GroupTable,
     journal::{
         BlockKind, CatalogFormat, Journal, JournalError, JournalLayout, JournalState, MAX_UPDATES,
         Transaction,
@@ -221,6 +222,66 @@ impl<'d, 'a, D: FreshImage, const W: usize, const N: usize> FileSystem<'d, 'a, D
             format,
             storage.scratch,
         )?;
+        Self::start_empty(journal, storage, handles)
+    }
+
+    /// Initialize independent version 4 journals with a shared pair of
+    /// volume headers. Publish neither header until all roots are durable.
+    pub fn format_grouped<const H: usize>(
+        device: &mut D,
+        volume_id: [u8; 16],
+        count: u32,
+        mut storage: FileStorage<'_, W, N>,
+        handles: &mut HandleTable<H>,
+    ) -> Result<GroupTable, D::Error> {
+        storage.validate()?;
+        if storage.banks[0].free.is_empty() {
+            return Err(FileError::InvalidBuffers);
+        }
+        let geometry = crate::volume::geometry(device).map_err(JournalError::Volume)?;
+        let capacity = W
+            .checked_sub(CatalogFormat::Incremental.cache_slots())
+            .ok_or(FileError::InvalidBuffers)?;
+        let table =
+            GroupTable::new(geometry, count, capacity).ok_or(JournalError::InvalidLayout)?;
+        let header = crate::Header {
+            geometry,
+            volume_id,
+            generation: core::num::NonZeroU64::MIN,
+        };
+        let io = |source| JournalError::Io {
+            phase: crate::journal::Phase::Initialize,
+            source,
+        };
+        if !device.claim_fresh().map_err(io)? {
+            return Err(JournalError::Volume(crate::Error::NotFresh).into());
+        }
+        for group in table.groups() {
+            let layout =
+                JournalLayout::grouped(header, group).ok_or(JournalError::InvalidLayout)?;
+            let journal = Journal::initialize_controls(device, layout, storage.scratch)?;
+            let [a, b] = &mut storage.banks;
+            let bank = FileStorage::<W, N> {
+                banks: [a.reborrow(), b.reborrow()],
+                scratch: storage.scratch,
+                images: storage.images,
+                reclaim: storage.reclaim,
+            };
+            FileSystem::start_empty(journal, bank, handles)?;
+        }
+        table.encode(header, storage.scratch);
+        for block in [0, 1] {
+            device.write(block, storage.scratch).map_err(io)?;
+            device.flush().map_err(io)?;
+        }
+        Ok(table)
+    }
+
+    fn start_empty<const H: usize>(
+        journal: Journal<'d, D>,
+        storage: FileStorage<'a, W, N>,
+        handles: &'a mut HandleTable<H>,
+    ) -> Result<Self, D::Error> {
         let mut fs = Self::start(journal, storage, handles, |journal, _, _, a| {
             Ok(Metadata::for_empty_group(
                 journal.layout(),
@@ -269,6 +330,47 @@ impl<'d, 'a, D: BlockDevice, const W: usize, const N: usize> FileSystem<'d, 'a, 
     ) -> Result<Self, D::Error> {
         storage.validate()?;
         let journal = Journal::open(device, storage.scratch)?;
+        Self::resume(journal, storage, handles, limits, accept)
+    }
+
+    /// Open only the named storage group. IDs and handles belong to its
+    /// namespace. A shared device error ends this exclusive session.
+    pub fn reopen_group<const H: usize>(
+        device: &'d mut D,
+        id: u32,
+        storage: FileStorage<'a, W, N>,
+        handles: &'a mut HandleTable<H>,
+    ) -> Result<Self, D::Error> {
+        Self::reopen_group_with_policy(
+            device,
+            id,
+            storage,
+            handles,
+            RecoveryLimits::default(),
+            |_, _| true,
+        )
+    }
+
+    pub fn reopen_group_with_policy<const H: usize>(
+        device: &'d mut D,
+        id: u32,
+        storage: FileStorage<'a, W, N>,
+        handles: &'a mut HandleTable<H>,
+        limits: RecoveryLimits,
+        accept: impl FnOnce(JournalLayout, &Metadata<'_, N>) -> bool,
+    ) -> Result<Self, D::Error> {
+        storage.validate()?;
+        let journal = Journal::open_group(device, id, storage.scratch)?;
+        Self::resume(journal, storage, handles, limits, accept)
+    }
+
+    fn resume<const H: usize>(
+        journal: Journal<'d, D>,
+        storage: FileStorage<'a, W, N>,
+        handles: &'a mut HandleTable<H>,
+        limits: RecoveryLimits,
+        accept: impl FnOnce(JournalLayout, &Metadata<'_, N>) -> bool,
+    ) -> Result<Self, D::Error> {
         let format = journal.layout().catalog_format();
         if W < format.slots() + format.cache_slots() {
             return Err(FileError::InvalidBuffers);

@@ -7,7 +7,7 @@
 mod image;
 mod mount;
 pub use image::{Image, ReadOnlyImage};
-pub use mount::{CacheMode, mount};
+pub use mount::{CacheMode, mount, mount_group};
 
 mod workspace;
 pub use workspace::{MIN_BLOCKS, MIN_PAGED_BLOCKS, Workspace};
@@ -41,6 +41,34 @@ fn create(path: &Path, blocks: u64, volume_id: [u8; 16], format: CatalogFormat) 
             "image too small for journal and data",
         ));
     }
+    create_with(path, blocks, |work, device| match format {
+        CatalogFormat::Compact => work.format(device, volume_id),
+        CatalogFormat::Paged => work.format_paged(device, volume_id),
+        CatalogFormat::Incremental => work.format_incremental(device, volume_id),
+    })
+}
+
+/// Create a fresh, partitioned image. Reject invalid layouts before creating a file.
+pub fn format_grouped(path: &Path, blocks: u64, volume_id: [u8; 16], count: u32) -> io::Result<()> {
+    astrafs_core::Geometry::new(blocks)
+        .ok()
+        .and_then(|geo| astrafs_core::group::GroupTable::new(geo, count, workspace::PAGED_SLOTS))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected 2–64 groups with at least 46 blocks each after the two headers",
+            )
+        })?;
+    create_with(path, blocks, |work, device| {
+        work.format_grouped(device, volume_id, count)
+    })
+}
+
+fn create_with(
+    path: &Path,
+    blocks: u64,
+    init: impl FnOnce(&mut Workspace, &mut Image) -> Result<(), astrafs_core::fs::FileError<io::Error>>,
+) -> io::Result<()> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -48,12 +76,7 @@ fn create(path: &Path, blocks: u64, volume_id: [u8; 16], format: CatalogFormat) 
     let dir = File::open(parent)?;
     let mut device = Image::create(path, blocks)?;
     let mut work = Workspace::default();
-    match format {
-        CatalogFormat::Compact => work.format(&mut device, volume_id),
-        CatalogFormat::Paged => work.format_paged(&mut device, volume_id),
-        CatalogFormat::Incremental => work.format_incremental(&mut device, volume_id),
-    }
-    .map_err(operation_error)?;
+    init(&mut work, &mut device).map_err(operation_error)?;
     dir.sync_all()
 }
 
@@ -61,6 +84,13 @@ fn create(path: &Path, blocks: u64, volume_id: [u8; 16], format: CatalogFormat) 
 pub fn inspect(path: &Path) -> io::Result<Inspection> {
     Workspace::default()
         .inspect(&mut ReadOnlyImage::open(path)?)
+        .map_err(operation_error)
+}
+
+/// Inspect all groups, preserving the original single-image API.
+pub fn inspect_volume(path: &Path) -> io::Result<Vec<Inspection>> {
+    Workspace::default()
+        .inspect_volume(&mut ReadOnlyImage::open(path)?)
         .map_err(operation_error)
 }
 
@@ -84,13 +114,23 @@ impl FsckError {
 
 /// Diagnose a regular file under a shared lock. Do not mount, replay or repair.
 pub fn fsck(path: &Path) -> Result<CheckReport, FsckError> {
-    let mut image = ReadOnlyImage::open_checked(path).map_err(|err| match err {
+    Workspace::default()
+        .fsck(&mut checked_image(path)?)
+        .map_err(FsckError::Check)
+}
+
+/// Check the entire volume and discard partial results on failure.
+pub fn fsck_volume(path: &Path) -> Result<Vec<CheckReport>, FsckError> {
+    Workspace::default()
+        .fsck_volume(&mut checked_image(path)?)
+        .map_err(FsckError::Check)
+}
+
+fn checked_image(path: &Path) -> Result<ReadOnlyImage, FsckError> {
+    ReadOnlyImage::open_checked(path).map_err(|err| match err {
         image::OpenError::Io(e) => FsckError::Open(e),
         image::OpenError::Length(bytes) => FsckError::InvalidLength { bytes },
-    })?;
-    Workspace::default()
-        .fsck(&mut image)
-        .map_err(FsckError::Check)
+    })
 }
 
 fn operation_error(error: impl std::fmt::Debug) -> io::Error {

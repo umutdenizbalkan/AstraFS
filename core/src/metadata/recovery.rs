@@ -182,11 +182,25 @@ impl<'a> Reader<'a> {
         if start < group.data_range().start {
             return Err(error);
         }
-        Extent::new(group.header().geometry, start, blocks).map_err(|_| error)
+        let run = Extent::new(group.header().geometry, start, blocks).map_err(|_| error)?;
+        if run.end() > group.data_range().end {
+            return Err(error);
+        }
+        Ok(run)
     }
 }
 
 impl<'a, const N: usize> RecoveryStorage<'a, N> {
+    pub(crate) fn reborrow(&mut self) -> RecoveryStorage<'_, N> {
+        RecoveryStorage {
+            pages: self.pages,
+            inodes: self.inodes,
+            entries: self.entries,
+            mappings: self.mappings,
+            free: self.free,
+        }
+    }
+
     pub(crate) fn decode<E>(
         self,
         group: JournalLayout,
@@ -235,7 +249,8 @@ impl<'a, const N: usize> RecoveryStorage<'a, N> {
         let mappings = input.count()?;
         let runs = input.count()?;
         let geometry = group.header().geometry;
-        if input.number()? != group.data_range().start || input.number()? != geometry.blocks() {
+        if input.number()? != group.data_range().start || input.number()? != group.data_range().end
+        {
             return Err(Bad::WrongGeometry.into());
         }
 

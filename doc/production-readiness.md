@@ -23,7 +23,10 @@ milestone history and implementation tasks in the [work checklist](TODO.md).
   and repeated recovery. [HARDEN2](harden2.md#backing-errors) controls the
   surviving bytes in a test filesystem.
 - [x] Ship [read-only consistency diagnosis](fsck.md#verification) for
-  single-group v1–v3 images. Extend it before admitting new layouts.
+  single-group v1–v3 images.
+- [x] Check [v4 group ownership](group1.md#verification) in read-only
+  diagnosis, including the shared directory, local reservations, redo
+  destinations and complete data partition in each group.
 - [ ] Define the file data integrity policy and demonstrate repeatable,
   interruption-safe opt-in repair. FSCK1 checks active redo payloads.
   Checkpointed file contents have no persistent integrity guarantee.
@@ -48,8 +51,10 @@ milestone history and implementation tasks in the [work checklist](TODO.md).
 - [ ] Verify publication and reclamation with parallel readers and writers,
   ordered locking, cancellation, stale completions, cross-group operations
   and bounded progress. [CONC1](conc1.md) covers parallel file reads,
-  one serialized writer and bounded contention tests. Kernel interruption
-  and progress under prolonged stalls remain open.
+  one serialized writer and bounded contention tests. [GROUP1](group1.md#publication-and-restart)
+  tests isolated recovery and shared flush failures with one writer.
+  Concurrent writers, kernel interruption and progress under prolonged
+  stalls remain open.
 
 ## Performance qualification
 

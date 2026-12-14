@@ -10,18 +10,14 @@ The [Linux guide](linux.md) describes the first working mount. See
 [Linux integration](#linux-integration) for remaining checks and the
 [pre-Linux review](pre-linux1-review.md) for baseline device traffic.
 
-## Milestone order after FSCK1
+## Milestone order after GROUP1
 
 Keep the [CORE7 operation counts](pre-linux1-review.md#what-one-operation-costs-today)
 and [CORE9 publication traces](core9.md#verification) as regression references.
 Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
 
-- [ ] **AFS-GROUP1** — Define an opt-in persistent layout with stable group
-  identities, disjoint block ranges, independent allocators, journals and
-  metadata roots. Preserve old formats. Extend FSCK1 to check group ownership.
-  Specify shared flush and failure scope, restart and future data integrity
-  metadata before freezing the layout. Test group recovery and isolation.
-- [ ] **AFS-CONC2** — After GROUP1, run independent writers on one volume.
+- [ ] **AFS-CONC2** — Run independent writers on one [grouped volume](group1.md).
+  Coordinate in-flight operations across the shared flush and failure domain.
   Order groups by stable ID before acquiring lower-level locks. Test
   contention, progress with a stalled peer and ambiguous shared barriers.
   Refuse atomic cross-group mutations until a durable coordination protocol
@@ -68,6 +64,13 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
   writes. Verify [commit and replay cuts](../platform/simulator/tests/paged/incremental.rs)
   and [failed syncs](../platform/linux/tests/mounted/backing.rs) for
   one exclusive session. Versions 1 and 2 retain full snapshots.
+- [x] **AFS-GROUP1** — Add [opt-in fixed storage groups](group1.md) with
+  stable identities, disjoint ranges, separate free maps, journals and
+  namespace roots. Preserve v1–v3. Check ownership across the whole image
+  in FSCK. Verify [recovery, isolation and shared flush failures](../platform/simulator/tests/paged/groups.rs)
+  and [Linux selection](../platform/linux/tests/images/groups.rs). Specify
+  [future integrity metadata](group1.md#file-data-integrity-remains-open).
+  Each mount selects one root. Writers remain serialized.
 - [ ] Define a migration path and support metadata beyond the fixed page
   reservation. Specify page ownership, reachability and safe reclamation
   before introducing shared or dynamically allocated metadata.
@@ -299,6 +302,9 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
 These are directions to evaluate. Proposed sizes and mechanisms remain open
 until measurements and compatibility tests support a decision.
 
+- [ ] Design a shared namespace and group placement policy. Specify the
+  behavior of full groups, online growth, balancing and crash-safe migration
+  before allowing reassignment or allocation across group boundaries.
 - [ ] After GROUP1 and CONC2, evaluate circular journals, parallel recovery
   and an atomic cross-group commit protocol with independently replayable
   decisions. Exercise repeated interruption before enabling cross-group rename.

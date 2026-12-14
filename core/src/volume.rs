@@ -5,7 +5,7 @@ use core::num::NonZeroU64;
 
 use crate::{
     Block, BlockDevice, Damage, DecodeError, FreshImage, Geometry, GeometryError, Header,
-    ReadBlocks,
+    ReadBlocks, group::GroupTable,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,6 +19,7 @@ pub enum Error<E> {
     NoValidHeader([Damage; 2]),
     IdentityConflict,
     GenerationConflict,
+    GroupTableConflict,
     GeometryConflict,
     CapacityMismatch { declared: u64, actual: u64 },
 }
@@ -75,12 +76,14 @@ pub(crate) fn format_with_geometry<D: FreshImage>(
     Ok(header)
 }
 
+type Decoded = (Header, Option<GroupTable>);
+
 enum CopyState {
-    Valid(Header),
+    Valid(Decoded),
     Damaged(Damage),
 }
 
-fn classify<E>(block: u64, decoded: Result<Header, DecodeError>) -> Result<CopyState, Error<E>> {
+fn classify<E>(block: u64, decoded: Result<Decoded, DecodeError>) -> Result<CopyState, Error<E>> {
     match decoded {
         Ok(header) => Ok(CopyState::Valid(header)),
         Err(DecodeError::Damaged(reason)) => Ok(CopyState::Damaged(reason)),
@@ -91,20 +94,41 @@ fn classify<E>(block: u64, decoded: Result<Header, DecodeError>) -> Result<CopyS
 /// Inspect both copies using one scratch block. Never repair, write or flush.
 /// Reads include any pending writes. Use a freshly reopened image for crash tests.
 pub fn probe<D: ReadBlocks>(device: &mut D, scratch: &mut Block) -> Result<Probe, Error<D::Error>> {
+    read_volume(device, scratch, false).map(|(probe, _)| probe)
+}
+
+/// Discover both legacy and grouped volumes. A grouped volume requires an
+/// explicit ID for writable reopen. Never silently select its first group.
+pub fn discover<D: ReadBlocks>(
+    device: &mut D,
+    scratch: &mut Block,
+) -> Result<(Probe, Option<GroupTable>), Error<D::Error>> {
+    read_volume(device, scratch, true)
+}
+
+fn read_volume<D: ReadBlocks>(
+    device: &mut D,
+    scratch: &mut Block,
+    allow_groups: bool,
+) -> Result<(Probe, Option<GroupTable>), Error<D::Error>> {
     use CopyState::{Damaged, Valid};
 
     let actual = geometry(device)?;
     // Attempt both reads, even if the first failed. I/O errors take precedence
     // over semantic errors and can never silently downgrade redundancy.
-    let a = device.read(0, scratch).map(|()| Header::decode(scratch));
-    let b = device.read(1, scratch).map(|()| Header::decode(scratch));
+    let a = device
+        .read(0, scratch)
+        .map(|()| Header::decode_volume(scratch, allow_groups));
+    let b = device
+        .read(1, scratch)
+        .map(|()| Header::decode_volume(scratch, allow_groups));
     let (a, b) = (a.map_err(Error::Io)?, b.map_err(Error::Io)?);
 
-    let (header, selected_block, redundancy) = match (classify(0, a)?, classify(1, b)?) {
+    let ((header, groups), selected_block, redundancy) = match (classify(0, a)?, classify(1, b)?) {
         (Damaged(a), Damaged(b)) => return Err(Error::NoValidHeader([a, b])),
         (Valid(h), Damaged(reason)) => (h, 0, Redundancy::Degraded(reason)),
         (Damaged(reason), Valid(h)) => (h, 1, Redundancy::Degraded(reason)),
-        (Valid(a), Valid(b)) => {
+        (Valid((a, ga)), Valid((b, gb))) => {
             if a.volume_id != b.volume_id {
                 return Err(Error::IdentityConflict);
             }
@@ -114,10 +138,13 @@ pub fn probe<D: ReadBlocks>(device: &mut D, scratch: &mut Block) -> Result<Probe
             if a.geometry != b.geometry {
                 return Err(Error::GeometryConflict);
             }
+            if ga != gb {
+                return Err(Error::GroupTableConflict);
+            }
             if b.generation > a.generation {
-                (b, 1, Redundancy::Both)
+                ((b, gb), 1, Redundancy::Both)
             } else {
-                (a, 0, Redundancy::Both)
+                ((a, ga), 0, Redundancy::Both)
             }
         }
     };
@@ -127,11 +154,14 @@ pub fn probe<D: ReadBlocks>(device: &mut D, scratch: &mut Block) -> Result<Probe
             actual: actual.blocks(),
         });
     }
-    Ok(Probe {
-        header,
-        selected_block,
-        redundancy,
-    })
+    Ok((
+        Probe {
+            header,
+            selected_block,
+            redundancy,
+        },
+        groups,
+    ))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

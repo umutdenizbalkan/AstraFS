@@ -46,9 +46,16 @@ Other fields and detailed Rust error names may evolve.
 
 Codes 0–3 print a summary on stdout. A recognized strict prefix tear
 also prints `torn_control=2` for a checkpoint or `torn_control=3` for a
-commit. A torn checkpoint leaves the new commit authoritative. A torn
+commit on a legacy image. Grouped images report the physical control
+block and group ID. A torn checkpoint leaves the new commit authoritative. A torn
 commit leaves the old checkpoint authoritative. These outcomes follow
 the [journal crash model](journal.md). The checker leaves the tear intact.
+
+On a [grouped image](group1.md) codes 0–3 summarize all groups. Any
+pending group sets bit 1 and a degraded shared header sets bit 0. The
+totals include the two global headers once. Each group reports its own
+reserved blocks, sequence and pending images. Failures include `group`
+when the directory selected a group.
 
 Failures go to stderr. Validation stops at the first failure and suppresses
 the success summary. A failed read, invalid individual header, individual
@@ -72,11 +79,12 @@ homes cannot override the selected view.
 | [v1 compact](recovery.md) | The catalog matches the selected sequence, volume ID and data geometry. Controls bind the header generation. |
 | [v2 paged](core8.md) | The selected root checksum, sequence and header generation bind the ordered active pages. Pending metadata supplies the full set. |
 | [v3 incremental](core9.md) | Validate the root binding, predecessor when available, changed page set and per-page generations. An unchanged page can be older than its root. A data-only commit can be newer than the entire catalog. |
+| [v4 grouped](group1.md) | Require the canonical partition and group binding on both complete controls, the selected root and active pages. Apply v3 rules separately inside each group's bounds. |
 
 When both controls are complete at the same sequence, diagnosis also
 compares the descriptor's metadata claims with the installed catalog.
 It requires the compact catalog entry in v1, every active page in v2 and
-the changed pages in v3. A descriptor with a valid control checksum can
+the changed pages in v3 and v4. A descriptor with a valid control checksum can
 still disagree with the installed page checksums. This yields
 `InvalidRecord(Conflict)` even if ordinary inspection can open the checkpoint.
 The check skips this comparison for a torn commit. A v1 CRC over the
@@ -94,7 +102,7 @@ decoded tables for two [independent checks](../core/src/metadata/check.rs).
    adding files or physical allocations.
 2. Sort file mappings by physical start in place. Merge them with ordered
    free runs. Require each run to start at the running cursor, beginning
-   after all reservations and ending exactly at the volume boundary. This
+   after all reservations and ending at the group boundary. This
    detects an overlap even if a gap elsewhere balances the block totals.
    A sparse hole consumes no blocks. An allocated partial tail still owns
    its complete block.
@@ -118,12 +126,15 @@ their destinations without inventing a persistent owner.
   Use a stable copy. Other programs can bypass locks and timestamp checks.
   Reads can update host access time. A successful check cannot establish
   that pending host cache writes will survive power loss.
-- Scope is one fixed storage group. None of these formats records an
+- Use `journal::fsck_volume` or `astrafs_linux::fsck_volume` for either
+  header version. The core reuses the same scratch storage across groups.
+  The single-group entry points reject grouped images.
+- None of these formats records an
   allocation reuse generation. The check cannot prove historical ownership,
   authenticate an image, detect arbitrary checkpointed file-data corruption
   or guarantee Linux mount eligibility. See [Linux admission](hardening.md#image-admission).
   Replay, repair and any writable reopen are separate operations.
-  [FSCK2](TODO.md#milestone-order-after-fsck1) tracks opt-in repair.
+  [FSCK2](TODO.md#milestone-order-after-group1) tracks opt-in repair.
 
 ## Verification
 
@@ -140,6 +151,8 @@ their destinations without inventing a persistent owner.
   results, mixed homes, stale log bytes, truncation, locks and invalid options.
   [Image tests](../platform/linux/tests/images.rs) compare results, read counts
   and zero writes or flushes across 512 deterministic mutations.
+- [Grouped image tests](group1.md#verification) cover resealed foreign
+  records, interrupted recovery, status aggregation and physical locations.
 - The [catalog](../fuzz/fuzz_targets/catalog.rs) and [incremental publication](../fuzz/fuzz_targets/publication.rs)
   properties also exercise diagnosis in Linux CI. These bounded runs do
   not qualify arbitrary untrusted images or physical storage.

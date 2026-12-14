@@ -11,16 +11,20 @@ use crate::{
     journal::{CatalogFormat, JournalLayout, MAX_CATALOG_PAGES},
 };
 
-fn root_magic(incremental: bool) -> &'static [u8; 8] {
-    if incremental {
+fn root_magic(incremental: bool, grouped: bool) -> &'static [u8; 8] {
+    if grouped {
+        b"AFSROOT4"
+    } else if incremental {
         b"AFSROOT3"
     } else {
         b"AFSROOT2"
     }
 }
 
-fn page_magic(incremental: bool) -> &'static [u8; 8] {
-    if incremental {
+fn page_magic(incremental: bool, grouped: bool) -> &'static [u8; 8] {
+    if grouped {
+        b"AFSPAGE4"
+    } else if incremental {
         b"AFSPAGE3"
     } else {
         b"AFSPAGE2"
@@ -72,20 +76,20 @@ pub(super) fn finish(
     previous: &[Block],
 ) -> usize {
     let incremental = layout.catalog_format() == CatalogFormat::Incremental;
-    root[..8].copy_from_slice(root_magic(incremental));
+    root[..8].copy_from_slice(root_magic(incremental, layout.group().is_some()));
     // Only an active page of the last validated snapshot may be reused.
     // A stale tail left by shrink is never a candidate.
     let previous_count = previous.first().map_or(0, |old| number(old, 104));
     let mut changed = false;
     let count = bytes.div_ceil(BODY);
     let home = layout.metadata_range().start;
-    let generation = layout.header().generation.get();
+    let generation = layout.binding();
     put(root, 96, home);
     put(root, 104, count as u64);
     put(root, 112, bytes as u64);
     put(root, 120, generation);
     for (i, page) in pages[..count].iter_mut().enumerate() {
-        page[..8].copy_from_slice(page_magic(incremental));
+        page[..8].copy_from_slice(page_magic(incremental, layout.group().is_some()));
         page[8..32].copy_from_slice(&root[8..32]);
         put(page, 32, home);
         put(page, 40, i as u64);
@@ -133,6 +137,7 @@ pub(crate) struct Root<'a> {
     pub(super) bytes: usize,
     count: usize,
     incremental: bool,
+    grouped: bool,
 }
 
 impl<'a> Root<'a> {
@@ -149,19 +154,19 @@ impl<'a> Root<'a> {
             return Err(Bad::BadChecksum);
         }
         let incremental = layout.catalog_format() == CatalogFormat::Incremental;
-        if &b[..8] != root_magic(incremental) {
+        if &b[..8] != root_magic(incremental, layout.group().is_some()) {
             return Err(Bad::UnsupportedFormat);
         }
         if sequence == 0 || !matches(b, 8, sequence) {
             return Err(Bad::WrongSequence);
         }
         let header = layout.header();
-        if b[16..32] != header.volume_id || !matches(b, 120, header.generation.get()) {
+        if b[16..32] != header.volume_id || !matches(b, 120, layout.binding()) {
             return Err(Bad::WrongVolume);
         }
         let home = layout.metadata_range().start;
         if !matches(b, 80, layout.data_range().start)
-            || !matches(b, 88, header.geometry.blocks())
+            || !matches(b, 88, layout.data_range().end)
             || !matches(b, 96, home)
         {
             return Err(Bad::WrongGeometry);
@@ -190,6 +195,7 @@ impl<'a> Root<'a> {
             block: b,
             count,
             incremental,
+            grouped: layout.group().is_some(),
             bytes,
         })
     }
@@ -223,7 +229,7 @@ impl<'a> Root<'a> {
                 return Err(Bad::BadChecksum);
             }
             let len = used(self.bytes, i);
-            if &page[..8] != page_magic(self.incremental)
+            if &page[..8] != page_magic(self.incremental, self.grouped)
                 || !published_at(page, self.page_generation(i))
                 || page[16..32] != self.block[16..32]
                 || page[32..40] != self.block[96..104]

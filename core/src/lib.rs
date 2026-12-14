@@ -10,6 +10,7 @@ mod btree;
 mod checksum;
 mod device;
 pub mod fs;
+pub mod group;
 mod header;
 pub mod journal;
 mod metadata;
@@ -27,4 +28,4 @@ pub use metadata::{
     MAX_NAME_LEN, Mapping, Metadata, MetadataError, RecoveryError, RecoveryLimits,
     RecoveryResource, RecoveryStorage,
 };
-pub use volume::{Error, HeaderRepair, Probe, Redundancy, format, probe, repair_header};
+pub use volume::{Error, HeaderRepair, Probe, Redundancy, discover, format, probe, repair_header};

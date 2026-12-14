@@ -8,7 +8,8 @@ use astrafs_core::{
     journal::{CheckFailure, JournalState},
 };
 use astrafs_linux::{
-    CacheMode, FsckError, format, format_incremental, format_paged, fsck, inspect, mount,
+    CacheMode, FsckError, format, format_grouped, format_incremental, format_paged, fsck_volume,
+    inspect_volume, mount, mount_group,
 };
 use std::{
     env,
@@ -18,14 +19,15 @@ use std::{
     process::ExitCode,
 };
 
-const USAGE: &str = "usage: astrafs-linux format IMAGE BLOCKS [--paged | --incremental]
+const USAGE: &str =
+    "usage: astrafs-linux format IMAGE BLOCKS [--paged | --incremental | --groups COUNT]
        astrafs-linux inspect IMAGE
        astrafs-linux fsck IMAGE
-       astrafs-linux mount IMAGE EMPTY_DIRECTORY [--writeback]
+       astrafs-linux mount IMAGE EMPTY_DIRECTORY [--group ID] [--writeback]
 unmount with fusermount3 -u DIRECTORY";
 
 fn check(path: &Path) -> io::Result<ExitCode> {
-    let report = match fsck(path) {
+    let reports = match fsck_volume(path) {
         Ok(report) => report,
         Err(err) => {
             let (status, code) = match err.kind() {
@@ -40,6 +42,9 @@ fn check(path: &Path) -> io::Result<ExitCode> {
                 FsckError::Open(e) => writeln!(out, " open={e}")?,
                 FsckError::InvalidLength { bytes } => writeln!(out, " invalid_length={bytes}")?,
                 FsckError::Check(e) => {
+                    if let Some(group) = e.group {
+                        write!(out, " group={group}")?;
+                    }
                     if let Some(block) = e.block {
                         write!(out, " block={block}")?;
                     }
@@ -49,14 +54,15 @@ fn check(path: &Path) -> io::Result<ExitCode> {
             return Ok(ExitCode::from(code));
         }
     };
-    let info = report.inspection;
-    let (sequence, pending) = match info.state {
-        JournalState::Clean { sequence } => (sequence, 0),
-        JournalState::Committed { sequence, count } => (sequence, count),
-        JournalState::ReopenRequired { .. } => return Err(io::Error::other("check interrupted")),
-    };
+    let info = reports
+        .first()
+        .ok_or_else(|| io::Error::other("empty volume report"))?
+        .inspection;
+    let pending = reports
+        .iter()
+        .any(|r| matches!(r.inspection.state, JournalState::Committed { .. }));
     let degraded = matches!(info.volume.redundancy, Redundancy::Degraded(_));
-    let (status, code) = match (pending > 0, degraded) {
+    let (status, code) = match (pending, degraded) {
         (false, false) => ("clean", 0),
         (false, true) => ("degraded", 1),
         (true, false) => ("replay_required", 2),
@@ -77,6 +83,41 @@ fn check(path: &Path) -> io::Result<ExitCode> {
         header.generation,
         info.volume.redundancy
     )?;
+    if reports.len() > 1 {
+        let allocated: u64 = reports.iter().map(|r| r.accounting.allocated_blocks).sum();
+        let free: u64 = reports.iter().map(|r| r.inspection.free_blocks).sum();
+        writeln!(
+            out,
+            "groups={} total_reserved={} total_allocated={allocated} total_free={free}",
+            reports.len(),
+            header.geometry.blocks() - allocated - free
+        )?;
+    }
+    for report in reports {
+        print_group(&mut out, report)?;
+    }
+    out.flush()?;
+    Ok(ExitCode::from(code))
+}
+
+fn print_group(out: &mut impl Write, report: astrafs_core::journal::CheckReport) -> io::Result<()> {
+    let info = report.inspection;
+    let (sequence, pending) = match info.state {
+        JournalState::Clean { sequence } => (sequence, 0),
+        JournalState::Committed { sequence, count } => (sequence, count),
+        JournalState::ReopenRequired { .. } => return Err(io::Error::other("check interrupted")),
+    };
+    let mut start = 0;
+    if let Some(group) = info.layout.group() {
+        start = group.range().start;
+        writeln!(
+            out,
+            "group={} range={:?} data={:?}",
+            group.id(),
+            group.range(),
+            group.data_range()
+        )?;
+    }
     writeln!(
         out,
         "catalog={:?} catalog_home={} metadata_generation={} sequence={sequence} pending_images={pending}",
@@ -96,14 +137,12 @@ fn check(path: &Path) -> io::Result<ExitCode> {
     writeln!(
         out,
         "reserved_blocks={} allocated_blocks={} free_blocks={} mappings={} free_runs={}",
-        info.layout.data_range().start,
+        info.layout.data_range().start - start,
         a.allocated_blocks,
         info.free_blocks,
         a.mappings,
         a.free_runs
-    )?;
-    out.flush()?;
-    Ok(ExitCode::from(code))
+    )
 }
 
 fn run() -> io::Result<ExitCode> {
@@ -112,19 +151,25 @@ fn run() -> io::Result<ExitCode> {
     match args.as_slice() {
         [cmd] if cmd == "--help" => println!("{USAGE}"),
         [cmd, path, count, options @ ..] if cmd == "format" => {
-            let create = match options {
-                [] => format,
-                [flag] if flag == "--paged" => format_paged,
-                [flag] if flag == "--incremental" => format_incremental,
-                _ => return Err(usage()),
-            };
             let blocks = count
                 .to_str()
                 .and_then(|s| s.parse().ok())
                 .ok_or_else(usage)?;
             let mut id = [0; 16];
             File::open("/dev/urandom")?.read_exact(&mut id)?;
-            create(Path::new(path), blocks, id)?;
+            let path = Path::new(path);
+            match options {
+                [] => format(path, blocks, id),
+                [flag] if flag == "--paged" => format_paged(path, blocks, id),
+                [flag] if flag == "--incremental" => format_incremental(path, blocks, id),
+                [flag, n] if flag == "--groups" => format_grouped(
+                    path,
+                    blocks,
+                    id,
+                    n.to_str().and_then(|v| v.parse().ok()).ok_or_else(usage)?,
+                ),
+                _ => return Err(usage()),
+            }?;
             println!("Created {blocks} blocks");
         }
         [cmd, path] if cmd == "fsck" && !path.as_encoded_bytes().starts_with(b"-") => {
@@ -138,44 +183,63 @@ fn run() -> io::Result<ExitCode> {
             return Ok(ExitCode::from(64));
         }
         [cmd, path] if cmd == "inspect" => {
-            let report = inspect(Path::new(path))?;
-            let header = report.volume.header;
-            print!("volume=");
-            for b in header.volume_id {
-                print!("{b:02x}");
-            }
-            println!(
-                " blocks={} headers={:?}",
-                header.geometry.blocks(),
-                report.volume.redundancy
-            );
-            println!(
-                "catalog={:?} metadata={:?}",
-                report.layout.catalog_format(),
-                report.layout.metadata_range()
-            );
-            println!("metadata_generation={}", report.metadata_generation);
-            match report.state {
-                JournalState::Clean { sequence } => println!("clean sequence={sequence}"),
-                JournalState::Committed { sequence, count } => {
-                    println!("recovery required sequence={sequence} images={count}")
+            for report in inspect_volume(Path::new(path))? {
+                if let Some(g) = report.layout.group() {
+                    println!(
+                        "group={} range={:?} data={:?}",
+                        g.id(),
+                        g.range(),
+                        g.data_range()
+                    );
                 }
-                JournalState::ReopenRequired { .. } => {
-                    return Err(io::Error::other("inspection interrupted"));
+                let header = report.volume.header;
+                print!("volume=");
+                for b in header.volume_id {
+                    print!("{b:02x}");
                 }
+                println!(
+                    " blocks={} headers={:?}",
+                    header.geometry.blocks(),
+                    report.volume.redundancy
+                );
+                println!(
+                    "catalog={:?} metadata={:?}",
+                    report.layout.catalog_format(),
+                    report.layout.metadata_range()
+                );
+                println!("metadata_generation={}", report.metadata_generation);
+                match report.state {
+                    JournalState::Clean { sequence } => println!("clean sequence={sequence}"),
+                    JournalState::Committed { sequence, count } => {
+                        println!("recovery required sequence={sequence} images={count}")
+                    }
+                    JournalState::ReopenRequired { .. } => {
+                        return Err(io::Error::other("inspection interrupted"));
+                    }
+                }
+                println!(
+                    "inodes={} free_blocks={}",
+                    report.inodes, report.free_blocks
+                );
             }
-            println!(
-                "inodes={} free_blocks={}",
-                report.inodes, report.free_blocks
-            );
         }
         [cmd, path, dir, options @ ..] if cmd == "mount" => {
+            let (group, options) = match options {
+                [flag, n, rest @ ..] if flag == "--group" => (
+                    Some(n.to_str().and_then(|v| v.parse().ok()).ok_or_else(usage)?),
+                    rest,
+                ),
+                _ => (None, options),
+            };
             let mode = match options {
                 [] => CacheMode::WriteThrough,
                 [flag] if flag == "--writeback" => CacheMode::Writeback,
                 _ => return Err(usage()),
             };
-            mount(Path::new(path), Path::new(dir), mode)?;
+            match group {
+                Some(id) => mount_group(Path::new(path), Path::new(dir), mode, id),
+                None => mount(Path::new(path), Path::new(dir), mode),
+            }?;
         }
         _ => return Err(usage()),
     }
