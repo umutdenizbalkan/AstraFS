@@ -100,16 +100,17 @@ jobs:
                   if name == "astrafs-core" and package["dependencies"]:
                       raise SystemExit("Review new dependencies in the portable core")
                   for target in package["targets"]:
-                      if target["kind"] in (["lib"], ["bin"]):
+                      if target["kind"] in (["lib"], ["bin"], ["example"]):
                           if "#![forbid(unsafe_code)]" not in Path(target["src_path"]).read_text().splitlines():
                               raise SystemExit(f"Missing unsafe ban in {target['src_path']}")
               if manifest == "Cargo.toml":
                   features = {n["id"]: n["features"] for n in metadata["resolve"]["nodes"]}
                   reviewed = sorted((p["name"], p["version"], features[p["id"]])
-                                    for p in metadata["packages"] if p["name"] in ("fuser", "nix"))
+                                    for p in metadata["packages"] if p["name"] in ("fuser", "nix", "rustix"))
                   if reviewed != [
                       ("fuser", "0.20.0", []),
                       ("nix", "0.32.0", "default feature fs ioctl memoffset mount poll process socket uio user".split()),
+                      ("rustix", "1.1.6", "alloc default fs std time".split()),
                   ]:
                       raise SystemExit(f"Review Linux boundary changes in doc/harden4.md: {reviewed}")
           PY
@@ -118,6 +119,10 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test workspace and Linux group guide
         run: cargo test --workspace --locked
+      - name: Verify PERF1 sample accounting, isolation and journal traffic
+        run: |
+          cargo clippy --locked -p astrafs-linux --features perf-counters --all-targets -- -D warnings
+          cargo test --locked --release -p astrafs-linux --features perf-counters --example perf
       - name: Verify a dense stream and a partial final block on a fresh image
         env:
           ASTRAFS_STREAM_BYTES: "16777233"
@@ -180,3 +185,19 @@ jobs:
           test -r /dev/fuse && test -w /dev/fuse
       - name: Test single and concurrent mounts, shared errors and restart
         run: cargo +stable test --locked -p astrafs-linux --test mounted -- --ignored --test-threads=1 --nocapture
+      - name: Exercise the mounted PERF1 workload without timing thresholds
+        run: |
+          cargo +stable run --quiet --locked --release -p astrafs-linux --features perf-counters --example perf -- fuse "$RUNNER_TEMP" 1 > "$RUNNER_TEMP/perf.csv"
+          python3 - "$RUNNER_TEMP/perf.csv" <<'PY'
+          import csv
+          import sys
+
+          with open(sys.argv[1]) as stream:
+              rows = list(csv.DictReader(stream))
+          assert len(rows) == 7 and all(r["path"] == "fuse" for r in rows)
+          writes = [r for r in rows if r["workload"].startswith("overwrite")]
+          assert len(writes) == 2
+          for r in writes:
+              assert int(r["copied_bytes"]) == int(r["n"]) * int(r["bytes"])
+              assert int(r["flushes"]) >= 5 * int(r["n"])
+          PY

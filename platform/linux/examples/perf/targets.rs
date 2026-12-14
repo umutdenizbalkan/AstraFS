@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+// Copyright 2026 Umut Deniz Balkan
+
+use super::{
+    stats::Row,
+    workload::{self, CHUNK, SIZE, pattern},
+};
+use astrafs_core::{
+    BLOCK_SIZE, Block, InodeId,
+    fs::{Access, FileSystem, Handle},
+    journal::{JournalState, MAX_UPDATES},
+};
+use astrafs_linux::{self as linux, Image, Workspace, perf};
+use nix::fcntl::{PosixFadviseAdvice, posix_fadvise};
+use std::{
+    fs::{self, File},
+    io,
+    os::unix::fs::FileExt,
+    path::{Path, PathBuf},
+};
+
+pub trait Target: Sync {
+    fn read(&self, at: usize, out: &mut [u8], scratch: &mut Block) -> io::Result<()>;
+    fn write(&mut self, at: usize, data: &[u8]) -> io::Result<()>;
+    fn sync_file(&mut self) -> io::Result<()>;
+    fn rename(&mut self, forward: bool) -> io::Result<()>;
+    fn sync_dir(&mut self) -> io::Result<()>;
+}
+
+fn advise(path: &Path) -> io::Result<()> {
+    posix_fadvise(
+        &File::open(path)?,
+        0,
+        0,
+        PosixFadviseAdvice::POSIX_FADV_DONTNEED,
+    )?;
+    Ok(())
+}
+
+struct Posix {
+    stream: File,
+    parent: File,
+    a: PathBuf,
+    b: PathBuf,
+}
+
+impl Posix {
+    fn open(dir: &Path) -> io::Result<Self> {
+        Ok(Self {
+            stream: File::options()
+                .read(true)
+                .write(true)
+                .open(dir.join("stream"))?,
+            parent: File::open(dir)?,
+            a: dir.join("a"),
+            b: dir.join("b"),
+        })
+    }
+}
+
+impl Target for Posix {
+    fn read(&self, at: usize, out: &mut [u8], _: &mut Block) -> io::Result<()> {
+        self.stream.read_exact_at(out, at as u64)
+    }
+    fn write(&mut self, at: usize, data: &[u8]) -> io::Result<()> {
+        self.stream.write_all_at(data, at as u64)
+    }
+    fn sync_file(&mut self) -> io::Result<()> {
+        self.stream.sync_all()
+    }
+    fn rename(&mut self, forward: bool) -> io::Result<()> {
+        if forward {
+            fs::rename(&self.a, &self.b)
+        } else {
+            fs::rename(&self.b, &self.a)
+        }
+    }
+    fn sync_dir(&mut self) -> io::Result<()> {
+        self.parent.sync_all()
+    }
+}
+
+fn fill(t: &mut impl Target) -> io::Result<()> {
+    for (i, data) in pattern(0).as_chunks::<CHUNK>().0.iter().enumerate() {
+        t.write(i * CHUNK, data)?;
+    }
+    t.sync_file()?;
+    t.sync_dir()
+}
+
+pub fn posix(dir: &Path, trial: u32, create: bool) -> io::Result<Vec<Row>> {
+    if create {
+        File::create_new(dir.join("a"))?.sync_all()?;
+        File::create_new(dir.join("stream"))?;
+        fill(&mut Posix::open(dir)?)?;
+        advise(&dir.join("stream"))?;
+    }
+    let rows = workload::run(&mut Posix::open(dir)?, trial)?;
+    let reopened = Posix::open(dir)?;
+    if !reopened.a.try_exists()?
+        || reopened.b.try_exists()?
+        || reopened.stream.metadata()?.len() != SIZE as u64
+    {
+        return Err(io::Error::other("unexpected final namespace or length"));
+    }
+    workload::verify(&reopened, &pattern(2))?;
+    Ok(rows)
+}
+
+const ROOT: InodeId = InodeId::ROOT;
+struct Api<'d, 'a> {
+    fs: FileSystem<'d, 'a, Image, MAX_UPDATES>,
+    handle: Handle<'a>,
+}
+
+fn error(e: impl std::fmt::Debug) -> io::Error {
+    io::Error::other(format!("{e:?}"))
+}
+fn exact(n: usize, len: usize) -> io::Result<()> {
+    if n == len {
+        Ok(())
+    } else {
+        Err(io::Error::other("short core I/O"))
+    }
+}
+
+impl Target for Api<'_, '_> {
+    fn read(&self, at: usize, out: &mut [u8], scratch: &mut Block) -> io::Result<()> {
+        exact(
+            self.fs
+                .read_at_shared(self.handle, at as u64, out, scratch)
+                .map_err(error)?,
+            out.len(),
+        )
+    }
+    fn write(&mut self, at: usize, data: &[u8]) -> io::Result<()> {
+        exact(
+            self.fs
+                .write_at(self.handle, at as u64, data)
+                .map_err(error)?,
+            data.len(),
+        )
+    }
+    fn sync_file(&mut self) -> io::Result<()> {
+        self.fs.fsync(self.handle).map_err(error)
+    }
+    fn rename(&mut self, forward: bool) -> io::Result<()> {
+        let (from, to) = if forward { (b"a", b"b") } else { (b"b", b"a") };
+        self.fs.rename(ROOT, from, ROOT, to).map_err(error)
+    }
+    fn sync_dir(&mut self) -> io::Result<()> {
+        self.fs.sync().map_err(error)
+    }
+}
+
+fn session<T>(
+    path: &Path,
+    create: bool,
+    op: impl FnOnce(&mut Api<'_, '_>) -> io::Result<T>,
+) -> io::Result<T> {
+    let mut image = Image::open(path)?;
+    let mut work = Workspace::default();
+    let mut fs = work.reopen(&mut image).map_err(error)?;
+    let handle = if create {
+        let marker = fs.create(ROOT, b"a", Access::ReadWrite).map_err(error)?;
+        fs.close(marker).map_err(error)?;
+        fs.create(ROOT, b"stream", Access::ReadWrite)
+    } else {
+        fs.lookup(ROOT, b"a").map_err(error)?;
+        fs.open(ROOT, b"stream", Access::ReadWrite)
+    }
+    .map_err(error)?;
+    let mut api = Api { fs, handle };
+    let result = op(&mut api)?;
+    api.fs.close(handle).map_err(error)?;
+    Ok(result)
+}
+
+pub fn prepare(path: &Path, compact: bool) -> io::Result<()> {
+    let format = if compact {
+        linux::format
+    } else {
+        linux::format_incremental
+    };
+    format(path, 4096, [0x51; 16])?;
+    session(path, true, |t| fill(t))?;
+    perf::configure(linux::inspect(path)?.layout);
+    advise(path)
+}
+
+pub fn api(path: &Path, trial: u32) -> io::Result<Vec<Row>> {
+    session(path, false, |t| workload::run(t, trial))
+}
+
+pub fn check(path: &Path) -> io::Result<()> {
+    let report = linux::fsck(path).map_err(error)?;
+    if report.inspection.volume.redundancy != astrafs_core::Redundancy::Both
+        || !matches!(report.inspection.state, JournalState::Clean { .. })
+        || report.torn_control.is_some()
+        || report.accounting.entries != 2
+        || report.accounting.files != 2
+        || report.accounting.allocated_blocks != (SIZE / BLOCK_SIZE) as u64
+    {
+        return Err(error(report));
+    }
+    session(path, false, |t| {
+        if t.fs.stat(t.handle).map_err(error)?.size_bytes != SIZE as u64 {
+            return Err(io::Error::other("wrong reopened file length"));
+        }
+        workload::verify(t, &pattern(2))
+    })
+}

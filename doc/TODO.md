@@ -16,9 +16,11 @@ Keep the [CORE7 operation counts](pre-linux1-review.md#what-one-operation-costs-
 and [CORE9 publication traces](core9.md#verification) as regression references.
 Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
 
-- [ ] Run [AFS-PERF1](#performance-and-storage-experiments) after the
-  scoped correctness and concurrency checks pass. Include the cost of
-  command handoff and owned request copies introduced in HARDEN4.
+- [x] Run [AFS-PERF1](perf1.md) after the scoped correctness and concurrency
+  checks pass. Include HARDEN4 command handoff and owned write request copies.
+- [ ] Measure each of the four journal flushes and the caller sync separately
+  under the same workload. Retain the current ordering as a control and
+  rerun interruption tests before accepting any change to durability.
 
 ## Foundation and metadata
 
@@ -264,7 +266,7 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
   after sync, unmount and reconnect.
 - [ ] Defer resize, subvolumes and tuning until correctness and concurrency
   gates pass. [Separate online settings and persistent properties](management.md#deferred-management-features).
-- [ ] Provide the [AFS-PERF1 benchmark tools](#performance-and-storage-experiments).
+- [x] Provide the [AFS-PERF1 benchmark tools](../platform/linux/examples/perf/main.rs).
 - [x] Test [reordered block and sector persistence](hardening.md#interrupted-flushes)
   at log, commit, home and checkpoint flushes, including repeated interruption
   of the same recovery. Check atomicity, space ownership and safe refusal.
@@ -277,16 +279,18 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
 
 ## Performance and storage experiments
 
-- [ ] **AFS-PERF1** — Benchmark the backing file, core API and mounted path
-  with matched durability. Record kernel, filesystem, device, topology,
-  cache state, request sizes, queue depths and client counts. Report IOPS,
-  throughput, CPU per operation, p50, p99 and p99.9 with sample counts.
-- [ ] Count bytes copied, allocations, cache misses, CRC time, extent lookups,
-  lock waits and metadata bank copies. Compare batched contiguous reads and
-  hot record layouts while preserving explicit disk encoding.
-- [ ] Measure journal payload, catalog and checkpoint bytes, barriers per
-  commit and sync latency against the [CORE7 baseline](pre-linux1-review.md#what-one-operation-costs-today).
-  Compare group commit, packed metadata updates and deferred checkpointing.
+- [x] **AFS-PERF1** — Benchmark the backing file, core API and mounted path
+  with matched application syncs. Record [setup and workloads](perf1.md)
+  and [trial counts, IOPS, throughput, CPU and latency percentiles](perf1.csv).
+  Compare ext4, XFS and Btrfs on the same guest.
+- [x] Time command handoff, owned write copies, session and barrier acquisition.
+  Count journal payload, catalog, home and checkpoint bytes and flushes.
+  Compare [CORE7 traffic](pre-linux1-review.md#what-one-operation-costs-today)
+  and measure explicit sync latency.
+- [ ] Isolate contended lock waits and transport, count other copies, allocations,
+  cache misses, CRC time, extent lookups and metadata bank copies. Compare
+  batched contiguous reads and hot layouts while preserving disk encoding.
+- [ ] Compare group commit, packed metadata updates and deferred checkpointing.
   Require equivalent crash tests. Separate host writes from NAND telemetry.
 - [x] Specify [FUSE read admission, ownership, replies and shutdown](conc1.md#cancellation-and-shutdown)
   for bounded workers using synchronous storage calls.

@@ -40,6 +40,17 @@ remain trusted. The adapter uses nix for effective user and group IDs
 and libc constants. The tests additionally borrow descriptors for sparse
 seeks and use directory-relative rename and FIFO creation.
 
+The [PERF1 example](../platform/linux/examples/perf/main.rs) uses safe nix
+wrappers for filesystem type and cache advice on a borrowed file. Its
+dev-only rustix 1.1.6 dependency adds the time feature for a process CPU
+clock. The call returns a value and retains no application memory.
+The optional counters hold integers and timestamps. The timed callback
+owns the original command and still passes its owned bytes through the
+same channel. The example creates its own temporary directory, disables
+recursive cleanup while a mount might be live, requests unmount and joins
+the server before offline checking. No portable dependency, descriptor
+ownership transfer or unsafe exception was added.
+
 The portable core has no external dependencies. The Linux build also trusts
 libc bindings, platform synchronization, generated decoding code, build
 scripts and proc macros. The separate fuzz workspace links the native
@@ -89,8 +100,8 @@ including cached directory reads. No new dependency, raw descriptor
 operation or unsafe exception was introduced.
 
 There is no registered DMA buffer or asynchronous storage operation in this
-path. The extra handoff, allocation and write copy are costs to measure in
-AFS-PERF1. [HARDEN5](harden5.md#read-cancellation) lets an interrupt take
+path. [PERF1](perf1.md) measures command handoff and the allocation and
+copy of the write buffer together. [HARDEN5](harden5.md#read-cancellation) lets an interrupt take
 one pending read reply by request ID under a per-mount mutex. The worker
 keeps a slot ticket until it drains. The mutex is released before sending
 or dropping the reply. No borrowed buffer enters this registry. There is
@@ -131,8 +142,8 @@ tests deny unsafe code by default. Each reviewed operation has a local lint
 expectation, a reason and a safety comment. Stale expectations fail the build.
 
 [Linux CI](../.github/workflows/linux.yml) checks crate roots, package policy,
-the test exception inventory, core dependencies and resolved Linux fuser
-and nix versions and features. The source inventory is a review aid. The
+the test exception inventory, core dependencies and resolved Linux fuser,
+nix and rustix versions and features. The source inventory is a review aid. The
 compiler enforces the lints on compiled code. The dependency check covers
 the listed Linux configuration. It does not certify external macros,
 transitive crates, the compiler, the kernel or the mount helper.

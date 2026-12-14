@@ -5,6 +5,8 @@
 //! Only the dispatcher takes the exclusive side of the session lock.
 
 use super::{Adapter, Result};
+#[cfg(feature = "perf-counters")]
+use crate::perf;
 use astrafs_core::{BLOCK_SIZE, Block};
 use nix::libc;
 use std::{
@@ -52,10 +54,14 @@ pub(super) struct Dispatcher<'g, T> {
 
 impl<T> Dispatcher<'_, T> {
     pub(super) fn shared(&self) -> Result<RwLockReadGuard<'_, T>> {
+        #[cfg(feature = "perf-counters")]
+        let _elapsed = perf::timer(&perf::LOCK_NS);
         self.session.read().map_err(|_| libc::EIO)
     }
 
     pub(super) fn exclusive(&mut self) -> Result<RwLockWriteGuard<'_, T>> {
+        #[cfg(feature = "perf-counters")]
+        let _elapsed = perf::timer(&perf::LOCK_NS);
         self.session.write().map_err(|_| libc::EIO)
     }
 
@@ -105,7 +111,11 @@ pub(super) fn run<'s, 'd, 'a>(
                             Err(_) => return,
                         };
                         let Ok(job) = next else { return };
+                        #[cfg(feature = "perf-counters")]
+                        let elapsed = perf::timer(&perf::LOCK_NS);
                         let guard = session.read();
+                        #[cfg(feature = "perf-counters")]
+                        drop(elapsed);
                         let _ = job.admitted.send(());
                         let result = match &guard {
                             Ok(adapter) => adapter.read_file(job.request, &mut buffers),

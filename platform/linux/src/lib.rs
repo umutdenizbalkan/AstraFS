@@ -6,6 +6,9 @@
 // Let Cargo supply the adapter's transitive dependencies for the guide.
 #![cfg_attr(doctest, doc = include_str!("../../../doc/conc2.md"))]
 
+#[cfg(feature = "perf-counters")]
+pub mod perf;
+
 mod image;
 mod mount;
 pub use image::{GroupVolume, GroupWriter, Image, ReadOnlyImage};

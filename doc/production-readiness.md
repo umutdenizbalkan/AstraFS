@@ -71,10 +71,14 @@ milestone history and implementation tasks in the [work checklist](TODO.md).
 
 ## Performance qualification
 
-- [ ] After correctness and concurrency checks, compare the backing file,
-  core and mounted paths at matched durability, with reproducible workload,
-  CPU, latency distributions, contention and write amplification. Track
-  changes against [the existing operation counts](pre-linux1-review.md#what-one-operation-costs-today).
+- [x] Establish a [buffered guest baseline](perf1.md) for matched sync
+  requests on the backing file, core API and mounted path. Compare against
+  ext4, XFS, Btrfs and [CORE7 operation counts](pre-linux1-review.md#what-one-operation-costs-today).
+  Keep [trial-level evidence](perf1.csv) with the measured source revision.
+- [ ] Qualify throughput, tail latency, contention and write amplification
+  on representative storage. Include workloads larger than RAM, sustained
+  concurrent writers, controlled caches and independent device telemetry.
+  Repeat with counters off to bound measurement overhead.
 
 A completed milestone establishes its documented scope only. Mark a gate
 complete with links to the tested revision, environment, results and
