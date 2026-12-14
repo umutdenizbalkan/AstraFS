@@ -386,7 +386,13 @@ impl Filesystem for Server {
             Ok(ticket) => ticket,
             Err(reply) => return reply.error(Errno::EIO),
         };
+        #[cfg(feature = "perf-counters")]
+        let probe = perf::begin_read();
+        #[cfg(feature = "perf-counters")]
+        let dispatch = perf::timer(&perf::DISPATCH_NS);
         self.dispatch(move |d| {
+            #[cfg(feature = "perf-counters")]
+            drop(dispatch);
             d.submit(
                 readers::Read {
                     ino,
@@ -395,7 +401,13 @@ impl Filesystem for Server {
                     size,
                 },
                 move |result| {
+                    #[cfg(feature = "perf-counters")]
+                    let _probe = probe;
                     let Some(reply) = ticket.take() else { return };
+                    #[cfg(feature = "perf-counters")]
+                    perf::add(&perf::REPLIES, 1);
+                    #[cfg(feature = "perf-counters")]
+                    let _reply = perf::timer(&perf::REPLY_NS);
                     match result {
                         Ok(bytes) => reply.data(bytes),
                         Err(error) => reply.error(Errno::from_i32(error)),

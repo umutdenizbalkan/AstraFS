@@ -78,6 +78,8 @@ milestone history and implementation tasks in the [work checklist](TODO.md).
 - [x] [Measure the five barriers](perf2.md) and test grouped publication
   and deferred drain in isolation against the original control. See the
   [fault matrix](../platform/simulator/tests/paged/perf2.rs) and [guest trials](perf2.csv).
+- [x] Check [isolated queue failures](perf3.md#crash-and-concurrency-checks)
+  across a group, an explicit sync and a trailing request in the simulator.
 - [ ] Qualify queued requests under contention, cancellation and delayed
   errors before changing acknowledgement timing on any mount.
 - [ ] Qualify throughput, tail latency, contention and write amplification

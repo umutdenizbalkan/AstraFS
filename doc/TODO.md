@@ -22,10 +22,13 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
   on the original protocol. Verify [opt-in publication and grouping](perf2.md#controlled-experiments)
   under interrupted flushes, torn writes and repeated replay. Mounted
   operations and explicit syncs retain the existing guarantees.
-- [ ] Test a bounded group queue with independent arrivals. Include wait
-  time, deadlines, cancellations before publication, shared error delivery,
-  post-acknowledgement drain failures and individual sync boundaries.
-  Compare with single submissions on a native host before any mount change.
+- [x] **AFS-PERF3** — [Test an isolated bounded queue](perf3.md#queue-contract)
+  with deadlines, cancellation, sync boundaries, shared errors and
+  [post-acknowledgement drain faults](perf3.md#crash-and-concurrency-checks).
+- [ ] Verify the paired single and grouped trials and controlled FUSE
+  measurements on hosted Linux. Keep hardware validation separate.
+- [ ] Follow the [proposed PR sequence](roadmap.md) for tools, measured
+  read improvements, queue policy, Linux semantics and removable media.
 
 ## Foundation and metadata
 

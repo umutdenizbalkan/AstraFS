@@ -159,6 +159,39 @@ jobs:
       - name: Exercise the publisher, interrupted replay and every write prefix
         run: |
           cargo test --locked --release -p astrafs-simulator --features commit-experiments --test paged perf2 -- --include-ignored --nocapture
+  perf3:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Prepare FUSE 3 on the disposable runner
+        run: |
+          if ! command -v fusermount3 >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y fuse3
+          fi
+          if [ ! -c /dev/fuse ]; then sudo modprobe fuse; fi
+          test -r /dev/fuse && test -w /dev/fuse
+      - name: Record the Linux environment and build the isolated experiments
+        run: |
+          uname -sr
+          nproc
+          lscpu | grep -E 'Architecture|Model name|Hypervisor|Virtualization'
+          systemd-detect-virt || true
+          findmnt -T "$RUNNER_TEMP" -n -o FSTYPE
+          fincore --version
+          rustc +stable --version
+          cargo +stable build --locked --release -p astrafs-linux --features commit-experiments --example perf
+      - name: Verify cache conditions, reply accounting, queue boundaries and image contents
+        shell: bash
+        run: |
+          set -euo pipefail
+          for trial in {1..12}; do
+            target/release/examples/perf reads3 "$RUNNER_TEMP" "$trial" | sed 's/^/PERF3_READ,/'
+            target/release/examples/perf queue3 "$RUNNER_TEMP" "$trial" | sed 's/^/PERF3_QUEUE,/'
+          done
   fuzz:
     runs-on: ubuntu-latest
     timeout-minutes: 15

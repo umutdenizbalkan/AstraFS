@@ -55,9 +55,11 @@ impl Start {
 
     pub fn stop(self) -> End {
         let elapsed = ns(self.wall);
+        let cpu = cpu() - self.cpu;
+        perf::await_replies();
         End {
             elapsed,
-            cpu: cpu() - self.cpu,
+            cpu,
             counts: perf::take(),
         }
     }

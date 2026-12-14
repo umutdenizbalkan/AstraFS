@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 // Copyright 2026 Umut Deniz Balkan
 
-//! Disposable, buffered end-to-end PERF1 workloads. See doc/perf1.md.
+//! Disposable, buffered experiments. See doc/perf1.md through doc/perf3.md.
 #![forbid(unsafe_code)]
 mod stats;
 mod targets;
@@ -20,7 +20,11 @@ use std::{
 };
 use targets::Target;
 
-fn mounted(image: &Path, dir: &Path, trial: u32) -> io::Result<Vec<Row>> {
+fn mounted<T>(
+    image: &Path,
+    dir: &Path,
+    work: impl FnOnce(&Path) -> io::Result<T>,
+) -> io::Result<T> {
     let device = dir.metadata()?.dev();
     let (path, point) = (image.to_owned(), dir.to_owned());
     let server = thread::spawn(move || mount(&path, &point, CacheMode::WriteThrough));
@@ -40,7 +44,7 @@ fn mounted(image: &Path, dir: &Path, trial: u32) -> io::Result<Vec<Row>> {
         }
         thread::sleep(Duration::from_millis(10));
     }
-    let result = targets::posix(dir, trial, false);
+    let result = work(dir);
     if !Command::new("fusermount3")
         .arg("-u")
         .arg(dir)
@@ -86,7 +90,7 @@ fn run(mode: &str, base: &Path, trial: u32) -> io::Result<(&'static str, Vec<Row
                     fs::create_dir(&point)?;
                     // Never recursively clean through a potentially live mount.
                     temp.disable_cleanup(true);
-                    let rows = mounted(&image, &point, trial)
+                    let rows = mounted(&image, &point, |dir| targets::posix(dir, trial, false))
                         .inspect_err(|_| eprintln!("retained {}", point.display()))?;
                     temp.disable_cleanup(false);
                     ("fuse", rows)
@@ -105,9 +109,9 @@ fn run(mode: &str, base: &Path, trial: u32) -> io::Result<(&'static str, Vec<Row
 
 fn usage() -> io::Error {
     let modes = if cfg!(feature = "commit-experiments") {
-        "native|compact|api|fuse|checkpoint|defer|group4"
+        "native|compact|api|fuse|reads3|checkpoint|defer|group4|queue3"
     } else {
-        "native|compact|api|fuse"
+        "native|compact|api|fuse|reads3"
     };
     io::Error::new(
         io::ErrorKind::InvalidInput,
@@ -125,7 +129,14 @@ fn main() -> io::Result<()> {
         .and_then(|s| s.parse::<u32>().ok())
         .filter(|&n| n > 0)
         .ok_or_else(usage)?;
-    let (label, rows) = run(mode.to_str().ok_or_else(usage)?, Path::new(base), trial)?;
+    let mode = mode.to_str().ok_or_else(usage)?;
+    match mode {
+        "reads3" => return targets::read_profile::run(Path::new(base), trial),
+        #[cfg(feature = "commit-experiments")]
+        "queue3" => return targets::queue::run(Path::new(base), trial),
+        _ => {}
+    }
+    let (label, rows) = run(mode, Path::new(base), trial)?;
     println!("{}", stats::header());
     for row in rows {
         println!("{}", row.csv(label, trial));
