@@ -127,9 +127,7 @@ fn exact(n: usize, len: usize) -> io::Result<()> {
 impl Target for Api<'_, '_> {
     fn read(&self, at: usize, out: &mut [u8], scratch: &mut Block) -> io::Result<()> {
         exact(
-            self.fs
-                .read_at_shared(self.handle, at as u64, out, scratch)
-                .map_err(error)?,
+            perf::read(&self.fs, self.handle, at as u64, out, scratch).map_err(error)?,
             out.len(),
         )
     }
@@ -193,6 +191,10 @@ pub fn api(path: &Path, trial: u32) -> io::Result<Vec<Row>> {
 }
 
 pub fn check(path: &Path) -> io::Result<()> {
+    check_with(path, &pattern(2))
+}
+
+fn check_with(path: &Path, expected: &[u8]) -> io::Result<()> {
     let report = linux::fsck(path).map_err(error)?;
     if report.inspection.volume.redundancy != astrafs_core::Redundancy::Both
         || !matches!(report.inspection.state, JournalState::Clean { .. })
@@ -207,6 +209,64 @@ pub fn check(path: &Path) -> io::Result<()> {
         if t.fs.stat(t.handle).map_err(error)?.size_bytes != SIZE as u64 {
             return Err(io::Error::other("wrong reopened file length"));
         }
-        workload::verify(t, &pattern(2))
+        workload::verify(t, expected)
     })
+}
+
+#[cfg(feature = "commit-experiments")]
+pub fn experiment(path: &Path, trial: u32, mode: &str) -> io::Result<Vec<Row>> {
+    use super::stats::{Start, ns, quantiles};
+    use astrafs_core::fs::group_commit::Overwrite;
+    use std::time::Instant;
+    if mode == "checkpoint" {
+        // Ask for the regular mutation's checkpoint guarantee only. Never
+        // intercept an explicit POSIX or core sync, including on the mount.
+        let rows = session(path, false, |t| workload::run_with_sync(t, trial, false))?;
+        check(path)?;
+        return Ok(rows);
+    }
+    let width = match mode {
+        "defer" => 1,
+        "group4" => 4,
+        _ => return Err(super::usage()),
+    };
+    let mut expected = pattern(0);
+    let plan = workload::shuffle(trial);
+    let row = session(path, false, |t| {
+        workload::setup(t, &expected, &plan)?;
+        let source = pattern(1);
+        let blocks = source.as_chunks::<BLOCK_SIZE>().0;
+        let offsets = &plan[..workload::RANDOM_WRITES];
+        // All requests have arrived. Time each group once. Charge the
+        // entire checkpoint drain to throughput, even after acknowledgement.
+        let requests: Vec<_> = offsets
+            .iter()
+            .map(|&at| Overwrite {
+                handle: t.handle,
+                offset: at as u64,
+                data: &blocks[at / BLOCK_SIZE],
+            })
+            .collect();
+        let mut elapsed = vec![0; requests.len() / width];
+        let mut ack = vec![0; elapsed.len()];
+        let start = Start::now();
+        for (i, group) in requests.chunks_exact(width).enumerate() {
+            let op = Instant::now();
+            let pending = t.fs.publish_overwrites(group).map_err(error)?;
+            ack[i] = ns(op);
+            pending.finish().map_err(error)?;
+            elapsed[i] = ns(op);
+        }
+        let mut row = start
+            .stop()
+            .row("overwrite4k", 1, width * BLOCK_SIZE, &mut elapsed, &mut []);
+        row.ack = quantiles(&mut ack);
+        for &at in offsets {
+            expected[at..at + BLOCK_SIZE].copy_from_slice(&source[at..at + BLOCK_SIZE]);
+        }
+        workload::verify(t, &expected)?;
+        Ok(row)
+    })?;
+    check_with(path, &expected)?;
+    Ok(vec![row])
 }

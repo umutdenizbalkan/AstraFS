@@ -78,8 +78,7 @@ impl<D: BlockDevice, const W: usize, const N: usize> FileSystem<'_, '_, D, W, N>
             return Err(FileError::AccessDenied);
         }
         read_ranges(
-            &self.live,
-            file.id,
+            |pos| self.live.map_offset(file.id, pos),
             offset,
             out,
             self.scratch,
@@ -103,13 +102,38 @@ impl<D: BlockDevice, const W: usize, const N: usize> FileSystem<'_, '_, D, W, N>
     where
         D: crate::SharedReadBlocks,
     {
+        self.read_at_shared_observed(handle, offset, out, scratch, || ())
+    }
+
+    /// Like [Self::read_at_shared]. Create a caller-owned guard around each
+    /// map_offset call. Drop it before block I/O or copying. The portable
+    /// core makes no clock calls and never exposes its metadata to the observer.
+    #[cfg(target_has_atomic = "8")]
+    pub fn read_at_shared_observed<G>(
+        &self,
+        handle: Handle<'_>,
+        offset: u64,
+        out: &mut [u8],
+        scratch: &mut crate::Block,
+        mut begin_mapping: impl FnMut() -> G,
+    ) -> Result<usize, D::Error>
+    where
+        D: crate::SharedReadBlocks,
+    {
         let file = self.file(handle)?;
         if file.access == Access::Write {
             return Err(FileError::AccessDenied);
         }
-        let count = read_ranges(&self.live, file.id, offset, out, scratch, |home, block| {
-            self.journal.read_data_shared(home, block)
-        })?;
+        let count = read_ranges(
+            |pos| {
+                let _guard = begin_mapping();
+                self.live.map_offset(file.id, pos)
+            },
+            offset,
+            out,
+            scratch,
+            |home, block| self.journal.read_data_shared(home, block),
+        )?;
         // Also discard a result if another reader has reported failure.
         self.ready()?;
         Ok(count)
@@ -213,9 +237,8 @@ impl<D: BlockDevice, const W: usize, const N: usize> FileSystem<'_, '_, D, W, N>
 }
 
 // Both entry points share the exact EOF, sparse gap and partial block rules.
-fn read_ranges<E, const N: usize>(
-    live: &crate::Metadata<'_, N>,
-    id: crate::InodeId,
+fn read_ranges<E>(
+    mut mapping: impl FnMut(u64) -> core::result::Result<Mapping, crate::MetadataError>,
     offset: u64,
     out: &mut [u8],
     scratch: &mut crate::Block,
@@ -226,7 +249,7 @@ fn read_ranges<E, const N: usize>(
         // Each preceding span ended at or before the u64 file length.
         let pos = offset + done as u64;
         let left = (out.len() - done) as u64;
-        match live.map_offset(id, pos)? {
+        match mapping(pos)? {
             Mapping::Eof => break,
             Mapping::Hole { bytes } => {
                 let n = bytes.min(left) as usize;

@@ -78,6 +78,10 @@ impl FileExt for Backing {
             &mut buf[..n]
         };
         self.healthy()?;
+        #[cfg(feature = "perf-counters")]
+        perf::add(&perf::PREADS, 1);
+        #[cfg(feature = "perf-counters")]
+        let _syscall = perf::timer(&perf::PREAD_NS);
         self.file.read_at(buf, offset)
     }
 
@@ -252,10 +256,6 @@ impl Backing {
     }
 
     fn flush(&self) -> Result<()> {
-        #[cfg(feature = "perf-counters")]
-        let _elapsed = perf::timer(&perf::FLUSH_NS);
-        #[cfg(feature = "perf-counters")]
-        perf::add(&perf::FLUSHES, 1);
         // One sync_all at a time on this open file description. Publish a
         // delayed error before any queued barrier can run or report success.
         #[cfg(test)]
@@ -385,9 +385,13 @@ impl ReadBlocks for Image {
 
 impl SharedReadBlocks for Image {
     fn read_shared(&self, block: u64, out: &mut Block) -> Result<()> {
+        #[cfg(feature = "perf-counters")]
+        let group = perf::timer(&perf::GROUP_NS);
         if block >= 2 && self.group.is_some_and(|g| !g.range().contains(&block)) {
             return Err(invalid("read outside storage group"));
         }
+        #[cfg(feature = "perf-counters")]
+        drop(group);
         self.backing.read(block, out)
     }
 }
@@ -402,7 +406,21 @@ impl BlockDevice for Image {
     }
 
     fn flush(&mut self) -> Result<()> {
-        self.backing.flush()
+        #[cfg(not(feature = "perf-counters"))]
+        {
+            self.backing.flush()
+        }
+        #[cfg(feature = "perf-counters")]
+        {
+            perf::barrier(astrafs_core::journal::Phase::Initialize, || {
+                self.backing.flush()
+            })
+        }
+    }
+
+    #[cfg(feature = "perf-counters")]
+    fn flush_for(&mut self, phase: astrafs_core::journal::Phase) -> Result<()> {
+        perf::barrier(phase, || self.backing.flush())
     }
 }
 

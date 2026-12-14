@@ -75,6 +75,11 @@ milestone history and implementation tasks in the [work checklist](TODO.md).
   requests on the backing file, core API and mounted path. Compare against
   ext4, XFS, Btrfs and [CORE7 operation counts](pre-linux1-review.md#what-one-operation-costs-today).
   Keep [trial-level evidence](perf1.csv) with the measured source revision.
+- [x] [Measure the five barriers](perf2.md) and test grouped publication
+  and deferred drain in isolation against the original control. See the
+  [fault matrix](../platform/simulator/tests/paged/perf2.rs) and [guest trials](perf2.csv).
+- [ ] Qualify queued requests under contention, cancellation and delayed
+  errors before changing acknowledgement timing on any mount.
 - [ ] Qualify throughput, tail latency, contention and write amplification
   on representative storage. Include workloads larger than RAM, sustained
   concurrent writers, controlled caches and independent device telemetry.

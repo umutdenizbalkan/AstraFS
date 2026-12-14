@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 // Copyright 2026 Umut Deniz Balkan
 
-//! Opt-in process-wide counters for one PERF1 run at a time. Sampling
+//! Opt-in process-wide counters for one benchmark run at a time. Sampling
 //! assumes quiescent boundaries. These never participate in synchronization.
-use astrafs_core::journal::JournalLayout;
+use astrafs_core::{
+    Block,
+    fs::{FileError, FileSystem, Handle},
+    journal::{JournalLayout, MAX_UPDATES, Phase},
+};
+use std::{io, sync::Mutex};
 use std::{
     sync::atomic::{AtomicU64, Ordering::Relaxed},
     time::Instant,
@@ -15,12 +20,16 @@ macro_rules! counters {
 
         /// Traffic counts are in blocks, times are summed elapsed nanoseconds.
         #[derive(Debug, Default, PartialEq, Eq)]
-        pub struct Counters { $(pub $field: u64,)+ }
+        pub struct Counters {
+            $(pub $field: u64,)+
+            pub barriers:Vec<(Phase,u64)>,
+        }
 
         /// Reset all counters and return their previous values. Use only
         /// between phases and never across unrelated mounts or writers.
         pub fn take() -> Counters {
-            Counters { $($field: $counter.swap(0, Relaxed),)+ }
+            let barriers=std::mem::replace(&mut *samples(),Vec::with_capacity(LIMIT));
+            Counters { $($field: $counter.swap(0, Relaxed),)+ barriers }
         }
     };
 }
@@ -30,6 +39,45 @@ counters! {
     catalog: CATALOG, data: DATA, other: OTHER, flushes: FLUSHES,
     io_ns: IO_NS, flush_ns: FLUSH_NS, lock_ns: LOCK_NS, handoff_ns: HANDOFF_NS,
     commands: COMMANDS, copied_bytes: COPIED_BYTES, write_sync_ns: WRITE_SYNC_NS, copy_ns: COPY_NS,
+    core_read_ns: CORE_READ_NS, mappings: MAPPINGS, map_ns: MAP_NS,
+    group_ns: GROUP_NS, pread_ns: PREAD_NS, preads: PREADS,
+    worker_ns: WORKER_NS, read_jobs: READ_JOBS,
+}
+
+// The longest phase in the benchmark has 640 barriers. Keep tracing
+// bounded even on unrelated workloads. Reject truncated samples in the CSV.
+const LIMIT: usize = 1024;
+static SAMPLES: Mutex<Vec<(Phase, u64)>> = Mutex::new(Vec::new());
+fn samples() -> std::sync::MutexGuard<'static, Vec<(Phase, u64)>> {
+    SAMPLES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(crate) fn barrier<T>(phase: Phase, flush: impl FnOnce() -> T) -> T {
+    let begin = Instant::now();
+    let result = flush();
+    let ns = begin.elapsed().as_nanos() as u64;
+    add(&FLUSHES, 1);
+    add(&FLUSH_NS, ns);
+    let mut trace = samples();
+    if trace.len() < LIMIT {
+        trace.push((phase, ns));
+    }
+    result
+}
+
+/// Measure the same shared read for the API control and FUSE workers.
+pub fn read(
+    fs: &FileSystem<'_, '_, crate::Image, MAX_UPDATES>,
+    handle: Handle<'_>,
+    offset: u64,
+    out: &mut [u8],
+    scratch: &mut Block,
+) -> Result<usize, FileError<io::Error>> {
+    let _core = timer(&CORE_READ_NS);
+    fs.read_at_shared_observed(handle, offset, out, scratch, || {
+        add(&MAPPINGS, 1);
+        timer(&MAP_NS)
+    })
 }
 
 static ROOT: AtomicU64 = AtomicU64::new(0);

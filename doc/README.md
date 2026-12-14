@@ -30,6 +30,11 @@ Btrfs in one emulated Linux guest. The [trial data](perf1.csv) include
 the core API, explicit sync latency and journal traffic. The comparison
 covers a small buffered workload on disposable images.
 
+[AFS-PERF2](perf2.md) measures all five flushes and the first random read
+pass. An opt-in core experiment publishes up to four mapped overwrites
+together. See the [trial data](perf2.csv) and [crash checks](perf2.md#verification-and-reproduction).
+The mounted protocol and explicit sync behavior remain unchanged.
+
 [AFS-FSCK1](fsck.md) adds `astrafs-linux fsck IMAGE` for unmounted images.
 It checks every group's restart view, counts reachable names and verifies
 the data partition without writing, flushing or replaying.
@@ -111,6 +116,8 @@ license declared by each workspace package. It also checks the
 It tests allocator, tree, metadata, journal, recovery, file and Linux group examples,
 including three expected compile failures that exercise borrowing rules.
 It checks PERF1 traffic and the mounted workload without speed thresholds.
+The PERF2 job tests experimental group publication and every write prefix
+in the measured crash traces.
 These checks run on pull requests and pushes to main.
 
 ```sh
@@ -134,7 +141,7 @@ cargo build -p astrafs-core --no-default-features --target x86_64-unknown-none
 Three crates share the stable workspace. The [test workspace](harden3.md#evidence)
 keeps nightly instrumentation separate.
 
-| Area | Working through AFS-PERF1 | Planned |
+| Area | Working through AFS-PERF2 | Planned |
 | --- | --- | --- |
 | `core/` | device, checksum, header, volume, allocator, btree, inode, directory, file extents, transaction, journal, recovery, header repair, file operations, paged catalog, incremental updates, shared positional reads, storage groups, offline diagnosis and repair | dynamic metadata, snapshot |
 | `platform/` | simulator, Linux file images, FUSE read workers, parallel group writers, [PERF1 example](../platform/linux/examples/perf/main.rs) | yarm |

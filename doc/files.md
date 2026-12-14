@@ -5,6 +5,11 @@ journaled group. A persistent change reaches a durable checkpoint before
 success under the [device contract](v0.md). The caller supplies all storage.
 The core uses neither a heap nor an OS.
 
+The separate [PERF2 experiment](perf2.md#safety-boundary) can acknowledge
+a bounded group after publication. Its pending token excludes ordinary
+file operations until checkpoint completion or recovery. These examples
+and all mounted operations retain the original contract.
+
 ## Save a file and reopen it
 
 This example creates a file with a three-byte hole, renames it while open

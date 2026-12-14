@@ -7,6 +7,7 @@ publish.workspace = true
 
 [features]
 perf-counters = []
+commit-experiments = ["perf-counters", "astrafs-core/experimental-commit"]
 
 [[example]]
 name = "perf"

@@ -82,6 +82,12 @@ pub trait SharedReadBlocks: ReadBlocks + Sync {
 pub trait BlockDevice: ReadBlocks {
     fn write(&mut self, block: u64, data: &Block) -> Result<(), Self::Error>;
     fn flush(&mut self) -> Result<(), Self::Error>;
+
+    /// The same durability and failure contract as flush. The phase only
+    /// identifies the caller for tracing. It never permits skipping a sync.
+    fn flush_for(&mut self, _phase: crate::journal::Phase) -> Result<(), Self::Error> {
+        self.flush()
+    }
 }
 
 /// Additional capability required by the experimental formatter.
