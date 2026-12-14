@@ -53,12 +53,15 @@ failure flag protects direct image users as well. These checks retain the
 
 ## Admission and lock order
 
-The [dispatcher](../platform/linux/src/mount/readers.rs) is the only source
-of work. It hands each read to a worker through a channel with zero queue
-capacity. At saturation the dispatcher waits for a free worker. A worker
-releases the receive mutex **before** taking the shared session guard.
+Since [HARDEN4](harden4.md#receiving-a-request), one FUSE event loop
+transfers owned commands in order to the scoped dispatcher. The
+[dispatcher](../platform/linux/src/mount/readers.rs) hands each read
+to a worker through a second channel with zero queue capacity. At saturation
+the dispatcher waits for a free worker. A worker releases the receive
+mutex **before** taking the shared session guard.
 It acknowledges admission after acquiring the guard. The dispatcher waits
-for just that acknowledgement before accepting another request. This closes
+for that acknowledgement before accepting another command. The event
+loop can prepare the next command while waiting for the dispatcher. This closes
 the gap where a later truncate could otherwise pass an accepted read.
 
 | Operation | Admission and ownership |
@@ -103,7 +106,8 @@ Worker completion order is independent of admission order. A disconnected
 client cannot redirect a reply to a new handle. Finish the synchronous
 transfer and attempt the reply once, then release the guard and reuse
 buffers. A lost reply does not cancel an in-progress commit. On shutdown
-or dispatch error the sole sender drops. Scoped joins drain admitted work
+or dispatch error the command sender drops. The dispatcher finishes
+accepted work and drops the read sender. Scoped joins drain admitted work
 before releasing the backing file or attempting the normal final sync.
 
 No request preemption, explicit kernel interrupt routing, forced unmount

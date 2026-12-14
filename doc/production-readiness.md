@@ -25,6 +25,15 @@ milestone history and implementation tasks in the [work checklist](TODO.md).
 - [ ] Define the file data integrity policy, ship read-only consistency
   diagnosis and demonstrate repeatable, interruption-safe opt-in repair.
 
+## Platform boundaries
+
+- [ ] Before accepting untrusted images or beginning a kernel port, verify
+  that the [HARDEN4 audit](harden4.md) still covers the resolved dependencies,
+  features, FFI, lifetimes and cleanup paths. Revisit outstanding replies
+  and cancellation under forced shutdown. Audit any new unsafe boundary,
+  registered buffer or kernel resource before use. The current evidence
+  covers the synchronous Linux image adapter and private test mappings.
+
 ## Linux semantics and concurrency
 
 - [ ] Validate the supported operation and permission model, including

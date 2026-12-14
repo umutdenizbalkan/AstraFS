@@ -1,0 +1,149 @@
+# AFS-HARDEN4 Linux boundary audit
+
+This review covers the AstraFS code that owns regular images, serves FUSE
+requests and tests shared mappings. It includes the Linux receive and reply
+paths in the locked dependencies. It makes no change to on-disk bytes,
+commit order or the [sparse seek policy](harden2.md#sparse-copy-correctness).
+Keep using private disposable images.
+
+## Findings and changes
+
+### Receiving a request
+
+In [fuser 0.16.0](https://docs.rs/crate/fuser/0.16.0/source/src/channel.rs),
+the receive path passed a pointer derived from a slice's `as_ptr()` to
+a system call that fills the buffer. Casting the result to a mutable pointer
+does not grant permission to write through it under the
+[Rust slice contract](https://doc.rust-lang.org/std/primitive.slice.html#method.as_ptr).
+This was a source review finding. No runtime corruption was observed.
+
+The [Linux manifest](../platform/linux/Cargo.toml) pins fuser 0.20.0 and
+nix 0.32.0. In these sources the session owns a zero-initialized, aligned
+receive buffer. [Channel::receive](https://docs.rs/crate/fuser/0.20.0/source/src/channel.rs)
+passes a mutable slice to [nix::unistd::read](https://docs.rs/crate/nix/0.32.0/source/src/unistd.rs),
+which uses `as_mut_ptr()` and the supplied length. The descriptor is
+borrowed for the call. The request parser sees only bytes actually received.
+
+The new FUSE trait requires a thread-safe, `'static` server. The
+[server](../platform/linux/src/mount/callbacks.rs) holds configuration and
+a channel sender. A scoped dispatcher borrows the adapter. No lifetime
+extension, leaked session or raw session pointer is needed.
+
+### Dependency scope
+
+The [locked](../Cargo.lock) Linux build uses the userspace FUSE path
+without libfuse. The adapter does not enable passthrough. The event loop accepts requests from the local
+kernel. fuser and its decoding dependencies handle protocol framing.
+The adapter checks the values it consumes, including signed offset range,
+open access, names, sizes and handle identity. The kernel and mount helper
+remain trusted. The adapter uses nix for effective user and group IDs
+and libc constants. The tests additionally borrow descriptors for sparse
+seeks and use directory-relative rename and FIFO creation.
+
+The portable core has no external dependencies. The Linux build also trusts
+libc bindings, platform synchronization, generated decoding code, build
+scripts and proc macros. The separate fuzz workspace links the native
+libFuzzer runtime. This pass reviewed the interface contracts in use.
+Full audits of these implementations and their supply chains remain outside
+its scope.
+
+### Reserving lookup pins
+
+A successful create needs a user open and an independent lookup pin. With
+one free core slot in a deliberately saturated test, the old adapter returned
+`EMFILE` after advancing the journal sequence from 2 to 3. The normal
+[workspace](../platform/linux/src/workspace.rs) has headroom for 256 opens,
+512 pins and one temporary handle. This test consumed that headroom directly.
+
+The [capacity check](../core/src/fs.rs) now covers both available slots and
+remaining serial numbers before create. The adapter keeps exclusive access
+through publication and both opens. For a hard link it first checks either
+the existing lookup count for overflow or room for a new lookup and pin.
+[Tests](../platform/linux/src/mount/tests.rs) require unchanged journal state
+and namespace on refusal, then successful reuse when capacity returns.
+
+## Ownership and cleanup
+
+| Boundary | Ownership and initialization | Completion and failure |
+| --- | --- | --- |
+| [Image descriptors](../platform/linux/src/image.rs) | An owned `O_PATH` descriptor pins the checked regular inode while procfs reopens it. The raw descriptor number is used only while that file lives. New images use exclusive creation. | The opened file holds the shared inspection or exclusive writer lock. Drop attempts unlock, then closes the descriptor. Earlier failures drop local files. Locks are advisory. |
+| Image transfers | Positional reads borrow a whole initialized block exclusively. Writes borrow immutable bytes. Only the exclusive writer refreshes the stamp. | Exact transfers finish before returning. Discard output on error. A failed shared read latches failure. A later success cannot clear it. A failed sync may have persisted bytes. |
+| Names and writes | The event loop copies raw names and payloads before returning to fuser. It checks lengths before reserving storage. Checked offset conversion precedes dispatch. | One event loop hands owned commands to one dispatcher through a zero-capacity channel. A waiting sender may own the next command. The negotiated write cap is at most 128 KiB. Allocation failure in these copies returns `ENOMEM`. |
+| [Reads](../platform/linux/src/mount/readers.rs) | Four workers each own 4096 scratch bytes and at most 1 MiB of logical output. No request slice crosses the handoff. Each read takes a shared guard before admission. | Only the successful byte count is exposed. The guard pins the handle, mapping and physical blocks through the reply attempt. EOF, short reads and errors cannot return leftover bytes. |
+| [Pins and handles](../platform/linux/src/mount.rs) | Open handles are checked against inode and kind. Forget drops the last lookup pin independently of release. Directory snapshots own names and cookies. | Temporary truncate opens are closed even on a failed truncate attempt. A poisoned session rejects further filesystem use. Remaining session storage is discarded on teardown. |
+| Delayed writes | Kernel-marked cache writes use the target inode pin. Ordinary writes require the matching handle. Writeback may use the pin for a partial-page read through a write-only open. | A missing pin fails with `ESTALE`. Guessed handles cannot redirect the operation. |
+| [Replies](https://docs.rs/crate/fuser/0.20.0/source/src/reply.rs) | The original request ID and one consuming reply travel together. The channel retains the device through a shared owner. Linux sends borrowed buffers synchronously through `writev`. | Dropping an unsent reply attempts `EIO`. A send error is logged inside fuser. The adapter cannot infer delivery or roll back a commit. Forget requires no reply. |
+| Shutdown | The server owns the sole command sender. The dispatcher owns the read sender. No session guard is held while waiting for channel input. | On normal exit or transport error the dispatcher finishes accepted work, then scoped workers drain before the backing image is dropped. Only normal exit attempts the final sync. |
+
+There is no registered DMA buffer or asynchronous storage operation in this
+path. The extra handoff, allocation and write copy are costs to measure in
+AFS-PERF1. The default interrupt response remains `ENOSYS`. A lost reply can
+leave a reference until teardown if no release or forget follows. An
+indefinitely blocked syscall can still stall shutdown.
+
+## Four test-only operations
+
+Only the [private mapping guard](../platform/linux/tests/mounted/mapping.rs)
+uses explicit unsafe Rust. The sparse tests own the file exclusively for
+modification, keep its length fixed while mapped and perform reads through
+another descriptor after the store. No Rust reference into those pages
+is created. The guard is neither copyable nor shared between threads.
+
+| Operation | Checked contract |
+| --- | --- |
+| `mmap` | Require a regular file of the fixture length. Offset zero is aligned. The kernel selects the address. Reject `MAP_FAILED` before taking ownership. The guard handles a null address without dereferencing it. |
+| `write_volatile` | A compile-time check keeps the marker inside the nonempty region. The one store uses a live writable pointer. Volatility grants no synchronization or durability. |
+| `msync` | A shared borrow keeps the original aligned region alive until the synchronous request returns. Propagate the OS error, including `ENOSPC`. The mapping can outlive the file descriptor. |
+| `munmap` | The sole owner releases the original address and length once on drop, including early return and unwind. A cleanup error fails the test unless it is already unwinding. |
+
+See [mmap and munmap](https://man7.org/linux/man-pages/man2/mmap.2.html)
+and [msync](https://man7.org/linux/man-pages/man2/msync.2.html). Do not reuse
+this fixture for a concurrent truncate that can remove the page being touched.
+
+## Enforcement and evidence
+
+Cargo forbids unsafe code in all core, simulator and fuzz package targets.
+The Linux library and executable retain crate-level bans. Linux integration
+tests deny unsafe code by default. Each reviewed operation has a local lint
+expectation, a reason and a safety comment. Stale expectations fail the build.
+
+[Linux CI](../.github/workflows/linux.yml) checks crate roots, package policy,
+the test exception inventory, core dependencies and resolved Linux fuser
+and nix versions and features. The source inventory is a review aid. The
+compiler enforces the lints on compiled code. The dependency check covers
+the listed Linux configuration. It does not certify external macros,
+transitive crates, the compiler, the kernel or the mount helper.
+
+- [Callback tests](../platform/linux/src/mount/callbacks/tests.rs) reuse the
+  input buffer before a blocked command proceeds, verify raw names and size
+  limits, then check ordered read, truncate and cleanup after a serving error.
+- [Mapping tests](../platform/linux/tests/mounted/sparse.rs) reject incorrect
+  lengths and read-only descriptors, check the mapping across writer close
+  and verify its removal through procfs after an early error.
+- [Mounted tests](../platform/linux/tests/mounted.rs) exercise both cache
+  modes, sparse copies, delayed and ambiguous sync errors, daemon loss and
+  reversed backing replies. The [backing fixture](../platform/linux/tests/mounted/backing.rs)
+  explicitly unmounts and joins the test session, checking the result.
+- In a separate working copy, removing the core ban, weakening the package
+  lint, adding a test override, removing an expectation and enabling libfuse
+  each failed the policy check. The compiler rejected an unsafe declaration
+  in the core, a simulator test and the mounted test outside the guard.
+
+On Linux with Rust 1.100.1, 183 workspace tests passed in each of debug
+and release, plus ten guide tests. All 16 mounted tests passed separately
+as UID 1000 on Linux 6.12.117 with a disposable ext4 backing filesystem in
+a four-vCPU guest. The core built for bare-metal x86-64, AArch64 and
+RISC-V. These runs establish no hardware durability or throughput claim.
+
+Run the [workspace checks](README.md#verification), then on Linux with FUSE 3
+and procfs run the mounted suite and inspect the locked feature graph.
+
+```sh
+cargo test --locked -p astrafs-linux --test mounted -- --ignored --test-threads=1
+cargo tree --locked -p astrafs-linux -e normal,build -f '{p} {f}'
+```
+
+Before accepting untrusted images or starting a kernel port, review changes
+to these boundaries and complete the applicable [release checks](production-readiness.md).
+Kernel folio lifetimes, reclaim, sleep context and future asynchronous buffer
+registration require their own evidence.

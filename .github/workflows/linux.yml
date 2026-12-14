@@ -59,6 +59,60 @@ jobs:
           if errors:
               raise SystemExit("\n".join(errors))
           PY
+      - name: Check unsafe-code policy and reviewed Linux dependencies
+        run: |
+          python3 - <<'PY'
+          import json
+          import subprocess
+          import tomllib
+          from pathlib import Path
+
+          # Cargo and rustc enforce the lints. Check that their configuration
+          # and the small list of test exceptions stay visible in review.
+          fixture = Path("platform/linux/tests/mounted/mapping.rs")
+          files = subprocess.check_output(["git", "ls-files", "-z", "--", "*.rs"])
+          exceptions = []
+          for raw in files.split(b"\0"):
+              if not raw:
+                  continue
+              path = Path(raw.decode())
+              for line in path.read_text().splitlines():
+                  if "unsafe_code" in line and line.strip() != "#![forbid(unsafe_code)]":
+                      if path != fixture or not line.strip().startswith("#[expect(unsafe_code, reason = "):
+                          raise SystemExit(f"Review unsafe_code setting in {path}")
+                      exceptions.append(line)
+          if len(exceptions) != 4:
+              raise SystemExit("Review the four mapping operations in doc/harden4.md")
+
+          for manifest in ("Cargo.toml", "fuzz/Cargo.toml"):
+              metadata = json.loads(subprocess.check_output([
+                  "cargo", "metadata", "--locked", "--format-version", "1",
+                  "--manifest-path", manifest, "--filter-platform", "x86_64-unknown-linux-gnu"
+              ]))
+              for package in metadata["packages"]:
+                  if package["id"] not in metadata["workspace_members"]:
+                      continue
+                  name = package["name"]
+                  policy = tomllib.loads(Path(package["manifest_path"]).read_text())["lints"]
+                  expected = "deny" if name == "astrafs-linux" else "forbid"
+                  if policy["rust"]["unsafe_code"] != expected:
+                      raise SystemExit(f"{name} must {expected} unsafe_code")
+                  if name == "astrafs-core" and package["dependencies"]:
+                      raise SystemExit("Review new dependencies in the portable core")
+                  for target in package["targets"]:
+                      if target["kind"] in (["lib"], ["bin"]):
+                          if "#![forbid(unsafe_code)]" not in Path(target["src_path"]).read_text().splitlines():
+                              raise SystemExit(f"Missing unsafe ban in {target['src_path']}")
+              if manifest == "Cargo.toml":
+                  features = {n["id"]: n["features"] for n in metadata["resolve"]["nodes"]}
+                  reviewed = sorted((p["name"], p["version"], features[p["id"]])
+                                    for p in metadata["packages"] if p["name"] in ("fuser", "nix"))
+                  if reviewed != [
+                      ("fuser", "0.20.0", []),
+                      ("nix", "0.32.0", "default feature fs ioctl memoffset mount poll process socket uio user".split()),
+                  ]:
+                      raise SystemExit(f"Review Linux boundary changes in doc/harden4.md: {reviewed}")
+          PY
       - run: cargo fmt --all -- --check
       - run: cargo check -p astrafs-core --no-default-features
       - run: cargo clippy --workspace --all-targets -- -D warnings

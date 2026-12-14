@@ -10,18 +10,36 @@ The [Linux guide](linux.md) describes the first working mount. See
 [Linux integration](#linux-integration) for remaining checks and the
 [pre-Linux review](pre-linux1-review.md) for baseline device traffic.
 
-## Milestone order after CONC1
+## Milestone order after HARDEN4
 
 Keep the [CORE7 operation counts](pre-linux1-review.md#what-one-operation-costs-today)
-as a regression reference. Defer [AFS-PERF1](#performance-and-storage-experiments)
-until the correctness and concurrency checks below pass. Separate reviews
-can refine this sequence.
+and [CORE9 publication traces](core9.md#verification) as regression references.
+Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
 
-- [ ] **AFS-CONC2** — Test independent storage-group writers, cross-group
-  ordering, failure boundaries and progress under contention.
-- [ ] **AFS-FSCK1** — Provide offline, read-only structural diagnosis.
-- [ ] **AFS-FSCK2** — Require explicit repair and test each action on
-  interrupted and repeatedly repaired copies. Refuse ambiguous repairs.
+- [ ] **AFS-FSCK1** — Extend read-only inspection into offline diagnosis.
+  Check ownership and generations recorded by each format, free versus
+  allocated blocks, directory reachability, links and journal/catalog
+  consistency. Distinguish pending replay, corruption, unsupported images,
+  resource limits and I/O failures. Issue no writes or flushes.
+- [ ] **AFS-GROUP1** — Define an opt-in persistent layout with stable group
+  identities, disjoint block ranges, independent allocators, journals and
+  metadata roots. Preserve old formats. Extend FSCK1 to check group ownership.
+  Specify shared flush and failure scope, restart and future data integrity
+  metadata before freezing the layout. Test group recovery and isolation.
+- [ ] **AFS-CONC2** — After GROUP1, run independent writers on one volume.
+  Order groups by stable ID before acquiring lower-level locks. Test
+  contention, progress with a stalled peer and ambiguous shared barriers.
+  Refuse atomic cross-group mutations until a durable coordination protocol
+  passes interrupted commit and recovery tests.
+- [ ] **AFS-FSCK2** — Require explicit opt-in for each supported repair.
+  Test interrupted and repeated repairs on copies. Refuse ambiguous repairs.
+- [ ] **AFS-HARDEN5** — Exercise concurrent mapping, invalidation, truncate,
+  cancellation and pressure in both cache modes. Check hole-punch behavior,
+  extend bounded recovery and coverage-guided tests and retain regressions.
+  Keep conservative sparse seeks until dirty-range reconciliation is verified.
+- [ ] Run [AFS-PERF1](#performance-and-storage-experiments) after the
+  correctness and concurrency checks above pass. Include the cost of
+  command handoff and owned request copies introduced in HARDEN4.
 
 ## Foundation and metadata
 
@@ -205,10 +223,17 @@ can refine this sequence.
   enabling precise mounted sparse seeks in either cache mode.
 - [ ] Define ownership, modes, timestamps, xattrs, ACLs and quotas. Test
   authorization, accounting and rollback across restart and failed updates.
-- [ ] Isolate any FFI and unsafe code in platform adapters. Audit lifetimes,
-  aliasing, initialization, buffer pinning and cleanup. Preserve the portable
-  core's ban on unsafe code. For a kernel port, review VFS locks, folio
-  lifetime, reclaim and sleep context with kernel diagnostics enabled.
+- [x] **AFS-HARDEN4** — [Audit the current Linux boundary](harden4.md).
+  Isolate the four test-only mapping operations and enforce the unsafe
+  policy and reviewed Linux dependencies in [CI](../.github/workflows/linux.yml).
+  Verify [owned callbacks and drainage](../platform/linux/src/mount/callbacks/tests.rs),
+  [pin preflight and read buffers](../platform/linux/src/mount/tests.rs)
+  and [mapping cleanup](../platform/linux/tests/mounted/sparse.rs).
+- [ ] Recheck changed dependencies and ownership contracts before untrusted
+  image use or kernel integration. Qualify resource cleanup after lost
+  open and lookup replies. Audit registered buffers before async I/O.
+- [ ] For a kernel port, review VFS locks, folio lifetime, reclaim and
+  sleep context with kernel diagnostics enabled.
 
 ## Tools and durability verification
 
@@ -271,8 +296,9 @@ can refine this sequence.
 These are directions to evaluate. Proposed sizes and mechanisms remain open
 until measurements and compatibility tests support a decision.
 
-- [ ] Partition work into independent storage groups with concurrent allocation,
-  per-group circular journals, cross-group ordering and parallel recovery.
+- [ ] After GROUP1 and CONC2, evaluate circular journals, parallel recovery
+  and an atomic cross-group commit protocol with independently replayable
+  decisions. Exercise repeated interruption before enabling cross-group rename.
 - [ ] Make `fsync` dependency-aware so unrelated operations can proceed.
   Verify file, namespace and cross-group ordering under failure.
 - [ ] Evaluate adaptive extent sizes for small, medium and large I/O, starting

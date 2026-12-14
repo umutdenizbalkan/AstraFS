@@ -3,67 +3,153 @@
 
 use super::*;
 use fuser::{
-    Filesystem, KernelConfig, ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory, ReplyEmpty,
-    ReplyEntry, ReplyLseek, ReplyOpen, ReplyStatfs, ReplyWrite, Request, TimeOrNow, consts,
+    BsdFileFlags, Errno, FileHandle, Filesystem, FopenFlags, Generation, InitFlags, KernelConfig,
+    LockOwner, OpenFlags, Owner, RenameFlags, ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory,
+    ReplyEmpty, ReplyEntry, ReplyLseek, ReplyOpen, ReplyStatfs, ReplyWrite, Request, TimeOrNow,
+    WriteFlags,
 };
-use std::time::{Duration, SystemTime};
+use std::{
+    os::unix::ffi::OsStringExt,
+    sync::mpsc,
+    thread,
+    time::{Duration, SystemTime},
+};
 
 // The kernel must receive exactly one reply on each of these paths.
 macro_rules! get {
     ($reply:ident, $e:expr) => {
         match $e {
             Ok(value) => value,
-            Err(code) => return $reply.error(code),
+            Err(code) => return $reply.error(Errno::from_i32(code)),
         }
     };
 }
 
 const TTL: Duration = Duration::ZERO;
 // IDs are monotonic across successful commits and never reused on the volume.
-const GENERATION: u64 = 1;
+const GENERATION: Generation = Generation(1);
 
-impl Filesystem for readers::Dispatcher<'_, Adapter<'_, '_, '_>> {
-    fn init(&mut self, _: &Request<'_>, config: &mut KernelConfig) -> Result<()> {
-        let session = self.shared()?;
+// The FUSE server owns a 'static callback object. Only owned arguments and
+// the single-use reply cross to the scoped dispatcher. Neither the borrowed
+// adapter nor a view of the kernel request buffer can enter this channel.
+type Command = Box<dyn FnOnce(&mut readers::Dispatcher<'_, Adapter<'_, '_, '_>>) + Send>;
+
+pub(super) struct Server {
+    send: mpsc::SyncSender<Command>,
+    max_write: u32,
+    cache: CacheMode,
+}
+
+pub(super) fn run(
+    mut dispatcher: readers::Dispatcher<'_, Adapter<'_, '_, '_>>,
+    serve: impl FnOnce(Server) -> io::Result<()>,
+) -> io::Result<()> {
+    let (max_write, cache) = {
+        let adapter = dispatcher.shared().map_err(io::Error::from_raw_os_error)?;
+        (adapter.max_write, adapter.cache)
+    };
+    // One event loop and a rendezvous preserve delivery order. After the
+    // last sender drops, finish the accepted command and join the dispatcher.
+    let (send, receive) = mpsc::sync_channel::<Command>(0);
+    thread::scope(|scope| {
+        let worker = thread::Builder::new()
+            .name("astrafs-dispatch".into())
+            .spawn_scoped(scope, move || {
+                for command in receive {
+                    command(&mut dispatcher);
+                }
+            })?;
+        let result = serve(Server {
+            send,
+            max_write,
+            cache,
+        });
+        worker
+            .join()
+            .map_err(|_| io::Error::other("FUSE dispatcher panicked"))?;
+        result
+    })
+}
+
+impl Server {
+    fn dispatch(
+        &self,
+        command: impl FnOnce(&mut readers::Dispatcher<'_, Adapter<'_, '_, '_>>) + Send + 'static,
+    ) {
+        // On disconnect fuser returns EIO when the unsent reply drops.
+        let _ = self.send.send(Box::new(command));
+    }
+}
+
+fn owned_bytes(bytes: &[u8], limit: usize, oversized: i32) -> Result<Vec<u8>> {
+    if bytes.len() > limit {
+        return Err(oversized);
+    }
+    let mut owned = Vec::new();
+    owned
+        .try_reserve_exact(bytes.len())
+        .map_err(|_| libc::ENOMEM)?;
+    owned.extend_from_slice(bytes);
+    Ok(owned)
+}
+
+fn owned_name(name: &OsStr) -> Result<OsString> {
+    owned_bytes(
+        name.as_bytes(),
+        astrafs_core::MAX_NAME_LEN,
+        libc::ENAMETOOLONG,
+    )
+    .map(OsString::from_vec)
+}
+
+impl Filesystem for Server {
+    fn init(&mut self, _: &Request, config: &mut KernelConfig) -> io::Result<()> {
         config
-            .set_max_write(session.max_write)
-            .map_err(|_| libc::EINVAL)?;
-        if session.cache == CacheMode::Writeback {
+            .set_max_write(self.max_write)
+            .map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
+        if self.cache == CacheMode::Writeback {
             config
-                .add_capabilities(consts::FUSE_WRITEBACK_CACHE)
-                .map_err(|_| libc::EOPNOTSUPP)?;
+                .add_capabilities(InitFlags::FUSE_WRITEBACK_CACHE)
+                .map_err(|_| io::Error::from_raw_os_error(libc::EOPNOTSUPP))?;
         }
         Ok(())
     }
 
-    fn lookup(&mut self, _: &Request<'_>, parent: u64, name: &OsStr, reply: ReplyEntry) {
-        let mut session = get!(reply, self.exclusive());
-        let parent = get!(reply, id(parent));
-        let target = get!(
-            reply,
-            session.fs.lookup(parent, name.as_bytes()).map_err(errno)
-        );
-        let attr = get!(reply, session.remember(target));
-        reply.entry(&TTL, &attr, GENERATION);
+    fn lookup(&self, _: &Request, INodeNo(parent): INodeNo, name: &OsStr, reply: ReplyEntry) {
+        let name = get!(reply, owned_name(name));
+        self.dispatch(move |d| {
+            let mut session = get!(reply, d.exclusive());
+            let parent = get!(reply, id(parent));
+            let target = get!(
+                reply,
+                session.fs.lookup(parent, name.as_bytes()).map_err(errno)
+            );
+            let attr = get!(reply, session.remember(target));
+            reply.entry(&TTL, &attr, GENERATION);
+        });
     }
 
-    fn forget(&mut self, _: &Request<'_>, ino: u64, n: u64) {
-        let Ok(mut session) = self.exclusive() else {
-            return;
-        };
-        session.forget_refs(ino, n);
+    fn forget(&self, _: &Request, INodeNo(ino): INodeNo, n: u64) {
+        self.dispatch(move |d| {
+            let Ok(mut session) = d.exclusive() else {
+                return;
+            };
+            session.forget_refs(ino, n);
+        });
     }
 
-    fn getattr(&mut self, _: &Request<'_>, ino: u64, _: Option<u64>, reply: ReplyAttr) {
-        let session = get!(reply, self.shared());
-        let attr = get!(reply, session.attr(ino));
-        reply.attr(&TTL, &attr);
+    fn getattr(&self, _: &Request, INodeNo(ino): INodeNo, _: Option<FileHandle>, reply: ReplyAttr) {
+        self.dispatch(move |d| {
+            let session = get!(reply, d.shared());
+            let attr = get!(reply, session.attr(ino));
+            reply.attr(&TTL, &attr);
+        });
     }
 
     fn setattr(
-        &mut self,
-        _: &Request<'_>,
-        ino: u64,
+        &self,
+        _: &Request,
+        INodeNo(ino): INodeNo,
         mode: Option<u32>,
         uid: Option<u32>,
         gid: Option<u32>,
@@ -71,277 +157,372 @@ impl Filesystem for readers::Dispatcher<'_, Adapter<'_, '_, '_>> {
         _atime: Option<TimeOrNow>,
         _mtime: Option<TimeOrNow>,
         _ctime: Option<SystemTime>,
-        fh: Option<u64>,
+        fh: Option<FileHandle>,
         _: Option<SystemTime>,
         _: Option<SystemTime>,
         _: Option<SystemTime>,
-        flags: Option<u32>,
+        flags: Option<BsdFileFlags>,
+        _: bool,
         reply: ReplyAttr,
     ) {
-        let mut session = get!(reply, self.exclusive());
-        if mode.is_some() || uid.is_some() || gid.is_some() || flags.is_some() {
-            return reply.error(libc::EOPNOTSUPP);
-        }
-        if let Some(size) = size {
-            get!(reply, session.resize(ino, fh, size));
-        } else if session.cache != CacheMode::Writeback {
-            return reply.error(libc::EOPNOTSUPP);
-        }
-        // Writeback can send a metadata-only timestamp update. The v0
-        // catalog has no timestamps and always reports the epoch.
-        let attr = get!(reply, session.attr(ino));
-        reply.attr(&TTL, &attr);
+        self.dispatch(move |d| {
+            let mut session = get!(reply, d.exclusive());
+            if mode.is_some() || uid.is_some() || gid.is_some() || flags.is_some() {
+                return reply.error(Errno::EOPNOTSUPP);
+            }
+            if let Some(size) = size {
+                get!(reply, session.resize(ino, fh.map(|h| h.0), size));
+            } else if session.cache != CacheMode::Writeback {
+                return reply.error(Errno::EOPNOTSUPP);
+            }
+            // Writeback can send a metadata-only timestamp update. The v0
+            // catalog has no timestamps and always reports the epoch.
+            let attr = get!(reply, session.attr(ino));
+            reply.attr(&TTL, &attr);
+        });
     }
 
     fn mkdir(
-        &mut self,
-        _: &Request<'_>,
-        parent: u64,
+        &self,
+        _: &Request,
+        INodeNo(parent): INodeNo,
         name: &OsStr,
         _: u32,
         _: u32,
+        _: Owner,
         reply: ReplyEntry,
     ) {
-        let mut session = get!(reply, self.exclusive());
-        get!(reply, session.reserve_lookup());
-        let parent = get!(reply, id(parent));
-        let dir = get!(
-            reply,
-            session.fs.mkdir(parent, name.as_bytes()).map_err(errno)
-        );
-        let attr = get!(reply, session.remember(dir));
-        reply.entry(&TTL, &attr, GENERATION);
+        let name = get!(reply, owned_name(name));
+        self.dispatch(move |d| {
+            let mut session = get!(reply, d.exclusive());
+            get!(reply, session.reserve_lookup());
+            let parent = get!(reply, id(parent));
+            let dir = get!(
+                reply,
+                session.fs.mkdir(parent, name.as_bytes()).map_err(errno)
+            );
+            let attr = get!(reply, session.remember(dir));
+            reply.entry(&TTL, &attr, GENERATION);
+        });
     }
 
-    fn rmdir(&mut self, _: &Request<'_>, parent: u64, name: &OsStr, reply: ReplyEmpty) {
-        let mut session = get!(reply, self.exclusive());
-        let parent = get!(reply, id(parent));
-        get!(
-            reply,
-            session.fs.rmdir(parent, name.as_bytes()).map_err(errno)
-        );
-        reply.ok();
+    fn rmdir(&self, _: &Request, INodeNo(parent): INodeNo, name: &OsStr, reply: ReplyEmpty) {
+        let name = get!(reply, owned_name(name));
+        self.dispatch(move |d| {
+            let mut session = get!(reply, d.exclusive());
+            let parent = get!(reply, id(parent));
+            get!(
+                reply,
+                session.fs.rmdir(parent, name.as_bytes()).map_err(errno)
+            );
+            reply.ok();
+        });
     }
 
-    fn unlink(&mut self, _: &Request<'_>, parent: u64, name: &OsStr, reply: ReplyEmpty) {
-        let mut session = get!(reply, self.exclusive());
-        let parent = get!(reply, id(parent));
-        get!(
-            reply,
-            session.fs.unlink(parent, name.as_bytes()).map_err(errno)
-        );
-        reply.ok();
+    fn unlink(&self, _: &Request, INodeNo(parent): INodeNo, name: &OsStr, reply: ReplyEmpty) {
+        let name = get!(reply, owned_name(name));
+        self.dispatch(move |d| {
+            let mut session = get!(reply, d.exclusive());
+            let parent = get!(reply, id(parent));
+            get!(
+                reply,
+                session.fs.unlink(parent, name.as_bytes()).map_err(errno)
+            );
+            reply.ok();
+        });
     }
 
     fn rename(
-        &mut self,
-        _: &Request<'_>,
-        parent: u64,
+        &self,
+        _: &Request,
+        INodeNo(parent): INodeNo,
         name: &OsStr,
-        newparent: u64,
+        INodeNo(newparent): INodeNo,
         newname: &OsStr,
-        flags: u32,
+        flags: RenameFlags,
+        _: Option<Owner>,
         reply: ReplyEmpty,
     ) {
-        let mut session = get!(reply, self.exclusive());
-        let from = get!(reply, id(parent));
-        let to = get!(reply, id(newparent));
-        if flags == libc::RENAME_NOREPLACE {
-            match session.fs.lookup(to, newname.as_bytes()) {
-                Ok(_) => return reply.error(libc::EEXIST),
-                Err(Error::Metadata(Meta::EntryNotFound)) => (),
-                Err(e) => return reply.error(errno(e)),
+        let name = get!(reply, owned_name(name));
+        let newname = get!(reply, owned_name(newname));
+        self.dispatch(move |d| {
+            let mut session = get!(reply, d.exclusive());
+            let from = get!(reply, id(parent));
+            let to = get!(reply, id(newparent));
+            if flags == RenameFlags::RENAME_NOREPLACE {
+                match session.fs.lookup(to, newname.as_bytes()) {
+                    Ok(_) => return reply.error(Errno::EEXIST),
+                    Err(Error::Metadata(Meta::EntryNotFound)) => (),
+                    Err(e) => return reply.error(Errno::from_i32(errno(e))),
+                }
+            } else if !flags.is_empty() {
+                return reply.error(Errno::EOPNOTSUPP);
             }
-        } else if flags != 0 {
-            return reply.error(libc::EOPNOTSUPP);
-        }
-        get!(
-            reply,
-            session
-                .fs
-                .rename(from, name.as_bytes(), to, newname.as_bytes())
-                .map_err(errno)
-        );
-        reply.ok();
+            get!(
+                reply,
+                session
+                    .fs
+                    .rename(from, name.as_bytes(), to, newname.as_bytes())
+                    .map_err(errno)
+            );
+            reply.ok();
+        });
     }
 
-    fn link(&mut self, _: &Request<'_>, ino: u64, parent: u64, name: &OsStr, reply: ReplyEntry) {
-        let mut session = get!(reply, self.exclusive());
-        let parent = get!(reply, id(parent));
-        let target = get!(reply, id(ino));
-        if !session.lookups.contains_key(&ino) {
-            get!(reply, session.reserve_lookup());
-        }
-        get!(
-            reply,
-            session
-                .fs
-                .link(parent, name.as_bytes(), target)
-                .map_err(errno)
-        );
-        let attr = get!(reply, session.remember(target));
-        reply.entry(&TTL, &attr, GENERATION);
+    fn link(
+        &self,
+        _: &Request,
+        INodeNo(ino): INodeNo,
+        INodeNo(parent): INodeNo,
+        name: &OsStr,
+        reply: ReplyEntry,
+    ) {
+        let name = get!(reply, owned_name(name));
+        self.dispatch(move |d| {
+            let mut session = get!(reply, d.exclusive());
+            let parent = get!(reply, id(parent));
+            let target = get!(reply, id(ino));
+            let attr = get!(reply, session.link_file(parent, &name, target));
+            reply.entry(&TTL, &attr, GENERATION);
+        });
     }
 
     fn create(
-        &mut self,
-        _: &Request<'_>,
-        parent: u64,
+        &self,
+        _: &Request,
+        INodeNo(parent): INodeNo,
         name: &OsStr,
         _: u32,
         _: u32,
         flags: i32,
+        _: bool,
+        _: Owner,
         reply: ReplyCreate,
     ) {
-        let mut session = get!(reply, self.exclusive());
-        let (attr, fh) = get!(reply, session.create_file(parent, name, flags));
-        reply.created(&TTL, &attr, GENERATION, fh, 0);
+        let name = get!(reply, owned_name(name));
+        self.dispatch(move |d| {
+            let mut session = get!(reply, d.exclusive());
+            let (attr, fh) = get!(reply, session.create_file(parent, &name, flags));
+            reply.created(&TTL, &attr, GENERATION, FileHandle(fh), FopenFlags::empty());
+        });
     }
 
-    fn open(&mut self, _: &Request<'_>, ino: u64, flags: i32, reply: ReplyOpen) {
-        let mut session = get!(reply, self.exclusive());
-        let fh = get!(reply, session.open_file(ino, flags));
-        reply.opened(fh, 0);
+    fn open(
+        &self,
+        _: &Request,
+        INodeNo(ino): INodeNo,
+        OpenFlags(flags): OpenFlags,
+        _: bool,
+        reply: ReplyOpen,
+    ) {
+        self.dispatch(move |d| {
+            let mut session = get!(reply, d.exclusive());
+            let fh = get!(reply, session.open_file(ino, flags));
+            reply.opened(FileHandle(fh), FopenFlags::empty());
+        });
     }
 
-    fn lseek(&mut self, _: &Request<'_>, _: u64, _: u64, _: i64, _: i32, reply: ReplyLseek) {
+    fn lseek(&self, _: &Request, _: INodeNo, _: FileHandle, _: i64, _: i32, reply: ReplyLseek) {
         // AFS-F01: even in write-through mode, MAP_SHARED can dirty a
         // hole before the daemon sees any write. Select Linux's size-based
         // SEEK_DATA/SEEK_HOLE fallback for the entire connection.
-        reply.error(libc::ENOSYS);
+        reply.error(Errno::ENOSYS);
     }
 
     fn read(
-        &mut self,
-        _: &Request<'_>,
-        ino: u64,
-        fh: u64,
-        offset: i64,
+        &self,
+        _: &Request,
+        INodeNo(ino): INodeNo,
+        FileHandle(fh): FileHandle,
+        offset: u64,
         size: u32,
-        _: i32,
-        _: Option<u64>,
+        _: OpenFlags,
+        _: Option<LockOwner>,
         reply: ReplyData,
     ) {
-        self.submit(
-            readers::Read {
-                ino,
-                fh,
-                offset,
-                size,
-            },
-            move |result| match result {
-                Ok(bytes) => reply.data(bytes),
-                Err(error) => reply.error(error),
-            },
-        );
+        let offset = get!(reply, i64::try_from(offset).map_err(|_| libc::EINVAL));
+        self.dispatch(move |d| {
+            d.submit(
+                readers::Read {
+                    ino,
+                    fh,
+                    offset,
+                    size,
+                },
+                move |result| match result {
+                    Ok(bytes) => reply.data(bytes),
+                    Err(error) => reply.error(Errno::from_i32(error)),
+                },
+            );
+        });
     }
 
     fn write(
-        &mut self,
-        _: &Request<'_>,
-        ino: u64,
-        fh: u64,
-        offset: i64,
+        &self,
+        _: &Request,
+        INodeNo(ino): INodeNo,
+        FileHandle(fh): FileHandle,
+        offset: u64,
         data: &[u8],
-        flags: u32,
-        _: i32,
-        _: Option<u64>,
+        flags: WriteFlags,
+        _: OpenFlags,
+        _: Option<LockOwner>,
         reply: ReplyWrite,
     ) {
-        let mut session = get!(reply, self.exclusive());
-        let n = get!(
+        let offset = get!(reply, i64::try_from(offset).map_err(|_| libc::EINVAL));
+        let data = get!(
             reply,
-            session.write_file(ino, fh, offset, data, flags & consts::FUSE_WRITE_CACHE != 0)
+            owned_bytes(data, self.max_write as usize, libc::EFBIG)
         );
-        reply.written(n);
+        self.dispatch(move |d| {
+            let mut session = get!(reply, d.exclusive());
+            let n = get!(
+                reply,
+                session.write_file(
+                    ino,
+                    fh,
+                    offset,
+                    &data,
+                    flags.contains(WriteFlags::FUSE_WRITE_CACHE)
+                )
+            );
+            reply.written(n);
+        });
     }
 
-    fn flush(&mut self, _: &Request<'_>, ino: u64, fh: u64, _: u64, reply: ReplyEmpty) {
-        let session = get!(reply, self.shared());
-        // May repeat after dup. Each completed core write already checkpointed.
-        let h = get!(reply, session.file(ino, fh));
-        get!(reply, session.fs.stat(h).map_err(errno));
-        reply.ok();
+    fn flush(
+        &self,
+        _: &Request,
+        INodeNo(ino): INodeNo,
+        FileHandle(fh): FileHandle,
+        _: LockOwner,
+        reply: ReplyEmpty,
+    ) {
+        self.dispatch(move |d| {
+            let session = get!(reply, d.shared());
+            // May repeat after dup. Each completed core write already checkpointed.
+            let h = get!(reply, session.file(ino, fh));
+            get!(reply, session.fs.stat(h).map_err(errno));
+            reply.ok();
+        });
     }
 
     fn release(
-        &mut self,
-        _: &Request<'_>,
-        ino: u64,
-        fh: u64,
-        _: i32,
-        _: Option<u64>,
+        &self,
+        _: &Request,
+        INodeNo(ino): INodeNo,
+        FileHandle(fh): FileHandle,
+        _: OpenFlags,
+        _: Option<LockOwner>,
         _: bool,
         reply: ReplyEmpty,
     ) {
-        let mut session = get!(reply, self.exclusive());
-        get!(reply, session.release_file(ino, fh));
-        reply.ok();
+        self.dispatch(move |d| {
+            let mut session = get!(reply, d.exclusive());
+            get!(reply, session.release_file(ino, fh));
+            reply.ok();
+        });
     }
 
-    fn fsync(&mut self, _: &Request<'_>, ino: u64, fh: u64, _: bool, reply: ReplyEmpty) {
-        let mut session = get!(reply, self.exclusive());
-        let h = get!(reply, session.file(ino, fh));
-        get!(reply, session.fs.fsync(h).map_err(errno));
-        reply.ok();
+    fn fsync(
+        &self,
+        _: &Request,
+        INodeNo(ino): INodeNo,
+        FileHandle(fh): FileHandle,
+        _: bool,
+        reply: ReplyEmpty,
+    ) {
+        self.dispatch(move |d| {
+            let mut session = get!(reply, d.exclusive());
+            let h = get!(reply, session.file(ino, fh));
+            get!(reply, session.fs.fsync(h).map_err(errno));
+            reply.ok();
+        });
     }
 
-    fn opendir(&mut self, _: &Request<'_>, ino: u64, _: i32, reply: ReplyOpen) {
-        let mut session = get!(reply, self.exclusive());
-        let fh = get!(reply, session.open_directory(ino));
-        reply.opened(fh, 0);
+    fn opendir(&self, _: &Request, INodeNo(ino): INodeNo, _: OpenFlags, reply: ReplyOpen) {
+        self.dispatch(move |d| {
+            let mut session = get!(reply, d.exclusive());
+            let fh = get!(reply, session.open_directory(ino));
+            reply.opened(FileHandle(fh), FopenFlags::empty());
+        });
     }
 
     fn readdir(
-        &mut self,
-        _: &Request<'_>,
-        ino: u64,
-        fh: u64,
-        offset: i64,
+        &self,
+        _: &Request,
+        INodeNo(ino): INodeNo,
+        FileHandle(fh): FileHandle,
+        offset: u64,
         mut reply: ReplyDirectory,
     ) {
-        let session = get!(reply, self.shared());
-        let dir = get!(reply, session.directory(ino, fh));
-        let first = get!(reply, usize::try_from(offset).map_err(|_| libc::EINVAL));
-        if first > dir.len() {
-            return reply.error(libc::EINVAL);
-        }
-        for (i, (ino, kind, name)) in dir.iter().enumerate().skip(first) {
-            if reply.add(*ino, (i + 1) as i64, *kind, name) {
-                break;
+        self.dispatch(move |d| {
+            let session = get!(reply, d.shared());
+            let dir = get!(reply, session.directory(ino, fh));
+            let first = get!(reply, usize::try_from(offset).map_err(|_| libc::EINVAL));
+            if first > dir.len() {
+                return reply.error(Errno::EINVAL);
             }
-        }
-        reply.ok();
+            for (i, (ino, kind, name)) in dir.iter().enumerate().skip(first) {
+                if reply.add(INodeNo(*ino), (i + 1) as u64, *kind, name) {
+                    break;
+                }
+            }
+            reply.ok();
+        });
     }
 
-    fn releasedir(&mut self, _: &Request<'_>, ino: u64, fh: u64, _: i32, reply: ReplyEmpty) {
-        let mut session = get!(reply, self.exclusive());
-        get!(reply, session.directory(ino, fh));
-        session.opens.remove(&fh);
-        reply.ok();
+    fn releasedir(
+        &self,
+        _: &Request,
+        INodeNo(ino): INodeNo,
+        FileHandle(fh): FileHandle,
+        _: OpenFlags,
+        reply: ReplyEmpty,
+    ) {
+        self.dispatch(move |d| {
+            let mut session = get!(reply, d.exclusive());
+            get!(reply, session.directory(ino, fh));
+            session.opens.remove(&fh);
+            reply.ok();
+        });
     }
 
-    fn fsyncdir(&mut self, _: &Request<'_>, ino: u64, fh: u64, _: bool, reply: ReplyEmpty) {
-        let mut session = get!(reply, self.exclusive());
-        get!(reply, session.directory(ino, fh));
-        get!(reply, session.fs.sync().map_err(errno));
-        reply.ok();
+    fn fsyncdir(
+        &self,
+        _: &Request,
+        INodeNo(ino): INodeNo,
+        FileHandle(fh): FileHandle,
+        _: bool,
+        reply: ReplyEmpty,
+    ) {
+        self.dispatch(move |d| {
+            let mut session = get!(reply, d.exclusive());
+            get!(reply, session.directory(ino, fh));
+            get!(reply, session.fs.sync().map_err(errno));
+            reply.ok();
+        });
     }
 
-    fn statfs(&mut self, _: &Request<'_>, _: u64, reply: ReplyStatfs) {
-        let session = get!(reply, self.shared());
-        let range = session.fs.layout().data_range();
-        let free = get!(reply, session.fs.free_blocks().map_err(errno));
-        let b = BLOCK_SIZE as u32;
-        reply.statfs(
-            range.end - range.start,
-            free,
-            free,
-            0,
-            0,
-            b,
-            astrafs_core::MAX_NAME_LEN as u32,
-            b,
-        );
+    fn statfs(&self, _: &Request, _: INodeNo, reply: ReplyStatfs) {
+        self.dispatch(move |d| {
+            let session = get!(reply, d.shared());
+            let range = session.fs.layout().data_range();
+            let free = get!(reply, session.fs.free_blocks().map_err(errno));
+            let b = BLOCK_SIZE as u32;
+            reply.statfs(
+                range.end - range.start,
+                free,
+                free,
+                0,
+                0,
+                b,
+                astrafs_core::MAX_NAME_LEN as u32,
+                b,
+            );
+        });
     }
 }
+
+#[cfg(test)]
+mod tests;

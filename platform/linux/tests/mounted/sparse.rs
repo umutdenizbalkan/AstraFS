@@ -12,57 +12,12 @@ use nix::{
         lseek64,
     },
 };
-use std::os::fd::AsRawFd;
+mod mapping;
+use mapping::Mapping;
 
 const LEN: usize = 32 * 1024;
 const MARK: usize = 8192 + 17;
 const TAIL: usize = 24 * 1024;
-
-// This test process owns the file. Keep its length fixed until unmap.
-// No Rust reference into the mapping is ever formed.
-struct Mapping(*mut libc::c_void);
-
-impl Mapping {
-    fn dirty(file: &File) -> Self {
-        assert_eq!(file.metadata().unwrap().len(), LEN as u64);
-        // SAFETY: offset zero is aligned, the descriptor is open read/write
-        // and the whole region is inside the private fixture.
-        let ptr = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                LEN,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_SHARED,
-                file.as_raw_fd(),
-                0,
-            )
-        };
-        assert_ne!(ptr, libc::MAP_FAILED, "{}", std::io::Error::last_os_error());
-        let mapping = Self(ptr);
-        assert!(!ptr.is_null());
-        // SAFETY: MARK is in this live writable mapping. Only this thread
-        // writes the byte. The reader uses a separate descriptor afterwards.
-        unsafe { ptr.cast::<u8>().add(MARK).write_volatile(b'Z') };
-        mapping
-    }
-
-    fn sync(&self) -> std::io::Result<()> {
-        // SAFETY: the original page-aligned mapping is still live.
-        let rc = unsafe { libc::msync(self.0, LEN, libc::MS_SYNC) };
-        if rc == 0 {
-            Ok(())
-        } else {
-            Err(std::io::Error::last_os_error())
-        }
-    }
-}
-
-impl Drop for Mapping {
-    fn drop(&mut self) {
-        // SAFETY: this guard owns the only mapping and releases it once.
-        unsafe { libc::munmap(self.0, LEN) };
-    }
-}
 
 // Copy only the data ranges to a zero-filled destination. A missed page
 // must fail even if the tail and all directly read bytes are correct.
@@ -74,7 +29,7 @@ fn check_copy(file: &File, stage: &str) {
     file.read_exact_at(&mut direct, 0).unwrap();
     assert!(direct == expected, "{stage}: unexpected direct read");
     let mut copy = vec![0; LEN];
-    let fd = file.as_raw_fd();
+    let fd = file;
     let mut pos = 0;
     while pos < LEN as i64 {
         let start = match lseek64(fd, pos, SeekData) {
@@ -113,7 +68,7 @@ fn shared_mapping_never_disappears_from_a_sparse_copy() {
             writer.write_all_at(b"T", TAIL as u64).unwrap();
             writer.sync_all().unwrap();
             let reader = File::open(&path).unwrap();
-            let mapping = Mapping::dirty(&writer);
+            let mapping = Mapping::dirty(&writer).unwrap();
             check_copy(&reader, "dirty");
             mapping.sync().unwrap();
             check_copy(&reader, "msync");
@@ -145,7 +100,7 @@ fn mapped_write_on_full_volume_reports_failure_at_msync() {
             let file = File::create_new(&path).unwrap();
             file.set_len(LEN as u64).unwrap();
             file.sync_all().unwrap();
-            let mapping = Mapping::dirty(&file);
+            let mapping = Mapping::dirty(&file).unwrap();
             let error = mapping.sync().unwrap_err();
             assert_eq!(error.raw_os_error(), Some(libc::ENOSPC));
         }
@@ -174,7 +129,7 @@ fn mapped_writer_close_and_truncate_do_not_resurrect_cached_bytes() {
         writer.write_all_at(b"T", TAIL as u64).unwrap();
         writer.sync_all().unwrap();
         let reader = File::open(&path).unwrap();
-        let mapping = Mapping::dirty(&writer);
+        let mapping = Mapping::dirty(&writer).unwrap();
         drop(writer);
         mapping.sync().unwrap();
         check_copy(&reader, "writer closed");
@@ -194,4 +149,50 @@ fn mapped_writer_close_and_truncate_do_not_resurrect_cached_bytes() {
         assert!(fs::read(path).unwrap() == data);
         mount.finish();
     }
+}
+
+#[test]
+fn invalid_mapping_inputs_fail_before_the_store() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("fixture");
+    let writer = File::create_new(&path).unwrap();
+    writer.set_len((LEN - 1) as u64).unwrap();
+    assert_eq!(
+        Mapping::dirty(&writer).err().unwrap().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+    writer.set_len(LEN as u64).unwrap();
+    let reader = File::open(&path).unwrap();
+    assert_eq!(
+        Mapping::dirty(&reader).err().unwrap().raw_os_error(),
+        Some(libc::EACCES)
+    );
+    assert_eq!(fs::read(&path).unwrap(), vec![0; LEN]);
+}
+
+#[test]
+fn mapping_owns_pages_across_close_and_releases_them_on_error() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("fixture");
+    let writer = File::create_new(&path).unwrap();
+    writer.set_len(LEN as u64).unwrap();
+    let mapped = || {
+        let inode = path.metadata().unwrap().ino().to_string();
+        fs::read_to_string("/proc/self/maps")
+            .unwrap()
+            .lines()
+            .any(|line| {
+                line.split_whitespace().nth(4) == Some(inode.as_str()) && line.ends_with("/fixture")
+            })
+    };
+    let run = || -> std::io::Result<()> {
+        let mapping = Mapping::dirty(&writer)?;
+        drop(writer);
+        assert!(mapped());
+        mapping.sync()?;
+        Err(std::io::Error::other("exit while mapped"))
+    };
+    assert_eq!(run().unwrap_err().to_string(), "exit while mapped");
+    assert!(!mapped());
+    assert_eq!(fs::read(&path).unwrap()[MARK], b'Z');
 }

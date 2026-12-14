@@ -8,8 +8,9 @@ use super::*;
 use astrafs_core::{BLOCK_SIZE, BlockDevice, InodeId, fs::Access};
 use astrafs_linux::{Image, Workspace};
 use fuser::{
-    FileAttr, FileType, Filesystem, KernelConfig, MountOption, ReplyAttr, ReplyData, ReplyEmpty,
-    ReplyEntry, ReplyWrite, Request, TimeOrNow, consts,
+    BsdFileFlags, Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation,
+    INodeNo, InitFlags, KernelConfig, LockOwner, MountOption, OpenFlags, ReplyAttr, ReplyData,
+    ReplyEmpty, ReplyEntry, ReplyWrite, Request, TimeOrNow, WriteFlags,
 };
 use nix::{
     libc,
@@ -32,25 +33,26 @@ enum Fault {
 
 struct Media {
     stable: Vec<u8>,
+    published: bool,
     failed: Option<Fault>,
     writes_after_failure: usize,
 }
 
 struct Backing {
-    pending: Vec<u8>,
+    pending: Mutex<Vec<u8>>,
     media: Arc<Mutex<Media>>,
     fault: Option<Fault>,
-    held: Option<mpsc::Sender<(i64, Vec<u8>, ReplyData)>>,
-    published: bool,
+    held: Option<mpsc::Sender<(u64, Vec<u8>, ReplyData)>>,
 }
 
 impl Backing {
     fn attr(&self, ino: u64) -> FileAttr {
+        let len = self.pending.lock().unwrap().len() as u64;
         let dir = ino == 1;
         FileAttr {
-            ino,
-            size: if dir { 0 } else { self.pending.len() as u64 },
-            blocks: self.pending.len() as u64 / 512,
+            ino: INodeNo(ino),
+            size: if dir { 0 } else { len },
+            blocks: len / 512,
             atime: UNIX_EPOCH,
             mtime: UNIX_EPOCH,
             ctime: UNIX_EPOCH,
@@ -72,29 +74,29 @@ impl Backing {
 }
 
 impl Filesystem for Backing {
-    fn init(&mut self, _: &Request<'_>, config: &mut KernelConfig) -> Result<(), i32> {
+    fn init(&mut self, _: &Request, config: &mut KernelConfig) -> std::io::Result<()> {
         config
-            .add_capabilities(consts::FUSE_WRITEBACK_CACHE)
-            .map_err(|_| libc::EOPNOTSUPP)
+            .add_capabilities(InitFlags::FUSE_WRITEBACK_CACHE)
+            .map_err(|_| std::io::Error::from_raw_os_error(libc::EOPNOTSUPP))
     }
 
-    fn lookup(&mut self, _: &Request<'_>, parent: u64, name: &OsStr, reply: ReplyEntry) {
+    fn lookup(&self, _: &Request, INodeNo(parent): INodeNo, name: &OsStr, reply: ReplyEntry) {
         if parent == 1 && name == "image" {
-            reply.entry(&Duration::ZERO, &self.attr(2), 1);
+            reply.entry(&Duration::ZERO, &self.attr(2), Generation(1));
         } else {
-            reply.error(libc::ENOENT);
+            reply.error(Errno::ENOENT);
         }
     }
 
-    fn getattr(&mut self, _: &Request<'_>, ino: u64, _: Option<u64>, reply: ReplyAttr) {
+    fn getattr(&self, _: &Request, INodeNo(ino): INodeNo, _: Option<FileHandle>, reply: ReplyAttr) {
         reply.attr(&Duration::ZERO, &self.attr(ino));
     }
 
     // Writeback can send timestamp updates with fsync.
     fn setattr(
-        &mut self,
-        _: &Request<'_>,
-        ino: u64,
+        &self,
+        _: &Request,
+        INodeNo(ino): INodeNo,
         _: Option<u32>,
         _: Option<u32>,
         _: Option<u32>,
@@ -102,44 +104,49 @@ impl Filesystem for Backing {
         _: Option<TimeOrNow>,
         _: Option<TimeOrNow>,
         _: Option<SystemTime>,
-        _: Option<u64>,
+        _: Option<FileHandle>,
         _: Option<SystemTime>,
         _: Option<SystemTime>,
         _: Option<SystemTime>,
-        _: Option<u32>,
+        _: Option<BsdFileFlags>,
+        _: bool,
         reply: ReplyAttr,
     ) {
         if size.is_some() {
-            return reply.error(libc::EINVAL);
+            return reply.error(Errno::EINVAL);
         }
         reply.attr(&Duration::ZERO, &self.attr(ino));
     }
 
-    fn open(&mut self, _: &Request<'_>, _: u64, _: i32, reply: fuser::ReplyOpen) {
+    fn open(&self, _: &Request, _: INodeNo, _: OpenFlags, _: bool, reply: fuser::ReplyOpen) {
         // Bypass the backing cache only in the parallel-read test.
         let flags = if self.held.is_some() {
-            consts::FOPEN_DIRECT_IO
+            FopenFlags::FOPEN_DIRECT_IO
         } else {
-            0
+            FopenFlags::empty()
         };
-        reply.opened(0, flags);
+        reply.opened(FileHandle(0), flags);
     }
 
     fn read(
-        &mut self,
-        _: &Request<'_>,
-        _: u64,
-        _: u64,
-        offset: i64,
+        &self,
+        _: &Request,
+        _: INodeNo,
+        _: FileHandle,
+        offset: u64,
         size: u32,
-        _: i32,
-        _: Option<u64>,
+        _: OpenFlags,
+        _: Option<LockOwner>,
         reply: ReplyData,
     ) {
-        let remaining = self.pending.get(offset as usize..).unwrap_or_default();
+        let Ok(offset_index) = usize::try_from(offset) else {
+            return reply.error(Errno::EINVAL);
+        };
+        let pending = self.pending.lock().unwrap();
+        let remaining = pending.get(offset_index..).unwrap_or_default();
         let data = &remaining[..remaining.len().min(size as usize)];
         if let Some(held) = &self.held
-            && offset >= 47 * BLOCK_SIZE as i64
+            && offset >= 47 * BLOCK_SIZE as u64
         {
             // If the controller exits, dropping the unsent reply returns EIO.
             let _ = held.send((offset, data.to_vec(), reply));
@@ -149,47 +156,51 @@ impl Filesystem for Backing {
     }
 
     fn write(
-        &mut self,
-        _: &Request<'_>,
-        _: u64,
-        _: u64,
-        offset: i64,
+        &self,
+        _: &Request,
+        _: INodeNo,
+        _: FileHandle,
+        offset: u64,
         data: &[u8],
-        flags: u32,
-        _: i32,
-        _: Option<u64>,
+        flags: WriteFlags,
+        _: OpenFlags,
+        _: Option<LockOwner>,
         reply: ReplyWrite,
     ) {
         let mut media = self.media.lock().unwrap();
         if media.failed.is_some() {
             media.writes_after_failure += 1;
-            return reply.error(libc::EIO);
+            return reply.error(Errno::EIO);
         }
-        if self.fault == Some(Fault::Writeback) && flags & consts::FUSE_WRITE_CACHE != 0 {
+        if self.fault == Some(Fault::Writeback) && flags.contains(WriteFlags::FUSE_WRITE_CACHE) {
             media.failed = self.fault;
-            return reply.error(libc::EIO);
+            return reply.error(Errno::EIO);
         }
-        let Some(dst) = self
-            .pending
-            .get_mut(offset as usize..)
+        let Ok(offset) = usize::try_from(offset) else {
+            return reply.error(Errno::EINVAL);
+        };
+        let mut pending = self.pending.lock().unwrap();
+        let Some(dst) = pending
+            .get_mut(offset..)
             .and_then(|remaining| remaining.get_mut(..data.len()))
         else {
-            return reply.error(libc::EINVAL);
+            return reply.error(Errno::EINVAL);
         };
         dst.copy_from_slice(data);
         reply.written(data.len() as u32);
     }
 
-    fn fsync(&mut self, _: &Request<'_>, _: u64, _: u64, _: bool, reply: ReplyEmpty) {
+    fn fsync(&self, _: &Request, _: INodeNo, _: FileHandle, _: bool, reply: ReplyEmpty) {
         let mut media = self.media.lock().unwrap();
         if media.failed.is_some() {
-            return reply.error(libc::EIO);
+            return reply.error(Errno::EIO);
         }
+        let pending = self.pending.lock().unwrap();
         // Follow changed v0 controls, independent of how Linux split or
         // merged the writes. The test issues exactly one new transaction.
         let changed = |block: usize| {
             let range = block * BLOCK_SIZE..(block + 1) * BLOCK_SIZE;
-            self.pending[range.clone()] != media.stable[range]
+            pending[range.clone()] != media.stable[range]
         };
         let publish = changed(3);
         let checkpoint = changed(2);
@@ -197,20 +208,26 @@ impl Filesystem for Backing {
             None => false,
             Some(Fault::Writeback) => false,
             Some(Fault::LoseCommit | Fault::KeepCommit) => publish,
-            Some(Fault::LoseHomes) => self.published && !checkpoint && self.pending != media.stable,
+            Some(Fault::LoseHomes) => media.published && !checkpoint && *pending != media.stable,
             Some(Fault::LoseCheckpoint) => checkpoint,
         };
         if fail {
             if self.fault == Some(Fault::KeepCommit) {
-                media.stable.copy_from_slice(&self.pending);
+                media.stable.copy_from_slice(&pending);
             }
             media.failed = self.fault;
-            return reply.error(libc::EIO);
+            return reply.error(Errno::EIO);
         }
-        self.published |= publish;
-        media.stable.copy_from_slice(&self.pending);
+        media.published |= publish;
+        media.stable.copy_from_slice(&pending);
         reply.ok();
     }
+}
+
+fn backing_config() -> fuser::Config {
+    let mut config = fuser::Config::default();
+    config.mount_options = vec![MountOption::NoDev, MountOption::NoSuid, MountOption::NoExec];
+    config
 }
 
 fn exercise_fault(seed: &[u8], fault: Fault, use_image: impl FnOnce(&Path)) -> Vec<u8> {
@@ -219,22 +236,17 @@ fn exercise_fault(seed: &[u8], fault: Fault, use_image: impl FnOnce(&Path)) -> V
         stable: seed.to_vec(),
         failed: None,
         writes_after_failure: 0,
+        published: false,
     }));
     let backing = Backing {
-        pending: seed.to_vec(),
+        pending: Mutex::new(seed.to_vec()),
         media: media.clone(),
         fault: Some(fault),
         held: None,
-        published: false,
     };
-    let session = fuser::spawn_mount2(
-        backing,
-        dir.path(),
-        &[MountOption::NoDev, MountOption::NoSuid, MountOption::NoExec],
-    )
-    .unwrap();
+    let session = fuser::spawn_mount(backing, dir.path(), &backing_config()).unwrap();
     use_image(&dir.path().join("image"));
-    session.join();
+    session.umount_and_join().unwrap();
     let media = media.lock().unwrap();
     assert_eq!(media.failed, Some(fault));
     assert_eq!(media.writes_after_failure, 0);
@@ -385,18 +397,13 @@ fn two_mounted_readers_reach_storage_before_either_reply() {
                 stable: seed.clone(),
                 failed: None,
                 writes_after_failure: 0,
+                published: false,
             })),
-            pending: seed,
+            pending: Mutex::new(seed),
             held: Some(tx),
             fault: None,
-            published: false,
         };
-        let session = fuser::spawn_mount2(
-            backing,
-            lower.path(),
-            &[MountOption::NoDev, MountOption::NoSuid, MountOption::NoExec],
-        )
-        .unwrap();
+        let session = fuser::spawn_mount(backing, lower.path(), &backing_config()).unwrap();
         let mount = Mounted::start(&lower.path().join("image"), dir.path(), writeback);
         // Complete both opens before either data request. The backing
         // server will withhold the first reply until the second arrives.
@@ -421,13 +428,13 @@ fn two_mounted_readers_reach_storage_before_either_reply() {
             offsets.sort();
             assert_eq!(
                 offsets,
-                [(47 * BLOCK_SIZE) as i64, (48 * BLOCK_SIZE) as i64]
+                [(47 * BLOCK_SIZE) as u64, (48 * BLOCK_SIZE) as u64]
             );
             for (_, data, reply) in requests.into_iter().rev() {
                 reply.data(&data);
             }
         });
         mount.finish();
-        session.join();
+        session.umount_and_join().unwrap();
     }
 }

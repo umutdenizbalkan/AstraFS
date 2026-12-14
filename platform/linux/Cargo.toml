@@ -7,9 +7,16 @@ publish.workspace = true
 
 [dependencies]
 astrafs-core = { path = "../../core" }
-fuser = { version = "0.16", default-features = false, features = ["abi-7-31"] }
-nix = { version = "0.29", features = ["fs", "user"] }
+fuser = { version = "=0.20.0", default-features = false }
+nix = { version = "=0.32.0", features = ["fs", "user"] }
 
 [dev-dependencies]
 astrafs-simulator = { path = "../simulator" }
 tempfile = "3"
+
+[lints.rust]
+unsafe_code = "deny"
+unfulfilled_lint_expectations = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

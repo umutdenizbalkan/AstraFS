@@ -100,7 +100,8 @@ After a daemon crash, detach a disconnected test mount with
 
 ## Linux behavior
 
-The [adapter](../platform/linux/src/mount.rs) uses one dispatcher and
+The [adapter](../platform/linux/src/mount.rs) uses one FUSE event loop,
+a [scoped dispatcher](harden4.md#ownership-and-cleanup) and
 [four read workers](conc1.md) in both cache modes. File reads may overlap
 each other and read-only metadata queries. A mutation waits for all earlier
 read guards. Lookup also needs exclusive access to update kernel pins.
@@ -117,14 +118,15 @@ report the Unix epoch. Use this for single-user testing only.
 | Create, open, read, write, truncate | Regular files, access modes, positional I/O, zero-filled holes and safe tail reuse. Negative offsets fail with `EINVAL`. Oversized writes fail with `EFBIG`. |
 | Sparse seek | [Both cache modes](harden2.md#sparse-copy-correctness) report all bytes below EOF as data. `SEEK_DATA` returns the starting offset and `SEEK_HOLE` returns EOF. Both fail with `ENXIO` at and beyond EOF. Sparse copies may consume more space. |
 | Links and directory changes | Hard links, mkdir, rmdir, unlink and atomic in-group rename including replacement and `RENAME_NOREPLACE`. Directory cycles fail with `EINVAL`. Unsupported rename flags return `EOPNOTSUPP`. |
-| Capacity | Data or catalog exhaustion returns `ENOSPC`. The single 4 KiB catalog may fill first. Statfs reports data blocks and leaves inode limits unspecified. |
+| Capacity | Data or catalog exhaustion returns `ENOSPC`. The fixed catalog reservation may fill first. Statfs reports data blocks and leaves inode limits unspecified. |
 | Handles | 256 simultaneous user opens including directories. Exhaustion returns `EMFILE`. Unknown or mismatched handles return `EBADF`. A separate limit of 1024 distinct retained lookup IDs bounds directory tombstones. |
 | Sync and errors | File sync, data-only sync and directory sync issue a whole-group barrier. A poisoned journal rejects further operations with `EIO`. A reported backing I/O error can require reopening. |
 | Outside this pass | No persistent permission changes, ACLs, xattrs, quotas, symlinks, exchange rename, special files or raw-device backend. Unsupported callbacks use FUSE defaults. |
 
 [FUSE lookup references](https://libfuse.github.io/doxygen/structfuse__lowlevel__ops.html)
 are independent of file opens. One internal file handle pins a referenced
-inode until the last forget. An unlinked file stays usable through its
+regular inode until the last forget. Create checks capacity for the user
+handle and the pin before publishing. Link checks lookup capacity first. An unlinked file stays usable through its
 other open handles. Removed directory attributes survive while referenced.
 Final close has reserved reclamation space. Linux may flush a handle more
 than once after descriptor duplication. Flush checks the session but does

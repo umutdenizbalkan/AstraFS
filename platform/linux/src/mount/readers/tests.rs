@@ -29,7 +29,7 @@ fn session(test: impl FnOnce(Dispatch<'_, '_, '_, '_>, Read)) {
     let (attr, fh) = adapter
         .create_file(1, OsStr::new("x"), libc::O_RDWR)
         .unwrap();
-    let ino = attr.ino;
+    let ino = attr.ino.0;
     for i in 0..WORKERS {
         adapter
             .write_file(
@@ -193,9 +193,11 @@ fn saturated_pool_backpressures_the_next_read_and_drains_on_serve_error() {
     let (attr, fh) = adapter
         .create_file(1, OsStr::new("y"), libc::O_RDWR)
         .unwrap();
-    adapter.write_file(attr.ino, fh, 0, b"safe", false).unwrap();
+    adapter
+        .write_file(attr.ino.0, fh, 0, b"safe", false)
+        .unwrap();
     let request = Read {
-        ino: attr.ino,
+        ino: attr.ino.0,
         fh,
         offset: 0,
         size: 32,
