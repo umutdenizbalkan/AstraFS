@@ -59,6 +59,11 @@ only requests already in the FIFO. The [trial summaries](perf4.csv) and
 admission from time in the queue. Grouping remains an opt-in experiment.
 Mounted writes still follow the original protocol.
 
+[AFS-CONC3](conc3.md) orders producers waiting for capacity and groups
+active bursts. A lone request starts no timer. Compare the [trial
+summaries](conc3.csv) with the [producer rows](conc3-producers.csv) to
+distinguish earlier waiters from later requests that overtook a producer.
+
 [AFS-FSCK1](fsck.md) powers `astrafs check IMAGE` for unmounted images.
 It checks every group's restart view, counts reachable names and verifies
 the data partition without writing, flushing or replaying.
@@ -144,7 +149,8 @@ The PERF2 job tests experimental group publication and every write prefix
 in the measured crash traces. The PERF3 job checks cache state, read
 accounting, queue comparisons and reopened file contents. The PERF4
 job verifies all five loads, producer counts, sync boundaries and the
-ordered barrier trace for each trial.
+ordered barrier trace for each trial. The CONC3 job runs its own three
+policies together and checks registration order and producer maxima.
 These checks run on pull requests and pushes to main.
 
 ```sh
@@ -168,7 +174,7 @@ cargo build -p astrafs-core --no-default-features --target x86_64-unknown-none
 Three crates share the stable workspace. The [test workspace](harden3.md#evidence)
 keeps nightly instrumentation separate.
 
-| Area | Working through AFS-PERF4 | Planned |
+| Area | Working through AFS-CONC3 | Planned |
 | --- | --- | --- |
 | `core/` | device, checksum, header, volume, allocator, btree, inode, directory, file extents, transaction, journal, recovery, header repair, file operations, paged catalog, incremental updates, shared positional reads, storage groups, offline diagnosis and repair | dynamic metadata, snapshot |
 | `platform/` | simulator, Linux file images, FUSE read workers, parallel group writers, [performance experiments](../platform/linux/examples/perf/main.rs) | yarm |

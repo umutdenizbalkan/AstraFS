@@ -35,7 +35,10 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
   for private images. Keep repair explicit and boot checking disabled.
 - [x] **AFS-PERF4** — Measure [ready-only grouping](perf4.md) and
   [producer delays](perf4.md#fairness-before-admission) on hosted Linux.
-  Keep the experiment isolated. Fair admission remains open.
+  Keep the experiment isolated.
+- [x] **AFS-CONC3** — Verify [ordered capacity admission](conc3.md#admission-order)
+  and [burst grouping](conc3.md#hosted-linux-results) for the isolated
+  queue. Exclude mounted writes and wall-clock progress guarantees.
 - [ ] Follow the [proposed PR sequence](roadmap.md) for read experiments,
   Linux semantics and media.
 
@@ -340,10 +343,13 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
 - [x] Add an opt-in [FIFO for capacity waiters](conc3.md) and a bounded
   wait only after two compatible writes arrive. Test retirement, graceful
   close, shutdown during install and [all group widths](../platform/linux/examples/perf/targets/queue/tests/fair.rs).
-- [ ] Measure ordered admission for producers blocked by a full queue.
-  Compare competing admissions, latency tails and throughput with PERF4.
-  Check unequal producer rates, expired and cancelled waiters, shutdown
-  and progress under repeated stalls before any mounted experiment.
+- [x] Compare [ordered admission](conc3.md#who-waited-for-capacity) with
+  PERF4 and Single in [twelve matched trials](conc3.csv) per load. Check
+  [producer delays and overtakes](conc3-producers.csv) and exercise
+  unequal producer counts, expiry and cancellation in the simulator.
+- [ ] Measure asymmetric rates and repeated service stalls on dedicated
+  hardware. Recheck head-of-line delays, scheduler slip and CPU per write
+  before any mounted experiment.
 - [ ] **AFS-PERF5** — Rerun the matched POSIX lane against XFS on dedicated NVMe after
   device qualification. Report separate API, backing and transport controls.
 - [ ] Before merging general [write intentions](crash-contract.md#applying-the-research),

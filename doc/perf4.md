@@ -5,8 +5,9 @@
 **Keep ready-only as the next experimental baseline.** Under sustained
 pressure it captured nearly all of the fixed window's grouping benefit
 while preserving singleton dispatch when idle. Keep it out of mounts.
-Producer admission still needs a progress guarantee and the fixed window
-produced better burst tails.
+See [CONC3](conc3.md) for the subsequent admission and burst comparison.
+This baseline left producer progress open. Its fixed window produced
+better burst tails.
 
 [Source 410cb4e](https://github.com/umutdenizbalkan/AstraFS/commit/410cb4ea2c2558ca73a2c2b56fa2333ab82bb1f1)
 ran on [one GitHub-hosted Linux runner](https://github.com/umutdenizbalkan/AstraFS/actions/runs/49512234237/job/152429678600).
