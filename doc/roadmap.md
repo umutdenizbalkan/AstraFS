@@ -12,6 +12,7 @@ promised dates or reserved GitHub numbers.
 | [#26 · PERF2](https://github.com/umutdenizbalkan/AstraFS/pull/26) | Five barriers, publication before drain and crash evidence for preformed groups |
 | [#27 · PERF3](https://github.com/umutdenizbalkan/AstraFS/pull/27) | Controlled Linux reads, independent arrivals, [queue failures and sync boundaries](perf3.md) |
 | [#30 · PERF4](https://github.com/umutdenizbalkan/AstraFS/pull/30) | [Ready-only grouping](perf4.md) with matched single and fixed controls, producer delays and all four prefix sizes |
+| [#31 · CONC3](https://github.com/umutdenizbalkan/AstraFS/pull/31) | [Ordered capacity waiters and active burst grouping](conc3.md) in the isolated example |
 
 PERF1, PERF2 and PERF3 are merged. The [XFS review](xfs-review.md)
 explains which comparisons have matching workloads, and why a fixed wait
@@ -36,8 +37,8 @@ changing publication, drain or sync boundaries.
 | 4 · AFS-MEDIA2 | Disposable USB qualification | Format, copy a multi-gigabyte file, sync, unmount, reconnect, check, remount, verify every byte and play with seeks. Repeat with interrupted copies and defined persistence expectations. |
 | 5 · AFS-PERF5 | Dedicated NVMe comparison | After device admission, compare the same POSIX operations and durability boundaries on AstraFS and XFS. Report [library and backing controls](xfs-review.md#experiments-and-gates) separately. |
 
-READ1 needs dedicated hardware. In a separate image experiment, test
-ordered capacity waiters against the [PERF4 admission results](perf4.md#fairness-before-admission).
+READ1 needs dedicated hardware. [CONC3](conc3.md) tackles the
+[PERF4 admission problem](perf4.md#fairness-before-admission) on images.
 Before changing the mounted protocol,
 require independent writer progress, cancellation and reply ordering,
 dirty-range and delayed-error checks, and renewed crash evidence.

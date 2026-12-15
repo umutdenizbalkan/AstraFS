@@ -94,6 +94,10 @@ milestone history and implementation tasks in the [work checklist](TODO.md).
   and fixed dispatch. Verify phase order, both completion channels and
   restart at each group size. [Blocked producers](perf4.md#fairness-before-admission)
   can still wait through hundreds of competing admissions.
+- [x] Check [ordered registration and promotion](conc3.md#admission-order)
+  in isolation with cancellation, deadlines, shutdown and an install
+  failure. The admission bound starts at registration. Scheduling before
+  the mutex and elapsed time under stalled I/O remain unbounded.
 - [ ] Qualify queued requests under contention, cancellation and delayed
   errors before changing acknowledgement timing on any mount.
 - [ ] Compare [matched POSIX and separate library workloads](xfs-review.md#experiments-and-gates)

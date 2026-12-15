@@ -8,8 +8,13 @@ use std::{io, path::Path};
 const N: usize = 1024;
 const HEADER: &str = "trial,load,policy,scope,requests,syncs,blocked,max_other,slip_p50_ns,slip_p99_ns,admit_p50_ns,admit_p99_ns,wait_p50_ns,wait_p99_ns,ack_p50_ns,ack_p99_ns,drain_p50_ns,drain_p99_ns,due_drain_p99_ns,ack_p999_ns,drain_p999_ns,elapsed_ns,cpu_ns,commits,flushes,g1,g2,g3,g4";
 
-fn order(index: usize) -> [Policy; 3] {
-    let mut policies = [Policy::Single, Policy::Fixed, Policy::Ready];
+const FAIR_HEADER: &str = "max_bypass,admit_max_ns,slip_max_ns,drain_max_ns";
+fn order(index: usize, fair: bool) -> [Policy; 3] {
+    let mut policies = if fair {
+        [Policy::Single, Policy::Ready, Policy::Fair]
+    } else {
+        [Policy::Single, Policy::Fixed, Policy::Ready]
+    };
     policies.rotate_left(index % 3);
     if index % 6 >= 3 {
         policies.reverse();
@@ -17,7 +22,14 @@ fn order(index: usize) -> [Policy; 3] {
     policies
 }
 
-fn row(trial: u32, load: Load, policy: Policy, lane: Option<usize>, run: &Trial) -> String {
+fn row(
+    trial: u32,
+    load: Load,
+    policy: Policy,
+    lane: Option<usize>,
+    run: &Trial,
+    fair: bool,
+) -> String {
     let samples: Vec<&Sample> = run
         .samples
         .iter()
@@ -30,7 +42,9 @@ fn row(trial: u32, load: Load, policy: Policy, lane: Option<usize>, run: &Trial)
         match policy {
             Policy::Single => "single",
             Policy::Fixed => "fixed",
+            Policy::Ready if fair => "perf4",
             Policy::Ready => "ready",
+            Policy::Fair => "conc3",
         }
         .to_owned(),
         scope,
@@ -69,10 +83,24 @@ fn row(trial: u32, load: Load, policy: Policy, lane: Option<usize>, run: &Trial)
         assert_eq!(samples.len(), N / CLIENTS);
         fields.resize(HEADER.split(',').count(), String::new());
     }
+    if fair {
+        fields.push(samples.iter().map(|s| s.bypass).max().unwrap().to_string());
+        for i in [1, 0, 4] {
+            fields.push(samples.iter().map(|s| s.ns[i]).max().unwrap().to_string());
+        }
+    }
     fields.join(",")
 }
 
 pub(crate) fn run_ready(base: &Path, trial: u32) -> io::Result<()> {
+    compare(base, trial, false)
+}
+
+pub(crate) fn run_fair(base: &Path, trial: u32) -> io::Result<()> {
+    compare(base, trial, true)
+}
+
+fn compare(base: &Path, trial: u32, fair: bool) -> io::Result<()> {
     let index = (trial - 1) as usize;
     let mut loads = [
         Load::Idle,
@@ -85,17 +113,21 @@ pub(crate) fn run_ready(base: &Path, trial: u32) -> io::Result<()> {
     loads.rotate_left(start);
     let mut rows = Vec::new();
     for load in loads {
-        for policy in order(index) {
+        for policy in order(index, fair) {
             let run = measure(base, trial, load, policy, N)?;
-            rows.push(row(trial, load, policy, None, &run));
+            rows.push(row(trial, load, policy, None, &run, fair));
             if load.clients() > 1 {
                 for id in 0..CLIENTS {
-                    rows.push(row(trial, load, policy, Some(id), &run));
+                    rows.push(row(trial, load, policy, Some(id), &run, fair));
                 }
             }
         }
     }
-    println!("{HEADER}");
+    if fair {
+        println!("{HEADER},{FAIR_HEADER}");
+    } else {
+        println!("{HEADER}");
+    }
     for row in rows {
         println!("{row}");
     }
@@ -110,7 +142,9 @@ mod tests {
     fn balanced_orders_and_explicit_syncs() {
         for i in 0..6 {
             for j in 0..i {
-                assert_ne!(order(i), order(j));
+                for fair in [false, true] {
+                    assert_ne!(order(i, fair), order(j, fair));
+                }
             }
         }
         for lane in 0..CLIENTS {

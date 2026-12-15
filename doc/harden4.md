@@ -67,6 +67,15 @@ server borrows the session through drain. Cancellation can remove only a
 queued block and disconnected receivers cannot revoke active work.
 No new unsafe code, pinning, FFI or dependencies were introduced.
 
+[CONC3](conc3.md) keeps a blocked write with its producer. Only a shared
+registration with order, deadline and one terminal error enters the waiter
+list. The cancellation key borrows the queue and cannot outlive it.
+Withdrawal, admission and sealing use the same mutex. No raw pointer,
+FFI, dependency or unsafe exception was added. The worker keeps both
+completion senders until the sealed work completes, even across shutdown.
+A [held install test](../platform/linux/examples/perf/targets/queue/tests/fair.rs)
+checks that the queue remains accessible during device I/O.
+
 The timed callback owns the original command and still passes its owned
 bytes through the same channel. The example creates its own temporary directory, disables
 recursive cleanup while a mount might be live, requests unmount and joins

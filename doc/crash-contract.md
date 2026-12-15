@@ -104,8 +104,11 @@ reinforces the need to preserve uncertainty after failure.
 [PERF4](perf4.md#restart-and-cancellation-checks) changes when the
 experimental queue groups requests. Its simulator tests predict the
 restart and both notifications across each legal prefix size. Mounted
-sync, the tree and the disk format remain unchanged. A different
-index or a second logging tier needs separate evidence on larger workloads.
+sync, the tree and the disk format remain unchanged.
+[CONC3](conc3.md#verification) repeats the same restart checks under
+ordered admission and exercises shutdown during an install barrier.
+A different index or a second logging tier needs separate evidence on
+larger workloads.
 
 [Meld](https://www.microsoft.com/en-us/research/publication/optimistic-concurrency-control-by-melding-trees/)
 suggests a later experiment with intentions. A batch of disjoint mapped
