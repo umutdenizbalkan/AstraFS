@@ -75,6 +75,25 @@ libFuzzer runtime. This pass reviewed the interface contracts in use.
 Full audits of these implementations and their supply chains remain outside
 its scope.
 
+### Linux checker cancellation
+
+[TOOLS2](../platform/linux/src/cli/helpers.rs) enables the reviewed
+`signal` feature of nix 0.32.0. Only the single-threaded helper blocks
+SIGINT and SIGTERM during diagnosis. It saves the thread mask, uses an
+owned nonblocking close-on-exec [SignalFd](https://docs.rs/nix/0.32.0/nix/sys/signalfd/struct.SignalFd.html)
+and restores the mask on success or returned error. No asynchronous
+handler accesses Rust memory. The read-only scanner borrows the descriptor
+and owns the locked image. Both drop before reporting. A blocked read
+must finish before cancellation is observed. The helper never hands a
+writable device to the checker.
+
+The unit test raises signals on its own masked thread. The [mounted
+test](../platform/linux/tests/mounted/backing.rs) uses the safe nix
+`kill` wrapper only on its own unreaped child during a held read.
+The dependency version, five test-only mapping exceptions, portable
+core and mount signal policy are unchanged. Linux CI checks the updated
+feature list and both new executable unsafe bans.
+
 ### Reserving lookup pins
 
 A successful create needs a user open and an independent lookup pin. With
@@ -154,7 +173,7 @@ dependencies and features are unchanged.
 ## Enforcement and evidence
 
 Cargo forbids unsafe code in all core, simulator and fuzz package targets.
-The Linux library and executable retain crate-level bans. Linux integration
+The Linux library and executables retain crate-level bans. Linux integration
 tests deny unsafe code by default. Each reviewed operation has a local lint
 expectation, a reason and a safety comment. Stale expectations fail the build.
 

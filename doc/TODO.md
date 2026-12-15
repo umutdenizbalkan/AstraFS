@@ -31,8 +31,10 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
 - [x] **AFS-TOOLS1** — Unify [image management](management.md) and
   preserve `astrafs-linux`. Keep device access and helper installation
   out of the image CLI.
-- [ ] Follow the [proposed PR sequence](roadmap.md) for Linux helpers,
-  isolated queue policy, read experiments, Linux semantics and media.
+- [x] **AFS-TOOLS2** — Stage [Linux helpers](management.md#compatibility-gate)
+  for private images. Keep repair explicit and boot checking disabled.
+- [ ] Follow the [proposed PR sequence](roadmap.md) for isolated queue
+  policy, read experiments, Linux semantics and media.
 
 ## Foundation and metadata
 
@@ -271,9 +273,18 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
 - [x] Make [`astrafs` the primary CLI](management.md) for format, inspect,
   read-only check, explicit repair and mounts. Compare [image bytes and
   refusals](../platform/linux/tests/images/cli.rs) and [live mount behavior](../platform/linux/tests/mounted/cli.rs).
-- [ ] **AFS-TOOLS2** — Add thin `mkfs.astrafs` and `fsck.astrafs` helpers sharing the same
-  library. Verify [flag, exit and boot integration](management.md#compatibility-gate)
-  with util-linux and systemd before enabling automatic checks.
+- [x] Share formatting and diagnosis with `mkfs.astrafs` and `fsck.astrafs`.
+  Test [util-linux dispatch, status bits and systemd discovery](../platform/linux/tests/images/helpers.rs)
+  on private images and [checker cancellation](../platform/linux/tests/mounted/backing.rs).
+- [ ] After device admission, qualify packaged paths and exercise actual
+  systemd service flags, cancellation, exit handling and boot outcomes
+  in disposable guests. Keep automatic repair disabled.
+- [x] Check [predicted restart states](crash-contract.md) against both
+  native commands and the Linux checker for ordinary v3 and grouped
+  overwrite barriers. Include refusal on reversed control tears.
+- [ ] Revisit availability after a non-prefix checkpoint tear before
+  device qualification. Require evidence before permitting any recovery
+  from contradictory controls, including after group acknowledgement.
 - [ ] Qualify safe device admission and removal on disposable virtual media,
   then [copy, verify and play multi-gigabyte media from USB](management.md#removable-media-acceptance)
   after sync, unmount and reconnect.
@@ -322,6 +333,9 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
   [interruption gates](xfs-review.md#experiments-and-gates).
 - [ ] **AFS-PERF5** — Rerun the matched POSIX lane against XFS on dedicated NVMe after
   device qualification. Report separate API, backing and transport controls.
+- [ ] Before merging general [write intentions](crash-contract.md#applying-the-research),
+  define snapshot validation, alias and allocation conflicts, group
+  dependencies and a serial reference for concurrency tests.
 - [ ] Evaluate metadata packing and concurrent or background checkpointing.
   Require equivalent crash tests. Separate host writes from NAND telemetry.
 - [x] Specify [FUSE read admission, ownership, replies and shutdown](conc1.md#cancellation-and-shutdown)

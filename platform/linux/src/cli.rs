@@ -3,6 +3,8 @@
 
 //! Shared command boundary. Each executable selects its grammar explicitly.
 //! All storage access goes through the Linux image and mount APIs.
+mod helpers;
+pub use helpers::{fsck_helper, mkfs_helper};
 mod repair;
 mod report;
 
@@ -78,6 +80,18 @@ enum Layout {
     Groups(u32),
 }
 
+impl Layout {
+    fn parse(options: &[OsString]) -> Option<Self> {
+        match options {
+            [] => Some(Self::Compact),
+            [f] if f == "--paged" => Some(Self::Paged),
+            [f] if f == "--incremental" => Some(Self::Incremental),
+            [f, n] if f == "--groups" => Some(Self::Groups(n.to_str()?.parse().ok()?)),
+            _ => None,
+        }
+    }
+}
+
 enum Command<'a> {
     Format(&'a Path, u64, Layout),
     Inspect(&'a Path),
@@ -138,13 +152,7 @@ impl Program {
         match (cmd.to_str()?, tail) {
             ("format", [n, options @ ..]) => {
                 let blocks = n.to_str()?.parse().ok()?;
-                let layout = match options {
-                    [] => Layout::Compact,
-                    [f] if f == "--paged" => Layout::Paged,
-                    [f] if f == "--incremental" => Layout::Incremental,
-                    [f, n] if f == "--groups" => Layout::Groups(n.to_str()?.parse().ok()?),
-                    _ => return None,
-                };
+                let layout = Layout::parse(options)?;
                 Some(Command::Format(image, blocks, layout))
             }
             ("inspect", []) => Some(Command::Inspect(image)),

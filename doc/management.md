@@ -2,11 +2,12 @@
 
 ## AFS-TOOLS1 · Unified image CLI
 
-Use `astrafs` on private, disposable regular files on Linux. Both binaries
+Use `astrafs` on private, disposable regular files on Linux. The primary and legacy binaries
 call the same [command implementation](../platform/linux/src/cli.rs) and
 [typed Linux operations](../platform/linux/src/lib.rs). Neither command
-accepts a block device for formatting. There is no online administration,
-installed Linux helper or boot-time check in this milestone.
+accepts a block device for formatting. For Linux dispatch, see the
+[private helper setup](#compatibility-gate). Online administration and
+boot-time checks remain unsupported.
 
 Build from the repository root with stable Rust and procfs. This example
 creates a new 4 MiB file inside a private directory. It needs no mount.
@@ -81,33 +82,92 @@ cargo test --locked -p astrafs-linux --test mounted cli:: -- --ignored --test-th
 
 ## Compatibility gate
 
-AFS-TOOLS2 will add thin `mkfs.astrafs` and `fsck.astrafs` helpers.
-Call the same typed operations and translate flags and status values
-directly. Never parse console output or duplicate the on-disk reader.
+**AFS-TOOLS2** adds two [Linux helpers](../platform/linux/src/cli/helpers.rs)
+for private regular images. The primary interface remains `astrafs`.
+The helpers share the typed formatter and offline checker. Each has its
+own argument grammar and return codes. Never symlink the primary CLI
+to a helper name or translate results by parsing its console output.
 
-Linux [fsck(8)](https://man7.org/linux/man-pages/man8/fsck.8.html) combines
-filesystem checker statuses as bits. [systemd-fsck](https://man7.org/linux/man-pages/man8/systemd-fsck.service.8.html)
-can act on reboot and uncorrected-error results. The [native status
-codes](fsck.md#results) have different meanings. Never install a symlink
-that forwards those codes unchanged.
+### Try the helpers without installing system files
 
-| Outcome | Native diagnosis today | Proposed Linux checker behavior |
+Build both Cargo binaries and stage them under the names expected by
+[mkfs(8)](https://man7.org/linux/man-pages/man8/mkfs.8.html) and
+[fsck(8)](https://man7.org/linux/man-pages/man8/fsck.8.html). Use a
+private directory and an explicit absolute image path. These commands
+leave the example in `$stage` and change no system search paths.
+
+```sh
+set -eu
+cargo build --locked -p astrafs-linux --bins
+stage=$(mktemp -d)
+install -Dm755 target/debug/astrafs-mkfs "$stage/sbin/mkfs.astrafs"
+install -Dm755 target/debug/astrafs-fsck "$stage/sbin/fsck.astrafs"
+PATH="$stage/sbin:$PATH" mkfs -t astrafs --incremental "$stage/demo.afs" 192
+PATH="$stage/sbin:$PATH" fsck -T -t astrafs -n "$stage/demo.afs"
+target/debug/astrafs check "$stage/demo.afs"
+```
+
+- `mkfs.astrafs [--paged | --incremental | --groups COUNT] [--] IMAGE BLOCKS`
+  requires an explicit number of 4096-byte blocks. Options precede the
+  path. The default is v1. Successful creation returns 0. Invalid arguments
+  and operational errors return 1. No force flag, reuse, device or automatic
+  sizing is supported. Retain a failed creation for inspection.
+- `fsck.astrafs [-fv] [-n | -a | -p | -y] [--] IMAGE` checks one offline
+  image under a shared lock. All modes are read-only. Preen (`-a`, `-p`)
+  and yes (`-y`) print a notice and leave issues unresolved. Use `-n`
+  for an explicit check. Every scan already performs full diagnosis (`-f`).
+  Verbose mode (`-v`) prints the read-only notice. Short flags can be
+  combined. Conflicting modes, unknown options, repair flags and extra
+  targets fail usage checks. Only the generic dispatcher handles `-A`
+  and fstab traversal. Do not use either for image tests.
+- Both helpers support `--help` and `--version` alone. When invoking a
+  helper directly, use `--` before a name starting with a dash. Keep
+  [explicit repair](repair.md) separate and work on a copy.
+
+### Exit status and interruption
+
+Linux combines checker results as bits. Native status 1 would incorrectly
+claim a correction and 2 would request a reboot. The helper never emits
+either bit. It keeps the [native diagnosis](fsck.md#results) in the report.
+
+| Outcome | Native check | Linux checker |
 | --- | --- | --- |
 | Clean | 0 | 0 |
-| Degraded, replay required, or both | 1, 2, 3 | 4 while unresolved. Never report a correction or request a reboot on that evidence. |
-| Structural corruption | 4 | 4 |
-| Unsupported format, exhausted budget or I/O failure | 8, 16, 32 | 8 when the checker cannot complete |
+| Degraded, replay required, or both | 1, 2, 3 | 4, unresolved |
+| Structural corruption | 4 | 4, unresolved |
+| Unsupported format, exhausted budget or I/O failure | 8, 16, 32 | 8, operational error |
 | Invalid invocation | 64 | 16 |
+| Cancellation observed during scan | — | 32 |
 
-Reserve Linux bit 1 for a verified correction and bit 2 for a genuine
-reboot requirement. Test cancellation separately. Let the generic front end
-handle orchestration such as `-A` and fstab traversal. The helper handles
-one target. Keep `-n` strictly read-only. Specify and test the policies for
-`-a`, `-p` and `-y` before supporting them. No flag permits guessing, silent
-formatting or bypassing exclusive ownership. Reject conflicting options.
-Verify the installed helper search path, discovery, flag forwarding and
-exit handling with real util-linux and systemd in disposable guests before
-enabling boot integration.
+The single-threaded checker observes SIGINT and SIGTERM between block
+reads and before returning its result. A blocked read must return first.
+Detected cancellation discards the partial report, releases the lock
+and prints `status=cancelled`. Signal termination outside the scan and
+the generic dispatcher's own cancellation handling can differ.
+
+### Verification and remaining gates
+
+The [integration tests](../platform/linux/tests/images/helpers.rs) use
+private search paths and a temporary fstab. They exercise real util-linux
+dispatch, argument forwarding, byte preservation, lock refusal and exit
+bits. [Crash tests](crash-contract.md) compare offline diagnoses with
+independently predicted restart states. The [mounted fixture](../platform/linux/tests/mounted/backing.rs)
+holds a backing read to test cancellation and lock release.
+
+```sh
+cargo test --locked -p astrafs-linux --test images helpers:: -- --ignored --test-threads=1
+cargo test --locked -p astrafs-linux --test mounted cancelled_checker -- --ignored --test-threads=1
+```
+
+The systemd test supplies a synthetic device name only to the fstab
+generator. With the dispatcher available, a nonzero pass number and
+a discoverable checker add ordering and requirement edges to a generated
+mount unit. Removing the checker or setting pass zero removes those edges.
+No unit is started. [systemd-fsck](https://man7.org/linux/man-pages/man8/systemd-fsck.service.8.html)
+refuses the regular file at runtime. **Do not enable boot checks or add
+an AstraFS fstab entry.** Qualify packaged installation, device admission,
+live service flag and status handling and boot failure behavior in a
+disposable guest first. Automatic repair remains disabled.
 
 ## Removable-media acceptance
 

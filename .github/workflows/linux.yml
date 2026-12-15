@@ -109,7 +109,7 @@ jobs:
                                     for p in metadata["packages"] if p["name"] in ("fuser", "nix", "rustix"))
                   if reviewed != [
                       ("fuser", "0.20.0", []),
-                      ("nix", "0.32.0", "default feature fs ioctl memoffset mount poll process socket uio user".split()),
+                      ("nix", "0.32.0", "default feature fs ioctl memoffset mount poll process signal socket uio user".split()),
                       ("rustix", "1.1.6", "alloc default fs std time".split()),
                   ]:
                       raise SystemExit(f"Review Linux boundary changes in doc/harden4.md: {reviewed}")
@@ -123,6 +123,11 @@ jobs:
         run: cargo doc --locked --workspace --all-features --no-deps
       - name: Test workspace, both image CLIs and Linux group guide
         run: cargo test --workspace --locked
+      - name: Verify private Linux helper discovery, flags, exit codes and systemd gates
+        run: |
+          /usr/sbin/fsck --version
+          systemctl --version
+          cargo test --locked -p astrafs-linux --test images helpers:: -- --ignored --test-threads=1
       - name: Verify PERF1 sample accounting, isolation and journal traffic
         run: |
           cargo clippy --locked -p astrafs-linux --features perf-counters --all-targets -- -D warnings
@@ -160,6 +165,7 @@ jobs:
         run: |
           cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
           cargo test --locked --release -p astrafs-linux --features commit-experiments --example perf
+          cargo test --locked --release -p astrafs-linux --features commit-experiments --test images barriers::
       - name: Exercise the publisher, interrupted replay and every write prefix
         run: |
           cargo test --locked --release -p astrafs-simulator --features commit-experiments --test paged perf2 -- --include-ignored --nocapture

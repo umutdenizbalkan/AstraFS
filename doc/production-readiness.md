@@ -68,6 +68,10 @@ milestone history and implementation tasks in the [work checklist](TODO.md).
 - [x] Provide [unified image management](management.md#status-and-verification)
   with the same offline checks, explicit repair consent and exclusive
   mount ownership as the existing Linux executable.
+- [x] Validate [private image helpers](management.md#compatibility-gate)
+  through util-linux. Check generated unit dependencies and systemd's
+  refusal of regular files. [Barrier tests](crash-contract.md) distinguish
+  actionable replay from ambiguous controls that require refusal.
 - [ ] Verify [Linux helpers and removable media](management.md) under device
   admission, real boot checks, disconnects and full-file playback. Image
   tests alone cannot qualify a physical device.
