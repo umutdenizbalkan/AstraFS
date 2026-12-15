@@ -327,6 +327,9 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
   fragmented extents, larger trees, multiple clients and multiple groups.
 - [x] [Audit the PERF1–3 comparisons against XFS](xfs-review.md). Keep
   first-pass and cache-hit reads separate from the independent queue trials.
+- [x] Exercise [ready-only dispatch](perf4.md) at widths one through four,
+  including [interruption and refusal checks](../platform/linux/examples/perf/targets/queue/tests.rs)
+  and ordered caller syncs. Keep it confined to the measurement example.
 - [ ] **AFS-PERF4** — Compare ready-only FIFO grouping with single dispatch
   and a fixed window. Add no timer to a lone request. Check per-producer
   fairness, slip, deadlines, sync boundaries, low-load latency and

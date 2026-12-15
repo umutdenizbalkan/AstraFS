@@ -45,7 +45,12 @@ wrappers for filesystem type and cache advice on a borrowed file. Its
 dev-only rustix 1.1.6 dependency adds the time feature for a process CPU
 clock. The call returns a value and retains no application memory.
 The optional counters hold integers, timestamps and up to 1,024 phase
-samples. [PERF2](perf2.md) takes the sample lock after the device flush
+samples by default. Under `commit-experiments`, [PERF4](perf4.md)
+bounds the trace at 5,120 entries to check all barriers in a 1,024-write
+trial. One process measures one image at a time. The queue stores
+admission counts on owned tickets and collects timing values after
+replies. Its decision runs under the existing mutex with no new I/O,
+FFI, unsafe operations, borrowed buffers or changes to reply ownership. [PERF2](perf2.md) takes the sample lock after the device flush
 returns. The mapping timer owns no buffer and ends before backing I/O.
 The worker timer travels in the existing owned job. The experimental
 publisher retains immutable input and exclusive journal access until drain
