@@ -51,6 +51,17 @@ The worker timer travels in the existing owned job. The experimental
 publisher retains immutable input and exclusive journal access until drain
 or abandonment. The mount never calls it. No new FFI is involved.
 
+[PERF3](perf3.md) moves a counter guard through the existing read closure.
+Only the winner of the original ticket can time a reply. The counter
+guard carries no reply, reference or data buffer. It drops after reply
+timing or when work is discarded. The sampler waits outside service code.
+The writer admission handshake and worker guard lifetime are unchanged.
+The example runs util-linux fincore on its private image with explicit
+arguments outside timing. Queue requests own their blocks. One scoped
+server borrows the session through drain. Cancellation can remove only a
+queued block and disconnected receivers cannot revoke active work.
+No new unsafe code, pinning, FFI or dependencies were introduced.
+
 The timed callback owns the original command and still passes its owned
 bytes through the same channel. The example creates its own temporary directory, disables
 recursive cleanup while a mount might be live, requests unmount and joins

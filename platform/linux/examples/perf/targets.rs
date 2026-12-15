@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 // Copyright 2026 Umut Deniz Balkan
 
+#[cfg(feature = "commit-experiments")]
+pub(super) mod queue;
+pub(super) mod read_profile;
+
 use super::{
     stats::Row,
     workload::{self, CHUNK, SIZE, pattern},

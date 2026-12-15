@@ -54,7 +54,7 @@ pub fn verify(t: &impl Target, expected: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-fn reads(
+pub(super) fn reads(
     t: &impl Target,
     expected: &[u8],
     label: &'static str,

@@ -22,10 +22,14 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
   on the original protocol. Verify [opt-in publication and grouping](perf2.md#controlled-experiments)
   under interrupted flushes, torn writes and repeated replay. Mounted
   operations and explicit syncs retain the existing guarantees.
-- [ ] Test a bounded group queue with independent arrivals. Include wait
-  time, deadlines, cancellations before publication, shared error delivery,
-  post-acknowledgement drain failures and individual sync boundaries.
-  Compare with single submissions on a native host before any mount change.
+- [x] **AFS-PERF3** — [Test an isolated bounded queue](perf3.md#queue-contract)
+  with deadlines, cancellation, sync boundaries, shared errors and
+  [post-acknowledgement drain faults](perf3.md#crash-and-concurrency-checks).
+- [x] Compare [independent and grouped submissions](perf3.md#independent-write-submissions)
+  in twelve paired trials per workload on hosted Linux. Keep grouping
+  out of mounts. Test adaptive waiting and per-producer fairness separately.
+- [ ] Follow the [proposed PR sequence](roadmap.md) for tools, measured
+  read improvements, queue policy, Linux semantics and removable media.
 
 ## Foundation and metadata
 
@@ -301,8 +305,13 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
   [failure witnesses for each required barrier](../platform/simulator/tests/paged/perf2.rs).
 - [x] Profile [first reads](perf2.md#first-4-kib-random-reads) through the
   dispatcher, worker queue, mapping lookup, image checks and backing read.
-- [ ] Measure native-host FUSE handoff and reply costs with controlled caches.
-  Exercise fragmented extents, larger trees and multiple groups.
+- [x] Measure [FUSE handoff, backing reads and replies](perf3.md#first-and-repeat-reads)
+  on native x86-64 Linux in a hosted VM. Verify backing residency and
+  observe how many jobs the mounted repeat pass sends to the daemon.
+- [ ] Repeat on dedicated hardware with counters off and on. Exercise
+  fragmented extents, larger trees, multiple clients and multiple groups.
+- [ ] Compare adaptive waits with immediate dispatch and fixed windows
+  under bursts. Record deadline misses, fairness and tail latency.
 - [ ] Evaluate metadata packing and concurrent or background checkpointing.
   Require equivalent crash tests. Separate host writes from NAND telemetry.
 - [x] Specify [FUSE read admission, ownership, replies and shutdown](conc1.md#cancellation-and-shutdown)

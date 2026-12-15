@@ -2,7 +2,7 @@
 // Copyright 2026 Umut Deniz Balkan
 
 //! Opt-in process-wide counters for one benchmark run at a time. Sampling
-//! assumes quiescent boundaries. These never participate in synchronization.
+//! assumes quiescent boundaries. Only the sampler waits on the probe count.
 use astrafs_core::{
     Block,
     fs::{FileError, FileSystem, Handle},
@@ -42,6 +42,34 @@ counters! {
     core_read_ns: CORE_READ_NS, mappings: MAPPINGS, map_ns: MAP_NS,
     group_ns: GROUP_NS, pread_ns: PREAD_NS, preads: PREADS,
     worker_ns: WORKER_NS, read_jobs: READ_JOBS,
+    dispatch_ns: DISPATCH_NS,reply_ns: REPLY_NS, replies: REPLIES,
+}
+
+// The client can wake before reply.data() returns to the worker.
+// Only the benchmark sampler waits. Neither a worker nor an interrupt
+// looks at this counter to decide who owns the reply.
+static ACTIVE: AtomicU64 = AtomicU64::new(0);
+pub(crate) struct ReadProbe;
+
+pub(crate) fn begin_read() -> ReadProbe {
+    ACTIVE.fetch_add(1, Relaxed);
+    ReadProbe
+}
+
+impl Drop for ReadProbe {
+    fn drop(&mut self) {
+        ACTIVE.fetch_sub(1, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// Wait for already submitted reply attempts after all clients have joined.
+/// This does not prevent new work and cannot drain kernel readahead.
+pub fn await_replies() {
+    let start = Instant::now();
+    while ACTIVE.load(std::sync::atomic::Ordering::Acquire) != 0 {
+        assert!(start.elapsed().as_secs() < 5, "benchmark failed to quiesce");
+        std::thread::yield_now();
+    }
 }
 
 // The longest phase in the benchmark has 640 barriers. Keep tracing
