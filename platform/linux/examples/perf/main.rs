@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 // Copyright 2026 Umut Deniz Balkan
 
-//! Disposable, buffered experiments. See doc/perf1.md through doc/perf3.md.
+//! Disposable, buffered experiments. See doc/perf1.md through doc/perf4.md.
 #![forbid(unsafe_code)]
 mod stats;
 mod targets;
@@ -109,7 +109,7 @@ fn run(mode: &str, base: &Path, trial: u32) -> io::Result<(&'static str, Vec<Row
 
 fn usage() -> io::Error {
     let modes = if cfg!(feature = "commit-experiments") {
-        "native|compact|api|fuse|reads3|checkpoint|defer|group4|queue3"
+        "native|compact|api|fuse|reads3|checkpoint|defer|group4|queue3|queue4"
     } else {
         "native|compact|api|fuse|reads3"
     };
@@ -134,6 +134,8 @@ fn main() -> io::Result<()> {
         "reads3" => return targets::read_profile::run(Path::new(base), trial),
         #[cfg(feature = "commit-experiments")]
         "queue3" => return targets::queue::run(Path::new(base), trial),
+        #[cfg(feature = "commit-experiments")]
+        "queue4" => return targets::queue::run_ready(Path::new(base), trial),
         _ => {}
     }
     let (label, rows) = run(mode, Path::new(base), trial)?;

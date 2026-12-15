@@ -204,6 +204,62 @@ jobs:
           done
       - name: Recheck mounted cancellation, reply ownership and writer ordering with probes enabled
         run: cargo +stable test --locked -p astrafs-linux --features commit-experiments --test mounted -- --ignored --test-threads=1
+  perf4:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check the isolated FIFO and restart contract before measuring
+        run: |
+          cargo +stable test --locked --release -p astrafs-linux --features commit-experiments --example perf -- --nocapture
+          cargo +stable test --locked --release -p astrafs-linux --features commit-experiments --test images barriers::
+          cargo +stable build --locked --release -p astrafs-linux --features commit-experiments --example perf
+      - name: Compare single, fixed and ready dispatch on private images
+        shell: bash
+        run: |
+          set -euo pipefail
+          uname -sr
+          nproc
+          lscpu | grep -E 'Architecture|Model name|Hypervisor|Virtualization'
+          systemd-detect-virt || true
+          findmnt -T "$RUNNER_TEMP" -n -o FSTYPE
+          rustc +stable --version
+          for trial in {1..12}; do
+            target/release/examples/perf queue4 "$RUNNER_TEMP" "$trial" > "$RUNNER_TEMP/queue4-$trial.csv"
+            sed 's/^/PERF4,/' "$RUNNER_TEMP/queue4-$trial.csv"
+          done
+      - name: Check trial coverage, producer totals and flush accounting
+        run: |
+          python3 - <<'PY'
+          import csv
+          import itertools
+          import os
+          from pathlib import Path
+
+          for trial in range(1, 13):
+              with (Path(os.environ["RUNNER_TEMP"]) / f"queue4-{trial}.csv").open() as f:
+                  rows = list(csv.DictReader(f))
+              assert len(rows) == 63
+              assert all(None not in r and None not in r.values() and int(r["trial"]) == trial for r in rows)
+              key = {(r["load"], r["policy"], r["scope"]): r for r in rows}
+              loads = ["idle", "spaced", "burst", "pressure", "mixed"]
+              for load, policy in itertools.product(loads, ["single", "fixed", "ready"]):
+                  r = key[load, policy, "all"]
+                  sizes = [int(r[f"g{i}"]) for i in range(1, 5)]
+                  assert sum(sizes) == int(r["commits"])
+                  assert sum(i*n for i, n in enumerate(sizes, 1)) == int(r["requests"]) == 1024
+                  assert int(r["syncs"]) == (128 if load == "mixed" else 0)
+                  assert int(r["flushes"]) == 4 * sum(sizes) + int(r["syncs"])
+                  if load == "idle" or policy == "single":
+                      assert sizes[0] == 1024
+                  if load != "idle":
+                      lanes = [key[load, policy, str(i)] for i in range(4)]
+                      assert all(int(l["requests"]) == 256 and int(l["syncs"]) == int(r["syncs"]) // 4 for l in lanes)
+                      assert sum(int(l["blocked"]) for l in lanes) == int(r["blocked"])
+                      assert max(int(l["max_other"]) for l in lanes) == int(r["max_other"])
+          PY
   fuzz:
     runs-on: ubuntu-latest
     timeout-minutes: 15

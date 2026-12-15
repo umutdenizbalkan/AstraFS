@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 // Copyright 2026 Umut Deniz Balkan
 
-use super::{Failure, Queue, WINDOW, Write};
+mod ready;
+use super::{Ack, Failure, Phase, Policy, Queue, Ticket, WINDOW, Write};
 use crate::{
-    stats::quantiles,
+    stats::{cpu, quantiles},
     targets::{Api, Target, check_with, error, pattern, prepare, session},
     workload::shuffle,
 };
 use astrafs_core::BLOCK_SIZE as B;
 use astrafs_linux::perf;
+pub(crate) use ready::run_ready;
 use std::{
-    collections::BTreeMap,
     io,
     path::Path,
     sync::{Barrier, OnceLock},
@@ -22,23 +23,111 @@ const REQUESTS: usize = 128;
 const CLIENTS: usize = 4;
 const DEADLINE: Duration = Duration::from_secs(10);
 
+#[derive(Clone, Copy)]
+enum Load {
+    Idle,
+    LegacyMixed,
+    Spaced,
+    Burst,
+    Pressure,
+    Mixed,
+}
+
+impl Load {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Spaced => "spaced",
+            Self::Burst => "burst",
+            Self::Pressure => "pressure",
+            Self::Mixed | Self::LegacyMixed => "mixed",
+        }
+    }
+    fn clients(self) -> usize {
+        if matches!(self, Self::Idle) {
+            1
+        } else {
+            CLIENTS
+        }
+    }
+    fn due(self, i: usize) -> Duration {
+        let us = match self {
+            Self::Idle => 0,
+            Self::Spaced => i * 1200,
+            Self::Burst => (i / CLIENTS) * CLIENTS * 1200,
+            Self::Pressure | Self::Mixed | Self::LegacyMixed => i * 25,
+        };
+        Duration::from_micros(us as u64)
+    }
+    fn sync(self, i: usize) -> bool {
+        // Preserve PERF3's exact schedule. In PERF4 rotate the sync role
+        // across producers so each sees the same number of boundaries.
+        match self {
+            Self::LegacyMixed => i % 8 == 7,
+            Self::Mixed => i % 8 == 4 + (i / 8) % CLIENTS,
+            _ => false,
+        }
+    }
+}
+
 struct Sample {
-    sequence: u64,
-    width: usize,
+    id: u64,
+    lane: usize,
+    ack: Ack,
+    done: Instant,
     sync: bool,
-    // Producer scheduling slip, admission, queue, offer-to-ack, offer-to-drain.
+    waited: bool,
+    other_admissions: u64,
+    // Scheduling slip, admission, queue, offer-to-ack, offer-to-drain.
     ns: [u64; 5],
+}
+
+fn complete(
+    ticket: Ticket<'_>,
+    lane: usize,
+    due: Instant,
+    offered: Instant,
+    sync: bool,
+) -> io::Result<Sample> {
+    let ack = ticket.ack.recv().map_err(error)?.map_err(error)?;
+    let done = ticket.drained.recv().map_err(error)?.map_err(error)?;
+    let ns = [
+        offered - due,
+        ack.admitted - offered,
+        ack.sealed - ack.admitted,
+        ack.at - offered,
+        done - offered,
+    ]
+    .map(|v| v.as_nanos() as u64);
+    Ok(Sample {
+        id: ticket.id,
+        lane,
+        ack,
+        done,
+        waited: ticket.waited,
+        other_admissions: ticket.other_admissions,
+        sync,
+        ns,
+    })
+}
+
+struct Trial {
+    samples: Vec<Sample>,
+    elapsed: u64,
+    cpu: u64,
+    sizes: [u64; 4],
+    counts: perf::Counters,
 }
 
 fn drive(
     t: &mut Api<'_, '_>,
     plan: &[usize],
     source: &[u8],
-    width: usize,
-    spacing: u64,
-    mixed: bool,
-) -> io::Result<(Vec<Sample>, u64)> {
-    let q = Queue::new(width, WINDOW);
+    policy: Policy,
+    load: Load,
+) -> io::Result<(Vec<Sample>, u64, u64)> {
+    let q = Queue::new(policy);
+    let requests = plan.len();
     // Exercise both completion channels before each trial, outside timing.
     let cancel = q
         .submit(
@@ -54,23 +143,25 @@ fn drive(
     assert!(matches!(cancel.ack.recv(), Ok(Err(Failure::Cancelled))));
     assert!(matches!(cancel.drained.recv(), Ok(Err(Failure::Cancelled))));
     let origin = OnceLock::<Instant>::new();
-    let ready = Barrier::new(CLIENTS + 1);
-    let go = Barrier::new(CLIENTS + 1);
+    let clients = load.clients();
+    let ready = Barrier::new(clients + 1);
+    let go = Barrier::new(clients + 1);
     let blocks = source.as_chunks::<B>().0;
     thread::scope(|scope| {
         let server = scope.spawn(|| q.serve(&mut t.fs, t.handle));
         let mut producers = Vec::new();
-        for lane in 0..CLIENTS {
+        for lane in 0..clients {
             let (q, ready, go, origin) = (&q, &ready, &go, &origin);
             producers.push(scope.spawn(move || -> io::Result<Vec<Sample>> {
-                let mut tickets = Vec::with_capacity(REQUESTS / CLIENTS);
+                let mut tickets = Vec::with_capacity(requests / clients);
+                let mut samples = Vec::with_capacity(requests / clients);
                 ready.wait();
                 go.wait();
                 let start = *origin.get().unwrap();
-                for i in (lane..REQUESTS).step_by(CLIENTS) {
-                    let due = start + Duration::from_micros(i as u64 * spacing);
+                for i in (lane..requests).step_by(clients) {
+                    let due = start + load.due(i);
                     let at = plan[i];
-                    let sync = mixed && i % 8 == 7;
+                    let sync = load.sync(i);
                     let write = Write {
                         offset: at as u64,
                         bytes: Box::new(blocks[at / B]),
@@ -82,38 +173,27 @@ fn drive(
                     }
                     let offered = Instant::now();
                     let ticket = q.submit(write, offered + DEADLINE).map_err(error)?;
-                    tickets.push((due, offered, sync, ticket));
+                    if matches!(load, Load::Idle) {
+                        // One producer. No scheduled arrival or peer until drain.
+                        samples.push(complete(ticket, lane, offered, offered, sync)?);
+                    } else {
+                        tickets.push((due, offered, sync, ticket));
+                    }
                 }
-                tickets
-                    .into_iter()
-                    .map(|(due, offered, sync, ticket)| {
-                        let ack = ticket.ack.recv().map_err(error)?.map_err(error)?;
-                        let done = ticket.drained.recv().map_err(error)?.map_err(error)?;
-                        let ns = [
-                            offered - due,
-                            ack.admitted - offered,
-                            ack.sealed - ack.admitted,
-                            ack.at - offered,
-                            done - offered,
-                        ]
-                        .map(|v| v.as_nanos() as u64);
-                        Ok(Sample {
-                            sequence: ack.sequence,
-                            width: ack.width,
-                            sync,
-                            ns,
-                        })
-                    })
-                    .collect()
+                for (due, offered, sync, ticket) in tickets {
+                    samples.push(complete(ticket, lane, due, offered, sync)?);
+                }
+                Ok(samples)
             }));
         }
         ready.wait();
+        let cpu_start = cpu();
         let start = Instant::now();
         origin.set(start).unwrap();
         go.wait();
         // Clients must be able to wait for the last partial group without
-        // a close. The oldest member's window guarantees dispatch.
-        let mut samples = Vec::with_capacity(REQUESTS);
+        // a close, including a lone ready-only request.
+        let mut samples = Vec::with_capacity(requests);
         let mut failure = None;
         for p in producers {
             match p
@@ -132,55 +212,131 @@ fn drive(
         if let Some(e) = failure {
             return Err(e);
         }
-        Ok((samples, start.elapsed().as_nanos() as u64))
+        Ok((
+            samples,
+            start.elapsed().as_nanos() as u64,
+            cpu() - cpu_start,
+        ))
     })
 }
 
 const HEADER: &str = "trial,load,width,clients,spacing_us,window_us,requests,syncs,elapsed_ns,commits,flushes,g1,g2,g3,g4,slip_p50_ns,slip_p99_ns,admit_p50_ns,admit_p99_ns,wait_p50_ns,wait_p99_ns,ack_p50_ns,ack_p99_ns,drain_p50_ns,drain_p99_ns";
 
-fn trial_row(base: &Path, trial: u32, load: &str, width: usize) -> io::Result<String> {
+fn measure(
+    base: &Path,
+    trial: u32,
+    load: Load,
+    policy: Policy,
+    requests: usize,
+) -> io::Result<Trial> {
     let dir = tempfile::Builder::new()
         .prefix("astrafs-queue-")
         .tempdir_in(base)?;
     let path = dir.path().join("volume");
     prepare(&path, false)?;
     let plan = shuffle(trial);
+    let plan = &plan[..requests];
     let source = pattern(1);
     let mut expected = pattern(0);
-    let spacing = if load == "spaced" { 1200 } else { 25 };
-    let (samples, elapsed, c) = session(&path, false, |t| {
+    let (mut samples, elapsed, cpu, counts) = session(&path, false, |t| {
         t.write(0, &expected[..B])?;
         t.sync_file()?;
         perf::take();
-        let (samples, elapsed) = drive(t, &plan, &source, width, spacing, load == "mixed")?;
-        Ok((samples, elapsed, perf::take()))
+        let (samples, elapsed, cpu) = drive(t, plan, &source, policy, load)?;
+        Ok((samples, elapsed, cpu, perf::take()))
     })?;
-    for &at in &plan[..REQUESTS] {
+    for &at in plan {
         expected[at..at + B].copy_from_slice(&source[at..at + B]);
     }
     check_with(&path, &expected)?;
     dir.close()?;
+    assert_eq!(samples.len(), requests);
+    samples.sort_unstable_by_key(|s| s.id);
+    let sizes = validate(&samples, policy, load, &counts);
+    Ok(Trial {
+        samples,
+        elapsed,
+        cpu,
+        sizes,
+        counts,
+    })
+}
+
+// Check FIFO order at admission, independently of producer wakeup order.
+// The cancelled warm-up consumed ID 0. Missing or expired tickets fail the run.
+fn validate(samples: &[Sample], policy: Policy, load: Load, c: &perf::Counters) -> [u64; 4] {
+    let mut sizes = [0; 4];
+    let mut previous = None;
+    let mut barriers = c.barriers.iter().map(|&(phase, _)| phase);
+    assert_eq!(c.barriers.len() as u64, c.flushes);
+    for (i, s) in samples.iter().enumerate() {
+        assert_eq!(s.id, i as u64 + 1);
+        assert!(s.ack.admitted <= s.ack.sealed && s.ack.sealed <= s.ack.at && s.ack.at <= s.done);
+        assert!(s.waited || s.other_admissions == 0);
+    }
+    for group in samples.chunk_by(|a, b| a.ack.sequence == b.ack.sequence) {
+        let head = &group[0];
+        assert!(group.len() <= policy.width());
+        if let Some((seq, done)) = previous {
+            assert_eq!(head.ack.sequence, seq + 1);
+            assert!(done <= head.ack.sealed);
+        }
+        for s in group {
+            assert_eq!(s.ack.width, group.len());
+            assert_eq!(
+                (s.ack.sealed, s.ack.at, s.done),
+                (head.ack.sealed, head.ack.at, head.done)
+            );
+            assert!(!s.sync || group.len() == 1);
+        }
+        for phase in [
+            Phase::Log,
+            Phase::Publish,
+            Phase::Install,
+            Phase::Checkpoint,
+        ] {
+            assert_eq!(barriers.next(), Some(phase));
+        }
+        if head.sync {
+            assert_eq!(barriers.next(), Some(Phase::Sync));
+        }
+        previous = Some((head.ack.sequence, head.done));
+        sizes[group.len() - 1] += 1;
+    }
+    assert_eq!(barriers.next(), None);
+    let n = samples.len() as u64;
     let syncs = samples.iter().filter(|s| s.sync).count() as u64;
-    let mut groups = BTreeMap::new();
-    for sample in &samples {
-        assert!(sample.width <= width && (!sample.sync || sample.width == 1));
-        let (declared, n) = groups.entry(sample.sequence).or_insert((sample.width, 0));
-        assert_eq!(*declared, sample.width);
-        *n += 1;
-    }
-    let mut sizes = [0u64; 4];
-    for (_, (declared, n)) in groups {
-        assert_eq!(declared, n);
-        sizes[n - 1] += 1;
-    }
-    assert_eq!(samples.len(), REQUESTS);
-    assert_eq!(syncs, if load == "mixed" { 16 } else { 0 });
-    assert_eq!(c.commit, sizes.iter().sum::<u64>());
     assert_eq!(
-        (c.payload, c.data, c.checkpoint),
-        (REQUESTS as u64, REQUESTS as u64, c.commit)
+        syncs,
+        if matches!(load, Load::Mixed | Load::LegacyMixed) {
+            n / 8
+        } else {
+            0
+        }
     );
+    if matches!(load, Load::Idle) {
+        assert_eq!(sizes, [n, 0, 0, 0]);
+        assert!(samples.iter().all(|s| !s.waited));
+    }
+    assert_eq!(c.commit, sizes.iter().sum::<u64>());
+    assert_eq!((c.payload, c.data, c.checkpoint), (n, n, c.commit));
+    assert_eq!((c.catalog, c.other), (0, 0));
     assert_eq!(c.flushes, c.commit * 4 + syncs);
+    sizes
+}
+
+fn trial_row(base: &Path, trial: u32, load: Load, policy: Policy) -> io::Result<String> {
+    let Trial {
+        samples,
+        elapsed,
+        sizes,
+        counts: c,
+        ..
+    } = measure(base, trial, load, policy, REQUESTS)?;
+    let syncs = samples.iter().filter(|s| s.sync).count() as u64;
+    let spacing = load.due(1).as_micros() as u64;
+    let width = policy.width();
+    let load = load.label();
     let mut fields = vec![trial.to_string(), load.to_string(), width.to_string()];
     fields.extend(
         [
@@ -210,12 +366,16 @@ fn trial_row(base: &Path, trial: u32, load: &str, width: usize) -> io::Result<St
 }
 
 pub(crate) fn run(base: &Path, trial: u32) -> io::Result<()> {
-    let mut order = ["spaced", "pressure", "mixed"];
+    let mut order = [Load::Spaced, Load::Pressure, Load::LegacyMixed];
     order.rotate_left(((trial - 1) % 3) as usize);
     let mut rows = Vec::new();
     for load in order {
-        for width in if trial % 2 == 1 { [1, 4] } else { [4, 1] } {
-            rows.push(trial_row(base, trial, load, width)?);
+        let mut policies = [Policy::Single, Policy::Fixed];
+        if trial.is_multiple_of(2) {
+            policies.reverse();
+        }
+        for policy in policies {
+            rows.push(trial_row(base, trial, load, policy)?);
         }
     }
     println!("{HEADER}");

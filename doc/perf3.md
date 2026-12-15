@@ -186,4 +186,5 @@ done
 ```
 
 The read command also builds with only `perf-counters`. Queue code
-requires `commit-experiments` and the explicit `queue3` command.
+requires `commit-experiments`. Select `queue3` for this original
+comparison or [`queue4`](perf4.md) for the separate three-policy trials.

@@ -6,7 +6,7 @@ use astrafs_linux::perf::{self, Counters};
 use rustix::time::{ClockId, clock_gettime};
 use std::time::Instant;
 
-fn cpu() -> u64 {
+pub(super) fn cpu() -> u64 {
     // Includes all client threads and the in-process FUSE daemon.
     let t = clock_gettime(ClockId::ProcessCPUTime);
     (t.tv_sec as u64) * 1_000_000_000 + t.tv_nsec as u64

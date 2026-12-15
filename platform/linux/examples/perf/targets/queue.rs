@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 // Copyright 2026 Umut Deniz Balkan
 
-//! PERF3 experiment. One file, one owner of the journal, bounded FIFO.
+//! PERF3 and PERF4 experiments. One file, one owner of the journal, bounded FIFO.
 //! No invocation from a filesystem callback or from a normal mount.
 mod bench;
-pub(crate) use bench::run;
+pub(crate) use bench::{run, run_ready};
 #[cfg(test)]
 mod tests;
 
@@ -80,6 +80,8 @@ impl Request {
 struct Ticket<'q> {
     queue: &'q Queue,
     id: u64,
+    waited: bool,
+    other_admissions: u64,
     ack: Receiver<Result<Ack>>,
     drained: Receiver<Result<Instant>>,
 }
@@ -112,21 +114,68 @@ struct State {
     stopped: Option<Cause>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Policy {
+    Single,
+    Fixed,
+    Ready,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum Decision {
+    Seal(usize),
+    WaitUntil(Instant),
+}
+
+impl Policy {
+    fn width(self) -> usize {
+        match self {
+            Self::Single => 1,
+            Self::Fixed | Self::Ready => MAX_GROUP,
+        }
+    }
+
+    // Called with a nonempty FIFO under the admission mutex, after expiry.
+    // The snapshot and the cancellation cutoff share that critical section.
+    fn decide(self, state: &State, now: Instant) -> Decision {
+        let queue = &state.pending;
+        let head = &queue[0];
+        if self == Self::Single || head.write.sync {
+            return Decision::Seal(1);
+        }
+        for (i, next) in queue.iter().enumerate().take(self.width()).skip(1) {
+            if next.write.sync
+                || queue
+                    .iter()
+                    .take(i)
+                    .any(|r| r.write.offset == next.write.offset)
+            {
+                return Decision::Seal(i);
+            }
+        }
+        // Only the PERF3 control can wait for a future arrival.
+        if self == Self::Fixed && !state.closed && queue.len() < self.width() {
+            let until = head.admitted + WINDOW;
+            if now < until && queue.iter().all(|r| r.deadline > until) {
+                return Decision::WaitUntil(until);
+            }
+        }
+        Decision::Seal(queue.len().min(self.width()))
+    }
+}
+
 struct Queue {
     state: Mutex<State>,
     changed: Condvar,
-    width: usize,
-    window: Duration,
+    policy: Policy,
 }
 
 impl Queue {
-    fn new(width: usize, window: Duration) -> Self {
-        assert!((1..=MAX_GROUP).contains(&width));
+    fn new(policy: Policy) -> Self {
         Self {
             state: Mutex::default(),
             changed: Condvar::new(),
-            width,
-            window,
+            policy,
         }
     }
 
@@ -134,6 +183,10 @@ impl Queue {
     // CAPACITY waiting blocks plus one active group on the service thread.
     fn submit(&self, write: Write, deadline: Instant) -> Result<Ticket<'_>> {
         let mut state = self.state.lock().unwrap();
+        // Count admissions while the producer is blocked on a full FIFO.
+        // This excludes time spent reaching the mutex for the first time.
+        let first_id = state.next_id;
+        let mut waited = false;
         loop {
             if let Some(cause) = state.stopped {
                 return Err(Failure::NotSubmitted(cause));
@@ -163,10 +216,13 @@ impl Queue {
                 return Ok(Ticket {
                     queue: self,
                     id,
+                    waited,
+                    other_admissions: id - first_id,
                     ack: rx,
                     drained: done,
                 });
             }
+            waited = true;
             state = self.changed.wait_timeout(state, deadline - now).unwrap().0;
         }
     }
@@ -197,41 +253,20 @@ impl Queue {
                 self.changed.notify_all();
                 continue;
             }
-            let Some(head) = state.pending.front() else {
+            if state.pending.is_empty() {
                 if state.closed || state.stopped.is_some() {
                     return None;
                 }
                 state = self.changed.wait(state).unwrap();
                 continue;
-            };
-            // Never pass a sync or combine two versions of the same block.
-            // Repeated wakeups cannot restart the oldest request's window.
-            let mut count = 1;
-            if !head.write.sync {
-                for next in state.pending.iter().take(self.width).skip(1) {
-                    if next.write.sync
-                        || state
-                            .pending
-                            .iter()
-                            .take(count)
-                            .any(|r| r.write.offset == next.write.offset)
-                    {
-                        break;
-                    }
-                    count += 1;
+            }
+            let count = match self.policy.decide(&state, now) {
+                Decision::Seal(n) => n,
+                Decision::WaitUntil(until) => {
+                    state = self.changed.wait_timeout(state, until - now).unwrap().0;
+                    continue;
                 }
-            }
-            let until = head.admitted + self.window;
-            if !state.closed
-                && !head.write.sync
-                && count < self.width
-                && count == state.pending.len()
-                && now < until
-                && state.pending.iter().all(|r| r.deadline > until)
-            {
-                state = self.changed.wait_timeout(state, until - now).unwrap().0;
-                continue;
-            }
+            };
             // This is the cancellation cutoff. No lock is held through I/O.
             let group = state.pending.drain(..count).collect();
             drop(state);

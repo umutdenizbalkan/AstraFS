@@ -72,9 +72,13 @@ pub fn await_replies() {
     }
 }
 
-// The longest phase in the benchmark has 640 barriers. Keep tracing
-// bounded even on unrelated workloads. Reject truncated samples in the CSV.
-const LIMIT: usize = 1024;
+// PERF4 validates the phase order for up to 1,024 requests. Each
+// singleton can require four journal barriers and one caller sync.
+const LIMIT: usize = if cfg!(feature = "commit-experiments") {
+    5 * 1024
+} else {
+    1024
+};
 static SAMPLES: Mutex<Vec<(Phase, u64)>> = Mutex::new(Vec::new());
 fn samples() -> std::sync::MutexGuard<'static, Vec<(Phase, u64)>> {
     SAMPLES.lock().unwrap_or_else(|e| e.into_inner())
