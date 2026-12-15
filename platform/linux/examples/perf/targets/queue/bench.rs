@@ -10,7 +10,7 @@ use crate::{
 };
 use astrafs_core::BLOCK_SIZE as B;
 use astrafs_linux::perf;
-pub(crate) use ready::run_ready;
+pub(crate) use ready::{run_fair, run_ready};
 use std::{
     io,
     path::Path,
@@ -72,6 +72,8 @@ impl Load {
 
 struct Sample {
     id: u64,
+    arrival: u64,
+    bypass: usize,
     lane: usize,
     ack: Ack,
     done: Instant,
@@ -101,6 +103,8 @@ fn complete(
     .map(|v| v.as_nanos() as u64);
     Ok(Sample {
         id: ticket.id,
+        arrival: ticket.arrival,
+        bypass: 0,
         lane,
         ack,
         done,
@@ -129,8 +133,8 @@ fn drive(
     let q = Queue::new(policy);
     let requests = plan.len();
     // Exercise both completion channels before each trial, outside timing.
-    let cancel = q
-        .submit(
+    let warmup = q
+        .begin(
             Write {
                 offset: 0,
                 bytes: Box::new([0; B]),
@@ -139,7 +143,8 @@ fn drive(
             Instant::now() + DEADLINE,
         )
         .map_err(error)?;
-    assert!(cancel.cancel());
+    assert!(warmup.cancellation()());
+    let cancel = warmup.wait().map_err(error)?;
     assert!(matches!(cancel.ack.recv(), Ok(Err(Failure::Cancelled))));
     assert!(matches!(cancel.drained.recv(), Ok(Err(Failure::Cancelled))));
     let origin = OnceLock::<Instant>::new();
@@ -204,7 +209,11 @@ fn drive(
                 Err(e) => failure = Some(e),
             }
         }
-        q.close();
+        if failure.is_some() {
+            q.shutdown();
+        } else {
+            q.close();
+        }
         server
             .join()
             .map_err(|_| io::Error::other("server panicked"))?
@@ -252,6 +261,23 @@ fn measure(
     dir.close()?;
     assert_eq!(samples.len(), requests);
     samples.sort_unstable_by_key(|s| s.id);
+    // Compute true overtakes outside timing from two independent orders.
+    // The prefix of admissions before registration cannot contain a bypass.
+    for i in 0..samples.len() {
+        let (before, tail) = samples.split_at_mut(i);
+        let s = &mut tail[0];
+        s.bypass = before
+            .iter()
+            .rev()
+            .take(s.other_admissions as usize)
+            .filter(|prev| prev.arrival > s.arrival)
+            .count();
+        if policy == Policy::Fair {
+            assert_eq!(s.arrival, s.id);
+            assert_eq!(s.bypass, 0);
+            assert!(s.other_admissions < load.clients() as u64);
+        }
+    }
     let sizes = validate(&samples, policy, load, &counts);
     Ok(Trial {
         samples,

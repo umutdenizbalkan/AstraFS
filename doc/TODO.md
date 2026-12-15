@@ -337,7 +337,10 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
   in twelve matched trials each for idle, spaced, burst, sustained and
   mixed-sync writes. Verify [per-producer measurements](perf4-producers.csv),
   deadline handling, sync boundaries and low-load latency.
-- [ ] Test ordered admission for producers blocked by a full queue.
+- [x] Add an opt-in [FIFO for capacity waiters](conc3.md) and a bounded
+  wait only after two compatible writes arrive. Test retirement, graceful
+  close, shutdown during install and [all group widths](../platform/linux/examples/perf/targets/queue/tests/fair.rs).
+- [ ] Measure ordered admission for producers blocked by a full queue.
   Compare competing admissions, latency tails and throughput with PERF4.
   Check unequal producer rates, expired and cancelled waiters, shutdown
   and progress under repeated stalls before any mounted experiment.

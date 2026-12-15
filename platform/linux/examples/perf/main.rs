@@ -109,7 +109,7 @@ fn run(mode: &str, base: &Path, trial: u32) -> io::Result<(&'static str, Vec<Row
 
 fn usage() -> io::Error {
     let modes = if cfg!(feature = "commit-experiments") {
-        "native|compact|api|fuse|reads3|checkpoint|defer|group4|queue3|queue4"
+        "native|compact|api|fuse|reads3|checkpoint|defer|group4|queue3|queue4|conc3"
     } else {
         "native|compact|api|fuse|reads3"
     };
@@ -136,6 +136,8 @@ fn main() -> io::Result<()> {
         "queue3" => return targets::queue::run(Path::new(base), trial),
         #[cfg(feature = "commit-experiments")]
         "queue4" => return targets::queue::run_ready(Path::new(base), trial),
+        #[cfg(feature = "commit-experiments")]
+        "conc3" => return targets::queue::run_fair(Path::new(base), trial),
         _ => {}
     }
     let (label, rows) = run(mode, Path::new(base), trial)?;

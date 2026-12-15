@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 // Copyright 2026 Umut Deniz Balkan
 
+mod fair;
 use super::*;
 use astrafs_core::{
     BLOCK_SIZE as B, InodeId, RecoveryError,
@@ -27,7 +28,10 @@ fn seed() -> Image {
     sim.into_durable()
 }
 
-fn serve(q: &Queue, sim: &mut Simulator) -> std::result::Result<(), Cause> {
+fn serve<D: BlockDevice>(q: &Queue, sim: &mut D) -> std::result::Result<(), Cause>
+where
+    D::Error: std::fmt::Debug,
+{
     let mut w = Workspace::default();
     let mut fs = w.reopen(sim).unwrap();
     let file = fs
@@ -103,7 +107,7 @@ fn ready_seals_only_the_legal_prefix_without_a_timer() {
 
 #[test]
 fn admission_expiry_cancel_and_close() {
-    for policy in [Policy::Fixed, Policy::Ready] {
+    for policy in [Policy::Fixed, Policy::Ready, Policy::Fair] {
         let q = Queue::new(policy);
         let mut pending: Vec<_> = (0..CAPACITY).map(|i| offer(&q, i)).collect();
         assert!(matches!(
@@ -136,7 +140,7 @@ fn admission_expiry_cancel_and_close() {
 
 #[test]
 fn cancelled_and_expired_members_never_reach_the_journal() {
-    for policy in [Policy::Fixed, Policy::Ready] {
+    for policy in [Policy::Fixed, Policy::Ready, Policy::Fair] {
         let q = Queue::new(policy);
         let first = offer(&q, 0);
         let cancelled = offer(&q, 2);
@@ -162,7 +166,7 @@ fn cancelled_and_expired_members_never_reach_the_journal() {
 
 #[test]
 fn same_block_splits_and_receiver_loss_does_not_cancel() {
-    for policy in [Policy::Fixed, Policy::Ready] {
+    for policy in [Policy::Fixed, Policy::Ready, Policy::Fair] {
         let q = Queue::new(policy);
         drop(offer(&q, 0));
         let later = offer(&q, 0);
@@ -186,7 +190,7 @@ fn same_block_splits_and_receiver_loss_does_not_cancel() {
 
 #[test]
 fn cancellation_races_with_seal() {
-    for policy in [Policy::Fixed, Policy::Ready] {
+    for policy in [Policy::Fixed, Policy::Ready, Policy::Fair] {
         for _ in 0..32 {
             let q = Queue::new(policy);
             let ticket = offer(&q, 0);
@@ -200,7 +204,7 @@ fn cancellation_races_with_seal() {
             });
             if let Some((_, requests)) = group {
                 assert_eq!(requests.len(), 1);
-                assert_eq!(requests[0].id, ticket.id);
+                assert_eq!(requests[0].arrival, ticket.arrival);
                 assert!(!ticket.cancel());
             } else {
                 rejected(ticket, Failure::Cancelled);
@@ -392,7 +396,7 @@ fn matrix(policy: Policy, width: usize) -> usize {
         if *op == Flush {
             for mask in [0, 0x55, 0xff]
                 .into_iter()
-                .chain((policy == Policy::Ready).then_some(0xaa))
+                .chain(matches!(policy, Policy::Ready | Policy::Fair).then_some(0xaa))
             {
                 let mut sim = Simulator::reopen(base.clone());
                 let sectors: Vec<_> = pending.iter().map(|&b| (b, mask)).collect();

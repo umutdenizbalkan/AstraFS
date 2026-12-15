@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 // Copyright 2026 Umut Deniz Balkan
 
-//! PERF3 and PERF4 experiments. One file, one owner of the journal, bounded FIFO.
+//! PERF3, PERF4 and CONC3 experiments. One file, one owner of the journal, bounded FIFO.
 //! No invocation from a filesystem callback or from a normal mount.
+mod admission;
 mod bench;
-pub(crate) use bench::{run, run_ready};
+pub(crate) use bench::{run, run_fair, run_ready};
 #[cfg(test)]
 mod tests;
 
@@ -27,6 +28,7 @@ use std::{
 
 const CAPACITY: usize = 8;
 const WINDOW: Duration = Duration::from_micros(250);
+const BURST_WINDOW: Duration = Duration::from_micros(100);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Cause {
@@ -63,7 +65,7 @@ struct Ack {
 
 struct Request {
     write: Write,
-    id: u64,
+    arrival: u64,
     admitted: Instant,
     deadline: Instant,
     ack: Sender<Result<Ack>>,
@@ -80,29 +82,19 @@ impl Request {
 struct Ticket<'q> {
     queue: &'q Queue,
     id: u64,
+    arrival: u64,
     waited: bool,
     other_admissions: u64,
     ack: Receiver<Result<Ack>>,
     drained: Receiver<Result<Instant>>,
 }
 
+#[cfg(test)]
 impl Ticket<'_> {
     // Cancellation and sealing compete under the same mutex. A lost race
     // must wait for the real result, even if the client has since gone away.
     fn cancel(&self) -> bool {
-        let mut state = self.queue.state.lock().unwrap();
-        let Some(index) = state
-            .pending
-            .iter()
-            .position(|request| request.id == self.id)
-        else {
-            return false;
-        };
-        let removed = state.pending.remove(index).unwrap();
-        drop(state);
-        removed.reject(Failure::Cancelled);
-        self.queue.changed.notify_all();
-        true
+        self.queue.cancel(self.arrival)
     }
 }
 
@@ -110,6 +102,8 @@ impl Ticket<'_> {
 struct State {
     pending: VecDeque<Request>,
     next_id: u64,
+    next_arrival: u64,
+    waiters: VecDeque<std::sync::Arc<admission::Waiter>>,
     closed: bool,
     stopped: Option<Cause>,
 }
@@ -119,6 +113,7 @@ enum Policy {
     Single,
     Fixed,
     Ready,
+    Fair,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -131,7 +126,7 @@ impl Policy {
     fn width(self) -> usize {
         match self {
             Self::Single => 1,
-            Self::Fixed | Self::Ready => MAX_GROUP,
+            Self::Fixed | Self::Ready | Self::Fair => MAX_GROUP,
         }
     }
 
@@ -153,9 +148,18 @@ impl Policy {
                 return Decision::Seal(i);
             }
         }
-        // Only the PERF3 control can wait for a future arrival.
-        if self == Self::Fixed && !state.closed && queue.len() < self.width() {
-            let until = head.admitted + WINDOW;
+        // Evidence of a burst must be present now. Cancellation down
+        // to a singleton ends the wait. Wakeups never reset the budget.
+        let window = match self {
+            Self::Fixed => Some(WINDOW),
+            Self::Fair if queue.len() >= 2 => Some(BURST_WINDOW),
+            _ => None,
+        };
+        if let Some(window) = window
+            && !state.closed
+            && queue.len() < self.width()
+        {
+            let until = head.admitted + window;
             if now < until && queue.iter().all(|r| r.deadline > until) {
                 return Decision::WaitUntil(until);
             }
@@ -179,68 +183,33 @@ impl Queue {
         }
     }
 
-    // A blocked producer retains its own block. The queue owns at most
-    // CAPACITY waiting blocks plus one active group on the service thread.
-    fn submit(&self, write: Write, deadline: Instant) -> Result<Ticket<'_>> {
-        let mut state = self.state.lock().unwrap();
-        // Count admissions while the producer is blocked on a full FIFO.
-        // This excludes time spent reaching the mutex for the first time.
-        let first_id = state.next_id;
-        let mut waited = false;
-        loop {
-            if let Some(cause) = state.stopped {
-                return Err(Failure::NotSubmitted(cause));
-            }
-            if state.closed {
-                return Err(Failure::Closed);
-            }
-            let now = Instant::now();
-            if now >= deadline {
-                return Err(Failure::Expired);
-            }
-            if state.pending.len() < CAPACITY {
-                let id = state.next_id;
-                state.next_id = id.checked_add(1).ok_or(Failure::Closed)?;
-                let (ack, rx) = channel();
-                let (drained, done) = channel();
-                state.pending.push_back(Request {
-                    write,
-                    id,
-                    admitted: now,
-                    deadline,
-                    ack,
-                    drained,
-                });
-                drop(state);
-                self.changed.notify_all();
-                return Ok(Ticket {
-                    queue: self,
-                    id,
-                    waited,
-                    other_admissions: id - first_id,
-                    ack: rx,
-                    drained: done,
-                });
-            }
-            waited = true;
-            state = self.changed.wait_timeout(state, deadline - now).unwrap().0;
-        }
+    fn close(&self) {
+        self.finish(false, None);
     }
 
-    fn close(&self) {
-        self.state.lock().unwrap().closed = true;
-        self.changed.notify_all();
+    fn shutdown(&self) {
+        self.finish(true, None);
     }
 
     fn stop(&self, cause: Cause) {
-        let waiting = {
-            let mut state = self.state.lock().unwrap();
-            state.stopped = Some(cause);
-            std::mem::take(&mut state.pending)
-        };
+        self.finish(true, Some(cause));
+    }
+
+    // Graceful close drains pending requests. Forced shutdown rejects
+    // everything unsealed. Only the worker can resolve an in-flight group.
+    fn finish(&self, abort: bool, cause: Option<Cause>) {
+        let reason = cause.map_or(Failure::Closed, Failure::NotSubmitted);
+        let mut state = self.state.lock().unwrap();
+        state.closed = true;
+        if state.stopped.is_none() {
+            state.stopped = cause;
+        }
+        state.reject_waiters(reason);
+        let pending = abort.then(|| std::mem::take(&mut state.pending));
+        drop(state);
         self.changed.notify_all();
-        for request in waiting {
-            request.reject(Failure::NotSubmitted(cause));
+        for request in pending.into_iter().flatten() {
+            request.reject(reason);
         }
     }
 

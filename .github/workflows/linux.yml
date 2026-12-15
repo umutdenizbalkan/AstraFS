@@ -205,6 +205,20 @@ jobs:
       - name: Recheck mounted cancellation, reply ownership and writer ordering with probes enabled
         run: cargo +stable test --locked -p astrafs-linux --features commit-experiments --test mounted -- --ignored --test-threads=1
   perf4:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: perf4
+            mode: queue4
+            prefix: PERF4
+          - name: conc3
+            mode: conc3
+            prefix: CONC3
+    env:
+      QUEUE_MODE: ${{ matrix.mode }}
+      QUEUE_PREFIX: ${{ matrix.prefix }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -216,7 +230,7 @@ jobs:
           cargo +stable test --locked --release -p astrafs-linux --features commit-experiments --example perf -- --nocapture
           cargo +stable test --locked --release -p astrafs-linux --features commit-experiments --test images barriers::
           cargo +stable build --locked --release -p astrafs-linux --features commit-experiments --example perf
-      - name: Compare single, fixed and ready dispatch on private images
+      - name: Compare three queue policies on private images
         shell: bash
         run: |
           set -euo pipefail
@@ -227,8 +241,8 @@ jobs:
           findmnt -T "$RUNNER_TEMP" -n -o FSTYPE
           rustc +stable --version
           for trial in {1..12}; do
-            target/release/examples/perf queue4 "$RUNNER_TEMP" "$trial" > "$RUNNER_TEMP/queue4-$trial.csv"
-            sed 's/^/PERF4,/' "$RUNNER_TEMP/queue4-$trial.csv"
+            target/release/examples/perf "$QUEUE_MODE" "$RUNNER_TEMP" "$trial" > "$RUNNER_TEMP/queue-$trial.csv"
+            sed "s/^/$QUEUE_PREFIX,/" "$RUNNER_TEMP/queue-$trial.csv"
           done
       - name: Check trial coverage, producer totals and flush accounting
         run: |
@@ -238,14 +252,23 @@ jobs:
           import os
           from pathlib import Path
 
+          fair = os.environ["QUEUE_MODE"] == "conc3"
+          policies = ["single", "perf4", "conc3"] if fair else ["single", "fixed", "ready"]
           for trial in range(1, 13):
-              with (Path(os.environ["RUNNER_TEMP"]) / f"queue4-{trial}.csv").open() as f:
+              with (Path(os.environ["RUNNER_TEMP"]) / f"queue-{trial}.csv").open() as f:
                   rows = list(csv.DictReader(f))
               assert len(rows) == 63
               assert all(None not in r and None not in r.values() and int(r["trial"]) == trial for r in rows)
               key = {(r["load"], r["policy"], r["scope"]): r for r in rows}
               loads = ["idle", "spaced", "burst", "pressure", "mixed"]
-              for load, policy in itertools.product(loads, ["single", "fixed", "ready"]):
+              if fair:
+                  for r in rows:
+                      assert 0 <= int(r["max_bypass"]) <= int(r["max_other"])
+                      for metric in ["admit", "slip", "drain"]:
+                          assert int(r[f"{metric}_p50_ns"]) <= int(r[f"{metric}_p99_ns"]) <= int(r[f"{metric}_max_ns"])
+                      if r["policy"] == "conc3":
+                          assert int(r["max_bypass"]) == 0 and int(r["max_other"]) <= 3
+              for load, policy in itertools.product(loads, policies):
                   r = key[load, policy, "all"]
                   sizes = [int(r[f"g{i}"]) for i in range(1, 5)]
                   assert sum(sizes) == int(r["commits"])
@@ -259,6 +282,9 @@ jobs:
                       assert all(int(l["requests"]) == 256 and int(l["syncs"]) == int(r["syncs"]) // 4 for l in lanes)
                       assert sum(int(l["blocked"]) for l in lanes) == int(r["blocked"])
                       assert max(int(l["max_other"]) for l in lanes) == int(r["max_other"])
+                      if fair:
+                          for field in ["max_bypass", "admit_max_ns", "slip_max_ns", "drain_max_ns"]:
+                              assert max(int(l[field]) for l in lanes) == int(r[field])
           PY
   fuzz:
     runs-on: ubuntu-latest
