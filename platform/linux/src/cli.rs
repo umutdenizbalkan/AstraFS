@@ -62,7 +62,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ),
 ];
 
-/// Select a stable command spelling independently of argv[0].
+/// Select a stable command spelling independently of `argv[0]`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Program {
     /// Primary image CLI with check and mount --groups.
