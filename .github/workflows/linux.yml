@@ -143,6 +143,22 @@ jobs:
           do
             cargo build -p astrafs-core --no-default-features --target "$target"
           done
+  perf2:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check opt-in instrumentation and group commit
+        run: |
+          cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+          cargo test --locked --release -p astrafs-linux --features commit-experiments --example perf
+      - name: Exercise the publisher, interrupted replay and every write prefix
+        run: |
+          cargo test --locked --release -p astrafs-simulator --features commit-experiments --test paged perf2 -- --include-ignored --nocapture
   fuzz:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -199,5 +215,15 @@ jobs:
           assert len(writes) == 2
           for r in writes:
               assert int(r["copied_bytes"]) == int(r["n"]) * int(r["bytes"])
-              assert int(r["flushes"]) >= 5 * int(r["n"])
+          for r in writes + [rows[-1]]:
+              phases = ["log", "publish", "install", "checkpoint", "caller"]
+              counts = [int(r[p + "_count"]) for p in phases]
+              assert counts[:4] == [int(r["commit_blocks"])] * 4
+              assert counts[0] >= int(r["n"]) and counts[4] == int(r["n"])
+              assert sum(counts) == int(r["flushes"])
+              assert sum(int(r[p + "_ns"]) for p in phases) == int(r["flush_ns"])
+          first = rows[0]
+          assert first["workload"] == "first4k" and int(first["read_jobs"]) > 0
+          assert int(first["preads"]) >= int(first["read_blocks"]) > 0
+          assert int(first["mappings"]) >= int(first["read_blocks"])
           PY

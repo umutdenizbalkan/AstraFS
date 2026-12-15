@@ -68,6 +68,16 @@ fn run(mode: &str, base: &Path, trial: u32) -> io::Result<(&'static str, Vec<Row
             };
             (label, targets::posix(temp.path(), trial, true)?)
         }
+        #[cfg(feature = "commit-experiments")]
+        "checkpoint" | "defer" | "group4" => {
+            let mode = match mode {
+                "checkpoint" => "checkpoint",
+                "defer" => "defer",
+                _ => "group4",
+            };
+            targets::prepare(&image, false)?;
+            (mode, targets::experiment(&image, trial, mode)?)
+        }
         "api" | "compact" | "fuse" => {
             targets::prepare(&image, mode == "compact")?;
             let pair = match mode {
@@ -94,9 +104,14 @@ fn run(mode: &str, base: &Path, trial: u32) -> io::Result<(&'static str, Vec<Row
 }
 
 fn usage() -> io::Error {
+    let modes = if cfg!(feature = "commit-experiments") {
+        "native|compact|api|fuse|checkpoint|defer|group4"
+    } else {
+        "native|compact|api|fuse"
+    };
     io::Error::new(
         io::ErrorKind::InvalidInput,
-        "usage: perf native|compact|api|fuse DIRECTORY POSITIVE_TRIAL",
+        format!("usage: perf {modes} DIRECTORY POSITIVE_TRIAL"),
     )
 }
 
@@ -111,7 +126,7 @@ fn main() -> io::Result<()> {
         .filter(|&n| n > 0)
         .ok_or_else(usage)?;
     let (label, rows) = run(mode.to_str().ok_or_else(usage)?, Path::new(base), trial)?;
-    println!("{}", stats::HEADER);
+    println!("{}", stats::header());
     for row in rows {
         println!("{}", row.csv(label, trial));
     }
@@ -121,6 +136,16 @@ fn main() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn assert_order(c: &astrafs_linux::perf::Counters, n: u64, explicit: bool) {
+        use astrafs_core::journal::Phase::*;
+        let expected = [Log, Publish, Install, Checkpoint, Sync];
+        let stages = &expected[..4 + usize::from(explicit)];
+        assert_eq!(c.barriers.len(), n as usize * stages.len());
+        for transaction in c.barriers.chunks_exact(stages.len()) {
+            assert!(transaction.iter().map(|s| s.0).eq(stages.iter().copied()));
+        }
+    }
 
     // A single test owns the process-wide counters across the entire matrix.
     #[test]
@@ -132,6 +157,7 @@ mod tests {
             let (_, rows) = run(mode, dir.path(), 1).unwrap();
             assert_eq!(rows.len(), 7);
             for row in rows {
+                let _csv = row.csv(mode, 1);
                 let c = row.counts;
                 let n = row.n as u64;
                 if mode == "native" {
@@ -141,6 +167,9 @@ mod tests {
                 let blocks = (row.size / astrafs_core::BLOCK_SIZE) as u64;
                 if row.workload.starts_with("warm") || row.workload == "first4k" {
                     assert_eq!(c.reads, n * blocks);
+                    assert_eq!(c.mappings, c.reads);
+                    assert!(c.preads >= c.reads);
+                    assert!(c.core_read_ns >= c.io_ns && c.io_ns >= c.pread_ns);
                     assert_eq!(
                         c.flushes
                             + c.payload
@@ -158,12 +187,32 @@ mod tests {
                     ("rename", _) => 2,
                     _ => 0,
                 };
+                assert_order(&c, n, true);
                 assert_eq!((c.reads, c.other), (0, 0));
                 assert_eq!((c.commit, c.checkpoint, c.flushes), (n, n, 5 * n));
                 assert_eq!(
                     (c.catalog, c.data, c.payload),
                     (catalog * n, blocks * n, (catalog + blocks) * n)
                 );
+            }
+        }
+        #[cfg(feature = "commit-experiments")]
+        for mode in ["checkpoint", "defer", "group4"] {
+            let (_, rows) = run(mode, dir.path(), 1).unwrap();
+            for row in rows {
+                let _csv = row.csv(mode, 1);
+                if row.counts.flushes == 0 {
+                    continue;
+                }
+                assert_order(&row.counts, row.n as u64, false);
+                assert_eq!(row.sync, [0; 3]);
+                if mode != "checkpoint" {
+                    assert_eq!(row.counts.data, 128);
+                    assert_eq!(row.counts.payload, 128);
+                    assert_eq!(row.n, if mode == "group4" { 32 } else { 128 });
+                    assert!(row.ack[0] > 0);
+                    assert!(row.ack.into_iter().zip(row.latency).all(|(a, t)| a <= t));
+                }
             }
         }
         assert_eq!(fs::read(neighbor).unwrap(), b"keep");

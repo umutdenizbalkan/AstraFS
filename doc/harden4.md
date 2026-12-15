@@ -44,9 +44,15 @@ The [PERF1 example](../platform/linux/examples/perf/main.rs) uses safe nix
 wrappers for filesystem type and cache advice on a borrowed file. Its
 dev-only rustix 1.1.6 dependency adds the time feature for a process CPU
 clock. The call returns a value and retains no application memory.
-The optional counters hold integers and timestamps. The timed callback
-owns the original command and still passes its owned bytes through the
-same channel. The example creates its own temporary directory, disables
+The optional counters hold integers, timestamps and up to 1,024 phase
+samples. [PERF2](perf2.md) takes the sample lock after the device flush
+returns. The mapping timer owns no buffer and ends before backing I/O.
+The worker timer travels in the existing owned job. The experimental
+publisher retains immutable input and exclusive journal access until drain
+or abandonment. The mount never calls it. No new FFI is involved.
+
+The timed callback owns the original command and still passes its owned
+bytes through the same channel. The example creates its own temporary directory, disables
 recursive cleanup while a mount might be live, requests unmount and joins
 the server before offline checking. No portable dependency, descriptor
 ownership transfer or unsafe exception was added.

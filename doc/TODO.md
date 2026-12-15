@@ -18,9 +18,14 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
 
 - [x] Run [AFS-PERF1](perf1.md) after the scoped correctness and concurrency
   checks pass. Include HARDEN4 command handoff and owned write request copies.
-- [ ] Measure each of the four journal flushes and the caller sync separately
-  under the same workload. Retain the current ordering as a control and
-  rerun interruption tests before accepting any change to durability.
+- [x] **AFS-PERF2** — [Measure all five barriers and first reads](perf2.md)
+  on the original protocol. Verify [opt-in publication and grouping](perf2.md#controlled-experiments)
+  under interrupted flushes, torn writes and repeated replay. Mounted
+  operations and explicit syncs retain the existing guarantees.
+- [ ] Test a bounded group queue with independent arrivals. Include wait
+  time, deadlines, cancellations before publication, shared error delivery,
+  post-acknowledgement drain failures and individual sync boundaries.
+  Compare with single submissions on a native host before any mount change.
 
 ## Foundation and metadata
 
@@ -290,7 +295,15 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
 - [ ] Isolate contended lock waits and transport, count other copies, allocations,
   cache misses, CRC time, extent lookups and metadata bank copies. Compare
   batched contiguous reads and hot layouts while preserving disk encoding.
-- [ ] Compare group commit, packed metadata updates and deferred checkpointing.
+- [x] [Measure each journal phase and caller barrier](perf2.md#five-barriers)
+  for overwrites and renames. Test the checkpoint-only caller, publication
+  before drain and groups of up to four mapped v3 overwrites. Preserve
+  [failure witnesses for each required barrier](../platform/simulator/tests/paged/perf2.rs).
+- [x] Profile [first reads](perf2.md#first-4-kib-random-reads) through the
+  dispatcher, worker queue, mapping lookup, image checks and backing read.
+- [ ] Measure native-host FUSE handoff and reply costs with controlled caches.
+  Exercise fragmented extents, larger trees and multiple groups.
+- [ ] Evaluate metadata packing and concurrent or background checkpointing.
   Require equivalent crash tests. Separate host writes from NAND telemetry.
 - [x] Specify [FUSE read admission, ownership, replies and shutdown](conc1.md#cancellation-and-shutdown)
   for bounded workers using synchronous storage calls.

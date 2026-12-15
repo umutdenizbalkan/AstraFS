@@ -465,11 +465,15 @@ impl<'s, 'd, 'a> Adapter<'s, 'd, 'a> {
         data.try_reserve_exact(size.saturating_sub(data.len()))
             .map_err(|_| libc::ENOMEM)?;
         data.resize(size, 0);
-        let n = match self.fs.read_at_shared(h, offset, data, scratch) {
+        #[cfg(feature = "perf-counters")]
+        let mut read = |h| crate::perf::read(self.fs, h, offset, data, scratch);
+        #[cfg(not(feature = "perf-counters"))]
+        let mut read = |h| self.fs.read_at_shared(h, offset, data, scratch);
+        let n = match read(h) {
             // The kernel can fill a partial page through a write-only open.
             Err(Error::AccessDenied) if self.cache == CacheMode::Writeback => {
                 let pin = self.pin(ino)?;
-                self.fs.read_at_shared(pin, offset, data, scratch)
+                read(pin)
             }
             other => other,
         }

@@ -129,14 +129,27 @@ impl<'b, D: BlockDevice> Transaction<'_, '_, 'b, D> {
     /// Success means the commit, all home images and the checkpoint are
     /// durable. A Publish error is ambiguous. An Install or Checkpoint
     /// failure follows a durable commit. Never blindly resubmit on error.
-    pub fn commit(self, scratch: &mut Block) -> Result<u64, Error<D::Error>> {
+    pub fn commit(mut self, scratch: &mut Block) -> Result<u64, Error<D::Error>> {
+        self.publish(scratch)?;
+        self.journal
+            .install_updates(self.sequence, &self.slots[..self.count], scratch)?;
+        Ok(self.sequence)
+    }
+
+    #[cfg(feature = "experimental-commit")]
+    pub(crate) fn publish_only(mut self, scratch: &mut Block) -> Result<u64, Error<D::Error>> {
+        self.publish(scratch)?;
+        Ok(self.sequence)
+    }
+
+    fn publish(&mut self, scratch: &mut Block) -> Result<(), Error<D::Error>> {
         if self.aborted {
             return Err(Error::Aborted);
         }
         if self.count == 0 {
             return Err(Error::Empty);
         }
-        let journal = self.journal;
+        let journal = &mut *self.journal;
         let updates = &self.slots[..self.count];
         let publication = record::encode(
             journal.layout,
@@ -152,18 +165,29 @@ impl<'b, D: BlockDevice> Transaction<'_, '_, 'b, D> {
         for (i, update) in updates.iter().flatten().enumerate() {
             journal.io(Phase::Log, |d| d.write(payload + i as u64, update.bytes))?;
         }
-        journal.io(Phase::Log, D::flush)?;
+        journal.barrier(Phase::Log)?;
         journal.io(Phase::Publish, |d| d.write(commit, scratch))?;
-        journal.io(Phase::Publish, D::flush)?;
+        journal.barrier(Phase::Publish)?;
         journal.publication = publication;
         journal.state = JournalState::Committed {
             sequence: self.sequence,
             count: self.count,
         };
+        Ok(())
+    }
+}
+
+impl<D: BlockDevice> Journal<'_, D> {
+    // Only the publisher can retain this exact set of immutable images.
+    pub(crate) fn install_updates(
+        &mut self,
+        sequence: u64,
+        updates: &[Option<Update<'_>>],
+        scratch: &mut Block,
+    ) -> Result<(), Error<D::Error>> {
         for update in updates.iter().flatten() {
-            journal.io(Phase::Install, |d| d.write(update.home, update.bytes))?;
+            self.io(Phase::Install, |d| d.write(update.home, update.bytes))?;
         }
-        journal.finish_checkpoint(self.sequence, scratch)?;
-        Ok(self.sequence)
+        self.finish_checkpoint(sequence, scratch)
     }
 }

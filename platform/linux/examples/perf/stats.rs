@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 // Copyright 2026 Umut Deniz Balkan
 
+use astrafs_core::journal::Phase;
 use astrafs_linux::perf::{self, Counters};
 use rustix::time::{ClockId, clock_gettime};
 use std::time::Instant;
@@ -26,6 +27,7 @@ pub struct Row {
     pub latency: [u64; 3],
     pub sync: [u64; 3],
     pub counts: Counters,
+    pub ack: [u64; 3],
 }
 
 pub fn ns(start: Instant) -> u64 {
@@ -34,7 +36,7 @@ pub fn ns(start: Instant) -> u64 {
 
 // Nearest rank on the raw operation durations. At fewer than 1,000
 // observations p99.9 is the maximum. Always print n alongside it.
-fn quantiles(times: &mut [u64]) -> [u64; 3] {
+pub fn quantiles(times: &mut [u64]) -> [u64; 3] {
     if times.is_empty() {
         return [0; 3];
     }
@@ -88,11 +90,31 @@ impl End {
             latency: quantiles(times),
             sync: quantiles(sync),
             counts: self.counts,
+            ack: [0; 3],
         }
     }
 }
 
-pub const HEADER: &str = "path,trial,workload,clients,bytes,n,elapsed_ns,cpu_ns,ops_s,mib_s,cpu_us_op,p50_ns,p99_ns,p999_ns,sync_p50_ns,sync_p99_ns,sync_p999_ns,read_blocks,payload_blocks,commit_blocks,checkpoint_blocks,catalog_home_blocks,data_home_blocks,other_blocks,flushes,io_ns,flush_ns,lock_ns,handoff_ns,commands,copied_bytes,write_sync_ns,copy_ns";
+// Preserve PERF1's columns, append the read split and one distribution per phase.
+const STAGES: [(Phase, &str); 5] = [
+    (Phase::Log, "log"),
+    (Phase::Publish, "publish"),
+    (Phase::Install, "install"),
+    (Phase::Checkpoint, "checkpoint"),
+    (Phase::Sync, "caller"),
+];
+
+pub fn header() -> String {
+    let mut h = String::from(
+        "path,trial,workload,clients,bytes,n,elapsed_ns,cpu_ns,ops_s,mib_s,cpu_us_op,p50_ns,p99_ns,p999_ns,sync_p50_ns,sync_p99_ns,sync_p999_ns,read_blocks,payload_blocks,commit_blocks,checkpoint_blocks,catalog_home_blocks,data_home_blocks,other_blocks,flushes,io_ns,flush_ns,lock_ns,handoff_ns,commands,copied_bytes,write_sync_ns,copy_ns,core_read_ns,mappings,map_ns,group_ns,pread_ns,preads,worker_ns,read_jobs,ack_p50_ns,ack_p99_ns,ack_p999_ns",
+    );
+    for (_, label) in STAGES {
+        for suffix in ["count", "ns", "p50_ns", "p99_ns", "p999_ns"] {
+            h.push_str(&format!(",{label}_{suffix}"));
+        }
+    }
+    h
+}
 
 impl Row {
     pub fn csv(&self, path: &str, trial: u32) -> String {
@@ -134,9 +156,34 @@ impl Row {
                     c.copied_bytes,
                     c.write_sync_ns,
                     c.copy_ns,
+                    c.core_read_ns,
+                    c.mappings,
+                    c.map_ns,
+                    c.group_ns,
+                    c.pread_ns,
+                    c.preads,
+                    c.worker_ns,
+                    c.read_jobs,
                 ])
                 .map(|x| x.to_string()),
         );
+        fields.extend(self.ack.map(|v| v.to_string()));
+        // A stray reopen fence or a truncated trace invalidates the result.
+        assert_eq!(c.flushes, c.barriers.len() as u64);
+        assert_eq!(c.flush_ns, c.barriers.iter().map(|s| s.1).sum());
+        let mut total = 0;
+        for (phase, _) in STAGES {
+            let mut times: Vec<_> = c
+                .barriers
+                .iter()
+                .filter_map(|&(p, v)| (p == phase).then_some(v))
+                .collect();
+            total += times.len();
+            fields.push(times.len().to_string());
+            fields.push(times.iter().sum::<u64>().to_string());
+            fields.extend(quantiles(&mut times).map(|v| v.to_string()));
+        }
+        assert_eq!(total, c.barriers.len());
         fields.join(",")
     }
 }
@@ -157,7 +204,7 @@ mod tests {
         }
         .row("read", 4, 4096, &mut [1; 256], &mut []);
         let s = r.csv("api", 1);
-        assert_eq!(s.split(',').count(), HEADER.split(',').count());
+        assert_eq!(s.split(',').count(), header().split(',').count());
         assert_eq!(
             &s.split(',').collect::<Vec<_>>()[8..11],
             ["256.000", "1.000", "1953.125"]

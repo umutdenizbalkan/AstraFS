@@ -6,6 +6,9 @@
 mod groups;
 #[path = "paged/incremental.rs"]
 mod incremental;
+#[cfg(feature = "commit-experiments")]
+#[path = "paged/perf2.rs"]
+mod perf2;
 
 use Operation::{Capacity, Flush, Read, Write};
 use astrafs_core::{

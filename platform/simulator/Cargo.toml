@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+commit-experiments = ["astrafs-core/experimental-commit"]
+
 [dependencies]
 astrafs-core = { path = "../../core" }
 

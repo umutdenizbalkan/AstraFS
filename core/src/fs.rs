@@ -5,6 +5,8 @@
 //! Each persistent mutation commits its complete
 //! write set before making it visible. Handles belong to one live session.
 
+#[cfg(feature = "experimental-commit")]
+pub mod group_commit;
 mod io;
 
 use crate::{
@@ -149,7 +151,8 @@ impl<'a, const N: usize> Draft<'_, 'a, N> {
     }
 }
 
-/// Exclusive session. No pending mutation is held between successful calls.
+/// Exclusive session. Ordinary mutations finish checkpointing before return.
+/// Only the optional group-commit experiment can retain a pending checkpoint.
 pub struct FileSystem<'d, 'a, D, const W: usize, const N: usize = DEFAULT_FANOUT> {
     journal: Journal<'d, D>,
     live: Metadata<'a, N>,

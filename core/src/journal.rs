@@ -771,11 +771,15 @@ impl<'d, D: ReadBlocks> Journal<'d, D> {
 }
 
 impl<'d, D: BlockDevice> Journal<'d, D> {
+    fn barrier(&mut self, phase: Phase) -> Result<(), JournalError<D::Error>> {
+        self.io(phase, |d| d.flush_for(phase))
+    }
+
     /// Explicit durability barrier for a clean group, including a group
     /// reopened on a live device. A failed barrier requires reopening.
     pub fn sync(&mut self) -> Result<(), JournalError<D::Error>> {
         self.clean_sequence()?;
-        self.io(Phase::Sync, D::flush)?;
+        self.barrier(Phase::Sync)?;
         self.needs_fence = false;
         Ok(())
     }
@@ -784,7 +788,7 @@ impl<'d, D: BlockDevice> Journal<'d, D> {
     // checkpoint before overwriting its log, or a commit before replay.
     fn fence(&mut self) -> Result<(), JournalError<D::Error>> {
         if self.needs_fence {
-            self.io(Phase::Fence, D::flush)?;
+            self.barrier(Phase::Fence)?;
             self.needs_fence = false;
         }
         Ok(())
@@ -795,7 +799,7 @@ impl<'d, D: BlockDevice> Journal<'d, D> {
         sequence: u64,
         scratch: &mut Block,
     ) -> Result<(), JournalError<D::Error>> {
-        self.io(Phase::Install, D::flush)?;
+        self.barrier(Phase::Install)?;
         self.publish_checkpoint(sequence, scratch)
     }
 
@@ -815,7 +819,7 @@ impl<'d, D: BlockDevice> Journal<'d, D> {
         );
         let checkpoint = self.layout.checkpoint();
         self.io(Phase::Checkpoint, |d| d.write(checkpoint, scratch))?;
-        self.io(Phase::Checkpoint, D::flush)?;
+        self.barrier(Phase::Checkpoint)?;
         self.state = JournalState::Clean { sequence };
         Ok(())
     }
@@ -892,7 +896,7 @@ impl<'d, D: BlockDevice> Journal<'d, D> {
             let (home, _) = record::entry(redo.descriptor, i);
             self.io(Phase::Install, |d| d.write(home, image))?;
         }
-        self.io(Phase::Install, D::flush)
+        self.barrier(Phase::Install)
     }
 
     fn install_redo(&mut self, redo: Redo<'_>) -> Result<(), JournalError<D::Error>> {

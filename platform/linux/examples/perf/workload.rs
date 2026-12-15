@@ -11,11 +11,11 @@ use std::{io, sync::Barrier, thread, time::Instant};
 const BLOCKS: usize = 1024;
 pub const SIZE: usize = B * BLOCKS;
 pub const CHUNK: usize = 128 * 1024;
-const RANDOM_WRITES: usize = 128;
+pub(super) const RANDOM_WRITES: usize = 128;
 const RENAMES: usize = 64;
 
 // Fisher-Yates with a fixed seed per trial, shared by every path.
-fn shuffle(trial: u32) -> Vec<usize> {
+pub(super) fn shuffle(trial: u32) -> Vec<usize> {
     let mut v: Vec<_> = (0..BLOCKS).collect();
     let mut x = 0x9e37_79b9_7f4a_7c15 ^ u64::from(trial);
     for i in (1..BLOCKS).rev() {
@@ -120,23 +120,41 @@ fn mutations(
     Ok(start.stop().row(label, 1, size, &mut times, &mut sync))
 }
 
-pub fn run(t: &mut impl Target, trial: u32) -> io::Result<Vec<Row>> {
-    let mut expected = pattern(0);
-    let random = shuffle(trial);
+pub(super) fn setup(
+    t: &mut impl Target,
+    expected: &[u8],
+    random: &[usize],
+) -> io::Result<Vec<Row>> {
     let mut warm = random.repeat(4);
     for (lane, plan) in warm.as_chunks_mut::<BLOCKS>().0.iter_mut().enumerate() {
         plan.rotate_left(lane * 257);
     }
     let sequential: Vec<_> = (0..SIZE).step_by(CHUNK).collect();
-    let mut rows = vec![
-        reads(t, &expected, "first4k", B, &random, 1)?,
-        reads(t, &expected, "warm4k", B, &warm, 1)?,
-        reads(t, &expected, "warm4k", B, &warm, 4)?,
-        reads(t, &expected, "warm128k", CHUNK, &sequential.repeat(4), 1)?,
+    let rows = vec![
+        reads(t, expected, "first4k", B, random, 1)?,
+        reads(t, expected, "warm4k", B, &warm, 1)?,
+        reads(t, expected, "warm4k", B, &warm, 4)?,
+        reads(t, expected, "warm128k", CHUNK, &sequential.repeat(4), 1)?,
     ];
     // Settle the first mutation fence and warm allocation state identically.
     t.write(0, &expected[..B])?;
     t.sync_file()?;
+    Ok(rows)
+}
+
+pub fn run(t: &mut impl Target, trial: u32) -> io::Result<Vec<Row>> {
+    run_with_sync(t, trial, true)
+}
+
+pub(super) fn run_with_sync(
+    t: &mut impl Target,
+    trial: u32,
+    explicit_sync: bool,
+) -> io::Result<Vec<Row>> {
+    let mut expected = pattern(0);
+    let random = shuffle(trial);
+    let mut rows = setup(t, &expected, &random)?;
+    let sequential: Vec<_> = (0..SIZE).step_by(CHUNK).collect();
     let changes = pattern(1);
     for (name, size, plan, source) in [
         ("overwrite4k", B, &random[..RANDOM_WRITES], changes),
@@ -145,6 +163,9 @@ pub fn run(t: &mut impl Target, trial: u32) -> io::Result<Vec<Row>> {
         rows.push(mutations(name, plan.len(), size, |i| {
             let at = plan[i];
             t.write(at, &source[at..at + size])?;
+            if !explicit_sync {
+                return Ok(0);
+            }
             let sync = Instant::now();
             t.sync_file()?;
             Ok(ns(sync))
@@ -156,6 +177,9 @@ pub fn run(t: &mut impl Target, trial: u32) -> io::Result<Vec<Row>> {
     }
     rows.push(mutations("rename", RENAMES, 0, |i| {
         t.rename(i % 2 == 0)?;
+        if !explicit_sync {
+            return Ok(0);
+        }
         let sync = Instant::now();
         t.sync_dir()?;
         Ok(ns(sync))

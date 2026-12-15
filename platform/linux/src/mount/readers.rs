@@ -42,6 +42,8 @@ impl Default for Buffers {
 type Complete = Box<dyn FnOnce(Result<&[u8]>) + Send>;
 
 struct Job {
+    #[cfg(feature = "perf-counters")]
+    queued: perf::Timer,
     request: Read,
     admitted: mpsc::Sender<()>,
     complete: Complete,
@@ -74,6 +76,8 @@ impl<T> Dispatcher<'_, T> {
         // while holding a session guard. Each admission has its own ack.
         let (admitted, wait) = mpsc::channel();
         let job = Job {
+            #[cfg(feature = "perf-counters")]
+            queued: perf::timer(&perf::WORKER_NS),
             request,
             admitted,
             complete: Box::new(complete),
@@ -111,6 +115,11 @@ pub(super) fn run<'s, 'd, 'a>(
                             Err(_) => return,
                         };
                         let Ok(job) = next else { return };
+                        #[cfg(feature = "perf-counters")]
+                        {
+                            drop(job.queued);
+                            perf::add(&perf::READ_JOBS, 1);
+                        }
                         #[cfg(feature = "perf-counters")]
                         let elapsed = perf::timer(&perf::LOCK_NS);
                         let guard = session.read();

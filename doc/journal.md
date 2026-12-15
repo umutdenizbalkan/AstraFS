@@ -94,7 +94,11 @@ commit leave the log alone. Commit uses a separate scratch block.
 | Install | Write all homes, then flush | Committed. Redo remains available |
 | Checkpoint | Write the matching checkpoint, then flush | Homes are durable. Redo is harmless |
 
-A successful publish flush is the durability point. The call returns success
+[PERF2](perf2.md#which-barriers-can-move) tests the effect of losing each
+ordering dependency. The optional group publisher returns a pending token
+after durable publication and keeps the log reserved until drain or replay.
+
+A successful publish flush is the durability point. Ordinary commit returns success
 only after the checkpoint flush. No subsequent transaction may overwrite
 payloads until checkpoint durability is established. A failed session I/O
 moves it to `ReopenRequired` and reports the phase and device error. Never
