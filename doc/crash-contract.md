@@ -101,10 +101,10 @@ borrows those questions without claiming a mechanized proof. The
 visibility from persistence. [Empirical work on failed fsync](https://www.usenix.org/conference/atc20/presentation/rebello)
 reinforces the need to preserve uncertainty after failure.
 
-For PERF4 change only when requests are grouped. Compare already waiting
-requests against width one and fixed waiting. Require the same restart
-and acknowledgement rules, plus measured queue fairness and latency.
-Keep mounted sync, the tree and the disk format unchanged. A different
+[PERF4](perf4.md#restart-and-cancellation-checks) changes when the
+experimental queue groups requests. Its simulator tests predict the
+restart and both notifications across each legal prefix size. Mounted
+sync, the tree and the disk format remain unchanged. A different
 index or a second logging tier needs separate evidence on larger workloads.
 
 [Meld](https://www.microsoft.com/en-us/research/publication/optimistic-concurrency-control-by-melding-trees/)

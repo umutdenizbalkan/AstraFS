@@ -53,6 +53,12 @@ arrivals with single submissions. The [hosted Linux measurements](perf3.md#findi
 show a throughput gain under pressure and a latency cost at lower rates.
 See the [XFS comparison review](xfs-review.md) and [PR roadmap](roadmap.md).
 
+[AFS-PERF4](perf4.md) compares single dispatch, a fixed wait and grouping
+only requests already in the FIFO. The [trial summaries](perf4.csv) and
+[producer measurements](perf4-producers.csv) separate time waiting for
+admission from time in the queue. Grouping remains an opt-in experiment.
+Mounted writes still follow the original protocol.
+
 [AFS-FSCK1](fsck.md) powers `astrafs check IMAGE` for unmounted images.
 It checks every group's restart view, counts reachable names and verifies
 the data partition without writing, flushing or replaying.
@@ -136,7 +142,9 @@ including three expected compile failures that exercise borrowing rules.
 It checks PERF1 traffic and the mounted workload without speed thresholds.
 The PERF2 job tests experimental group publication and every write prefix
 in the measured crash traces. The PERF3 job checks cache state, read
-accounting, queue comparisons and reopened file contents.
+accounting, queue comparisons and reopened file contents. The PERF4
+job verifies all five loads, producer counts, sync boundaries and the
+ordered barrier trace for each trial.
 These checks run on pull requests and pushes to main.
 
 ```sh
@@ -160,10 +168,10 @@ cargo build -p astrafs-core --no-default-features --target x86_64-unknown-none
 Three crates share the stable workspace. The [test workspace](harden3.md#evidence)
 keeps nightly instrumentation separate.
 
-| Area | Working through AFS-TOOLS2 | Planned |
+| Area | Working through AFS-PERF4 | Planned |
 | --- | --- | --- |
 | `core/` | device, checksum, header, volume, allocator, btree, inode, directory, file extents, transaction, journal, recovery, header repair, file operations, paged catalog, incremental updates, shared positional reads, storage groups, offline diagnosis and repair | dynamic metadata, snapshot |
-| `platform/` | simulator, Linux file images, FUSE read workers, parallel group writers, [PERF1 example](../platform/linux/examples/perf/main.rs) | yarm |
+| `platform/` | simulator, Linux file images, FUSE read workers, parallel group writers, [performance experiments](../platform/linux/examples/perf/main.rs) | yarm |
 | `fuzz/` | header, compact and paged catalogs, recovery, incremental publication, grouped repair | broader metadata graphs |
 | Management | [Unified image CLI](../platform/linux/src/cli.rs), `astrafs-linux` compatibility and [Linux helpers](management.md#compatibility-gate) | device and boot qualification |
 | `tests/` | File, metadata, tree, allocator, crash, corruption, group isolation and concurrent reader and writer tests | sustained pressure and cancellation |

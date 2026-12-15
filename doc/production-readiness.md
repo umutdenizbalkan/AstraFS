@@ -90,6 +90,10 @@ milestone history and implementation tasks in the [work checklist](TODO.md).
 - [x] Collect [hosted Linux measurements](perf3.md#findings-on-hosted-linux)
   for cache-controlled reads and independently scheduled writes. The
   queue runs only in the example on one stream per v3 image.
+- [x] Compare [isolated ready-only group commit](perf4.md) with single
+  and fixed dispatch. Verify phase order, both completion channels and
+  restart at each group size. [Blocked producers](perf4.md#fairness-before-admission)
+  can still wait through hundreds of competing admissions.
 - [ ] Qualify queued requests under contention, cancellation and delayed
   errors before changing acknowledgement timing on any mount.
 - [ ] Compare [matched POSIX and separate library workloads](xfs-review.md#experiments-and-gates)

@@ -27,14 +27,17 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
   [post-acknowledgement drain faults](perf3.md#crash-and-concurrency-checks).
 - [x] Compare [independent and grouped submissions](perf3.md#independent-write-submissions)
   in twelve paired trials per workload on hosted Linux. Keep grouping
-  out of mounts. Test adaptive waiting and per-producer fairness separately.
+  out of mounts. See [PERF4](perf4.md) for the separate timing and producer tests.
 - [x] **AFS-TOOLS1** — Unify [image management](management.md) and
   preserve `astrafs-linux`. Keep device access and helper installation
   out of the image CLI.
 - [x] **AFS-TOOLS2** — Stage [Linux helpers](management.md#compatibility-gate)
   for private images. Keep repair explicit and boot checking disabled.
-- [ ] Follow the [proposed PR sequence](roadmap.md) for isolated queue
-  policy, read experiments, Linux semantics and media.
+- [x] **AFS-PERF4** — Measure [ready-only grouping](perf4.md) and
+  [producer delays](perf4.md#fairness-before-admission) on hosted Linux.
+  Keep the experiment isolated. Fair admission remains open.
+- [ ] Follow the [proposed PR sequence](roadmap.md) for read experiments,
+  Linux semantics and media.
 
 ## Foundation and metadata
 
@@ -330,10 +333,14 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
 - [x] Exercise [ready-only dispatch](perf4.md) at widths one through four,
   including [interruption and refusal checks](../platform/linux/examples/perf/targets/queue/tests.rs)
   and ordered caller syncs. Keep it confined to the measurement example.
-- [ ] **AFS-PERF4** — Compare ready-only FIFO grouping with single dispatch
-  and a fixed window. Add no timer to a lone request. Check per-producer
-  fairness, slip, deadlines, sync boundaries, low-load latency and
-  [interruption gates](xfs-review.md#experiments-and-gates).
+- [x] Compare [single, fixed and ready-only dispatch](perf4.md#findings-on-hosted-linux)
+  in twelve matched trials each for idle, spaced, burst, sustained and
+  mixed-sync writes. Verify [per-producer measurements](perf4-producers.csv),
+  deadline handling, sync boundaries and low-load latency.
+- [ ] Test ordered admission for producers blocked by a full queue.
+  Compare competing admissions, latency tails and throughput with PERF4.
+  Check unequal producer rates, expired and cancelled waiters, shutdown
+  and progress under repeated stalls before any mounted experiment.
 - [ ] **AFS-PERF5** — Rerun the matched POSIX lane against XFS on dedicated NVMe after
   device qualification. Report separate API, backing and transport controls.
 - [ ] Before merging general [write intentions](crash-contract.md#applying-the-research),

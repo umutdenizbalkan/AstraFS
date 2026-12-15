@@ -86,7 +86,7 @@ transport, concurrency and durability workload simultaneously.
    flushes. Keep precise sparse seeks gated on dirty-range reconciliation.
    A queue experiment can run independently. Mount integration also needs
    delayed-error delivery, starvation, teardown, writeback and sync tests.
-2. **Try ready-only dispatch in PERF4.** If one member is ready, issue
+2. **[Ready-only dispatch in PERF4](perf4.md).** If one member is ready, issue
    immediately. If several are already admitted, seal the largest legal FIFO
    prefix up to four without crossing a sync or repeated block. Compare
    width one, fixed wait and ready-only under spaced, burst and sustained
