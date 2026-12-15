@@ -14,7 +14,7 @@ example creates a new image and blanks one header on its working copy.
 ```sh
 set -eu
 cargo build --locked -p astrafs-linux
-afs="$PWD/target/debug/astrafs-linux"
+afs="$PWD/target/debug/astrafs"
 work=$(mktemp -d)
 original="$work/original.afs"
 copy="$work/copy.afs"
@@ -22,19 +22,19 @@ copy="$work/copy.afs"
 cp "$original" "$copy"
 dd if=/dev/zero of="$copy" bs=4096 count=1 conv=notrunc status=none
 rc=0
-"$afs" fsck "$copy" || rc=$?
+"$afs" check "$copy" || rc=$?
 test "$rc" = 1
 "$afs" repair "$copy" --header
 "$afs" repair "$copy" --header --apply
 "$afs" repair "$copy" --header --apply
-"$afs" fsck "$copy"
+"$afs" check "$copy"
 cmp "$original" "$copy"
 ```
 
 The preview should report `source=1 target=0`. Application should report
 `applied`, then `unchanged`. The last check should report `clean`.
 For a damaged original, keep each attempted recovery separate and use
-`fsck` to assess the result. Never copy a repaired image over the original
+`astrafs check` to assess the result. Never copy a repaired image over the original
 as part of the procedure.
 
 ## Choose one action
@@ -46,7 +46,7 @@ as part of the procedure.
 | `repair COPY --catalog [--group ID]` | Matching complete controls and exactly one blank or checksum-damaged catalog home with a verified replacement | Restore one root or page from the current descriptor's retained payload. |
 
 Use the one-based `--group ID` for replay and catalog on grouped v4 images
-only. For example, `astrafs-linux repair copy.afs --replay --group 2 --apply`
+only. For example, `astrafs repair copy.afs --replay --group 2 --apply`
 can leave group 1 pending. Header repair always addresses the volume. No
 action implies another. Replay a pending group before attempting catalog
 repair in that group.
@@ -78,7 +78,7 @@ Exit 0 means the requested action was `planned`, `applied` or `unchanged`.
 Check `degraded`, `pending_groups` and `torn_controls` independently. They
 describe the observed state before a preview or after a successful apply.
 A successful catalog preview can still refer to an image that fails ordinary
-diagnosis until restoration. Run `fsck` again after application.
+diagnosis until restoration. Run `astrafs check` again after application.
 
 The command uses the [diagnosis exit codes](fsck.md#results) for corruption
 (4), unsupported formats (8), resource limits (16), I/O (32) and usage (64).

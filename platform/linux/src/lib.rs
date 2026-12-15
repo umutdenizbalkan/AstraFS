@@ -9,6 +9,7 @@
 #[cfg(feature = "perf-counters")]
 pub mod perf;
 
+pub mod cli;
 mod image;
 mod mount;
 pub use image::{GroupVolume, GroupWriter, Image, ReadOnlyImage};

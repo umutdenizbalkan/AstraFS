@@ -46,8 +46,8 @@ commands in an empty test directory.
 
 ```sh
 cargo build --locked -p astrafs-linux
-target/debug/astrafs-linux format paged.afs 128 --paged
-target/debug/astrafs-linux inspect paged.afs
+target/debug/astrafs format paged.afs 128 --paged
+target/debug/astrafs inspect paged.afs
 ```
 
 The 128-block example has 38 payload slots, root block 42, page homes

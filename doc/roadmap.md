@@ -4,30 +4,37 @@ The [work checklist](TODO.md) tracks completion. The [release gates](production-
 remain separate. The proposed changes below are review units, with no
 promised dates or reserved GitHub numbers.
 
-## Current review stack
+## Performance baselines and current work
 
 | Change | Review focus |
 | --- | --- |
 | [#25 · PERF1](https://github.com/umutdenizbalkan/AstraFS/pull/25) | Merged buffered control and ext4, XFS and Btrfs comparison |
 | [#26 · PERF2](https://github.com/umutdenizbalkan/AstraFS/pull/26) | Five barriers, publication before drain and crash evidence for preformed groups |
-| [#27 · PERF3](https://github.com/umutdenizbalkan/AstraFS/pull/27) on PERF2 | Controlled Linux reads, independent arrivals, [queue failures and sync boundaries](perf3.md) |
+| [#27 · PERF3](https://github.com/umutdenizbalkan/AstraFS/pull/27) | Controlled Linux reads, independent arrivals, [queue failures and sync boundaries](perf3.md) |
 
-Review PERF2 first. Compare PERF3 against PERF2 so the journal changes
-are reviewed once. Neither experiment authorizes a mounted policy change.
+PERF1, PERF2 and PERF3 are merged. The [XFS review](xfs-review.md)
+explains which comparisons have matching workloads, and why a fixed wait
+cannot help the single-client control. Mounted durability remains unchanged.
+
+**AFS-TOOLS1** adds the [unified image CLI](management.md). It shares the
+Linux operations with `astrafs-linux` and preserves the legacy command grammar.
 
 ## Proposed pull requests
 
 | Order | Scope | Evidence required before moving on |
 | --- | --- | --- |
-| 1 · AFS-TOOLS1 | Unified image CLI | Share typed operations with `astrafs-linux`. Compare format, inspect, check, explicit repair and mount results and refusals on identical fixtures. |
-| 2 · AFS-TOOLS2 | Linux compatibility helpers | Test `mkfs.astrafs` and `fsck.astrafs` discovery, read-only checks, flags, exit bits and refusal on unsupported targets in a disposable guest. Keep automatic repair off. |
+| 1 · AFS-TOOLS2 | Linux compatibility helpers | Test `mkfs.astrafs` and `fsck.astrafs` discovery, read-only checks, flags, exit bits and refusal on unsupported targets in a disposable guest. Keep automatic repair off. |
+| 2 · AFS-PERF4 | Ready-only group commit in isolation | Compare FIFO batches of already waiting requests with width one and fixed waiting. Add no deliberate delay to an idle queue. Measure fairness and tails, repeat the crash matrix and preserve explicit syncs. |
 | 3 · AFS-READ1 | Read handoff comparison | Reproduce PERF3 with counters disabled and enabled, larger fragmented files, several clients and multiple groups on dedicated Linux hardware. Compare a single handoff change only if transport cost warrants it. Preserve interruption, one reply, writer admission and shutdown. |
-| 4 · AFS-PERF4 | Adaptive queue policy in isolation | Compare immediate dispatch, fixed and adaptive windows across low load, bursts and saturation. Report per-producer tails, deadline misses and fairness. Repeat the fault matrix for policy changes. Keep mount integration a separate decision. |
-| 5 · AFS-LINUX2 | Sync and cache semantics | Reproduce delayed backing errors and uncertain syncs, dirty mappings, sparse copies, truncate and refused punch under pressure. Gate more precise seeks and any writeback changes on remount and content checks. |
-| 6 · AFS-MEDIA1 | Disposable virtual device backend | Prove target identity, geometry, exclusive access, in-use refusal, explicit consent, sync failure, unplug and reopen. Keep image-only guards intact. |
-| 7 · AFS-MEDIA2 | Disposable USB qualification | Format, copy a multi-gigabyte file, sync, unmount, reconnect, check, remount, verify every byte and play with seeks. Repeat with interrupted copies and defined persistence expectations. |
+| 4 · AFS-LINUX2 | Sync and cache semantics | Reproduce delayed backing errors and uncertain syncs, dirty mappings, sparse copies, truncate and refused punch under pressure. Gate more precise seeks and any writeback changes on remount and content checks. |
+| 5 · AFS-MEDIA1 | Disposable virtual device backend | Prove target identity, geometry, exclusive access, in-use refusal, explicit consent, sync failure, unplug and reopen. Keep image-only guards intact. |
+| 6 · AFS-MEDIA2 | Disposable USB qualification | Format, copy a multi-gigabyte file, sync, unmount, reconnect, check, remount, verify every byte and play with seeks. Repeat with interrupted copies and defined persistence expectations. |
+| 7 · AFS-PERF5 | Dedicated NVMe comparison | After device admission, compare the same POSIX operations and durability boundaries on AstraFS and XFS. Report [library and backing controls](xfs-review.md#experiments-and-gates) separately. |
 
-The tools can progress independently of the two performance experiments.
+PERF4 can proceed with the existing simulator and regular images while
+READ1 needs dedicated hardware. Before changing the mounted protocol,
+require independent writer progress, cancellation and reply ordering,
+dirty-range and delayed-error checks, and renewed crash evidence.
 MEDIA1 depends on the tools and Linux failure checks. MEDIA2 needs a
 separately approved disposable device. See [management and removable
 media](management.md) for the acceptance details.

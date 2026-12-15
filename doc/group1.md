@@ -19,13 +19,13 @@ On Linux, run this from the repository root on a private test filesystem.
 ```sh
 set -eu
 cargo build --locked -p astrafs-linux
-afs="$PWD/target/debug/astrafs-linux"
+afs="$PWD/target/debug/astrafs"
 work=$(mktemp -d)
 image="$work/groups.afs"
 "$afs" format "$image" 201 --groups 3
 cp "$image" "$work/before.afs"
 "$afs" inspect "$image"
-"$afs" fsck "$image"
+"$afs" check "$image"
 cmp "$image" "$work/before.afs"
 ```
 

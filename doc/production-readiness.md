@@ -65,6 +65,9 @@ milestone history and implementation tasks in the [work checklist](TODO.md).
   cross-group changes, mutation interruption, fairness and progress under
   prolonged stalls remain open. [Read cancellation](harden5.md#read-cancellation)
   releases a waiting client while the worker still drains.
+- [x] Provide [unified image management](management.md#status-and-verification)
+  with the same offline checks, explicit repair consent and exclusive
+  mount ownership as the existing Linux executable.
 - [ ] Verify [Linux helpers and removable media](management.md) under device
   admission, real boot checks, disconnects and full-file playback. Image
   tests alone cannot qualify a physical device.
@@ -85,6 +88,8 @@ milestone history and implementation tasks in the [work checklist](TODO.md).
   queue runs only in the example on one stream per v3 image.
 - [ ] Qualify queued requests under contention, cancellation and delayed
   errors before changing acknowledgement timing on any mount.
+- [ ] Compare [matched POSIX and separate library workloads](xfs-review.md#experiments-and-gates)
+  against XFS on dedicated hardware. Preserve the single-client control.
 - [ ] Qualify throughput, tail latency, contention and write amplification
   on representative storage. Include workloads larger than RAM, sustained
   concurrent writers, controlled caches and independent device telemetry.

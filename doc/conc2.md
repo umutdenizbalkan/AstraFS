@@ -12,12 +12,12 @@ From the repository root, run this in the foreground.
 
 ```sh
 cargo build --locked -p astrafs-linux
-afs="$PWD/target/debug/astrafs-linux"
+afs="$PWD/target/debug/astrafs"
 work=$(mktemp -d)
 mkdir "$work/one" "$work/two"
 "$afs" format "$work/volume" 256 --groups 2
 printf 'Working directory is %s\n' "$work"
-"$afs" mount-groups "$work/volume" 2 "$work/two" 1 "$work/one"
+"$afs" mount "$work/volume" --groups 2 "$work/two" 1 "$work/one"
 ```
 
 In another terminal, set `work` to the printed directory and run the two
@@ -35,7 +35,7 @@ fusermount3 -u "$work/two"
 fusermount3 -u "$work/one"
 ```
 
-Wait for the daemon to exit. Then run `"$afs" fsck "$work/volume"` in
+Wait for the daemon to exit. Then run `"$afs" check "$work/volume"` in
 the first terminal. There should be two clean groups with a file each.
 
 Supply 2–64 distinct ID and empty directory pairs. Order is arbitrary.
