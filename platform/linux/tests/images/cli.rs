@@ -26,6 +26,16 @@ pub(super) fn diagnose(path: &Path, code: i32) -> Output {
     let primary = call(PRIMARY, "check", path, &[], code);
     assert_eq!(primary, legacy);
     assert_eq!(fs::read(path).unwrap(), before);
+    let linux = match code {
+        0 => 0,
+        1..=4 => 4,
+        8 | 16 | 32 => 8,
+        _ => unreachable!(),
+    };
+    let helper = call(helpers::FSCK, "-n", path, &[], linux);
+    assert_eq!(helper.stdout, primary.stdout);
+    assert_eq!(helper.stderr, primary.stderr);
+    assert_eq!(fs::read(path).unwrap(), before);
     primary
 }
 
@@ -40,9 +50,20 @@ fn both_formatters_match_the_typed_engine_and_each_others_reports() {
         &["--incremental"],
         &["--groups", "2"],
     ] {
-        for bin in [PRIMARY, BIN] {
+        for bin in [PRIMARY, BIN, helpers::MKFS] {
             let args = [&["192"][..], options].concat();
-            let out = call(bin, "format", &image, &args, 0);
+            let out = if bin == helpers::MKFS {
+                let out = Command::new(bin)
+                    .args(options)
+                    .arg(&image)
+                    .arg("192")
+                    .output()
+                    .unwrap();
+                assert!(out.status.success(), "{out:?}");
+                out
+            } else {
+                call(bin, "format", &image, &args, 0)
+            };
             assert_eq!(out.stdout, b"Created 192 blocks\n");
             assert!(out.stderr.is_empty());
             // Each formatter generates a fresh ID. Reconstruct the entire

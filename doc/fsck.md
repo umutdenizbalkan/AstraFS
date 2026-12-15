@@ -28,7 +28,9 @@ exit code before using a result in a script, especially under `set -e`.
 
 ## Results
 
-These exit codes belong to the AstraFS subcommand. Do not install it as
+These exit codes belong to the AstraFS subcommand. The dedicated
+[Linux helper](management.md#compatibility-gate) translates unresolved
+states to 4 and operational failures to 8. Do not install it as
 a system boot-time checker. Scripts can use the code and `status` token.
 Other fields and detailed Rust error names may evolve.
 

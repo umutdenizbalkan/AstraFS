@@ -16,20 +16,25 @@ PERF1, PERF2 and PERF3 are merged. The [XFS review](xfs-review.md)
 explains which comparisons have matching workloads, and why a fixed wait
 cannot help the single-client control. Mounted durability remains unchanged.
 
-**AFS-TOOLS1** adds the [unified image CLI](management.md). It shares the
+[AFS-TOOLS1 · #28](https://github.com/umutdenizbalkan/AstraFS/pull/28) adds the [unified image CLI](management.md). It shares the
 Linux operations with `astrafs-linux` and preserves the legacy command grammar.
+
+**AFS-TOOLS2** adds [Linux helpers](management.md#compatibility-gate)
+for private images. It tests real dispatcher behavior, generator discovery
+and refusal of a regular file by systemd-fsck. Device and live boot checks
+depend on MEDIA1. Reuse the [restart contract](crash-contract.md) before
+changing publication, drain or sync boundaries.
 
 ## Proposed pull requests
 
 | Order | Scope | Evidence required before moving on |
 | --- | --- | --- |
-| 1 · AFS-TOOLS2 | Linux compatibility helpers | Test `mkfs.astrafs` and `fsck.astrafs` discovery, read-only checks, flags, exit bits and refusal on unsupported targets in a disposable guest. Keep automatic repair off. |
-| 2 · AFS-PERF4 | Ready-only group commit in isolation | Compare FIFO batches of already waiting requests with width one and fixed waiting. Add no deliberate delay to an idle queue. Measure fairness and tails, repeat the crash matrix and preserve explicit syncs. |
-| 3 · AFS-READ1 | Read handoff comparison | Reproduce PERF3 with counters disabled and enabled, larger fragmented files, several clients and multiple groups on dedicated Linux hardware. Compare a single handoff change only if transport cost warrants it. Preserve interruption, one reply, writer admission and shutdown. |
-| 4 · AFS-LINUX2 | Sync and cache semantics | Reproduce delayed backing errors and uncertain syncs, dirty mappings, sparse copies, truncate and refused punch under pressure. Gate more precise seeks and any writeback changes on remount and content checks. |
-| 5 · AFS-MEDIA1 | Disposable virtual device backend | Prove target identity, geometry, exclusive access, in-use refusal, explicit consent, sync failure, unplug and reopen. Keep image-only guards intact. |
-| 6 · AFS-MEDIA2 | Disposable USB qualification | Format, copy a multi-gigabyte file, sync, unmount, reconnect, check, remount, verify every byte and play with seeks. Repeat with interrupted copies and defined persistence expectations. |
-| 7 · AFS-PERF5 | Dedicated NVMe comparison | After device admission, compare the same POSIX operations and durability boundaries on AstraFS and XFS. Report [library and backing controls](xfs-review.md#experiments-and-gates) separately. |
+| 1 · AFS-PERF4 | Ready-only group commit in isolation | Compare FIFO batches of already waiting requests with width one and fixed waiting. Add no deliberate delay to an idle queue. Measure fairness and tails, repeat the crash matrix and preserve explicit syncs. |
+| 2 · AFS-READ1 | Read handoff comparison | Reproduce PERF3 with counters disabled and enabled, larger fragmented files, several clients and multiple groups on dedicated Linux hardware. Compare a single handoff change only if transport cost warrants it. Preserve interruption, one reply, writer admission and shutdown. |
+| 3 · AFS-LINUX2 | Sync and cache semantics | Reproduce delayed backing errors and uncertain syncs, dirty mappings, sparse copies, truncate and refused punch under pressure. Gate more precise seeks and any writeback changes on remount and content checks. |
+| 4 · AFS-MEDIA1 | Disposable virtual device backend | Prove target identity, geometry, exclusive access, in-use refusal, explicit consent, sync failure, unplug and reopen. Keep image-only guards intact. |
+| 5 · AFS-MEDIA2 | Disposable USB qualification | Format, copy a multi-gigabyte file, sync, unmount, reconnect, check, remount, verify every byte and play with seeks. Repeat with interrupted copies and defined persistence expectations. |
+| 6 · AFS-PERF5 | Dedicated NVMe comparison | After device admission, compare the same POSIX operations and durability boundaries on AstraFS and XFS. Report [library and backing controls](xfs-review.md#experiments-and-gates) separately. |
 
 PERF4 can proceed with the existing simulator and regular images while
 READ1 needs dedicated hardware. Before changing the mounted protocol,

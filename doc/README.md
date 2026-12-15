@@ -9,6 +9,12 @@ Run `cargo build --locked -p astrafs-linux --bins` and start with
 check offline, preview a repair on a copy and mount through FUSE.
 Existing `astrafs-linux` scripts remain supported.
 
+**[AFS-TOOLS2](management.md#compatibility-gate)** adds `mkfs.astrafs`
+and `fsck.astrafs` for private images. Stage them in a temporary directory.
+Checks always leave the image unchanged, even with `-y`. See the
+[restart contract](crash-contract.md) for pending and refused images.
+Device formatting and boot-time checks remain unsupported.
+
 **AFS-LINUX1 mounts disposable file images on Linux.** Follow the
 [Linux guide](linux.md) to create and inspect an image, mount it through
 FUSE, write a file and read it back after remount. The default uses
@@ -28,8 +34,8 @@ Choose header restoration, validated replay or a recoverable catalog block.
 Only a final `--apply` changes the supplied copy.
 
 [AFS-HARDEN5](harden5.md) adds bounded read cancellation, recovery budgets,
-mapped truncate and large-file tests. See the [management roadmap](management.md)
-for the planned Linux helpers and removable-media checks.
+mapped truncate and large-file tests. See the [removable-media
+acceptance plan](management.md#removable-media-acceptance) for later device work.
 
 [AFS-PERF1](perf1.md) compares AstraFS through FUSE with ext4, XFS and
 Btrfs in one emulated Linux guest. The [trial data](perf1.csv) include
@@ -154,12 +160,12 @@ cargo build -p astrafs-core --no-default-features --target x86_64-unknown-none
 Three crates share the stable workspace. The [test workspace](harden3.md#evidence)
 keeps nightly instrumentation separate.
 
-| Area | Working through AFS-TOOLS1 | Planned |
+| Area | Working through AFS-TOOLS2 | Planned |
 | --- | --- | --- |
 | `core/` | device, checksum, header, volume, allocator, btree, inode, directory, file extents, transaction, journal, recovery, header repair, file operations, paged catalog, incremental updates, shared positional reads, storage groups, offline diagnosis and repair | dynamic metadata, snapshot |
 | `platform/` | simulator, Linux file images, FUSE read workers, parallel group writers, [PERF1 example](../platform/linux/examples/perf/main.rs) | yarm |
 | `fuzz/` | header, compact and paged catalogs, recovery, incremental publication, grouped repair | broader metadata graphs |
-| Management | [Unified image CLI](../platform/linux/src/cli.rs) and `astrafs-linux` compatibility | Linux helpers |
+| Management | [Unified image CLI](../platform/linux/src/cli.rs), `astrafs-linux` compatibility and [Linux helpers](management.md#compatibility-gate) | device and boot qualification |
 | `tests/` | File, metadata, tree, allocator, crash, corruption, group isolation and concurrent reader and writer tests | sustained pressure and cancellation |
 
 The [pre-Linux review](pre-linux1-review.md) records CORE7 device traffic.

@@ -18,7 +18,7 @@ required-features = ["perf-counters"]
 [dependencies]
 astrafs-core = { path = "../../core" }
 fuser = { version = "=0.20.0", default-features = false }
-nix = { version = "=0.32.0", features = ["fs", "user"] }
+nix = { version = "=0.32.0", features = ["fs", "signal", "user"] }
 
 [dev-dependencies]
 astrafs-simulator = { path = "../simulator" }

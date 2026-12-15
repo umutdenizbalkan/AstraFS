@@ -5,7 +5,7 @@
 use crate::{FsckError, fsck_volume, inspect_volume};
 use astrafs_core::{
     Redundancy,
-    journal::{CheckFailure, JournalState},
+    journal::{CheckFailure, CheckReport, JournalState},
 };
 use std::{
     io::{self, Write},
@@ -13,13 +13,39 @@ use std::{
     process::ExitCode,
 };
 
+// The native CLI and fsck(8) assign different meanings to the same bits.
+// Keep the typed diagnosis until the executable selects its exit convention.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Diagnosis {
+    Clean,
+    Degraded,
+    Replay,
+    ReplayDegraded,
+    Failed(CheckFailure),
+}
+
+impl Diagnosis {
+    fn native(self) -> (&'static str, u8) {
+        match self {
+            Self::Clean => ("clean", 0),
+            Self::Degraded => ("degraded", 1),
+            Self::Replay => ("replay_required", 2),
+            Self::ReplayDegraded => ("replay_required_degraded", 3),
+            Self::Failed(CheckFailure::Corrupt) => ("corrupt", 4),
+            Self::Failed(CheckFailure::Unsupported) => ("unsupported", 8),
+            Self::Failed(CheckFailure::ResourceLimit) => ("resource_limit", 16),
+            Self::Failed(CheckFailure::Io) => ("io_error", 32),
+        }
+    }
+}
+
 pub(super) fn check_failure(err: FsckError) -> io::Result<ExitCode> {
-    let (status, code) = match err.kind() {
-        CheckFailure::Corrupt => ("corrupt", 4),
-        CheckFailure::Unsupported => ("unsupported", 8),
-        CheckFailure::ResourceLimit => ("resource_limit", 16),
-        CheckFailure::Io => ("io_error", 32),
-    };
+    failure(err).map(|d| ExitCode::from(d.native().1))
+}
+
+fn failure(err: FsckError) -> io::Result<Diagnosis> {
+    let diagnosis = Diagnosis::Failed(err.kind());
+    let status = diagnosis.native().0;
     let mut out = io::stderr().lock();
     write!(out, "status={status}")?;
     match err {
@@ -35,13 +61,17 @@ pub(super) fn check_failure(err: FsckError) -> io::Result<ExitCode> {
             writeln!(out, " cause={:?}", e.source)?;
         }
     }
-    Ok(ExitCode::from(code))
+    Ok(diagnosis)
 }
 
 pub(super) fn check(path: &Path) -> io::Result<ExitCode> {
-    let reports = match fsck_volume(path) {
+    render(fsck_volume(path)).map(|d| ExitCode::from(d.native().1))
+}
+
+pub(super) fn render(result: Result<Vec<CheckReport>, FsckError>) -> io::Result<Diagnosis> {
+    let reports = match result {
         Ok(report) => report,
-        Err(err) => return check_failure(err),
+        Err(err) => return failure(err),
     };
     let info = reports
         .first()
@@ -51,12 +81,13 @@ pub(super) fn check(path: &Path) -> io::Result<ExitCode> {
         .iter()
         .any(|r| matches!(r.inspection.state, JournalState::Committed { .. }));
     let degraded = matches!(info.volume.redundancy, Redundancy::Degraded(_));
-    let (status, code) = match (pending, degraded) {
-        (false, false) => ("clean", 0),
-        (false, true) => ("degraded", 1),
-        (true, false) => ("replay_required", 2),
-        (true, true) => ("replay_required_degraded", 3),
+    let diagnosis = match (pending, degraded) {
+        (false, false) => Diagnosis::Clean,
+        (false, true) => Diagnosis::Degraded,
+        (true, false) => Diagnosis::Replay,
+        (true, true) => Diagnosis::ReplayDegraded,
     };
+    let status = diagnosis.native().0;
     let mut out = io::stdout().lock();
     writeln!(out, "status={status}")?;
     let header = info.volume.header;
@@ -86,7 +117,7 @@ pub(super) fn check(path: &Path) -> io::Result<ExitCode> {
         print_group(&mut out, report)?;
     }
     out.flush()?;
-    Ok(ExitCode::from(code))
+    Ok(diagnosis)
 }
 
 fn print_group(out: &mut impl Write, report: astrafs_core::journal::CheckReport) -> io::Result<()> {

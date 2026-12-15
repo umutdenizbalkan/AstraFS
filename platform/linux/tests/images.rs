@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 // Copyright 2026 Umut Deniz Balkan
 
+#[path = "images/barriers.rs"]
+mod barriers;
 #[path = "images/cli.rs"]
 mod cli;
 #[path = "images/fsck.rs"]
 mod fsck;
 #[path = "images/groups.rs"]
 mod groups;
+#[path = "images/helpers.rs"]
+mod helpers;
 #[path = "images/repair.rs"]
 mod repair;
 

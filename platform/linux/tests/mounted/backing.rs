@@ -119,7 +119,7 @@ impl Filesystem for Backing {
     }
 
     fn open(&self, _: &Request, _: INodeNo, _: OpenFlags, _: bool, reply: fuser::ReplyOpen) {
-        // Bypass the backing cache only in the parallel-read test.
+        // Bypass the backing cache in tests that hold reads.
         let flags = if self.held.is_some() {
             FopenFlags::FOPEN_DIRECT_IO
         } else {
@@ -509,9 +509,13 @@ fn held_reads(
     }
 
     let dir = tempdir().unwrap();
+    let (lower, session, rx) = hold_backing(fs::read(&image).unwrap());
+    (dir, lower, session, rx)
+}
+
+fn hold_backing(seed: Vec<u8>) -> (tempfile::TempDir, fuser::BackgroundSession, Held) {
     let lower = tempdir().unwrap();
     let (tx, rx) = mpsc::channel();
-    let seed = fs::read(&image).unwrap();
     let backing = Backing {
         media: Arc::new(Mutex::new(Media {
             stable: seed.clone(),
@@ -525,7 +529,45 @@ fn held_reads(
     };
     let session = fuser::spawn_mount(backing, lower.path(), &backing_config()).unwrap();
 
-    (dir, lower, session, rx)
+    (lower, session, rx)
+}
+
+#[test]
+#[ignore = "requires /dev/fuse"]
+fn cancelled_checker_observes_signal_after_blocked_read_and_releases_lock() {
+    use nix::{
+        sys::signal::{Signal, kill},
+        unistd::Pid,
+    };
+    let tmp = tempdir().unwrap();
+    let input = tmp.path().join("seed");
+    // A second group's metadata reaches the held region of the backing server.
+    astrafs_linux::format_grouped(&input, 192, [7; 16], 2).unwrap();
+    let (lower, _session, rx) = hold_backing(fs::read(&input).unwrap());
+    let image = lower.path().join("image");
+    let child = Command::new(env!("CARGO_BIN_EXE_astrafs-fsck"))
+        .arg("-n")
+        .arg(&image)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (_, data, reply) = rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("checker reached second group");
+    assert!(Image::open(&image).is_err());
+    kill(
+        Pid::from_raw(i32::try_from(child.id()).unwrap()),
+        Signal::SIGTERM,
+    )
+    .unwrap();
+    reply.data(&data);
+    drop(rx);
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(32), "{out:?}");
+    assert!(out.stdout.is_empty());
+    assert_eq!(out.stderr, b"status=cancelled\n");
+    Image::open(&image).unwrap();
 }
 
 #[test]
