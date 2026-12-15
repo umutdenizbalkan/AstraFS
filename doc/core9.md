@@ -31,8 +31,8 @@ Run in a private test directory against a new, disposable image.
 
 ```sh
 cargo build --locked -p astrafs-linux
-target/debug/astrafs-linux format delta.afs 128 --incremental
-target/debug/astrafs-linux inspect delta.afs
+target/debug/astrafs format delta.afs 128 --incremental
+target/debug/astrafs inspect delta.afs
 ```
 
 Use [the Linux mount procedure](linux.md) for either cache mode. The

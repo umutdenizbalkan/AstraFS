@@ -2,6 +2,9 @@
 // Copyright 2026 Umut Deniz Balkan
 
 //! Run explicitly on Linux with access to /dev/fuse and fusermount3.
+#[path = "mounted/cli.rs"]
+mod cli;
+
 use astrafs_core::journal::JournalState;
 use astrafs_linux::{format, inspect};
 use std::{

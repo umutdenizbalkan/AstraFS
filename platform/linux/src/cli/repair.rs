@@ -2,12 +2,12 @@
 // Copyright 2026 Umut Deniz Balkan
 
 //! Command-line boundary for one explicit offline repair.
-use super::{USAGE, check_failure};
+use super::report::check_failure;
+use crate::{RepairError, apply_repair, preview_repair};
 use astrafs_core::{
     Redundancy,
     journal::repair::{Action, Change},
 };
-use astrafs_linux::{RepairError, apply_repair, preview_repair};
 use std::{
     ffi::OsString,
     io::{self, Write},
@@ -15,13 +15,10 @@ use std::{
     process::ExitCode,
 };
 
-fn parse(args: &[OsString]) -> Option<(&Path, Action, bool)> {
-    let [path, option, tail @ ..] = args else {
+pub(super) fn parse(args: &[OsString]) -> Option<(Action, bool)> {
+    let [option, tail @ ..] = args else {
         return None;
     };
-    if path.as_encoded_bytes().starts_with(b"-") {
-        return None;
-    }
     let (args, apply) = match tail {
         [rest @ .., flag] if flag == "--apply" => (rest, true),
         _ => (tail, false),
@@ -37,14 +34,10 @@ fn parse(args: &[OsString]) -> Option<(&Path, Action, bool)> {
         "--catalog" => Action::Catalog { group },
         _ => return None,
     };
-    Some((Path::new(path), action, apply))
+    Some((action, apply))
 }
 
-pub(super) fn run(args: &[OsString]) -> io::Result<ExitCode> {
-    let Some((path, action, apply)) = parse(args) else {
-        writeln!(io::stderr(), "{USAGE}")?;
-        return Ok(ExitCode::from(64));
-    };
+pub(super) fn run(path: &Path, action: Action, apply: bool) -> io::Result<ExitCode> {
     let (name, group) = match action {
         Action::Header => ("header", None),
         Action::Replay { group } => ("replay", group),

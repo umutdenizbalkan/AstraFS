@@ -1,6 +1,6 @@
 # AFS-FSCK1 · Offline consistency diagnosis
 
-Run `astrafs-linux fsck IMAGE` on a private, unmounted regular file. It
+Run `astrafs check IMAGE` on a private, unmounted regular file. It
 checks the filesystem that would be visible after recovery. **The image
 stays unchanged, even when the journal needs replay.** No FUSE mount,
 device node or elevated privileges are required.
@@ -13,11 +13,11 @@ a disposable incremental image and compare it with an untouched copy.
 ```sh
 set -eu
 cargo build --locked -p astrafs-linux
-afs="$PWD/target/debug/astrafs-linux"
+afs="$PWD/target/debug/astrafs"
 work=$(mktemp -d)
 "$afs" format "$work/demo.afs" 96 --incremental
 cp "$work/demo.afs" "$work/before.afs"
-"$afs" fsck "$work/demo.afs"
+"$afs" check "$work/demo.afs"
 cmp "$work/before.afs" "$work/demo.afs"
 ```
 

@@ -15,7 +15,7 @@ private temporary directory, a 4 MiB image and a separate empty mountpoint.
 ```sh
 set -eu
 cargo build --locked -p astrafs-linux
-afs="$PWD/target/debug/astrafs-linux"
+afs="$PWD/target/debug/astrafs"
 work=$(mktemp -d)
 image="$work/demo.afs"
 mnt="$work/mnt"
@@ -45,7 +45,7 @@ mv "$mnt/draft" "$mnt/note"
 sync "$mnt"
 stop_astrafs
 "$afs" inspect "$image"
-"$afs" fsck "$image"
+"$afs" check "$image"
 start_astrafs
 cat "$mnt/note"
 stop_astrafs
@@ -54,7 +54,7 @@ printf 'Image saved at %s\n' "$image"
 
 The last read should print `Hello from AstraFS`. Mount normally runs in the
 foreground until another process unmounts it. To exercise the other cache
-mode use `astrafs-linux mount IMAGE DIRECTORY --writeback`. If the kernel
+mode use `astrafs mount IMAGE DIRECTORY --writeback`. If the kernel
 does not offer writeback caching, initialization refuses that request.
 After a daemon crash, detach a disconnected test mount with
 `fusermount3 -uz DIRECTORY` before starting another session.
@@ -77,8 +77,8 @@ After a daemon crash, detach a disconnected test mount with
   mutually exclusive. Use `mount IMAGE DIRECTORY --group ID` with a
   one-based ID and optional trailing `--writeback`. Each group has its own
   root. Unmount before switching a single mount to another group.
-  Both `inspect` and `fsck` check all groups while offline.
-- [`mount-groups IMAGE 1 DIR1 2 DIR2`](conc2.md#mount-two-roots) serves
+  Both `inspect` and `check` examine all groups while offline.
+- [`mount IMAGE --groups 1 DIR1 2 DIR2`](conc2.md#mount-two-roots) serves
   independent roots concurrently under one exclusive lock. The daemon
   accepts additional ID and directory pairs and an optional final
   `--writeback`. Unmount each root and wait for the daemon to exit.
@@ -100,7 +100,7 @@ After a daemon crash, detach a disconnected test mount with
   valid pending transaction. A validation or I/O failure returns an error.
   Inspection does not check all stored file data or authenticate an image.
 - [Offline diagnosis](fsck.md) adds a root walk and a physical ownership
-  sweep. Run `fsck IMAGE` while unmounted. It returns [distinct exit
+  sweep. Run `astrafs check IMAGE` while unmounted. It returns [distinct exit
   codes](fsck.md#results) for degradation, pending replay and failures.
   It issues no writes or flushes to the image.
 - Before replay, [writable reopen](hardening.md#image-admission) verifies

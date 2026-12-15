@@ -3,6 +3,12 @@
 AstraFS is an independent Rust filesystem engine. Linux is the first OS target.
 A future YARM userspace server should be able to reuse the same core.
 
+**[AFS-TOOLS1](management.md) provides the `astrafs` command.**
+Run `cargo build --locked -p astrafs-linux --bins` and start with
+`target/debug/astrafs --help`. Format new regular images, inspect or
+check offline, preview a repair on a copy and mount through FUSE.
+Existing `astrafs-linux` scripts remain supported.
+
 **AFS-LINUX1 mounts disposable file images on Linux.** Follow the
 [Linux guide](linux.md) to create and inspect an image, mount it through
 FUSE, write a file and read it back after remount. The default uses
@@ -13,7 +19,7 @@ write-through caching. Writeback is experimental. Use private test images only.
 and journal. Mount one root with `mount IMAGE DIRECTORY --group ID`.
 
 [AFS-CONC2](conc2.md) lets independent groups commit concurrently. Use
-`mount-groups IMAGE 1 DIR1 2 DIR2` for two separate mounts under one daemon.
+`mount IMAGE --groups 1 DIR1 2 DIR2` for two separate mounts under one daemon.
 The image has one advisory lock and one shared failure domain. Concurrent
 writes within a group and atomic cross-root changes remain outside this scope.
 
@@ -23,7 +29,7 @@ Only a final `--apply` changes the supplied copy.
 
 [AFS-HARDEN5](harden5.md) adds bounded read cancellation, recovery budgets,
 mapped truncate and large-file tests. See the [management roadmap](management.md)
-for the planned `astrafs` CLI, Linux helpers and removable-media checks.
+for the planned Linux helpers and removable-media checks.
 
 [AFS-PERF1](perf1.md) compares AstraFS through FUSE with ext4, XFS and
 Btrfs in one emulated Linux guest. The [trial data](perf1.csv) include
@@ -39,9 +45,9 @@ The mounted protocol and explicit sync behavior remain unchanged.
 controlled backing cache residency. A separate example compares independent
 arrivals with single submissions. The [hosted Linux measurements](perf3.md#findings-on-hosted-linux)
 show a throughput gain under pressure and a latency cost at lower rates.
-See the [PR roadmap](roadmap.md).
+See the [XFS comparison review](xfs-review.md) and [PR roadmap](roadmap.md).
 
-[AFS-FSCK1](fsck.md) adds `astrafs-linux fsck IMAGE` for unmounted images.
+[AFS-FSCK1](fsck.md) powers `astrafs check IMAGE` for unmounted images.
 It checks every group's restart view, counts reachable names and verifies
 the data partition without writing, flushing or replaying.
 
@@ -148,12 +154,12 @@ cargo build -p astrafs-core --no-default-features --target x86_64-unknown-none
 Three crates share the stable workspace. The [test workspace](harden3.md#evidence)
 keeps nightly instrumentation separate.
 
-| Area | Working through AFS-PERF3 | Planned |
+| Area | Working through AFS-TOOLS1 | Planned |
 | --- | --- | --- |
 | `core/` | device, checksum, header, volume, allocator, btree, inode, directory, file extents, transaction, journal, recovery, header repair, file operations, paged catalog, incremental updates, shared positional reads, storage groups, offline diagnosis and repair | dynamic metadata, snapshot |
 | `platform/` | simulator, Linux file images, FUSE read workers, parallel group writers, [PERF1 example](../platform/linux/examples/perf/main.rs) | yarm |
 | `fuzz/` | header, compact and paged catalogs, recovery, incremental publication, grouped repair | broader metadata graphs |
-| `tools/` | format, inspect, fsck, repair and mount in the Linux CLI | unified CLI, Linux helpers |
+| Management | [Unified image CLI](../platform/linux/src/cli.rs) and `astrafs-linux` compatibility | Linux helpers |
 | `tests/` | File, metadata, tree, allocator, crash, corruption, group isolation and concurrent reader and writer tests | sustained pressure and cancellation |
 
 The [pre-Linux review](pre-linux1-review.md) records CORE7 device traffic.

@@ -28,8 +28,11 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
 - [x] Compare [independent and grouped submissions](perf3.md#independent-write-submissions)
   in twelve paired trials per workload on hosted Linux. Keep grouping
   out of mounts. Test adaptive waiting and per-producer fairness separately.
-- [ ] Follow the [proposed PR sequence](roadmap.md) for tools, measured
-  read improvements, queue policy, Linux semantics and removable media.
+- [x] **AFS-TOOLS1** — Unify [image management](management.md) and
+  preserve `astrafs-linux`. Keep device access and helper installation
+  out of the image CLI.
+- [ ] Follow the [proposed PR sequence](roadmap.md) for Linux helpers,
+  isolated queue policy, read experiments, Linux semantics and media.
 
 ## Foundation and metadata
 
@@ -248,7 +251,7 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
 ## Tools and durability verification
 
 - [x] Provide fresh-image formatting and read-only inspection in the
-  [Linux CLI](../platform/linux/src/main.rs).
+  [Linux CLI](../platform/linux/src/cli.rs).
 - [x] **AFS-FSCK1** — [Diagnose offline images](fsck.md) for one fixed
   group across v1–v3. Check recorded generations, journal and catalog
   consistency, directory reachability, links and block ownership against
@@ -265,9 +268,10 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
   automatic repair.
 - [x] Exercise [multi-gigabyte streams](harden5.md#large-files) through the
   image adapter and sparse high offsets through FUSE in both cache modes.
-- [ ] Make [`astrafs` the primary CLI](management.md) for format, inspect,
-  read-only check and explicit repair. Keep current commands compatible.
-- [ ] Add thin `mkfs.astrafs` and `fsck.astrafs` helpers sharing the same
+- [x] Make [`astrafs` the primary CLI](management.md) for format, inspect,
+  read-only check, explicit repair and mounts. Compare [image bytes and
+  refusals](../platform/linux/tests/images/cli.rs) and [live mount behavior](../platform/linux/tests/mounted/cli.rs).
+- [ ] **AFS-TOOLS2** — Add thin `mkfs.astrafs` and `fsck.astrafs` helpers sharing the same
   library. Verify [flag, exit and boot integration](management.md#compatibility-gate)
   with util-linux and systemd before enabling automatic checks.
 - [ ] Qualify safe device admission and removal on disposable virtual media,
@@ -310,8 +314,14 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
   observe how many jobs the mounted repeat pass sends to the daemon.
 - [ ] Repeat on dedicated hardware with counters off and on. Exercise
   fragmented extents, larger trees, multiple clients and multiple groups.
-- [ ] Compare adaptive waits with immediate dispatch and fixed windows
-  under bursts. Record deadline misses, fairness and tail latency.
+- [x] [Audit the PERF1–3 comparisons against XFS](xfs-review.md). Keep
+  first-pass and cache-hit reads separate from the independent queue trials.
+- [ ] **AFS-PERF4** — Compare ready-only FIFO grouping with single dispatch
+  and a fixed window. Add no timer to a lone request. Check per-producer
+  fairness, slip, deadlines, sync boundaries, low-load latency and
+  [interruption gates](xfs-review.md#experiments-and-gates).
+- [ ] **AFS-PERF5** — Rerun the matched POSIX lane against XFS on dedicated NVMe after
+  device qualification. Report separate API, backing and transport controls.
 - [ ] Evaluate metadata packing and concurrent or background checkpointing.
   Require equivalent crash tests. Separate host writes from NAND telemetry.
 - [x] Specify [FUSE read admission, ownership, replies and shutdown](conc1.md#cancellation-and-shutdown)

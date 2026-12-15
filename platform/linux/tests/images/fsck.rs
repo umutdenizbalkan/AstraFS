@@ -6,10 +6,7 @@ use super::*;
 use astrafs_linux::{format_incremental, format_paged, fsck};
 
 fn command(path: &Path, code: i32, status: &str) -> String {
-    let before = fs::read(path).unwrap();
-    let output = Command::new(BIN).arg("fsck").arg(path).output().unwrap();
-    assert_eq!(fs::read(path).unwrap(), before);
-    assert_eq!(output.status.code(), Some(code), "{output:?}");
+    let output = cli::diagnose(path, code);
     let bytes = if code <= 3 {
         assert!(output.stderr.is_empty());
         output.stdout
