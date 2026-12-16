@@ -15,6 +15,10 @@ commit-experiments = ["perf-counters", "astrafs-core/experimental-commit"]
 name = "perf"
 required-features = ["perf-counters"]
 
+# READ1 builds without features and with only perf-counters. See doc/read1.md.
+[[example]]
+name = "read1"
+
 [dependencies]
 astrafs-core = { path = "../../core" }
 fuser = { version = "=0.20.0", default-features = false }
