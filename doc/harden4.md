@@ -76,11 +76,26 @@ completion senders until the sealed work completes, even across shutdown.
 A [held install test](../platform/linux/examples/perf/targets/queue/tests/fair.rs)
 checks that the queue remains accessible during device I/O.
 
-[READ1](read1.md) adds a separate example and leaves the library unchanged.
-Worker admission, guard lifetime, reply ownership and buffer lifetimes are
-exactly as audited above. The example forbids unsafe code and adds no FFI
-or dependency. It shares the PERF cache conditioning and access plans by
-module path, so `reads3` keeps its contract. It uses the existing nix advice
+[READ1](read1.md) adds a separate example and one opt-in library feature.
+Default builds keep worker admission, guard lifetime, reply ownership and
+buffer lifetimes exactly as audited above. With `deferred-admission`, the
+[dispatcher](../platform/linux/src/mount/readers.rs) keeps each read's
+admission receiver instead of waiting on it. It holds at most one per
+worker in capacity reserved at start. It collects them all, with no session
+guard held, before it asks for the exclusive guard. Workers still take
+their guard before confirming, confirm even when refused, and keep guard
+and buffers through the single reply attempt. Dropping the dispatcher drops
+uncollected receivers. The scoped joins still drain every admitted read
+before the final sync. The feature adds no FFI, dependency, unsafe code or
+lint exception. [Dispatcher](../platform/linux/src/mount/readers/tests.rs)
+and [reply](../platform/linux/src/mount/callbacks/tests.rs) tests cover
+writers behind pending admissions, interruption, client and dispatcher
+loss, refused admission, group isolation and teardown. The candidate was
+[rejected](read1.md#decision) and stays off by default.
+
+The READ1 example forbids unsafe code and adds no FFI or dependency.
+It shares the PERF cache conditioning and access plans by module path,
+so `reads3` keeps its contract. It uses the existing nix advice
 wrapper, the rustix process CPU clock and util-linux fincore with explicit
 arguments outside timing. Mounts go through the public `mount` and
 `mount_groups` entry points. Each mounted case disables recursive cleanup,
@@ -143,7 +158,7 @@ and namespace on refusal, then successful reuse when capacity returns.
 | [Image descriptors](../platform/linux/src/image.rs) | An owned `O_PATH` descriptor pins the checked regular inode while procfs reopens it. The raw descriptor number is used only while that file lives. New images use exclusive creation. | The opened file holds the shared inspection or exclusive writer lock. Drop attempts unlock, then closes the descriptor. Earlier failures drop local files. Locks are advisory. |
 | Image transfers | Positional reads borrow a whole initialized block exclusively. Writes borrow immutable bytes. The last local writer refreshes the stamp if the write counter still matches. | Exact transfers finish before returning. Discard output on error. A failed shared read latches failure. A later success cannot clear it. A failed sync may have persisted bytes. |
 | Names and writes | The event loop copies raw names and payloads before returning to fuser. It checks lengths before reserving storage. Checked offset conversion precedes dispatch. | One event loop hands owned commands to one dispatcher through a zero-capacity channel. A waiting sender may own the next command. The negotiated write cap is at most 128 KiB. Allocation failure in these copies returns `ENOMEM`. |
-| [Reads](../platform/linux/src/mount/readers.rs) | Four workers each own 4096 scratch bytes and at most 1 MiB of logical output. No request slice crosses the handoff. Each read takes a shared guard before admission. | Only the successful byte count is exposed. The guard pins the handle, mapping and physical blocks through the reply attempt. EOF, short reads and errors cannot return leftover bytes. |
+| [Reads](../platform/linux/src/mount/readers.rs) | Four workers each own 4096 scratch bytes and at most 1 MiB of logical output. No request slice crosses the handoff. Each read takes a shared guard before admission. With the opt-in `deferred-admission` feature, the dispatcher collects those admissions before its next exclusive guard instead of after each handoff. | Only the successful byte count is exposed. The guard pins the handle, mapping and physical blocks through the reply attempt. EOF, short reads and errors cannot return leftover bytes. |
 | [Pins and handles](../platform/linux/src/mount.rs) | Open handles are checked against inode and kind. Forget drops the last lookup pin independently of release. Directory snapshots own names and cookies. | Temporary truncate opens are closed even on a failed truncate attempt. A poisoned session rejects further filesystem use. Remaining session storage is discarded on teardown. |
 | Delayed writes | Kernel-marked cache writes use the target inode pin. Ordinary writes require the matching handle. Writeback may use the pin for a partial-page read through a write-only open. | A missing pin fails with `ESTALE`. Guessed handles cannot redirect the operation. |
 | [Replies](https://docs.rs/crate/fuser/0.20.0/source/src/reply.rs) | The original request ID and one consuming reply travel together. The channel retains the device through a shared owner. Linux sends borrowed buffers synchronously through `writev`. | Dropping an unsent reply attempts `EIO`. A send error is logged inside fuser. The adapter cannot infer delivery or roll back a commit. Forget requires no reply. |

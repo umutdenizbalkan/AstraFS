@@ -178,5 +178,13 @@ pub(super) fn run<'s, 'd, 'a>(
     })
 }
 
+#[cfg(all(test, feature = "deferred-admission"))]
+impl<'g, T> Dispatcher<'g, T> {
+    // Lets a reply test hold the exclusive side while it submits reads.
+    pub(super) fn lock(&self) -> &'g RwLock<T> {
+        self.session
+    }
+}
+
 #[cfg(test)]
 mod tests;

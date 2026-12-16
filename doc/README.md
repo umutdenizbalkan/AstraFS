@@ -66,9 +66,13 @@ distinguish earlier waiters from later requests that overtook a producer.
 
 [AFS-READ1](read1.md) measures the Linux read handoff with counters
 compiled out and in. It adds a larger dense file, 256 verified extents,
-up to eight clients and two active group roots. See the [trial rows](read1.csv),
-[paired summary](read1-pairs.csv) and [handoff calibration](read1-wake.csv).
-The dispatcher is unchanged. Dedicated hardware qualification remains open.
+up to eight clients and two active group roots. It also compares an opt-in
+`deferred-admission` dispatcher against the unchanged one. On a hosted VM
+the candidate raised saturated single-mount throughput by 1.43–1.69×, but
+it failed its pre-registered guardrail and was [rejected](read1.md#decision).
+See the [trial rows](read1.csv), [paired summaries](read1-pairs.csv) and
+[handoff calibration](read1-wake.csv). Mounted defaults are unchanged.
+Dedicated hardware qualification remains open.
 
 [AFS-FSCK1](fsck.md) powers `astrafs check IMAGE` for unmounted images.
 It checks every group's restart view, counts reachable names and verifies
@@ -157,8 +161,10 @@ accounting, queue comparisons and reopened file contents. The PERF4
 job verifies all five loads, producer counts, sync boundaries and the
 ordered barrier trace for each trial. The CONC3 job runs its own three
 policies together and checks registration order and producer maxima.
-The READ1 job builds the example with counters absent and enabled, then
-checks both identities, two balanced smoke pairs and their pair coverage.
+The READ1 job builds the example with counters absent and enabled, each
+with and without the deferred-admission candidate. It checks all four
+identities and runs the library and mounted suites with the candidate.
+Then it runs two balanced smoke pairs and checks their pair coverage.
 These checks run on pull requests and pushes to main.
 
 ```sh

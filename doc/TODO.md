@@ -337,7 +337,15 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
   [trial rows](read1.csv) and [paired summary](read1-pairs.csv).
 - [x] Calibrate the dispatcher's [wake and admission handshake](read1-wake.csv)
   per host and [retain the dispatcher](read1.md#decision) pending dedicated
-  hardware. Record the [candidate and acceptance criteria](read1.md#candidate-for-dedicated-hardware) first.
+  hardware. Record the [candidate and acceptance criteria](https://github.com/umutdenizbalkan/AstraFS/blob/384495cec3645537a2c5fa666b3aa12d266923e5/doc/read1.md#candidate-for-dedicated-hardware) first.
+- [x] Build the [deferred-admission candidate](read1.md#candidate-comparison)
+  behind an opt-in feature with [dispatcher](../platform/linux/src/mount/readers/tests.rs)
+  and [reply](../platform/linux/src/mount/callbacks/tests.rs) tests. Compare
+  it in twelve balanced pairs on the hosted VM. It passed throughput,
+  accounting and safety but failed the registered guardrail, so it is
+  [rejected](read1.md#decision) and stays off by default.
+- [ ] Register a [revised guardrail and a mixed workload](read1.md#before-another-comparison)
+  before comparing the candidate again.
 - [ ] Repeat READ1 on dedicated hardware with counters off and on. Compare
   the candidate only if the unchanged path meets its entry conditions.
 - [ ] Exercise larger inode trees and many files per root. READ1 streams

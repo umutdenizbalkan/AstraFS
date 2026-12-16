@@ -335,3 +335,85 @@ fn deferred_admissions_stay_bounded_and_survive_dispatcher_loss() {
     });
     assert_eq!(completed.load(Ordering::Acquire), 257);
 }
+
+// Two group sessions of one image, each with its own dispatcher and lock.
+#[cfg(feature = "deferred-admission")]
+#[test]
+fn a_pending_admission_in_one_group_never_holds_back_another() {
+    use crate::{GroupVolume, format_grouped};
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("pair");
+    format_grouped(&path, 130, [5; 16], 2).unwrap();
+    let volume = GroupVolume::open(&path).unwrap();
+    let mut writers = volume.try_claim(&[1, 2]).unwrap();
+    let [a, b] = writers.as_mut_slice() else {
+        unreachable!()
+    };
+    let (mut wa, mut wb) = (Workspace::default(), Workspace::default());
+    let (mut fa, mut fb) = (a.reopen(&mut wa).unwrap(), b.reopen(&mut wb).unwrap());
+    let open = |adapter: &mut Adapter<'_, '_, '_>, byte| {
+        let (attr, fh) = adapter
+            .create_file(1, OsStr::new("x"), libc::O_RDWR)
+            .unwrap();
+        adapter
+            .write_file(attr.ino.0, fh, 0, &[byte; BLOCK_SIZE], false)
+            .unwrap();
+        Read {
+            ino: attr.ino.0,
+            fh,
+            offset: 0,
+            size: BLOCK_SIZE as u32,
+        }
+    };
+    let mut first = Adapter::new(&mut fa, CacheMode::WriteThrough).unwrap();
+    let mut second = Adapter::new(&mut fb, CacheMode::WriteThrough).unwrap();
+    let (one, two) = (open(&mut first, 1), open(&mut second, 2));
+    run(first, |mut d1| {
+        run(second, |mut d2| {
+            // Group 1's read cannot take its guard, so it stays unconfirmed.
+            let session = d1.session;
+            let held = session.write().unwrap();
+            let done = Arc::new(AtomicUsize::new(0));
+            let count = done.clone();
+            d1.submit(one, move |result| {
+                assert_eq!(result.unwrap(), [1; BLOCK_SIZE]);
+                count.fetch_add(1, Ordering::Release);
+            });
+            assert_eq!(d1.unconfirmed.len(), 1);
+            let (entered, waiting) = mpsc::channel();
+            thread::scope(|s| {
+                // Group 1's writer now waits for that confirmation.
+                let writer = s.spawn(|| {
+                    entered.send(()).unwrap();
+                    let _guard = d1.exclusive().unwrap();
+                    done.load(Ordering::Acquire)
+                });
+                waiting.recv_timeout(WAIT).unwrap();
+                // Group 2 reads, writes and reads its change meanwhile.
+                let (tx, seen) = mpsc::channel();
+                let reply = tx.clone();
+                d2.submit(two, move |result| {
+                    reply.send(result.unwrap().to_vec()).unwrap()
+                });
+                assert_eq!(seen.recv_timeout(WAIT).unwrap(), [2; BLOCK_SIZE]);
+                d2.exclusive()
+                    .unwrap()
+                    .write_file(two.ino, two.fh, 0, b"own", false)
+                    .unwrap();
+                assert!(d2.unconfirmed.is_empty());
+                d2.submit(Read { size: 3, ..two }, move |result| {
+                    tx.send(result.unwrap().to_vec()).unwrap()
+                });
+                assert_eq!(seen.recv_timeout(WAIT).unwrap(), b"own");
+                // Group 1's read and writer still wait on group 1 alone.
+                assert!(!writer.is_finished());
+                assert_eq!(done.load(Ordering::Acquire), 0);
+                drop(held);
+                assert_eq!(writer.join().unwrap(), 1);
+            });
+            assert!(d1.unconfirmed.is_empty());
+            Ok(())
+        })
+    })
+    .unwrap();
+}
