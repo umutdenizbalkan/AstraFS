@@ -204,6 +204,123 @@ jobs:
           done
       - name: Recheck mounted cancellation, reply ownership and writer ordering with probes enabled
         run: cargo +stable test --locked -p astrafs-linux --features commit-experiments --test mounted -- --ignored --test-threads=1
+  read1:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Prepare FUSE 3 on the disposable runner
+        run: |
+          if ! command -v fusermount3 >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y fuse3
+          fi
+          if [ ! -c /dev/fuse ]; then sudo modprobe fuse; fi
+          test -r /dev/fuse && test -w /dev/fuse
+      - name: Build four READ1 variants and verify which contain counters
+        shell: bash
+        run: |
+          set -euo pipefail
+          uname -sr
+          nproc
+          lscpu | grep -E 'Architecture|Model name|Hypervisor|Virtualization'
+          systemd-detect-virt || true
+          findmnt -T "$RUNNER_TEMP" -n -o FSTYPE
+          fincore --version
+          rustc +stable --version
+          out="$RUNNER_TEMP/read1"
+          mkdir -p "$out"
+          declare -A features=(
+            [off]=""
+            [on]="perf-counters"
+            [defer-off]="deferred-admission"
+            [defer-on]="perf-counters,deferred-admission"
+          )
+          for variant in off on defer-off defer-on; do
+            flags=()
+            if [ -n "${features[$variant]}" ]; then flags=(--features "${features[$variant]}"); fi
+            cargo +stable test --locked --release -p astrafs-linux "${flags[@]}" --example read1 -- --include-ignored
+            cargo +stable build --locked --release -p astrafs-linux "${flags[@]}" --example read1
+            cp target/release/examples/read1 "$out/$variant"
+          done
+          tail="commit_experiments=false debug_assertions=false"
+          test "$("$out/off" identity)" = "variant=off perf_counters=false deferred_admission=false $tail"
+          test "$("$out/on" identity)" = "variant=on perf_counters=true deferred_admission=false $tail"
+          test "$("$out/defer-off" identity)" = "variant=defer-off perf_counters=false deferred_admission=true $tail"
+          test "$("$out/defer-on" identity)" = "variant=defer-on perf_counters=true deferred_admission=true $tail"
+          # The sampler's own message exists only where the counters are compiled.
+          for variant in off defer-off; do
+            if grep -q 'benchmark failed to quiesce' "$out/$variant"; then exit 1; fi
+          done
+          grep -q 'benchmark failed to quiesce' "$out/on"
+          grep -q 'benchmark failed to quiesce' "$out/defer-on"
+          sha256sum "$out"/off "$out"/on "$out"/defer-off "$out"/defer-on
+      - name: Recheck mounted reply ownership and writer ordering with only perf-counters
+        run: cargo +stable test --locked -p astrafs-linux --features perf-counters --test mounted -- --ignored --test-threads=1
+      - name: Run dispatcher, Linux and mounted safety tests against the deferred-admission candidate
+        run: |
+          cargo +stable test --locked -p astrafs-linux --features deferred-admission
+          cargo +stable test --locked -p astrafs-linux --features deferred-admission --test mounted -- --ignored --test-threads=1
+          cargo +stable test --locked -p astrafs-linux --features perf-counters,deferred-admission --lib mount::
+      - name: Run balanced smoke trials and calibrate one handoff
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/read1"
+          # Two rows of a Williams square. Each comparison below runs once
+          # in each order.
+          for trial in 1 2; do
+            order="off defer-off defer-on on"
+            if [ "$trial" = 2 ]; then order="defer-off on off defer-on"; fi
+            for variant in $order; do
+              "$out/$variant" smoke "$RUNNER_TEMP" "$trial" > "$out/$variant-$trial.csv"
+            done
+          done
+          "$out/off" wake 1 | sed 's/^/READ1_WAKE,/'
+          "$out/on" check "$out"/*-[12].csv
+          for pair in "off on" "off defer-off" "on defer-on"; do
+            "$out/on" summary $pair "$out"/*-[12].csv | sed 's/^/READ1_SUMMARY,/'
+          done
+          { head -n 1 "$out/off-1.csv"; grep -h ',all,' "$out"/*-1.csv; } | sed 's/^/READ1,/'
+      - name: Check row keys, sample counts and pair coverage independently
+        run: |
+          python3 - <<'PY'
+          import csv
+          import os
+          from collections import Counter
+          from pathlib import Path
+
+          out = Path(os.environ["RUNNER_TEMP"]) / "read1"
+          keys = Counter()
+          for variant in ["off", "on", "defer-off", "defer-on"]:
+              for trial in [1, 2]:
+                  with (out / f"{variant}-{trial}.csv").open() as f:
+                      rows = list(csv.DictReader(f))
+                  assert len(rows) == 640
+                  assert all(None not in r and None not in r.values() for r in rows)
+                  for r in rows:
+                      assert r["variant"] == variant and int(r["trial"]) == trial
+                      clients = int(r["clients"])
+                      share = 1 if r["scope"] == "all" else int(r["active"]) if r["scope"].startswith("root") else clients
+                      assert int(r["reads"]) * share == 256
+                      assert int(r["extents"]) == int(r["physical_runs"]) > 0
+                      counters = [r[k] for k in ["jobs", "replies", "blocks", "writes", "flushes"]]
+                      if not variant.endswith("on") or r["scope"] != "all":
+                          assert counters == ["NA"] * 5
+                      else:
+                          jobs, replies, blocks, writes, flushes = map(int, counters)
+                          assert replies == jobs and writes == flushes == 0
+                          assert blocks == (jobs if r["path"] == "fuse" else 256)
+                          if r["path"] == "fuse" and r["pass"] == "first":
+                              assert jobs == 256
+                      key = tuple(r[k] for k in ["trial", "layout", "active", "path", "backing", "clients", "pass", "scope"])
+                      keys[key] += 1
+          assert len(keys) == 1280 and set(keys.values()) == {4}
+          scopes = Counter((k[1], k[3]) for k in keys if k[7] == "all")
+          assert scopes[("frag16m", "fuse")] == 2 * 2 * 3 * 2 and scopes[("group2", "fuse")] == 2 * 2 * 4 * 2
+          PY
   perf4:
     name: ${{ matrix.name }}
     strategy:

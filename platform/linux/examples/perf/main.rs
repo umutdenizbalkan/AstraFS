@@ -3,6 +3,8 @@
 
 //! Disposable, buffered experiments. See doc/perf1.md through doc/perf4.md.
 #![forbid(unsafe_code)]
+mod cache;
+mod plan;
 mod stats;
 mod targets;
 mod workload;

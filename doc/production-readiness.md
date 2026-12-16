@@ -98,6 +98,14 @@ milestone history and implementation tasks in the [work checklist](TODO.md).
   in isolation with cancellation, deadlines, shutdown and an install
   failure. The admission bound starts at registration. Scheduling before
   the mutex and elapsed time under stalled I/O remain unbounded.
+- [x] Measure [mounted read handoff](read1.md) with counters compiled out
+  and in on a hosted VM. Cover layouts, one to eight clients and two
+  active roots. Mounts keep the original dispatcher and worker count.
+- [x] Compare the opt-in [deferred-admission candidate](read1.md#candidate-comparison)
+  with the unchanged dispatcher in twelve balanced counters-off pairs on a
+  hosted VM. It failed its registered guardrail and stays off by default.
+- [ ] Repeat READ1 on dedicated hardware before changing mounted read
+  dispatch. Judge any candidate by counters-off latency, throughput and CPU.
 - [ ] Qualify queued requests under contention, cancellation and delayed
   errors before changing acknowledgement timing on any mount.
 - [ ] Compare [matched POSIX and separate library workloads](xfs-review.md#experiments-and-gates)

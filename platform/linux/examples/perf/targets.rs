@@ -15,7 +15,6 @@ use astrafs_core::{
     journal::{JournalState, MAX_UPDATES},
 };
 use astrafs_linux::{self as linux, Image, Workspace, perf};
-use nix::fcntl::{PosixFadviseAdvice, posix_fadvise};
 use std::{
     fs::{self, File},
     io,
@@ -29,16 +28,6 @@ pub trait Target: Sync {
     fn sync_file(&mut self) -> io::Result<()>;
     fn rename(&mut self, forward: bool) -> io::Result<()>;
     fn sync_dir(&mut self) -> io::Result<()>;
-}
-
-fn advise(path: &Path) -> io::Result<()> {
-    posix_fadvise(
-        &File::open(path)?,
-        0,
-        0,
-        PosixFadviseAdvice::POSIX_FADV_DONTNEED,
-    )?;
-    Ok(())
 }
 
 struct Posix {
@@ -97,7 +86,7 @@ pub fn posix(dir: &Path, trial: u32, create: bool) -> io::Result<Vec<Row>> {
         File::create_new(dir.join("a"))?.sync_all()?;
         File::create_new(dir.join("stream"))?;
         fill(&mut Posix::open(dir)?)?;
-        advise(&dir.join("stream"))?;
+        crate::cache::evict(&dir.join("stream"))?;
     }
     let rows = workload::run(&mut Posix::open(dir)?, trial)?;
     let reopened = Posix::open(dir)?;
@@ -187,7 +176,7 @@ pub fn prepare(path: &Path, compact: bool) -> io::Result<()> {
     format(path, 4096, [0x51; 16])?;
     session(path, true, |t| fill(t))?;
     perf::configure(linux::inspect(path)?.layout);
-    advise(path)
+    crate::cache::evict(path)
 }
 
 pub fn api(path: &Path, trial: u32) -> io::Result<Vec<Row>> {

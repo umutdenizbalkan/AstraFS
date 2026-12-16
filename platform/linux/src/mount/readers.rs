@@ -3,6 +3,11 @@
 
 //! One dispatcher admits requests in order. Reads may complete out of order.
 //! Only the dispatcher takes the exclusive side of the session lock.
+//!
+//! With `deferred-admission`, a read is handed to a worker without waiting
+//! for that worker's guard. The dispatcher collects every outstanding
+//! confirmation before it asks for the exclusive guard, so no later writer
+//! can pass an earlier read. This experiment is off by default.
 
 use super::{Adapter, Result};
 #[cfg(feature = "perf-counters")]
@@ -52,6 +57,10 @@ struct Job {
 pub(super) struct Dispatcher<'g, T> {
     session: &'g RwLock<T>,
     send: mpsc::SyncSender<Job>,
+    // Handed-off reads whose workers have not yet confirmed their guard.
+    // At most one per worker, within capacity reserved up front.
+    #[cfg(feature = "deferred-admission")]
+    unconfirmed: Vec<mpsc::Receiver<()>>,
 }
 
 impl<T> Dispatcher<'_, T> {
@@ -64,6 +73,13 @@ impl<T> Dispatcher<'_, T> {
     pub(super) fn exclusive(&mut self) -> Result<RwLockWriteGuard<'_, T>> {
         #[cfg(feature = "perf-counters")]
         let _elapsed = perf::timer(&perf::LOCK_NS);
+        // Every earlier read must hold its shared guard before this writer
+        // asks for the exclusive one. No session guard is held here, and
+        // only this thread writes, so each worker can take its guard.
+        #[cfg(feature = "deferred-admission")]
+        for confirmed in self.unconfirmed.drain(..) {
+            let _ = confirmed.recv();
+        }
         self.session.write().map_err(|_| libc::EIO)
     }
 
@@ -88,7 +104,20 @@ impl<T> Dispatcher<'_, T> {
         }
         // The worker owns the reply now. A later writer cannot get ahead
         // of this read, even if the worker was descheduled after receive.
+        #[cfg(not(feature = "deferred-admission"))]
         let _ = wait.recv();
+        #[cfg(feature = "deferred-admission")]
+        self.defer(wait);
+    }
+
+    // The worker that just took this job confirmed its previous one before
+    // receiving again. Only the other workers can still be unconfirmed.
+    #[cfg(feature = "deferred-admission")]
+    fn defer(&mut self, wait: mpsc::Receiver<()>) {
+        self.unconfirmed
+            .retain(|w| w.try_recv() == Err(mpsc::TryRecvError::Empty));
+        debug_assert!(self.unconfirmed.len() < WORKERS);
+        self.unconfirmed.push(wait);
     }
 }
 
@@ -138,12 +167,23 @@ pub(super) fn run<'s, 'd, 'a>(
         }
         drop(receive);
         // Dropping the sole sender ends idle receives. Scoped joins drain
-        // every admitted read before mount can sync or release the image.
+        // every admitted read before mount can sync or release the image,
+        // including reads whose confirmation was deferred and never collected.
         serve(Dispatcher {
             session: &session,
             send,
+            #[cfg(feature = "deferred-admission")]
+            unconfirmed: Vec::with_capacity(WORKERS),
         })
     })
+}
+
+#[cfg(all(test, feature = "deferred-admission"))]
+impl<'g, T> Dispatcher<'g, T> {
+    // Lets a reply test hold the exclusive side while it submits reads.
+    pub(super) fn lock(&self) -> &'g RwLock<T> {
+        self.session
+    }
 }
 
 #[cfg(test)]

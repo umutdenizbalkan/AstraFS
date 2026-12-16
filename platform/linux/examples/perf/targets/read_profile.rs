@@ -2,58 +2,15 @@
 // Copyright 2026 Umut Deniz Balkan
 
 //! PERF3 compares fresh and populated FUSE caches at two backing cache states.
-use super::{Posix, Target, advise, check_with, pattern, prepare, session, workload};
-use crate::{mounted, stats::Row};
+use super::{Posix, Target, check_with, pattern, prepare, session, workload};
+use crate::{
+    cache::{condition, resident},
+    mounted,
+    stats::Row,
+};
 use astrafs_core::BLOCK_SIZE;
 use nix::fcntl::{PosixFadviseAdvice, posix_fadvise};
-use std::{
-    fs::{self, File},
-    io,
-    path::Path,
-    process::Command,
-    thread,
-    time::Duration,
-};
-
-fn resident(path: &Path) -> io::Result<u64> {
-    let out = Command::new("fincore")
-        .env("LC_ALL", "C")
-        .args(["--bytes", "--noheadings", "--output", "RES", "--"])
-        .arg(path)
-        .output()?;
-    if !out.status.success() {
-        return Err(io::Error::other(
-            String::from_utf8_lossy(&out.stderr).into_owned(),
-        ));
-    }
-    String::from_utf8_lossy(&out.stdout)
-        .trim()
-        .parse()
-        .map_err(io::Error::other)
-}
-
-// Advice alone says nothing about actual eviction. Sample only our private
-// image and fail the run if the requested state cannot be established.
-fn condition(image: &Path, hot: bool) -> io::Result<u64> {
-    let file = File::open(image)?;
-    file.sync_all()?;
-    let size = file.metadata()?.len();
-    for _ in 0..5 {
-        if hot {
-            std::hint::black_box(fs::read(image)?);
-        } else {
-            advise(image)?;
-        }
-        let bytes = resident(image)?;
-        if bytes == if hot { size } else { 0 } {
-            return Ok(bytes);
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
-    Err(io::Error::other(
-        "image residency did not match the requested cache state",
-    ))
-}
+use std::{fs, io, path::Path};
 
 fn measure(t: &impl Target, expected: &[u8], plan: &[usize]) -> io::Result<[Row; 2]> {
     let pass = |name| workload::reads(t, expected, name, BLOCK_SIZE, plan, 1);

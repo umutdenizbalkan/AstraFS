@@ -329,8 +329,27 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
 - [x] Measure [FUSE handoff, backing reads and replies](perf3.md#first-and-repeat-reads)
   on native x86-64 Linux in a hosted VM. Verify backing residency and
   observe how many jobs the mounted repeat pass sends to the daemon.
-- [ ] Repeat on dedicated hardware with counters off and on. Exercise
-  fragmented extents, larger trees, multiple clients and multiple groups.
+- [x] **AFS-READ1** — [Compare read handoff](read1.md) with counters
+  absent and enabled in twelve balanced pairs on a hosted VM. Cover a
+  larger dense file, [256 verified extents](read1.md#layouts-and-lookup),
+  one, four and eight clients and two active group roots. Check every byte,
+  residency and request accounting. See the [harness](../platform/linux/examples/read1/main.rs),
+  [trial rows](read1.csv) and [paired summary](read1-pairs.csv).
+- [x] Calibrate the dispatcher's [wake and admission handshake](read1-wake.csv)
+  per host and [retain the dispatcher](read1.md#decision) pending dedicated
+  hardware. Record the [candidate and acceptance criteria](https://github.com/umutdenizbalkan/AstraFS/blob/384495cec3645537a2c5fa666b3aa12d266923e5/doc/read1.md#candidate-for-dedicated-hardware) first.
+- [x] Build the [deferred-admission candidate](read1.md#candidate-comparison)
+  behind an opt-in feature with [dispatcher](../platform/linux/src/mount/readers/tests.rs)
+  and [reply](../platform/linux/src/mount/callbacks/tests.rs) tests. Compare
+  it in twelve balanced pairs on the hosted VM. It passed throughput,
+  accounting and safety but failed the registered guardrail, so it is
+  [rejected](read1.md#decision) and stays off by default.
+- [ ] Register a [revised guardrail and a mixed workload](read1.md#before-another-comparison)
+  before comparing the candidate again.
+- [ ] Repeat READ1 on dedicated hardware with counters off and on. Compare
+  the candidate only if the unchanged path meets its entry conditions.
+- [ ] Exercise larger inode trees and many files per root. READ1 streams
+  share one tree leaf with two other inodes.
 - [x] [Audit the PERF1–3 comparisons against XFS](xfs-review.md). Keep
   first-pass and cache-hit reads separate from the independent queue trials.
 - [x] Exercise [ready-only dispatch](perf4.md) at widths one through four,

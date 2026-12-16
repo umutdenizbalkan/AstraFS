@@ -2,7 +2,7 @@
 // Copyright 2026 Umut Deniz Balkan
 
 use super::{
-    Target,
+    Target, plan,
     stats::{Row, Start, ns},
 };
 use astrafs_core::BLOCK_SIZE as B;
@@ -16,24 +16,11 @@ const RENAMES: usize = 64;
 
 // Fisher-Yates with a fixed seed per trial, shared by every path.
 pub(super) fn shuffle(trial: u32) -> Vec<usize> {
-    let mut v: Vec<_> = (0..BLOCKS).collect();
-    let mut x = 0x9e37_79b9_7f4a_7c15 ^ u64::from(trial);
-    for i in (1..BLOCKS).rev() {
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        v.swap(i, (x % (i + 1) as u64) as usize);
-    }
-    v.into_iter().map(|i| i * B).collect()
+    plan::shuffle(trial, BLOCKS)
 }
 
 pub fn pattern(epoch: u64) -> Vec<u8> {
-    let mut bytes = vec![0; SIZE];
-    for (i, word) in bytes.as_chunks_mut::<8>().0.iter_mut().enumerate() {
-        let n = (i as u64 + epoch * (SIZE as u64)).wrapping_mul(0xa24b_aed4_963e_e407);
-        word.copy_from_slice(&n.rotate_right(17).to_le_bytes());
-    }
-    bytes
+    plan::pattern(epoch, SIZE)
 }
 
 fn check(actual: &[u8], expected: &[u8]) -> io::Result<()> {
