@@ -262,7 +262,7 @@ jobs:
           "$out/off" wake 1 | sed 's/^/READ1_WAKE,/'
           "$out/on" check "$out"/off-*.csv "$out"/on-*.csv
           "$out/on" summary "$out"/off-*.csv "$out"/on-*.csv | sed 's/^/READ1_SUMMARY,/'
-          grep -h -e '^variant,' -e ',all,' "$out"/off-1.csv "$out"/on-1.csv | sed 's/^/READ1,/'
+          { head -n 1 "$out/off-1.csv"; grep -h ',all,' "$out"/off-1.csv "$out"/on-1.csv; } | sed 's/^/READ1,/'
       - name: Check row keys, sample counts and pair coverage independently
         run: |
           python3 - <<'PY'

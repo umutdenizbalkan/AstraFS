@@ -180,7 +180,12 @@ fn pass(reader: &impl Reader, work: &Work<'_>) -> io::Result<Pass> {
                 ready.wait();
                 go.wait();
                 let begin = Instant::now();
-                let slots = out.chunks_exact_mut(B).zip(lens).zip(times.iter_mut());
+                let slots = out
+                    .as_chunks_mut::<B>()
+                    .0
+                    .iter_mut()
+                    .zip(lens)
+                    .zip(times.iter_mut());
                 for (((slot, len), time), &at) in slots.zip(plan.iter()) {
                     let start = Instant::now();
                     *len = reader.read(client, at as u64, slot, &mut scratch)?;
@@ -206,7 +211,8 @@ fn pass(reader: &impl Reader, work: &Work<'_>) -> io::Result<Pass> {
     let mut clients = Vec::with_capacity(n);
     for (c, span) in spans.into_iter().enumerate() {
         let span = span?;
-        for ((got, len), &at) in out[c].chunks_exact(B).zip(&lens[c]).zip(work.plans[c]) {
+        let chunks = out[c].as_chunks::<B>().0;
+        for ((got, len), &at) in chunks.iter().zip(&lens[c]).zip(work.plans[c]) {
             if *len != B || got != &work.expected[c][at..at + B] {
                 return Err(io::Error::other(format!(
                     "client {c} read wrong data at {at}"
