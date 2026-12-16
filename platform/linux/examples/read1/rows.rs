@@ -238,8 +238,8 @@ fn check_record(r: &Record) -> Result<(), String> {
     }
     let counters = FIELDS.iter().chain(&["kernel_hits"]);
     let all = r["scope"] == "all";
-    match (r["variant"].as_str(), all) {
-        ("on", true) => {
+    match (has_counters(&r["variant"]), all) {
+        (Some(true), true) => {
             let mut v = [0; 18];
             for (slot, k) in v.iter_mut().zip(FIELDS) {
                 *slot = num(r, k)?;
@@ -251,7 +251,7 @@ fn check_record(r: &Record) -> Result<(), String> {
             }
             num(r, "cpu_ns")?;
         }
-        ("on" | "off", _) => {
+        (Some(_), _) => {
             // Counters are process-wide. Never attribute them to a client.
             if counters.clone().any(|k| r[*k] != "NA") {
                 return Err(format!("unavailable counters must be NA: {r:?}"));
@@ -260,13 +260,23 @@ fn check_record(r: &Record) -> Result<(), String> {
                 num(r, "cpu_ns")?;
             }
         }
-        _ => return Err(format!("unknown variant: {r:?}")),
+        (None, _) => return Err(format!("unknown variant: {r:?}")),
     }
     Ok(())
 }
 
-/// Validate rows, the full case matrix for every trial and variant, and
-/// pairing between the two builds.
+/// Whether a build label has the stage counters compiled in. `off` and
+/// `on` keep the original dispatcher. `defer-` marks the candidate.
+pub fn has_counters(variant: &str) -> Option<bool> {
+    match variant {
+        "off" | "defer-off" => Some(false),
+        "on" | "defer-on" => Some(true),
+        _ => None,
+    }
+}
+
+/// Validate rows and the full case matrix for every trial and build, so
+/// that any two of the builds present form complete pairs.
 pub fn check(records: &[Record]) -> Result<String, String> {
     let mut seen: BTreeMap<(String, String, String, String, String), u64> = BTreeMap::new();
     for r in records {
@@ -286,8 +296,8 @@ pub fn check(records: &[Record]) -> Result<String, String> {
         records.iter().map(|r| r["trial"].clone()).collect();
     let variants: std::collections::BTreeSet<_> =
         records.iter().map(|r| r["variant"].clone()).collect();
-    if variants.len() != 2 || trials.is_empty() {
-        return Err(format!("need both variants, found {variants:?}"));
+    if variants.len() < 2 || trials.is_empty() {
+        return Err(format!("need at least two builds, found {variants:?}"));
     }
     let total = records
         .iter()
@@ -314,7 +324,7 @@ pub fn check(records: &[Record]) -> Result<String, String> {
                         s if s.starts_with("root") => total / case.active as u64,
                         _ => total / case.clients as u64,
                     };
-                    for variant in ["off", "on"] {
+                    for variant in &variants {
                         if probe(pass, &scope, variant) != Some(want) {
                             return Err(format!(
                                 "trial {trial} {} {pass} {scope} {variant}: expected {want} reads",
@@ -327,13 +337,15 @@ pub fn check(records: &[Record]) -> Result<String, String> {
             }
         }
     }
-    if seen.len() != 2 * pairs {
+    if seen.len() != variants.len() * pairs {
         return Err("rows outside the case matrix".into());
     }
+    let names: Vec<_> = variants.into_iter().collect();
     Ok(format!(
-        "{} rows, {} trials, {pairs} complete off/on pairs, {total} reads per pass",
+        "{} rows, {} trials, {pairs} complete keys for each of {}, {total} reads per pass",
         records.len(),
-        trials.len()
+        trials.len(),
+        names.join(" ")
     ))
 }
 
@@ -368,18 +380,28 @@ fn spread(v: &[f64]) -> String {
     format!("{:.3},{lo:.3},{hi:.3}", median(v.to_vec()))
 }
 
-pub const SUMMARY: &str = "layout,active,path,backing,clients,pass,pairs,\
-off_iops,on_iops,iops_ratio,iops_ratio_min,iops_ratio_max,\
-off_p50_us,off_p50_min_us,off_p50_max_us,on_p50_us,p50_ratio,p50_ratio_min,p50_ratio_max,p50_on_slower,\
-off_p99_us,on_p99_us,p99_ratio,p99_ratio_min,p99_ratio_max,off_p999_us,on_p999_us,\
-off_cpu_us,on_cpu_us,cpu_ratio,cpu_ratio_min,cpu_ratio_max,\
-fuse_minus_api_off_p50_us,jobs,kernel_hits,commands,\
+pub const SUMMARY: &str = "base,test,layout,active,path,backing,clients,pass,pairs,\
+base_iops,test_iops,iops_ratio,iops_ratio_min,iops_ratio_max,\
+base_p50_us,base_p50_min_us,base_p50_max_us,test_p50_us,p50_ratio,p50_ratio_min,p50_ratio_max,p50_test_slower,\
+base_p99_us,test_p99_us,p99_ratio,p99_ratio_min,p99_ratio_max,base_p999_us,test_p999_us,\
+base_cpu_us,test_cpu_us,cpu_ratio,cpu_ratio_min,cpu_ratio_max,\
+fuse_minus_api_base_p50_us,counters_from,jobs,kernel_hits,commands,\
 dispatch_us,worker_us,lock_us,map_us,group_us,core_us,backing_us,pread_us,reply_us";
 
-/// Within-pair ratios first, then medians and ranges across trials. Stage
-/// times are summed nanoseconds per application read in the counters build.
-pub fn summary(records: &[Record]) -> Result<String, String> {
+/// Test over base, within each pair first, then medians and ranges across
+/// trials. Stage times are nanoseconds per application read, taken from
+/// the test build when it has counters, otherwise from the base build.
+pub fn summary(records: &[Record], base: &str, test: &str) -> Result<String, String> {
     check(records)?;
+    if base == test || !records.iter().any(|r| r["variant"] == base) {
+        return Err(format!("no distinct base build {base}"));
+    }
+    if !records.iter().any(|r| r["variant"] == test) {
+        return Err(format!("no test build {test}"));
+    }
+    let counted = [test, base]
+        .into_iter()
+        .find(|v| has_counters(v) == Some(true));
     let all: Vec<_> = records.iter().filter(|r| r["scope"] == "all").collect();
     let find = |trial: &str, key: &str, pass: &str, variant: &str| {
         all.iter()
@@ -400,38 +422,42 @@ pub fn summary(records: &[Record]) -> Result<String, String> {
             let mut cols: BTreeMap<&str, Vec<f64>> = BTreeMap::new();
             let mut slower = 0;
             for t in &trials {
-                let (off, on) = (
-                    find(t, &key, pass, "off").unwrap(),
-                    find(t, &key, pass, "on").unwrap(),
+                let (b, x) = (
+                    find(t, &key, pass, base).unwrap(),
+                    find(t, &key, pass, test).unwrap(),
                 );
-                let n = f(on, "reads");
+                let probe = counted.map(|v| find(t, &key, pass, v).unwrap());
+                let n = f(x, "reads");
                 let mut push = |k, v| cols.entry(k).or_default().push(v);
-                push("off_iops", f(off, "iops"));
-                push("on_iops", f(on, "iops"));
-                push("iops_ratio", f(on, "iops") / f(off, "iops"));
-                push("off_p50", f(off, "p50_ns") / 1e3);
-                push("off_p99", f(off, "p99_ns") / 1e3);
-                push("off_p999", f(off, "p999_ns") / 1e3);
-                push("on_p50", f(on, "p50_ns") / 1e3);
-                push("on_p99", f(on, "p99_ns") / 1e3);
-                push("on_p999", f(on, "p999_ns") / 1e3);
-                push("p50_ratio", f(on, "p50_ns") / f(off, "p50_ns"));
-                push("p99_ratio", f(on, "p99_ns") / f(off, "p99_ns"));
-                push("off_cpu", f(off, "cpu_us_read"));
-                push("on_cpu", f(on, "cpu_us_read"));
-                push("cpu_ratio", f(on, "cpu_us_read") / f(off, "cpu_us_read"));
-                slower += usize::from(f(on, "p50_ns") > f(off, "p50_ns"));
+                push("base_iops", f(b, "iops"));
+                push("test_iops", f(x, "iops"));
+                push("iops_ratio", f(x, "iops") / f(b, "iops"));
+                push("base_p50", f(b, "p50_ns") / 1e3);
+                push("base_p99", f(b, "p99_ns") / 1e3);
+                push("base_p999", f(b, "p999_ns") / 1e3);
+                push("test_p50", f(x, "p50_ns") / 1e3);
+                push("test_p99", f(x, "p99_ns") / 1e3);
+                push("test_p999", f(x, "p999_ns") / 1e3);
+                push("p50_ratio", f(x, "p50_ns") / f(b, "p50_ns"));
+                push("p99_ratio", f(x, "p99_ns") / f(b, "p99_ns"));
+                push("base_cpu", f(b, "cpu_us_read"));
+                push("test_cpu", f(x, "cpu_us_read"));
+                push("cpu_ratio", f(x, "cpu_us_read") / f(b, "cpu_us_read"));
+                slower += usize::from(f(x, "p50_ns") > f(b, "p50_ns"));
                 if case.fuse {
                     let api = Case {
                         fuse: false,
                         ..case
                     };
-                    let direct = find(t, &api.key(), pass, "off").unwrap();
-                    push("gap", (f(off, "p50_ns") - f(direct, "p50_ns")) / 1e3);
-                    push("jobs", f(on, "jobs"));
-                    push("hits", f(on, "kernel_hits"));
-                    push("commands", f(on, "commands"));
+                    let direct = find(t, &api.key(), pass, base).unwrap();
+                    push("gap", (f(b, "p50_ns") - f(direct, "p50_ns")) / 1e3);
+                    if let Some(probe) = probe {
+                        push("jobs", f(probe, "jobs"));
+                        push("hits", f(probe, "kernel_hits"));
+                        push("commands", f(probe, "commands"));
+                    }
                 }
+                let Some(probe) = probe else { continue };
                 for k in [
                     "dispatch_ns",
                     "worker_ns",
@@ -443,7 +469,7 @@ pub fn summary(records: &[Record]) -> Result<String, String> {
                     "pread_ns",
                     "reply_ns",
                 ] {
-                    push(k, f(on, k) / n / 1e3);
+                    push(k, f(probe, k) / n / 1e3);
                 }
             }
             let m = |k: &str| {
@@ -463,6 +489,8 @@ pub fn summary(records: &[Record]) -> Result<String, String> {
                 "reply_ns",
             ];
             let mut fields = vec![
+                base.to_string(),
+                test.to_string(),
                 case.layout.name().to_string(),
                 case.active.to_string(),
                 case.path().into(),
@@ -470,22 +498,23 @@ pub fn summary(records: &[Record]) -> Result<String, String> {
                 case.clients.to_string(),
                 pass.into(),
                 trials.len().to_string(),
-                m("off_iops"),
-                m("on_iops"),
+                m("base_iops"),
+                m("test_iops"),
                 s("iops_ratio"),
-                s("off_p50"),
-                m("on_p50"),
+                s("base_p50"),
+                m("test_p50"),
                 s("p50_ratio"),
                 slower.to_string(),
-                m("off_p99"),
-                m("on_p99"),
+                m("base_p99"),
+                m("test_p99"),
                 s("p99_ratio"),
-                m("off_p999"),
-                m("on_p999"),
-                m("off_cpu"),
-                m("on_cpu"),
+                m("base_p999"),
+                m("test_p999"),
+                m("base_cpu"),
+                m("test_cpu"),
                 s("cpu_ratio"),
                 m("gap"),
+                counted.unwrap_or("NA").to_string(),
                 m("jobs"),
                 m("hits"),
                 m("commands"),
@@ -499,9 +528,15 @@ pub fn summary(records: &[Record]) -> Result<String, String> {
     Ok(out)
 }
 
-pub fn summary_files(files: &[OsString]) -> io::Result<()> {
+pub fn summary_files(base: &OsString, test: &OsString, files: &[OsString]) -> io::Result<()> {
+    let label = |v: &OsString| {
+        v.to_str()
+            .map(str::to_owned)
+            .ok_or_else(|| io::Error::other("label"))
+    };
     let records = read_all(files)?;
-    println!("{}", summary(&records).map_err(io::Error::other)?);
+    let out = summary(&records, &label(base)?, &label(test)?).map_err(io::Error::other)?;
+    println!("{out}");
     Ok(())
 }
 
@@ -509,13 +544,13 @@ pub fn summary_files(files: &[OsString]) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    // A complete, consistent trial for both builds, built column by column.
-    fn synthetic(trial: u32) -> Vec<Record> {
+    // A complete, consistent trial for each build, built column by column.
+    fn synthetic(trial: u32, builds: &[&str]) -> Vec<Record> {
         let mut records = Vec::new();
         for case in matrix() {
             for pass in ["first", "repeat"] {
                 for scope in scopes(&case) {
-                    for variant in ["off", "on"] {
+                    for &variant in builds {
                         let reads: u64 = match scope.as_str() {
                             "all" => 256,
                             s if s.starts_with("root") => 256 / u64::from(case.active),
@@ -555,7 +590,7 @@ mod tests {
                         if scope == "all" {
                             set("cpu_ns", "5".into());
                         }
-                        if variant == "on" && scope == "all" {
+                        if has_counters(variant) == Some(true) && scope == "all" {
                             let served = !(case.fuse && pass == "repeat");
                             let n = if served { 256 } else { 0 };
                             let jobs = if case.fuse { n } else { 0 };
@@ -588,11 +623,12 @@ mod tests {
 
     #[test]
     fn check_requires_complete_pairs_and_rejects_invalid_rows() {
-        let mut good = synthetic(1);
-        good.extend(synthetic(2));
+        let mut good = synthetic(1, &["off", "on"]);
+        good.extend(synthetic(2, &["off", "on"]));
         assert_eq!(good.len(), 2 * 2 * 640);
         check(&good).unwrap();
-        assert!(summary(&good).unwrap().lines().count() == 1 + 104);
+        assert!(summary(&good, "off", "on").unwrap().lines().count() == 1 + 104);
+        assert!(summary(&good, "off", "defer-off").is_err());
         let row = |f: &dyn Fn(&Record) -> bool| good.iter().position(|r| f(r)).unwrap();
         let fuse_on = row(&|r| {
             r["variant"] == "on"
@@ -633,6 +669,28 @@ mod tests {
         assert!(check(&only_on).is_err());
         let text = format!("{}\n{}", header(), "on,1");
         assert!(parse(&text).is_err());
+    }
+
+    #[test]
+    fn any_two_of_four_builds_pair_and_counters_come_from_a_counted_build() {
+        let builds = ["off", "defer-off", "on", "defer-on"];
+        let mut four = synthetic(1, &builds);
+        four.extend(synthetic(2, &builds));
+        let checked = check(&four).unwrap();
+        assert!(checked.ends_with("each of defer-off defer-on off on, 256 reads per pass"));
+        let second = |text: String| text.lines().nth(1).unwrap().to_owned();
+        let plain = second(summary(&four, "off", "defer-off").unwrap());
+        assert!(plain.starts_with("off,defer-off,dense4m,1,api,evicted,1,first,2,"));
+        assert!(plain.ends_with(&[",NA"; 13].concat()));
+        let counted = second(summary(&four, "on", "defer-on").unwrap());
+        assert!(counted.contains(",defer-on,"));
+        assert!(summary(&four, "off", "off").is_err());
+        let mut unknown = four.clone();
+        unknown[0].insert("variant", "fast".into());
+        assert!(check(&unknown).is_err());
+        let mut missing = four.clone();
+        missing.retain(|r| !(r["variant"] == "defer-on" && r["trial"] == "2"));
+        assert!(check(&missing).is_err());
     }
 
     #[test]

@@ -239,3 +239,99 @@ fn saturated_pool_backpressures_the_next_read_and_drains_on_serve_error() {
     assert_eq!(observed.try_iter().count(), WORKERS + 1);
     fs.sync().unwrap();
 }
+
+#[test]
+fn refused_admission_still_confirms_and_the_error_stays_sticky() {
+    session(|mut d, request| {
+        // A panic under the exclusive guard poisons the session for good.
+        let session = d.session;
+        thread::scope(|s| {
+            let poison = s.spawn(|| {
+                let _guard = session.write().unwrap();
+                panic!("poison the session for this test");
+            });
+            assert!(poison.join().is_err());
+        });
+        for _ in 0..2 {
+            let (tx, rx) = mpsc::channel();
+            d.submit(request, move |result| tx.send(result.unwrap_err()).unwrap());
+            assert_eq!(rx.recv_timeout(WAIT).unwrap(), libc::EIO);
+            // The worker confirmed despite its error, so this cannot hang.
+            assert_eq!(d.exclusive().err(), Some(libc::EIO));
+        }
+    });
+}
+
+#[cfg(feature = "deferred-admission")]
+#[test]
+fn a_writer_collects_every_deferred_admission_before_its_guard() {
+    session(|mut d, request| {
+        // Holding the exclusive side here delays every worker's guard.
+        let session = d.session;
+        let held = session.write().unwrap();
+        let completed = Arc::new(AtomicUsize::new(0));
+        for i in 0..WORKERS {
+            let count = completed.clone();
+            d.submit(
+                Read {
+                    offset: (i * BLOCK_SIZE) as i64,
+                    ..request
+                },
+                move |result| {
+                    assert_eq!(result.unwrap(), &[1 + i as u8; BLOCK_SIZE]);
+                    count.fetch_add(1, Ordering::Release);
+                },
+            );
+            // The handoff returned before this worker could take its guard.
+            assert_eq!(d.unconfirmed.len(), i + 1);
+        }
+        let (entered, waiting) = mpsc::channel();
+        let (granted, writer) = mpsc::channel();
+        thread::scope(|s| {
+            s.spawn(|| {
+                entered.send(()).unwrap();
+                let _guard = d.exclusive().unwrap();
+                granted.send(completed.load(Ordering::Acquire)).unwrap();
+            });
+            waiting.recv_timeout(WAIT).unwrap();
+            assert_eq!(writer.try_recv(), Err(mpsc::TryRecvError::Empty));
+            drop(held);
+            // Every earlier read held its guard first, so all four replied.
+            assert_eq!(writer.recv_timeout(WAIT).unwrap(), WORKERS);
+        });
+        assert!(d.unconfirmed.is_empty());
+    });
+}
+
+#[cfg(feature = "deferred-admission")]
+#[test]
+fn deferred_admissions_stay_bounded_and_survive_dispatcher_loss() {
+    let completed = Arc::new(AtomicUsize::new(0));
+    let count = completed.clone();
+    session(|mut d, request| {
+        // Without a writer, confirmations are pruned at each handoff.
+        for _ in 0..256 {
+            let count = count.clone();
+            d.submit(request, move |result| {
+                assert_eq!(result.unwrap(), [1; BLOCK_SIZE]);
+                count.fetch_add(1, Ordering::Release);
+            });
+            assert!(d.unconfirmed.len() <= WORKERS);
+        }
+        drop(d.exclusive().unwrap());
+        assert!(d.unconfirmed.is_empty());
+        // Drop the dispatcher while a read waits for its guard. The worker
+        // still answers once, and the scoped joins wait for it.
+        let session = d.session;
+        let held = session.write().unwrap();
+        let count = count.clone();
+        d.submit(request, move |result| {
+            assert_eq!(result.unwrap(), [1; BLOCK_SIZE]);
+            count.fetch_add(1, Ordering::Release);
+        });
+        assert_eq!(d.unconfirmed.len(), 1);
+        drop(d);
+        drop(held);
+    });
+    assert_eq!(completed.load(Ordering::Acquire), 257);
+}

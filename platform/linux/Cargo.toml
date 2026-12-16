@@ -10,12 +10,16 @@ publish.workspace = true
 [features]
 perf-counters = []
 commit-experiments = ["perf-counters", "astrafs-core/experimental-commit"]
+# READ1 candidate. Reads stop waiting for admission until the dispatcher
+# next needs the exclusive guard. Off by default. See doc/read1.md.
+deferred-admission = []
 
 [[example]]
 name = "perf"
 required-features = ["perf-counters"]
 
-# READ1 builds without features and with only perf-counters. See doc/read1.md.
+# READ1 builds with perf-counters and deferred-admission in each combination.
+# See doc/read1.md.
 [[example]]
 name = "read1"
 

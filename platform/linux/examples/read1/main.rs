@@ -17,18 +17,25 @@ mod wake;
 
 use std::{env, ffi::OsString, io, path::Path};
 
-/// Counters are compiled into the Linux library, not only the example.
-pub const VARIANT: &str = if cfg!(feature = "perf-counters") {
-    "on"
-} else {
-    "off"
+/// Counters and the deferred-admission candidate are compiled into the
+/// Linux library, not only the example. `off` and `on` keep the original
+/// dispatcher.
+pub const VARIANT: &str = match (
+    cfg!(feature = "deferred-admission"),
+    cfg!(feature = "perf-counters"),
+) {
+    (false, false) => "off",
+    (false, true) => "on",
+    (true, false) => "defer-off",
+    (true, true) => "defer-on",
 };
 
 fn usage() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
         "usage: read1 smoke|full DIRECTORY POSITIVE_TRIAL\n       \
-         read1 wake POSITIVE_TRIAL\n       read1 check|summary CSV...\n       read1 identity",
+         read1 wake POSITIVE_TRIAL\n       read1 check CSV...\n       \
+         read1 summary BASE TEST CSV...\n       read1 identity",
     )
 }
 
@@ -39,8 +46,8 @@ fn trial(arg: &OsString) -> io::Result<u32> {
         .ok_or_else(usage)
 }
 
-// Matched variants must differ only in perf-counters. The queue and
-// publication experiments change the core and the library.
+// Matched variants differ only in perf-counters and deferred-admission.
+// The queue and publication experiments change the core and the library.
 fn measured_build() -> io::Result<()> {
     if cfg!(feature = "commit-experiments") {
         return Err(io::Error::new(
@@ -57,8 +64,10 @@ fn main() -> io::Result<()> {
     match (mode.to_str().ok_or_else(usage)?, rest) {
         ("identity", []) => {
             println!(
-                "variant={VARIANT} perf_counters={} commit_experiments={} debug_assertions={}",
+                "variant={VARIANT} perf_counters={} deferred_admission={} \
+                 commit_experiments={} debug_assertions={}",
                 cfg!(feature = "perf-counters"),
+                cfg!(feature = "deferred-admission"),
                 cfg!(feature = "commit-experiments"),
                 cfg!(debug_assertions),
             );
@@ -78,7 +87,9 @@ fn main() -> io::Result<()> {
             wake::run(trial(number)?)
         }
         ("check", files) if !files.is_empty() => rows::check_files(files),
-        ("summary", files) if !files.is_empty() => rows::summary_files(files),
+        ("summary", [base, test, files @ ..]) if !files.is_empty() => {
+            rows::summary_files(base, test, files)
+        }
         _ => Err(usage()),
     }
 }
