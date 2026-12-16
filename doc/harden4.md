@@ -76,6 +76,19 @@ completion senders until the sealed work completes, even across shutdown.
 A [held install test](../platform/linux/examples/perf/targets/queue/tests/fair.rs)
 checks that the queue remains accessible during device I/O.
 
+[READ1](read1.md) adds a separate example and leaves the library unchanged.
+Worker admission, guard lifetime, reply ownership and buffer lifetimes are
+exactly as audited above. The example forbids unsafe code and adds no FFI
+or dependency. It shares the PERF cache conditioning and access plans by
+module path, so `reads3` keeps its contract. It uses the existing nix advice
+wrapper, the rustix process CPU clock and util-linux fincore with explicit
+arguments outside timing. Mounts go through the public `mount` and
+`mount_groups` entry points. Each mounted case disables recursive cleanup,
+requests unmount and joins the daemon on every path. [Tests](../platform/linux/examples/read1/run.rs)
+inject a failing workload and a refused mount and then verify the image.
+Counters remain process-wide. The example samples them only after
+`await_replies` and never resets them per group.
+
 The timed callback owns the original command and still passes its owned
 bytes through the same channel. The example creates its own temporary directory, disables
 recursive cleanup while a mount might be live, requests unmount and joins

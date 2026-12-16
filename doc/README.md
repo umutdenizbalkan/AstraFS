@@ -64,6 +64,12 @@ active bursts. A lone request starts no timer. Compare the [trial
 summaries](conc3.csv) with the [producer rows](conc3-producers.csv) to
 distinguish earlier waiters from later requests that overtook a producer.
 
+[AFS-READ1](read1.md) measures the Linux read handoff with counters
+compiled out and in. It adds a larger dense file, 256 verified extents,
+up to eight clients and two active group roots. See the [trial rows](read1.csv),
+[paired summary](read1-pairs.csv) and [handoff calibration](read1-wake.csv).
+The dispatcher is unchanged. Dedicated hardware qualification remains open.
+
 [AFS-FSCK1](fsck.md) powers `astrafs check IMAGE` for unmounted images.
 It checks every group's restart view, counts reachable names and verifies
 the data partition without writing, flushing or replaying.
@@ -151,6 +157,8 @@ accounting, queue comparisons and reopened file contents. The PERF4
 job verifies all five loads, producer counts, sync boundaries and the
 ordered barrier trace for each trial. The CONC3 job runs its own three
 policies together and checks registration order and producer maxima.
+The READ1 job builds the example with counters absent and enabled, then
+checks both identities, two balanced smoke pairs and their pair coverage.
 These checks run on pull requests and pushes to main.
 
 ```sh
@@ -174,10 +182,10 @@ cargo build -p astrafs-core --no-default-features --target x86_64-unknown-none
 Three crates share the stable workspace. The [test workspace](harden3.md#evidence)
 keeps nightly instrumentation separate.
 
-| Area | Working through AFS-CONC3 | Planned |
+| Area | Working through AFS-READ1 | Planned |
 | --- | --- | --- |
 | `core/` | device, checksum, header, volume, allocator, btree, inode, directory, file extents, transaction, journal, recovery, header repair, file operations, paged catalog, incremental updates, shared positional reads, storage groups, offline diagnosis and repair | dynamic metadata, snapshot |
-| `platform/` | simulator, Linux file images, FUSE read workers, parallel group writers, [performance experiments](../platform/linux/examples/perf/main.rs) | yarm |
+| `platform/` | simulator, Linux file images, FUSE read workers, parallel group writers, [performance experiments](../platform/linux/examples/perf/main.rs), [read handoff comparison](../platform/linux/examples/read1/main.rs) | yarm |
 | `fuzz/` | header, compact and paged catalogs, recovery, incremental publication, grouped repair | broader metadata graphs |
 | Management | [Unified image CLI](../platform/linux/src/cli.rs), `astrafs-linux` compatibility and [Linux helpers](management.md#compatibility-gate) | device and boot qualification |
 | `tests/` | File, metadata, tree, allocator, crash, corruption, group isolation and concurrent reader and writer tests | sustained pressure and cancellation |
