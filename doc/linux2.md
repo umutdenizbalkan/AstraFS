@@ -163,7 +163,8 @@ refuses two dirty mapped pages from two open file descriptions:
 | Cached read of the refused byte | Refused value still visible |
 
 Only the first `msync` and the remounted image are asserted. The others
-record observed Linux behavior on this kernel. The session continues,
+record observed behavior. Linux 6.18.44 locally and Linux 7.0.0 on the
+hosted CI runner produced the same results. The session continues,
 unmount exits 0, the offline check reports zero free blocks and remounted
 contents match the oracle without either refused byte.
 
@@ -311,7 +312,9 @@ also ran with Rust 1.100.1, the toolchain CI used for READ1. The
 runners as an unprivileged user. It runs the mounted suite in the
 default, `perf-counters`, `deferred-admission` and combined builds, plus
 `commit-experiments` in PERF3. The mounted job repeats the LINUX2 tests
-three times.
+three times. On the pull request run, a Linux 7.0.0 runner with Rust
+1.100.1 passed every mounted build. Its cgroup v2 counters recorded no
+memory events, so CI checks behavior, not pressure.
 
 ```sh
 cargo test --locked -p astrafs-linux --test mounted -- --ignored --test-threads=1
@@ -338,7 +341,8 @@ build.
   Sustained reclaim, arbitrary dirty ranges and forced teardown remain
   open. An OOM kill of a client can leave a live mount.
 - Linux error sequences depend on the kernel version. The once-per-
-  description results are observations on Linux 6.18, not guarantees.
+  description results are observations on Linux 6.18 and 7.0, not
+  guarantees.
 - The shutdown diagnostic prints the error's debug form. Unlike the phase
   messages it does not say whether the commit outcome is known.
 - The group test does not race a sibling request across the failure.
