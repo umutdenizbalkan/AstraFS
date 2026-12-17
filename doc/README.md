@@ -100,6 +100,9 @@ mappings. Both cache modes report all bytes below EOF as data. A failed
 shutdown identifies the journal phase and warns about ambiguous commits.
 [HARDEN1](hardening.md) covers image admission and partial persistence.
 
+The [production roadmap](roadmap.md#production-roadmap) starts the next
+Linux work with sync and cache semantics. It separates the disposable
+USB trial from long-duration and physical power-loss qualification.
 See the [work checklist](TODO.md) for milestone scopes and the
 [production readiness checklist](production-readiness.md) for open gates.
 

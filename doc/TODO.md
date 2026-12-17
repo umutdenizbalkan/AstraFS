@@ -39,8 +39,11 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
 - [x] **AFS-CONC3** — Verify [ordered capacity admission](conc3.md#admission-order)
   and [burst grouping](conc3.md#hosted-linux-results) for the isolated
   queue. Exclude mounted writes and wall-clock progress guarantees.
-- [ ] Follow the [proposed PR sequence](roadmap.md) for read experiments,
-  Linux semantics and media.
+
+The [production roadmap](roadmap.md#production-roadmap) gives the order
+and evidence for each milestone. [READ1](read1.md#decision) has hosted
+results. Continue with [LINUX2](#writeback-and-wider-linux-behavior)
+while dedicated read qualification remains open.
 
 ## Foundation and metadata
 
@@ -81,9 +84,12 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
   and [Linux selection](../platform/linux/tests/images/groups.rs). Specify
   [future integrity metadata](group1.md#file-data-integrity-remains-open).
   Each mount selects one root. This milestone exercised one writer at a time.
-- [ ] Define a migration path and support metadata beyond the fixed page
-  reservation. Specify page ownership, reachability and safe reclamation
-  before introducing shared or dynamically allocated metadata.
+- [ ] **AFS-META1** — Define [dynamic metadata](roadmap.md#integrity-and-metadata),
+  durable roots, page ownership, reachability, integrity records, transaction
+  budgets, migration and safe reclamation.
+- [ ] **AFS-META2** — Implement growth past fixed catalog reservations.
+  Exercise exhaustion, interrupted publication, page reuse, compatibility
+  and bounded recovery. Cross-group allocation stays separate.
 - [x] **AFS-CORE4** — Implement [volatile inode records](../core/src/metadata.rs),
   nonzero 64-bit identities and B+ tree lookup. Evaluate fixed and variable
   records in the [metadata guide](metadata.md#representation-choices).
@@ -136,9 +142,9 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
   Serve [separate mounted roots](../platform/linux/src/mount/groups.rs).
   Reject cross-root link and rename. One writer per group and one
   device-wide sync at a time. Cross-group transactions remain disabled.
-- [ ] Test prolonged contention, stalled devices, kernel cancellation at
-  each wait and forced shutdown. Establish progress bounds under pressure
-  and check lock ordering when a group is split into finer locks.
+- [ ] **AFS-CONC4** — Qualify mounted concurrency under prolonged contention,
+  stalled devices, kernel cancellation at each wait and forced shutdown.
+  Check writer progress, reply ownership, lock ordering and block reuse.
 
 ## Linux integration
 
@@ -231,6 +237,9 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
   bounded pressure in both cache modes. Verify hole-punch refusal, read
   cancellation with all workers occupied and progress after backing I/O
   drains. Extend [admission and grouped repair properties](harden5.md#recovery-admission).
+- [ ] **AFS-LINUX2** — Extend delayed error and uncertain sync tests in both
+  cache modes. Combine dirty mappings, sparse copies, truncate, regrowth and
+  refused hole punching under pressure. Verify recovery and remounted bytes.
 - [ ] Exercise repeated signals during handoff, forced teardown with blocked
   storage, prolonged reclaim and mixed dirty-range races across operations.
 - [x] [Test exclusive creation, competing small appends, no-replace rename
@@ -242,8 +251,10 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
   and crash-safe deallocation. Retain the unsupported-operation tests.
   Require dirty-range reconciliation and sparse-copy regressions before
   enabling precise mounted sparse seeks in either cache mode.
-- [ ] Define ownership, modes, timestamps, xattrs, ACLs and quotas. Test
-  authorization, accounting and rollback across restart and failed updates.
+- [ ] **AFS-POSIX1** — Persist owners, modes and timestamps. Verify access
+  decisions and failed updates across restart.
+- [ ] **AFS-POSIX2** — Implement xattrs, ACLs and quotas. Verify authorization,
+  accounting, rollback and recovery.
 - [x] **AFS-HARDEN4** — [Audit the current Linux boundary](harden4.md).
   Isolate the original four test-only mapping operations and enforce the unsafe
   policy and reviewed Linux dependencies in [CI](../.github/workflows/linux.yml).
@@ -291,9 +302,10 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
 - [ ] Revisit availability after a non-prefix checkpoint tear before
   device qualification. Require evidence before permitting any recovery
   from contradictory controls, including after group acknowledgement.
-- [ ] Qualify safe device admission and removal on disposable virtual media,
-  then [copy, verify and play multi-gigabyte media from USB](management.md#removable-media-acceptance)
-  after sync, unmount and reconnect.
+- [ ] **AFS-MEDIA1** — Qualify safe device admission, failure handling,
+  removal and reopen on disposable virtual media.
+- [ ] **AFS-MEDIA2** — [Copy, verify and play multi-gigabyte media from USB](management.md#removable-media-acceptance)
+  after sync, unmount and reconnect. Test interrupted copies separately.
 - [ ] Defer resize, subvolumes and tuning until correctness and concurrency
   gates pass. [Separate online settings and persistent properties](management.md#deferred-management-features).
 - [x] Provide the [AFS-PERF1 benchmark tools](../platform/linux/examples/perf/main.rs).
@@ -303,9 +315,14 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
 - [ ] Extend the fault model to stale reads, correlated damage and competing
   pending versions of a block. Model broken flush promises separately.
   Validate against real OS caches and storage behavior before hardware claims.
-- [ ] Decide how to detect file data corruption after checkpoint and whether
-  any deployment needs authenticated images. Specify evidence and recovery
-  behavior when neither a valid log nor a trustworthy home copy remains.
+- [ ] **AFS-INTEGRITY1** — Detect post-checkpoint data corruption and verify
+  atomic checksum updates. Define offline scrubbing and refusal when no
+  trustworthy copy survives. Evaluate authentication separately.
+- [ ] **AFS-SOAK1** — Exercise long mixed workloads, near-full volumes,
+  reclaim and interrupted recovery against an independent model.
+- [ ] **AFS-POWER1** — Qualify physical loss of power on each supported
+  storage stack. Compare restart outcomes against an external record
+  of acknowledged operations. See the [qualification plan](roadmap.md#linux-behavior-and-qualification).
 
 ## Performance and storage experiments
 
