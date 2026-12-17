@@ -195,6 +195,10 @@ modification. In HARDEN5 they can shrink a mapped file while retaining
 both disjoint marker pages. Workers hold separate guards. No Rust reference
 into those pages is created. No access to a truncated tail is allowed
 until regrowth and join. The guard is neither copyable nor shared between threads.
+[LINUX2](linux2.md#combined-sparse-schedule) reuses it through the sparse
+module for a combined schedule and an `msync` failure test, without new
+unsafe code. Its second guard is created and dropped inside a scoped
+thread. Every store, sync and tail read finishes before a resize starts.
 
 | Operation | Checked contract |
 | --- | --- |
@@ -234,7 +238,10 @@ transitive crates, the compiler, the kernel or the mount helper.
   limits, then check ordered read, truncate and cleanup after a serving error.
 - [Mapping tests](../platform/linux/tests/mounted/sparse.rs) reject incorrect
   lengths and read-only descriptors, check the mapping across writer close
-  and verify its removal through procfs after an early error.
+  and verify its removal through procfs after an early error. The [LINUX2
+  lower fixture](../platform/linux/tests/mounted/lower.rs) stops its session
+  before removing its directory. Each test unmounts AstraFS and waits for
+  the daemon before checking its exit status.
 - [Mounted tests](../platform/linux/tests/mounted.rs) exercise both cache
   modes, sparse copies, delayed and ambiguous sync errors, daemon loss and
   reversed backing replies. The [backing fixture](../platform/linux/tests/mounted/backing.rs)

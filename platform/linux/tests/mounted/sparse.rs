@@ -14,12 +14,26 @@ use nix::{
 };
 mod mapping;
 use mapping::Mapping;
+mod schedule;
 
-const LEN: usize = 32 * 1024;
-const MARK: usize = 8192 + 17;
+pub(super) const LEN: usize = 32 * 1024;
+pub(super) const MARK: usize = 8192 + 17;
 const SECOND: usize = MARK + 4096;
 const TAIL: usize = 24 * 1024;
 const SHORT: usize = TAIL - 13;
+
+/// Dirty one shared page of a LEN-byte file at MARK, run `between`, then
+/// return two successive msync results. The guard stays in this fixture.
+pub(super) fn store_and_msync(
+    file: &File,
+    value: u8,
+    between: impl FnOnce(),
+) -> [std::io::Result<()>; 2] {
+    let mapping = Mapping::map(file).unwrap();
+    mapping.store(false, value);
+    between();
+    [mapping.sync(), mapping.sync()]
+}
 
 // Copy only the data ranges to a zero-filled destination. A missed page
 // must fail even if the tail and all directly read bytes are correct.
