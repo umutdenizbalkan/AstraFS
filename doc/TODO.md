@@ -42,8 +42,48 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
 
 The [production roadmap](roadmap.md#production-roadmap) gives the order
 and evidence for each milestone. [READ1](read1.md#decision) has hosted
-results. Continue with [LINUX2](#writeback-and-wider-linux-behavior)
-while dedicated read qualification remains open.
+results and [LINUX2](linux2.md) is complete. Continue with the
+[mainline track](#mainline-track), starting with FSTESTS1. Dedicated read
+qualification, dispatcher tuning, MEDIA1 and MEDIA2 are
+[deferred](roadmap.md#deferred-work).
+
+## Mainline track
+
+The [roadmap](roadmap.md#mainline-track) gives the order and context.
+
+- [ ] **AFS-FSTESTS1** — Run fstests on the current FUSE mount. Publish
+  each test as pass, fail or not applicable with the kernel, fstests
+  revision and configuration. Verifies a reproducible baseline and the
+  reason for each exclusion. Excludes fixes and new features. FORMAT1
+  implementation waits for this baseline.
+- [ ] **AFS-FORMAT1** — Review the [format 2 design](format1.md) and
+  settle its [open decisions](format1.md#open-decisions). The design
+  covers layouts, limits, transactions, integrity, POSIX attributes,
+  migration, verification and [pre-registered guardrails](format1.md#performance-guardrails).
+  Verifies a reviewed freeze candidate. Excludes code, tests and on-disk
+  changes. META2, INTEGRITY1 and POSIX1 implement it.
+- [ ] **AFS-KCORE1** — Make the core usable inside a kernel module.
+  Support format 2 only, use fallible allocation everywhere, bound stack
+  use and keep input paths free of panics. Verifies a build with the
+  kernel's Rust toolchain and the fuzz corpus on hostile images. Excludes
+  the module and VFS glue.
+- [ ] **AFS-FUSEIOMAP1** — Serve format-2 mappings through fuse-iomap
+  where the kernel offers it. Compare it with classic FUSE. Verifies the
+  data path, mapping invalidation and the [integrity gap](format1.md#risks),
+  and measures why FUSE is not enough. Excludes a default while
+  fuse-iomap is outside mainline.
+- [ ] **AFS-RFC1** — Post an RFC to linux-fsdevel with the format,
+  fstests results, corruption evidence, the FUSE comparison and a
+  maintainer plan. Ask about C VFS glue over the Rust core. Verifies
+  public review and recorded feedback. Excludes a merge request.
+- [ ] **AFS-KERNEL1** — Build an out-of-tree module with folios and
+  iomap, mkfs and fsck. Run fstests and a corrupted-image campaign with
+  kernel debugging enabled. Verifies the kernel guide's technical bar
+  with published results. Excludes mainline submission.
+- [ ] **AFS-UPSTREAM1** — Submit for mainline once the kernel guide's
+  entry conditions hold, including a `MAINTAINERS` entry and sustained
+  public development. Verifies the submission and its review record.
+  Excludes any promise of acceptance.
 
 ## Foundation and metadata
 
@@ -61,7 +101,8 @@ while dedicated read qualification remains open.
   address and size indexes. Preserve alignment, accounting, coalescing and
   failure semantics. Compare actual allocation decisions with CORE2.
 - [ ] Track allocation ownership and reuse generations. Reject stale releases
-  and releases from the wrong owner or volume.
+  and releases from the wrong owner or volume. FORMAT1 specifies
+  [allocation generations](format1.md#file-mappings).
 - [x] Reserve journal and metadata blocks in a fresh group. Encode a compact
   [catalog](journal.md#metadata-catalog) with the allocation map and verify
   its bytes after a committed update.
@@ -86,10 +127,12 @@ while dedicated read qualification remains open.
   Each mount selects one root. This milestone exercised one writer at a time.
 - [ ] **AFS-META1** — Define [dynamic metadata](roadmap.md#integrity-and-metadata),
   durable roots, page ownership, reachability, integrity records, transaction
-  budgets, migration and safe reclamation.
+  budgets, migration and safe reclamation. [FORMAT1](format1.md) proposes
+  this definition. Check it when the owner accepts that design.
 - [ ] **AFS-META2** — Implement growth past fixed catalog reservations.
   Exercise exhaustion, interrupted publication, page reuse, compatibility
-  and bounded recovery. Cross-group allocation stays separate.
+  and bounded recovery. Cross-group allocation stays separate. Follow
+  [FORMAT1 stages 1–3](format1.md#implementation-plan).
 - [x] **AFS-CORE4** — Implement [volatile inode records](../core/src/metadata.rs),
   nonzero 64-bit identities and B+ tree lookup. Evaluate fixed and variable
   records in the [metadata guide](metadata.md#representation-choices).
@@ -128,6 +171,7 @@ while dedicated read qualification remains open.
   and [crash outcomes](../platform/simulator/tests/files/crash.rs).
 - [ ] Support writes larger than a single journal transaction. Define short
   write and error semantics before splitting a request across commits.
+  FORMAT1 proposes [atomic chunks](format1.md#data-writes).
 - [x] **AFS-CONC1** — Support [concurrent readers](conc1.md) with independent
   buffers and a serialized writer in one group. Specify consistent views,
   physical block lifetime, transaction reservation and [lock order](conc1.md#admission-and-lock-order).
@@ -247,9 +291,6 @@ while dedicated read qualification remains open.
 - [ ] Race a sibling request past its final check against another group's
   failure. Report a failed final shutdown sync with the same phase
   sentence as other [backing failures](linux2.md#limitations).
-- [ ] **AFS-LINUX2** — Extend delayed error and uncertain sync tests in both
-  cache modes. Combine dirty mappings, sparse copies, truncate, regrowth and
-  refused hole punching under pressure. Verify recovery and remounted bytes.
 - [ ] Exercise repeated signals during handoff, forced teardown with blocked
   storage, prolonged reclaim and mixed dirty-range races across operations.
 - [x] [Test exclusive creation, competing small appends, no-replace rename
@@ -262,9 +303,11 @@ while dedicated read qualification remains open.
   Require dirty-range reconciliation and sparse-copy regressions before
   enabling precise mounted sparse seeks in either cache mode.
 - [ ] **AFS-POSIX1** — Persist owners, modes and timestamps. Verify access
-  decisions and failed updates across restart.
+  decisions and failed updates across restart. Follow the
+  [FORMAT1 inode layout](format1.md#inodes).
 - [ ] **AFS-POSIX2** — Implement xattrs, ACLs and quotas. Verify authorization,
-  accounting, rollback and recovery.
+  accounting, rollback and recovery. Stay within the
+  [FORMAT1 reservations](format1.md#attribute-fork-reservation).
 - [x] **AFS-HARDEN4** — [Audit the current Linux boundary](harden4.md).
   Isolate the original four test-only mapping operations and enforce the unsafe
   policy and reviewed Linux dependencies in [CI](../.github/workflows/linux.yml).
@@ -313,9 +356,10 @@ while dedicated read qualification remains open.
   device qualification. Require evidence before permitting any recovery
   from contradictory controls, including after group acknowledgement.
 - [ ] **AFS-MEDIA1** — Qualify safe device admission, failure handling,
-  removal and reopen on disposable virtual media.
+  removal and reopen on disposable virtual media. Deferred until FORMAT1 lands.
 - [ ] **AFS-MEDIA2** — [Copy, verify and play multi-gigabyte media from USB](management.md#removable-media-acceptance)
   after sync, unmount and reconnect. Test interrupted copies separately.
+  Deferred until FORMAT1 lands.
 - [ ] Defer resize, subvolumes and tuning until correctness and concurrency
   gates pass. [Separate online settings and persistent properties](management.md#deferred-management-features).
 - [x] Provide the [AFS-PERF1 benchmark tools](../platform/linux/examples/perf/main.rs).
@@ -327,7 +371,8 @@ while dedicated read qualification remains open.
   Validate against real OS caches and storage behavior before hardware claims.
 - [ ] **AFS-INTEGRITY1** — Detect post-checkpoint data corruption and verify
   atomic checksum updates. Define offline scrubbing and refusal when no
-  trustworthy copy survives. Evaluate authentication separately.
+  trustworthy copy survives. Evaluate authentication separately. Follow
+  the [FORMAT1 integrity design](format1.md#file-data-integrity).
 - [ ] **AFS-SOAK1** — Exercise long mixed workloads, near-full volumes,
   reclaim and interrupted recovery against an independent model.
 - [ ] **AFS-POWER1** — Qualify physical loss of power on each supported
