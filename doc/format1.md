@@ -734,14 +734,23 @@ transaction only after that flush returns. Restart:
    Every image must match its CRC and pass its own checks. For a
    data-check transaction, verify its new data blocks
    ([data-check commits](#data-check-commits)).
-3. Stop at the first descriptor that fails. If a descriptor is valid but an
-   image or a checked data block fails, discard that transaction. Refuse if
-   a valid descriptor with the next sequence chains to the discarded one.
-4. Stop after `J - 2` ring blocks in any case. Refuse if the data counts
+3. Stop at the first descriptor that fails. If a descriptor is valid but
+   one of its images fails, discard that transaction. Refuse if a valid
+   descriptor with the next sequence chains to the discarded one.
+4. If a new data block of a data-check transaction `t` fails its digest,
+   check whether `t` is followed. If it is, accept `t` and record each
+   damaged block. If `t` is the newest transaction, discard it
+   ([data-check commits](#data-check-commits)).
+5. Stop after `J - 2` ring blocks in any case. Refuse if the data counts
    of the transactions read so far exceed `J - 2`.
-5. Install the images of every accepted transaction in order. Recompute
+6. Install the images of every accepted transaction in order. Recompute
    the summaries of the installed bitmap blocks. Flush, write the next tail
    record, then flush.
+
+A transaction `t` is followed when a valid descriptor with sequence
+`t + 1` chains to `t`'s descriptor. That descriptor alone is the evidence,
+even if its own images fail later: the writer issued it only after `t`'s
+flush returned.
 
 Replay never trusts a home block. It overwrites homes with complete
 images. Repeating an interrupted replay applies the same images again. It
@@ -750,7 +759,9 @@ before the new tail record also makes verified data blocks durable,
 because a device may have returned them from a volatile cache.
 
 Replay reports every discarded transaction with its sequence and the image
-or data block that failed. A discard is never silent.
+or data block that failed. It also reports every accepted transaction with
+damaged data: its sequence and each damaged inode, logical block and
+physical block. Neither a discard nor installed damage is ever silent.
 
 ### Data-check commits
 
@@ -775,15 +786,25 @@ the descriptor is, so replay checks it.
   its envelope's owner fields. An inode record supplies its own.
 - **Hybrid data images.** When the same transaction holds a data image for
   the block, replay checks the image instead of the home
-  ([O1](#o1-overwrite-guarantee) B).
-- **Failure.** A block that fails its digest discards the transaction,
-  exactly like a failed image. Refuse if a valid transaction chains after
-  the discarded one.
+  ([O1](#o1-overwrite-guarantee) B). A data image that matches its CRC but
+  fails its digest contradicts its own transaction, so replay treats it as
+  a failed image.
+- **Data failure in a followed transaction.** The following descriptor
+  proves that `t`'s flush had returned, so its new data was durable when
+  `t` was acknowledged. A failed block is therefore damage after the
+  acknowledgement. Replay installs `t` and reports each damaged inode,
+  logical block and physical block. Those blocks fail reads with `EIO`, as
+  in two-flush order. Replay neither refuses the volume nor drops `t`.
+- **Data failure in the newest transaction.** The crash may have come
+  before `t`'s flush, so replay discards `t` and reports the discard.
+- **Image failure.** A failed image keeps the existing rule: replay
+  discards the transaction, and refuses if it is followed.
 - **Reuse.** A block that a data-check transaction writes or frees
   receives no new content until a checkpoint moves the tail past that
   transaction. This covers reallocation, a later data image and its
   installation. Replay therefore reads exactly the bytes the transaction
-  wrote, and a discarded transaction leaves the old blocks intact. The rule
+  wrote, so a block that fails is damaged, not overwritten by later
+  content. A discarded transaction leaves the old blocks intact. The rule
   needs only in-memory tracking.
 - **Ring bound.** The data counts of all transactions after the tail sum
   to at most `J - 2`. The writer checkpoints before a transaction would
@@ -803,10 +824,27 @@ the descriptor is, so replay checks it.
   extents.
 
 A data block damaged after the acknowledgement fails verification just
-like one that was never written. Replay cannot tell the two apart. It
-discards an acknowledged transaction, or refuses the volume when a later
-transaction follows. In two-flush order the same damage returns `EIO` on
-reads of that block only. The [risks](#risks) record this difference.
+like one that was never written. Only the following descriptor tells the
+two apart. Once `t` is followed, the outcome matches two-flush order: the
+transaction stands, and reads of the damaged blocks fail with `EIO`. The
+damage stays detectable after the tail moves past `t`, because the stored
+digests no longer match. Every read of those blocks fails, and
+`check --data` finds them again. If a later accepted transaction already
+replaced the range, no read reaches the damaged block, and overwriting the
+range later replaces it as in two-flush order.
+
+The rule also covers a device that acknowledges a flush without
+persisting the data. Replay sees the same evidence and gives the same
+outcome: a followed transaction installs with its damaged blocks reported,
+and the newest is discarded. A device that also loses metadata images of
+a followed transaction still causes a refusal.
+
+One risk remains. An acknowledged transaction is lost only while it is the
+newest in its group. Its new data must be damaged before the group's next
+commit or checkpoint, and the system must restart before either happens.
+Replay then discards it, as if the crash had come before its flush,
+together with every operation that shared it. The [risks](#risks) record
+this window.
 
 ### Install and checkpoint
 
@@ -951,10 +989,12 @@ replay with `DATA_CHECK`. Files without digests, under
 The digest is stored in the extent item. The item, its digest and the
 bitmap change are in the same transaction. In two-flush order that
 transaction commits only after the data flush. With `DATA_CHECK` it
-commits in the same flush, and replay discards it unless the data matches
-([data-check commits](#data-check-commits)). This also covers overwrites,
-which today skip catalog publication in version 3. In both orders a crash
-never exposes a digest without its data.
+commits in the same flush. Replay discards the newest transaction unless
+its data matches. An earlier transaction installs, and any damaged blocks
+fail reads with `EIO` ([data-check commits](#data-check-commits)). This
+also covers overwrites, which today skip catalog publication in version 3.
+On a device that keeps its flush promises, a crash in either order never
+exposes a digest without its data.
 
 ### Holes, tails and reuse
 
@@ -975,8 +1015,10 @@ never exposes a digest without its data.
 - **Replay.** Replay installs metadata images, including digests. In
   two-flush order their data was flushed before the commit. With
   `DATA_CHECK`, replay first verifies the new data blocks of each
-  data-check transaction ([data-check commits](#data-check-commits)). A
-  data image of the hybrid policy is installed with its digest.
+  data-check transaction ([data-check commits](#data-check-commits)). It
+  discards the newest transaction if its data fails. It installs an
+  earlier one and reports its damaged blocks, which then fail reads with
+  `EIO`. A data image of the hybrid policy is installed with its digest.
 - **Offline check.** `check --data` verifies every written block through
   its mapping. Without `--data`, the check verifies that items, digest
   counts and allocation generations are structurally valid.
@@ -1145,7 +1187,7 @@ according to the descriptor flag.
 | Reopen: replay, then tail | Old or Redo, as found | Installed | Repeated replay yields the same state |
 | Two flushes: data to fresh or unwritten blocks | Old | Old | Old. Free and unwritten blocks may hold any bytes |
 | Two flushes: ring commit, descriptor and images | Old | Redo | Old if any image of the newest transaction fails. Refuse if a valid transaction follows a discarded one |
-| `DATA_CHECK`: data, descriptor and images, one flush | Old | Redo | Old if any image or new data block of the newest transaction fails its check. Refuse if a valid transaction follows a discarded one |
+| `DATA_CHECK`: data, descriptor and images, one flush | Old | Redo | Old if any image or new data block of the newest transaction fails its check. If a valid descriptor follows, a failed image refuses, and a failed data block installs the transaction with those blocks reported and failing reads with `EIO` |
 | Install homes (deferred) | Redo | Redo | Redo overrides any mixture |
 | Tail record (deferred) | Redo | Installed | Redo from the older tail. Refuse if neither tail is valid |
 | Caller sync | Installed or Redo | Installed or Redo | No barrier remains for an operation already committed |
@@ -1153,8 +1195,11 @@ according to the descriptor flag.
 An operation is acknowledged after the ring commit flush, which is the
 only flush with `DATA_CHECK`. A failed data or commit flush stops the group
 writer, as today. With `DATA_CHECK`, a new data block damaged after the
-acknowledgement also yields Old, or a refusal when a later transaction
-follows ([data-check commits](#data-check-commits)). Redo can now cover many
+acknowledgement yields Old only while its transaction is the newest. Once
+a valid descriptor follows, replay installs the transaction, reports the
+damaged blocks and lets them fail reads with `EIO`, as in two-flush order
+([data-check commits](#data-check-commits)). The same holds when a device
+acknowledged the flush without persisting the data. Redo can now cover many
 transactions. META2 derives a new [regression gate](crash-contract.md#regression-gate)
 count from this table and the operation set in the [verification plan](#verification-plan).
 
@@ -1173,7 +1218,8 @@ them.
   counts against 256 per transaction and `J - 2` per ring before reading
   any data block.
 - Return a typed error. Mounts stop writing to a group after a metadata
-  error. Data digest errors fail only the affected reads.
+  error. Data digest errors fail only the affected reads, including damaged
+  blocks that replay installs.
 
 | Structure | Fuzz target |
 | --- | --- |
@@ -1199,7 +1245,11 @@ legacy formats.
 it checks:
 
 - both header copies, group rows and feature bits;
-- tail records and the ring, reporting clean, replay required or refusal;
+- tail records and the ring, reporting clean, replay required or refusal.
+  For data-check transactions it applies replay's selection. Damaged
+  blocks that replay would install are listed and exit with `corrupt` (4),
+  as for `--data`. A newest transaction that replay would discard is
+  reported with `replay_required`;
 - each anchor, then every tree with its height, key ranges, counts and
   envelopes;
 - every inode against the type table, fork rules and record CRC;
@@ -1216,7 +1266,9 @@ it checks:
 [Repair](repair.md) keeps preview by default and `--apply`. Format 2 adds:
 
 - header restoration from the valid copy, with the copy address corrected;
-- validated replay through journal version 5;
+- validated replay through journal version 5. The preview lists the
+  transactions replay would discard and the damaged data blocks it would
+  install. `--apply` installs them as replay does;
 - summary and free count rebuild from the bitmap;
 - bitmap rebuild from ownership, only when every tree validates;
 - offline orphan reclamation.
@@ -1534,27 +1586,41 @@ both commit orders defined: two flushes, and one flush with `DATA_CHECK`.
 META2 prototypes both. The [guardrails](#choosing-the-commit-order) choose
 the default once INTEGRITY1 provides digests on the Linux path.
 
+**Amended 2026-12-18:** a data block that fails its digest discards its
+transaction only when that transaction is the newest. In a transaction
+that a valid descriptor follows, it is damage after the acknowledgement.
+Replay installs the transaction, reports each damaged inode, logical block
+and physical block, and lets those blocks fail reads with `EIO`. Failed
+images still discard and refuse as before
+([data-check commits](#data-check-commits)).
+
 - **Two flushes.** Defined: data, then commit. It is the only order for
   images without `INTEGRITY` and for `NOCOW` files.
 - **One flush with `DATA_CHECK`.** Defined in
   [data-check commits](#data-check-commits). It requires `INTEGRITY`. The
   writer issues data blocks, descriptor and images together and flushes
   once. Replay reads the new data blocks named by logged written items and
-  verifies their digests. A failing block discards that transaction.
-  Replay refuses if a valid transaction chains after it, matching the
-  existing rule.
+  verifies their digests. A failing block discards the newest transaction.
+  In a followed transaction it is reported as damage, as amended above.
 - **Freeze with two flushes and leave `DATA_CHECK` undefined.** Rejected.
   This was the first recommendation. Defining both orders now lets META2
   prototype them against the frozen format and lets measurements choose.
 - **Byte-range items (`DELTA_LOG`).** Not part of the freeze. They write
   the fewest log bytes, but replay would depend on home contents. The bit
   stays reserved and undefined ([D6](#d6-metadata-updates)).
+- **Discard on any data failure, and refuse when a transaction follows.**
+  The first rule, replaced by the amendment. A following descriptor
+  proves that the data was durable at the acknowledgement. The old rule
+  therefore refused the whole volume, or dropped acknowledged operations,
+  for damage that two-flush order reports as `EIO` on the damaged blocks
+  alone.
 
 The definition adds a data generation to mapping items, an owner generation
 to the envelope, a flag and a data count to the descriptor, a crash-state
 row and a replay bound. Replay may read twice as many blocks as before
 ([recovery bounds](#recovery-bounds)). Damage to new data after the
-acknowledgement behaves differently in the two orders ([risks](#risks)).
+acknowledgement differs between the orders only while its transaction is
+the newest in its group ([risks](#risks)).
 
 ### O6 Legacy cutover
 
@@ -1590,7 +1656,8 @@ and ext4. Revisit after POWER1.
 
 Lost data writes are different. Digests catch them, because stale content
 fails its binding ([digest and binding](#digest-and-binding)). Reads return
-`EIO`, and with `DATA_CHECK` replay discards the transaction. Files without
+`EIO`. With `DATA_CHECK`, replay discards the newest transaction, or
+installs an earlier one and reports its damaged blocks. Files without
 digests, under `--no-integrity` or `NOCOW`, have no such check.
 
 ## Verification plan
@@ -1605,10 +1672,19 @@ none.
   both commit orders. Interrupt replay repeatedly. Compare every outcome
   with [crash states](#crash-states).
 - **Data-check cases.** Drop, tear or damage each new data block of a
-  data-check transaction, before and after the acknowledgement. Check the
-  discard, the refusal when a transaction follows, and the report. Check
-  that a reused block never receives new content while its transaction is
-  live.
+  data-check transaction, before and after the acknowledgement. Two cases
+  are required:
+  - Damaged data in an earlier transaction, followed by a valid
+    descriptor, installs that transaction. Replay reports each damaged
+    inode, logical block and physical block. Reads of exactly those blocks
+    fail with `EIO`, and the rest of the transaction reads back.
+  - Damaged data in the newest transaction discards it, and replay reports
+    the discard.
+
+  Also check that a failed image in a followed transaction still refuses,
+  and that a simulated device that acknowledges a flush without persisting
+  data gives the same outcomes. Check that a reused block never receives
+  new content while its transaction is live.
 - **Fault injection.** Inject I/O errors and failed flushes at each
   barrier. Add torn writes at 512-byte granularity, misdirected writes,
   dropped data writes, stale ring blocks from an earlier lap and bit flips
@@ -1783,13 +1859,18 @@ stable pages and verification before up-to-date folios
   overwrite changes no allocation or size. Format 2 always commits, so it
   cannot match their `fdatasync` cost per overwrite. Only `NOCOW`, which is
   reserved, would remove the commit.
-- **Data-check rollback.** With `DATA_CHECK`, damage to a new data block
-  after the acknowledgement makes replay discard an acknowledged
-  transaction, with every operation that shared it. If a later transaction
-  follows, the volume is refused until repair. Two-flush order reports the
-  same damage as `EIO` on that block only. Replay reports every discard. A
-  repair option that keeps such a transaction and marks the damaged blocks
-  is later work. The commit-order choice should weigh this.
+- **Data-check window.** With `DATA_CHECK`, an acknowledged transaction is
+  lost only while it is the newest in its group. Its new data must be
+  damaged before the group's next commit or checkpoint, and the system
+  must restart before either happens. Replay then discards it with every
+  operation that shared it, and reports the discard. Two-flush order would
+  return `EIO` on the damaged blocks instead. Once a valid descriptor
+  follows, the transaction is safe: replay installs it and reports the
+  damaged blocks. On an idle group the window can last until the next
+  `syncfs` or unmount, because no other checkpoint trigger fires. A
+  checkpoint after an idle interval would close it. That trigger is not
+  decided; META2b can measure its cost. The commit-order choice should
+  weigh this window.
 - **Fragmentation.** Random overwrites can leave one item per block.
   Large files then cost more metadata and lose sequential read speed until
   defragmentation exists.
