@@ -8,7 +8,8 @@ The [production roadmap](roadmap.md#production-roadmap) maps these gates
 to planned work. LINUX2 and MEDIA1 cover controlled failures. MEDIA2
 checks a disposable drive. SOAK1 and POWER1 require separate evidence
 for sustained workloads and physical power loss. Keep each unsupported
-operation and untested storage stack explicit.
+operation and untested storage stack explicit. The [mainline
+track](roadmap.md#mainline-track) adds the [kernel entry gates](#mainline-entry).
 
 ## Image integrity and recovery
 
@@ -18,6 +19,14 @@ operation and untested storage stack explicit.
   coverage-guided runs](harden3.md#evidence) and [HARDEN5 group and page
   limits](harden5.md#recovery-admission). Extend testing beyond these
   fixtures and address concurrent backing changes before marking this complete.
+- [ ] Bound the parsing of every new on-disk structure. Each structure in
+  [format 2](format1.md#untrusted-images) needs its listed decoder checks,
+  a fuzz target, golden images and FSCK cases before an image in that
+  format is accepted from untrusted media. Corrupt input must return an
+  error without a panic, a hang, unbounded allocation or out-of-bounds
+  access. Probe must refuse `J * N` above 65,536 before replay
+  ([recovery bounds](format1.md#recovery-bounds)). No format-2 decoder
+  exists yet.
 - [ ] Demonstrate atomic publication, restart and safe block reuse for
   multi-page metadata and incremental transactions. [CORE8](core8.md#verification)
   covers bounded full snapshots in the simulator and Linux image tests.
@@ -42,7 +51,17 @@ operation and untested storage stack explicit.
   in the simulator and before checkpoint on Linux image copies.
 - [ ] Define the file data integrity policy. FSCK1 checks active redo payloads
   and FSCK2 compares replayed homes before checkpoint. Checkpointed file
-  contents have no persistent integrity guarantee.
+  contents have no persistent integrity guarantee. [FORMAT1](format1.md#file-data-integrity)
+  defines the policy, and the owner accepted it on 2026-12-18
+  ([decisions](format1.md#decisions)): CRC32C digests, on by default once
+  INTEGRITY1 passes, with an option to turn them off. This gate stays open
+  until the format freezes after META2a.
+- [ ] Ship file-data checksums. Verify detection on read, atomic
+  publication with data and ownership, scrub, offline checks, CPU cost
+  and space accounting against the [FORMAT1 guardrails](format1.md#performance-guardrails).
+  Report damage without inventing replacement data. A kernel driver must
+  also keep pages stable during writeback and verify blocks before a folio
+  is up to date ([kernel needs](format1.md#data-checksums-in-the-kernel)).
 
 ## Platform boundaries
 
@@ -55,6 +74,16 @@ operation and untested storage stack explicit.
 
 ## Linux semantics and concurrency
 
+- [ ] Persist POSIX metadata: owners, modes with file type, link counts,
+  sizes, nanosecond access, modification, change and birth times, and
+  inode generations. Support symlinks, FIFOs, sockets and device nodes.
+  Today modes are fixed, owners are the daemon's and every time is the
+  epoch. [FORMAT1](format1.md#inodes) proposes the layout. POSIX1
+  implements it.
+- [ ] Publish an fstests summary for each supported mount path with pass,
+  fail and not-applicable results, the kernel, fstests revision and
+  configuration. FSTESTS1 sets the FUSE baseline. Explain every
+  not-applicable result.
 - [ ] Validate the supported operation and permission model, including
   partial writes across commits, namespace persistence, error delivery,
   mount lifecycle and resource exhaustion. [LINUX2](linux2.md#durability-calls)
@@ -125,6 +154,23 @@ operation and untested storage stack explicit.
   on representative storage. Include workloads larger than RAM, sustained
   concurrent writers, controlled caches and independent device telemetry.
   Repeat with counters off to bound measurement overhead.
+
+## Mainline entry
+
+These gates follow the kernel guide for [adding new filesystems](https://docs.kernel.org/filesystems/adding-new-filesystems.html),
+added in Linux 7.2 and observed on 2026-12-17. None is met.
+
+- [ ] Explain with measurements why FUSE is not enough. FUSEIOMAP1 and
+  the [XFS review](xfs-review.md) supply the comparison.
+- [ ] Use folios and iomap in the kernel driver, not buffer heads.
+- [ ] Ship mkfs and fsck for the kernel's on-disk format.
+- [ ] Report fstests pass, fail and not-applicable results for the kernel
+  driver.
+- [ ] Show that corrupted images cause no memory corruption, hang or crash
+  in the kernel driver, with fuzzing and kernel debugging enabled.
+- [ ] Add a `MAINTAINERS` entry, preferably with two or more maintainers.
+- [ ] Develop in public on linux-fsdevel and keep a record of out-of-tree
+  maintenance before submission.
 
 A completed milestone establishes its documented scope only. Mark a gate
 complete with links to the tested revision, environment, results and

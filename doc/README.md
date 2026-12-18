@@ -3,6 +3,18 @@
 AstraFS is an independent Rust filesystem engine. Linux is the first OS target.
 A future YARM userspace server should be able to reuse the same core.
 
+**Goal.** The long-term goal is an in-kernel Linux filesystem. It should
+be fast, safe on corrupted or hostile images and strong enough for
+mainline review. The [mainline track](roadmap.md#mainline-track) gives
+the steps.
+
+**Status.** AstraFS is experimental. Use private, disposable images only.
+It mounts regular-file images through FUSE. Each storage group keeps its
+metadata in a small fixed catalog that is loaded into memory. File data
+has no checksum after checkpoint. Modes, owners and timestamps are not
+stored. No kernel code exists. [AFS-FORMAT1](format1.md) designs the
+on-disk format for the goal. No code implements it yet.
+
 **[AFS-TOOLS1](management.md) provides the `astrafs` command.**
 Run `cargo build --locked -p astrafs-linux --bins` and start with
 `target/debug/astrafs --help`. Format new regular images, inspect or
@@ -82,6 +94,15 @@ the surviving bytes. A second root reports the shared failure. A combined
 sparse schedule checks dirty mappings, truncation, regrowth and refused
 hole punches against a byte oracle across remount. No production code changed.
 
+[AFS-FORMAT1](format1.md) designs format 2, the candidate for a format
+freeze. Metadata moves into on-disk trees loaded on demand. File data
+leaves the journal and gains a digest per 4 KiB block. Inodes store POSIX
+attributes. The design lists byte layouts, limits, crash states,
+migration and pre-registered performance guardrails. It changes no code
+or image. The owner recorded its [decisions](format1.md#decisions) on
+2026-12-18. The format freezes once the first codecs and golden vectors
+confirm the layout.
+
 [AFS-FSCK1](fsck.md) powers `astrafs check IMAGE` for unmounted images.
 It checks every group's restart view, counts reachable names and verifies
 the data partition without writing, flushing or replaying.
@@ -108,9 +129,10 @@ mappings. Both cache modes report all bytes below EOF as data. A failed
 shutdown identifies the journal phase and warns about ambiguous commits.
 [HARDEN1](hardening.md) covers image admission and partial persistence.
 
-The [production roadmap](roadmap.md#production-roadmap) starts the next
-Linux work with sync and cache semantics. It separates the disposable
-USB trial from long-duration and physical power-loss qualification.
+The [mainline track](roadmap.md#mainline-track) starts with an fstests
+baseline and then the FORMAT1 implementation stages. The [production roadmap](roadmap.md#production-roadmap)
+separates the disposable USB trial from long-duration and physical
+power-loss qualification.
 See the [work checklist](TODO.md) for milestone scopes and the
 [production readiness checklist](production-readiness.md) for open gates.
 
@@ -157,6 +179,10 @@ cargo test --workspace
   an owner-only FUSE mount and a command-line interface.
 - [Volume format and crash model](v0.md) specifies the byte layout,
   selection rules, durability assumptions and expected failure outcomes.
+- [Format 2 design](format1.md) proposes the next on-disk layout: dynamic
+  metadata, data outside the journal, data digests, POSIX attributes,
+  feature flags and migration. Its decisions are recorded, and it freezes
+  after the first codecs and golden vectors.
 
 ## Verification
 
@@ -201,7 +227,7 @@ keeps nightly instrumentation separate.
 
 | Area | Working through AFS-READ1 | Planned |
 | --- | --- | --- |
-| `core/` | device, checksum, header, volume, allocator, btree, inode, directory, file extents, transaction, journal, recovery, header repair, file operations, paged catalog, incremental updates, shared positional reads, storage groups, offline diagnosis and repair | dynamic metadata, snapshot |
+| `core/` | device, checksum, header, volume, allocator, btree, inode, directory, file extents, transaction, journal, recovery, header repair, file operations, paged catalog, incremental updates, shared positional reads, storage groups, offline diagnosis and repair | [format 2](format1.md): dynamic metadata, data digests, POSIX attributes; later snapshots |
 | `platform/` | simulator, Linux file images, FUSE read workers, parallel group writers, [performance experiments](../platform/linux/examples/perf/main.rs), [read handoff comparison](../platform/linux/examples/read1/main.rs) | yarm |
 | `fuzz/` | header, compact and paged catalogs, recovery, incremental publication, grouped repair | broader metadata graphs |
 | Management | [Unified image CLI](../platform/linux/src/cli.rs), `astrafs-linux` compatibility and [Linux helpers](management.md#compatibility-gate) | device and boot qualification |
