@@ -99,7 +99,9 @@ freeze. Metadata moves into on-disk trees loaded on demand. File data
 leaves the journal and gains a digest per 4 KiB block. Inodes store POSIX
 attributes. The design lists byte layouts, limits, crash states,
 migration and pre-registered performance guardrails. It changes no code
-or image. The owner must settle its [open decisions](format1.md#open-decisions).
+or image. The owner recorded its [decisions](format1.md#decisions) on
+2026-12-18. The format freezes once the first codecs and golden vectors
+confirm the layout.
 
 [AFS-FSCK1](fsck.md) powers `astrafs check IMAGE` for unmounted images.
 It checks every group's restart view, counts reachable names and verifies
@@ -128,7 +130,7 @@ shutdown identifies the journal phase and warns about ambiguous commits.
 [HARDEN1](hardening.md) covers image admission and partial persistence.
 
 The [mainline track](roadmap.md#mainline-track) starts with an fstests
-baseline and the FORMAT1 review. The [production roadmap](roadmap.md#production-roadmap)
+baseline and then the FORMAT1 implementation stages. The [production roadmap](roadmap.md#production-roadmap)
 separates the disposable USB trial from long-duration and physical
 power-loss qualification.
 See the [work checklist](TODO.md) for milestone scopes and the
@@ -179,7 +181,8 @@ cargo test --workspace
   selection rules, durability assumptions and expected failure outcomes.
 - [Format 2 design](format1.md) proposes the next on-disk layout: dynamic
   metadata, data outside the journal, data digests, POSIX attributes,
-  feature flags and migration. It is a design for review.
+  feature flags and migration. Its decisions are recorded, and it freezes
+  after the first codecs and golden vectors.
 
 ## Verification
 

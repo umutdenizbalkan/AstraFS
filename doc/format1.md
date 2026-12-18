@@ -2,9 +2,10 @@
 
 **This is a design only.** No encoder, decoder, mount path or test
 implements it. Existing images keep their current formats and behavior.
-This document becomes the format freeze candidate once the owner settles
-the [open decisions](#open-decisions). Implementation waits for the
-[FSTESTS1 baseline](roadmap.md#mainline-track).
+The owner recorded the [decisions](#decisions) on 2026-12-18, so this
+specification is the freeze candidate. The format is frozen only after
+META2a's codecs and golden vectors confirm the layout. Implementation waits
+for the [FSTESTS1 baseline](roadmap.md#mainline-track).
 
 Format 2 stores metadata in on-disk trees that are loaded on demand. It
 writes file data outside the journal and adds a digest for every 4 KiB
@@ -68,6 +69,70 @@ decoder applies before use. Every walk has a fixed bound. The
 [mainline track](roadmap.md#mainline-track) covers the remaining
 entry conditions.
 
+### Data checksums in the kernel
+
+A kernel driver that verifies data digests needs two guarantees from the
+page cache and the block layer. The references below are to the Linux
+sources at 7.4-rc7, read on 2026-12-18. KCORE1 must check them again
+against the kernel it targets.
+
+- **Stable pages during writeback.** The digest is computed from the folio
+  before the device write. If an `mmap` store or a buffered write changes
+  the block between digest computation and the device write, the stored
+  digest no longer matches the bytes on disk. A later read then reports
+  damage that does not exist. Linux provides stable writes for this.
+  `SB_I_STABLE_WRITES` in `include/linux/fs/super_types.h` ("don't modify
+  blks until WB is done") makes `fs/inode.c` mark each new mapping with
+  `AS_STABLE_WRITES`. `folio_wait_stable()` in `mm/page-writeback.c` then
+  waits for writeback before a folio may change. iomap calls it when it
+  takes a folio for a buffered write and in `iomap_page_mkwrite()`, both
+  in `fs/iomap/buffered-io.c`. The driver must set the superblock flag.
+  Stores to a folio under writeback then wait. The cost of that wait is not
+  measured.
+- **Stable buffers for direct I/O.** User memory can change while a direct
+  write is in flight. `IOMAP_DIO_BOUNCE` in `include/linux/iomap.h` copies
+  through a bounce buffer and is documented as "needed if the device needs
+  stable data to checksum". `IOMAP_DIO_FSBLOCK_ALIGNED` keeps every bio
+  aligned to the filesystem block "for filesystems which need to
+  calculate/verify the checksum of each fs block".
+- **Verify before a folio is up to date.** A buffered read must check every
+  block's digest before the folio range is marked up to date. Otherwise
+  another reader could see unverified bytes in the page cache. iomap lets a
+  filesystem supply `struct iomap_read_ops` with its own `read_folio_range`
+  and `submit_read`, and `iomap_bio_submit_read_endio()` accepts a custom
+  bio completion. The range becomes up to date only when the filesystem
+  calls `iomap_finish_folio_read()` without an error
+  (`fs/iomap/buffered-io.c`). The default completion in `fs/iomap/bio.c`
+  moves to task context only on an I/O error, so a driver that computes
+  CRCs on every read must defer its own completion. The read context
+  already carries fs-verity state, a precedent for verification in this
+  path.
+- **Verify direct reads.** `struct iomap_dio_ops` accepts a `submit_io`
+  method that replaces the bio completion, which must end with
+  `iomap_dio_bio_end_io()`. With `IOMAP_DIO_BOUNCE`, the filesystem "must
+  hook into the I/O submission and offload completions to user context for
+  reads".
+
+btrfs, the main checksummed Linux filesystem, uses iomap only for direct
+I/O. `btrfs_dio_ops` in `fs/btrfs/direct-io.c` supplies `submit_io`, sets
+`IOMAP_DIO_FSBLOCK_ALIGNED`, and adds `IOMAP_DIO_BOUNCE` to writes of files
+with checksums ("Data checksum requires stable buffer"). Its buffered reads
+go through its own `btrfs_read_folio()` and `btrfs_readahead()` in
+`fs/btrfs/inode.c`, outside iomap. This review read btrfs only and did not
+survey other filesystems. A btrfs-like precedent for verified buffered reads
+through iomap therefore remains unconfirmed. These questions stay open for
+KCORE1:
+
+- custom read operations, or the default bios with a deferred verifying
+  completion;
+- the cost of bounce buffers for direct writes and reads;
+- computing digests in writeback through `struct iomap_writeback_ops`
+  (`writeback_range` and `writeback_submit`) after the folio is stable, and
+  holding them until the mapping commits.
+
+`IOMAP_F_INTEGRITY` is not a data digest hook. It depends on
+`CONFIG_BLK_DEV_INTEGRITY` and concerns block-layer integrity metadata.
+
 ## Conventions
 
 - Integers are little-endian and unsigned unless marked signed. There is
@@ -129,11 +194,11 @@ Offset  Size  Field                     Rule
 64      8     incompat features         unknown bits: refuse
 72      8     copy address              0 or 1, equal to the block read
 80      4     group count N             1 ..= 64
-84      4     journal blocks J          512 ..= 65,536
+84      4     journal blocks J          512 ..= 65,536; J * N <= 65,536
 88      16    directory hash key        any value, random at format time
 104     1     metadata checksum         1 (CRC32C)
-105     1     data digest algorithm     1 if INTEGRITY is set, else 0
-106     2     inode record size         256
+105     1     data digest algorithm     1 (CRC32C) if INTEGRITY is set, else 0
+106     2     inode record size         256; 512 needs a later incompat bit
 108     20    reserved                  zero
 128     64    label                     bytes after the first zero byte are zero
 192     64    reserved                  zero
@@ -146,6 +211,13 @@ The probe keeps the [v0 rules](v0.md#read-only-probe). It checks the CRC
 before any field. A blank or bad-checksum copy allows degraded use of
 the other copy. Any other mismatch between valid copies refuses the
 image. The comparison skips the copy address and CRC.
+
+The probe refuses `J * N` above 65,536 blocks, 256 MiB of journal per
+volume, before it reads any journal block. The message names both values,
+for example "journal blocks 4096 times group count 64 exceeds the
+65,536-block replay limit". The default journal of 1,024 blocks fits 64
+groups. This rule bounds replay for the whole volume
+([recovery bounds](#recovery-bounds)).
 
 ### Group rows
 
@@ -168,17 +240,24 @@ fields are 64-bit because `M` exceeds 2^32 in groups above about 500 PiB.
 
 | Set | Bit | Name | Meaning |
 | --- | ---: | --- | --- |
-| incompat | 0 | `INTEGRITY` | Written extent items carry per-block digests |
+| incompat | 0 | `INTEGRITY` | Written extent items carry per-block digests. On by default once INTEGRITY1 passes ([O2](#o2-integrity-default)) |
 | incompat | 1 | `XATTR` | Inode attribute forks may be nonzero. Reserved for POSIX2 |
-| incompat | 2 | `NOCOW` | Inode flag `NOCOW` is allowed. Reserved for [O1](#o1-overwrite-guarantee) |
-| incompat | 3 | `DELTA_LOG` | Byte-range journal items. Reserved, undefined |
-| incompat | 4 | `DATA_CHECK` | Journal data-check entries. Reserved, undefined |
+| incompat | 2 | `NOCOW` | Inode flag `NOCOW` is allowed. Reserved, undefined until the owner enables it ([O1](#o1-overwrite-guarantee)) |
+| incompat | 3 | `DELTA_LOG` | Byte-range journal items. Reserved, undefined ([D6](#d6-metadata-updates)) |
+| incompat | 4 | `DATA_CHECK` | Transactions may commit with their new data in one flush. Replay verifies that data ([data-check commits](#data-check-commits)). Requires `INTEGRITY` |
 | ro_compat | 0 | `QUOTA` | Quota tree and nonzero project IDs. Reserved for POSIX2 |
 
 Format 2 defines no compat bits. Compat bits are for hints that older
 code can ignore safely. A reader that finds an unknown incompat bit
 refuses with the hexadecimal value of the unknown bits. A reader that finds
 an unknown ro_compat bit allows inspection, check and read-only mounts.
+A header with `DATA_CHECK` but without `INTEGRITY` is refused.
+
+`mkfs` sets `INTEGRITY` by default once INTEGRITY1 passes, and
+`--no-integrity` leaves it clear. `mkfs` sets `DATA_CHECK` when one-flush
+commits are the chosen default ([choosing the commit order](#choosing-the-commit-order)),
+never without `INTEGRITY`. Changing either bit on an existing volume is
+later work.
 
 ## Block envelope
 
@@ -198,7 +277,8 @@ Offset  Size  Field         Rule
 40      8     owner         0 for group structures; the inode number for
                             per-inode trees
 48      8     generation    1 ..= newest sequence known to the mount
-56      8     reserved      zero
+56      8     owner gen     0 for group structures; the inode generation for
+                            per-inode trees
 64      4028  body          type-specific
 4092    4     CRC32C        over bytes 0..4092
 ```
@@ -218,16 +298,18 @@ Offset  Size  Field         Rule
 | `AFS2JDSC` | Journal descriptor | 0 | 0 |
 
 A decoder checks the envelope in this order: CRC, magic, address, volume
-ID, group, level, flags, count, owner, generation and reserved bytes. It
+ID, group, level, flags, count, owner, generation and owner generation. It
 checks the body only after the envelope passes. The caller states the
-expected magic, owner and level. A block that is valid but not the
-expected one is corrupt in that position.
+expected magic, owner, owner generation and level. A block that is valid but
+not the expected one is corrupt in that position. The owner generation lets
+replay compute a data binding from a mapping leaf alone
+([data-check commits](#data-check-commits)).
 
 Parents do not store child generations or checksums
 ([D9](#d9-block-envelope-and-parent-pointers)). The envelope detects
 misdirected writes, blocks from another volume or group, and torn writes.
 It does not detect a lost write of a whole metadata block. FSCK cross-checks
-cover that case.
+cover that case ([O8](#o8-lost-metadata-writes)).
 
 ## Group anchor
 
@@ -320,8 +402,9 @@ that payloads are disjoint and inside the body. Insertion moves at most
 | Blocks read per lookup | at most 8 per tree | one per level |
 | Entries compared per name lookup | at most 128 | one hash bucket |
 | Blocks read per full scan | the tree's block count | disjoint key ranges |
+| Mapping leaves visited per query | at most 17 | the first leaf and 16 neighbors ([mapping query](#mapping-query)) |
 | Parent walk to the root | at most the anchor's directory count | a longer walk proves a cycle |
-| Journal replay | at most J blocks per group | ring size |
+| Journal replay | at most J ring blocks, plus J - 2 data blocks with `DATA_CHECK`, per group | ring size; `J * N <= 65,536` per volume |
 
 An inode tree of four full levels holds 237,198,765 inodes
 (`15 * 251^3`). Half-full nodes need five levels for 10^8 inodes. These
@@ -476,15 +559,26 @@ Offset  Size  Field                   Rule
 13      1     flags                   0
 14      2     reserved                zero
 16      8     allocation generation   1 ..= the leaf's generation
-24      8     reserved                zero
+24      8     data generation         written: allocation generation ..= the
+                                      leaf's generation; unwritten: 0
 32      4n    digests                 only for written items with INTEGRITY
 ```
 
 The key is the logical block `l`. Items in one leaf satisfy
 `l(i) + n(i) <= l(i+1)` and `l + n <= 2^51`. The payload length is
 `32 + 4n` for a written item with `INTEGRITY`, otherwise 32. Two adjacent
-items merge only when they are contiguous, have the same state and share an
-allocation generation.
+items merge only when they are contiguous, have the same state and share
+both generations.
+
+The allocation generation is the sequence of the transaction that
+allocated the blocks. The data generation is the sequence of the
+transaction that last wrote them. A write into a hole and a copy-on-write
+overwrite set both to that transaction. Converting unwritten blocks sets
+the data generation and keeps the allocation generation. A split keeps
+both values in each part. A write into part of an item splits it, so the
+data generation covers only the blocks written. Writers set the data
+generation in both commit orders. Replay uses it only for
+[data-check commits](#data-check-commits).
 
 Items may lie beyond the file size. Reads stop at the size.
 Preallocation beyond the end is unwritten. A truncate frees whole blocks
@@ -497,10 +591,26 @@ rewrites that block with zeros past the old size.
 map(inode, byte offset, length, intent) ->
     kind     Data | Unwritten | Hole | Eof    (Delalloc in memory only)
     offset   start of the returned range, at or below the requested offset
-    length   bytes, never past an item boundary or the end of file
+    length   bytes up to the first gap, state change, end of file or leaf limit
     physical first device block for Data and Unwritten
     sequence the inode's mapping sequence number
 ```
+
+One answer spans adjacent items that are contiguous both logically and
+physically and share a state. It stops only at a gap, logical or physical,
+at a state change or at the end of file. Item boundaries do not stop it,
+so the 64-block limit on items with digests does not cap a mapping at
+256 KiB. Digests stay per item, and the read path checks each block against
+its own item. To bound the work done under the mapping lock, a query
+visits at most 16 leaves after the first. It then returns what it has, and
+the caller asks again from there. With full leaves of 64-block items one
+answer can reach about 55 MiB. This is a calculation: 17 leaves of 13 items,
+each item 300 bytes with its slot. A caller may trim the answer to its own
+range.
+
+Under FUSEIOMAP1, each new mapping is a round trip from the kernel to the
+server. A query that stopped at item boundaries would cost one round trip
+per 256 KiB of a file with digests.
 
 The intent is read, write, zero or report. A write intent may reserve
 delayed allocation or unwritten blocks. Each mapping change, including an
@@ -591,7 +701,9 @@ Offset    Size  Field       Rule
 0         64    envelope    AFS2JDSC; address = ring position;
                             generation = transaction sequence; count n = 1 ..= 250
 64        4     chain       CRC32C of the previous descriptor, or the tail's chain
-68        12    reserved    zero
+68        2     flags       bit 0 data check, only with DATA_CHECK; other bits zero
+70        2     data count  with bit 0: 1 ..= 256 data blocks to verify; else 0
+72        8     reserved    zero
 80 + 16i  8     home i      anchor, bitmap or dynamic area; unique in the transaction
 88 + 16i  4     image CRC   CRC32C of the whole 4,096-byte image
 92 + 16i  1     kind        1 metadata image, 2 data image
@@ -609,8 +721,9 @@ policy in [O1](#o1-overwrite-guarantee).
 ### Commit and selection
 
 A transaction is committed when its descriptor and all images are
-durable. The writer issues them together and then flushes once. It writes
-the next transaction only after that flush returns. Restart:
+durable, and for a data-check transaction its new data blocks too. The
+writer issues them together and then flushes once. It writes the next
+transaction only after that flush returns. Restart:
 
 1. Read both tail records. A valid copy passes the CRC, the envelope and
    the parity rule for `k`. If no copy is valid, refuse, unless both blocks
@@ -618,17 +731,82 @@ the next transaction only after that flush returns. Restart:
    `k`. The other copy must hold `k - 1` and a sequence no larger than `c`.
 2. From `next position`, read descriptors in order. Each must pass its
    checks, carry the next sequence and chain to the previous descriptor.
-   Every image must match its CRC and pass its own checks.
+   Every image must match its CRC and pass its own checks. For a
+   data-check transaction, verify its new data blocks
+   ([data-check commits](#data-check-commits)).
 3. Stop at the first descriptor that fails. If a descriptor is valid but an
-   image fails, discard that transaction. Refuse if a valid descriptor
-   with the next sequence chains to the discarded one.
-4. Stop after `J - 2` ring blocks in any case.
+   image or a checked data block fails, discard that transaction. Refuse if
+   a valid descriptor with the next sequence chains to the discarded one.
+4. Stop after `J - 2` ring blocks in any case. Refuse if the data counts
+   of the transactions read so far exceed `J - 2`.
 5. Install the images of every accepted transaction in order. Recompute
    the summaries of the installed bitmap blocks. Flush, write the next tail
    record, then flush.
 
 Replay never trusts a home block. It overwrites homes with complete
-images. Repeating an interrupted replay applies the same images again.
+images. Repeating an interrupted replay applies the same images again. It
+reads data blocks only to verify them and never copies them. The flush
+before the new tail record also makes verified data blocks durable,
+because a device may have returned them from a volatile cache.
+
+Replay reports every discarded transaction with its sequence and the image
+or data block that failed. A discard is never silent.
+
+### Data-check commits
+
+With `DATA_CHECK`, a transaction may commit together with its new data.
+The writer issues the data blocks, the descriptor and the images together
+and flushes once. The new data is therefore not known to be durable when
+the descriptor is, so replay checks it.
+
+- **Marking.** Descriptor flag bit 0 marks a data-check transaction. The
+  data count is the number of distinct data blocks that replay verifies, at
+  most 256 (1 MiB). A larger write uses several transactions, or two-flush
+  order for the rest.
+- **Which blocks.** Replay finds the written items whose data generation
+  equals the transaction's sequence. It looks in the transaction's mapping
+  leaf images and in the inline items of its inode leaf images. Every block
+  of those items is checked. The number of distinct blocks must equal the
+  data count, or replay refuses the volume as corrupt. Items whose data an
+  earlier transaction wrote are not read again, even when their leaf was
+  logged.
+- **Binding.** Replay builds each [binding](#digest-and-binding) from the
+  image alone. A mapping leaf supplies the inode number and generation in
+  its envelope's owner fields. An inode record supplies its own.
+- **Hybrid data images.** When the same transaction holds a data image for
+  the block, replay checks the image instead of the home
+  ([O1](#o1-overwrite-guarantee) B).
+- **Failure.** A block that fails its digest discards the transaction,
+  exactly like a failed image. Refuse if a valid transaction chains after
+  the discarded one.
+- **Reuse.** A block that a data-check transaction writes or frees
+  receives no new content until a checkpoint moves the tail past that
+  transaction. This covers reallocation, a later data image and its
+  installation. Replay therefore reads exactly the bytes the transaction
+  wrote, and a discarded transaction leaves the old blocks intact. The rule
+  needs only in-memory tracking.
+- **Ring bound.** The data counts of all transactions after the tail sum
+  to at most `J - 2`. The writer checkpoints before a transaction would
+  exceed that, and replay refuses a ring that does. Per group, replay
+  therefore reads at most `J` ring blocks and `J - 2` data blocks.
+- **Unwritten conversion.** Writing into unwritten blocks sets the data
+  generation to the transaction and keeps the allocation generation. If
+  replay discards the conversion, the item stays unwritten and the range
+  still reads as zeros.
+- **Copy on write.** New blocks take the transaction as both allocation
+  and data generation. If replay discards the transaction, the old item
+  and the old blocks remain.
+- **Exclusions.** `NOCOW` files have no digests and always use two-flush
+  order. Without `INTEGRITY` nothing has digests, so a header with
+  `DATA_CHECK` but not `INTEGRITY` is refused. A transaction without new
+  data needs no flag. POSIX2 must apply the same rule to attribute value
+  extents.
+
+A data block damaged after the acknowledgement fails verification just
+like one that was never written. Replay cannot tell the two apart. It
+discards an acknowledged transaction, or refuses the volume when a later
+transaction follows. In two-flush order the same damage returns `EIO` on
+reads of that block only. The [risks](#risks) record this difference.
 
 ### Install and checkpoint
 
@@ -638,7 +816,8 @@ writes the tail record for the newest installed sequence and flushes.
 Ring space before the new tail becomes reusable only after that flush. A
 torn tail write therefore falls back to the previous tail, whose ring
 contents are still intact. A checkpoint runs when the ring passes half
-full, at `syncfs`, at unmount, and when pinned memory reaches its budget.
+full, at `syncfs`, at unmount, when pinned memory reaches its budget, and
+before the data counts after the tail would exceed `J - 2`.
 
 A block whose image is still in the live ring cannot receive direct file
 data until a checkpoint moves the tail past that image. Otherwise replay
@@ -647,19 +826,42 @@ in-memory tracking, so the journal has no revoke records.
 
 ## Data writes
 
-Data never needs the journal. Format 2 has three write paths.
+With the default copy on write, data never passes through the journal.
+Format 2 has three write paths.
 
-| Target range | Path | Published after the data flush |
+| Target range | Path | Published in the commit |
 | --- | --- | --- |
 | Hole or past the end | Write fresh blocks | Written items, digests, bitmap, size |
 | Unwritten | Write the blocks in place | Conversion to written, digests |
 | Written | Copy on write to fresh blocks | New items, digests, bitmap; old blocks freed |
 
-The writer submits the data, flushes, and then commits the mapping and
-digests. A synced operation therefore costs two flushes: one for data and one
-for the journal. Freed blocks stay busy in memory until the freeing
-transaction is durable. A partial-block write reads the block, merges the
-bytes and writes a complete block. Direct I/O must be aligned to 4 KiB.
+Format 2 defines two commit orders, and both are part of the frozen
+format ([O5](#o5-journal-flushes-and-log-items)). META2 prototypes both,
+and the [guardrails](#choosing-the-commit-order) choose the default.
+
+- **Two flushes.** The writer submits the data and flushes. It then
+  commits the mapping and digests with a second flush.
+- **One flush with `DATA_CHECK`.** The writer issues the data blocks, the
+  descriptor and the images together and flushes once. Replay verifies the
+  new data blocks against their digests
+  ([data-check commits](#data-check-commits)). This order requires
+  `INTEGRITY` and never applies to `NOCOW` files.
+
+A synced operation with new data therefore costs two flushes, or one with
+`DATA_CHECK`. An operation without new data, such as a rename, costs one
+flush in either order. Freed blocks stay busy in memory until the freeing
+transaction is durable, or longer under the data-check reuse rule. A
+partial-block write reads the block, merges the bytes and writes a complete
+block. Direct I/O must be aligned to 4 KiB.
+
+`fdatasync` cannot skip the commit after an overwrite. When an overwrite
+changes no allocation and no size, XFS and ext4 can skip their log, so
+`fdatasync` costs one data write and one flush. Under copy on write every
+overwrite of a written block needs a commit, because the new block needs a
+new item, digest and bitmap change. A 4 KiB overwrite and `fdatasync`
+therefore writes the data, a descriptor, a mapping leaf and a bitmap block,
+with two flushes, or one with `DATA_CHECK`. Writes into holes and unwritten
+blocks need a commit in all three filesystems.
 
 A write larger than one transaction budget becomes a sequence of chunks,
 and each chunk is atomic. After a crash, a prefix of the chunks may survive.
@@ -669,8 +871,13 @@ A completed `fsync` covers every chunk.
 
 - **Overwrite atomicity.** Every block in one transaction switches from
   old to new together. This keeps today's per-transaction guarantee,
-  which currently relies on data redo. Any weaker guarantee is
-  [an owner decision](#o1-overwrite-guarantee).
+  which currently relies on data redo. The owner chose this default
+  ([O1](#o1-overwrite-guarantee)). Reserved `NOCOW` files would be the only
+  exception.
+- **`fdatasync` after an overwrite.** Every overwrite needs a commit, as
+  described above. XFS and ext4 need only the data write and one flush when
+  an overwrite changes no allocation or size. Format 2 needs two flushes,
+  or one with `DATA_CHECK`, and three more blocks.
 - **Fragmentation.** Random small overwrites split extents. In the worst
   case a file has one item per block. Allocation prefers the block next to
   the logical neighbors. Writeback clusters adjacent dirty blocks.
@@ -678,12 +885,13 @@ A completed `fsync` covers every chunk.
 - **Free space.** An overwrite needs a free block until its transaction
   commits. A full group fails overwrites with `ENOSPC` unless the reserve
   covers them. Deletion uses the reserve.
-- **Write amplification.** Large writes no longer write data twice. Small
-  synced overwrites log three metadata blocks and a descriptor. See the
+- **Write amplification.** Large writes no longer write data twice. A
+  small overwrite logs three metadata blocks and a descriptor for `fsync`,
+  or two and a descriptor for `fdatasync`. See the
   [guardrails](#performance-guardrails) for the estimates.
-- **Crash contract.** Two new barriers appear, a data flush and a ring
-  commit. Install and checkpoint move out of the operation. See
-  [crash states](#crash-states).
+- **Crash contract.** In two-flush order two new barriers appear, a data
+  flush and a ring commit. With `DATA_CHECK` they merge into one. Install
+  and checkpoint move out of the operation. See [crash states](#crash-states).
 
 ### Larger pages
 
@@ -706,7 +914,9 @@ blocks.
 
 This section answers each point of the
 [GROUP1 requirement](group1.md#file-data-integrity-remains-open). It
-applies when `INTEGRITY` is set.
+applies when `INTEGRITY` is set. New images set it by default once the
+INTEGRITY1 guardrails pass, and `mkfs --no-integrity` leaves it clear
+([O2](#o2-integrity-default)).
 
 ### Digest and binding
 
@@ -728,14 +938,23 @@ Offset  Size  Field
 The allocation generation is the sequence of the transaction that
 allocated the physical range. A block read under the wrong inode, offset,
 physical address, volume or allocation fails its digest. Stale content
-fails too, for example after a lost data write into a reused block.
+fails too. A lost data write leaves older bytes in the block: free
+space, data from an earlier allocation, or the previous content of this
+one. Those bytes were digested under another binding or for other content,
+so they fail. Lost data writes are therefore caught on read, or during
+replay with `DATA_CHECK`. Files without digests, under
+`--no-integrity` or `NOCOW`, get no such check
+([O8](#o8-lost-metadata-writes)).
 
 ### Publication
 
 The digest is stored in the extent item. The item, its digest and the
-bitmap change are in the same transaction. That transaction commits only
-after the data flush. This also covers overwrites, which today skip catalog
-publication in version 3. A crash never exposes a digest without its data.
+bitmap change are in the same transaction. In two-flush order that
+transaction commits only after the data flush. With `DATA_CHECK` it
+commits in the same flush, and replay discards it unless the data matches
+([data-check commits](#data-check-commits)). This also covers overwrites,
+which today skip catalog publication in version 3. In both orders a crash
+never exposes a digest without its data.
 
 ### Holes, tails and reuse
 
@@ -753,9 +972,11 @@ publication in version 3. A crash never exposes a digest without its data.
   before any byte reaches the caller. A mismatch returns `EIO` for that
   block and records the inode, logical block and physical block. The
   read path never writes.
-- **Replay.** Replay installs metadata images, including digests. Their
-  data was flushed before the commit. A data image of the hybrid policy
-  is installed with its digest.
+- **Replay.** Replay installs metadata images, including digests. In
+  two-flush order their data was flushed before the commit. With
+  `DATA_CHECK`, replay first verifies the new data blocks of each
+  data-check transaction ([data-check commits](#data-check-commits)). A
+  data image of the hybrid policy is installed with its digest.
 - **Offline check.** `check --data` verifies every written block through
   its mapping. Without `--data`, the check verifies that items, digest
   counts and allocation generations are structurally valid.
@@ -765,6 +986,9 @@ publication in version 3. A crash never exposes a digest without its data.
   the server. Reads through that path would skip verification. That
   milestone must keep reads through the server for verified files, or
   state the gap. See the [risks](#risks).
+- **Kernel driver.** A native driver must verify before a folio is up to
+  date and needs stable pages during writeback
+  ([data checksums in the kernel](#data-checksums-in-the-kernel)).
 
 ### Algorithm and CPU cost
 
@@ -776,9 +1000,14 @@ does not resist deliberate forgery. Authentication stays out of scope.
 The core's bytewise table CRC needs about 6 µs per 4 KiB block at
 3 GHz. This is an estimate: one dependent table load per byte at roughly
 4–5 cycles. It would add about 4% to the 158.42 µs mounted first read in
-[PERF3](perf3.md). A slicing-by-8 table in safe Rust should be several
-times faster, and the kernel's `crc32c()` uses hardware instructions. Both
-figures are estimates. INTEGRITY1 measures them.
+[PERF3](perf3.md). The kernel's `crc32c()` uses hardware instructions.
+
+INTEGRITY1 must add a faster CRC32C in safe Rust with no new dependency,
+such as slicing-by-8, and measure it against the bytewise table
+([O2](#o2-integrity-default)). Slicing-by-8 replaces eight dependent table
+loads with eight independent loads per 8 bytes, so it should be several
+times faster. That is an estimate from the instruction pattern, not a
+measurement. The crate-level unsafe ban stays in force.
 
 ### Space accounting
 
@@ -818,13 +1047,18 @@ transaction.
 
 - Metadata blocks live in a cache with a configured budget.
 - Blocks logged but not installed stay pinned in memory. There are at most
-  `J - 2` per group. A checkpoint starts when the pin budget is reached.
+  `J - 2` per group and, by the `J * N` rule, at most 65,536 blocks
+  (256 MiB) per volume. A checkpoint starts when the pin budget is reached,
+  usually long before that.
+- The data-check reuse rule tracks the blocks of live data-check
+  transactions, at most `J - 2` per group, as ranges.
 - One operation holds at most its transaction budget, 250 blocks, plus the
   path buffers of the trees it uses.
 - Open inodes are bounded by the inodes the kernel references. Format 2
   has no fixed inode or open-file table.
 - Replay holds one transaction, at most 251 blocks per group, or two
-  buffers if it re-reads images to install them.
+  buffers if it re-reads images to install them. Data-check verification
+  reads one data block at a time.
 - FSCK reports `resource_limit` when its budget is too small. Its ownership
   map needs one bit per group block.
 
@@ -837,8 +1071,12 @@ transaction.
 | Groups | 1 ..= 64 |
 | Group size | at least `1 + J + M + S + 64` blocks |
 | Journal per group | 512 ..= 65,536 blocks, default 1,024 |
+| Journal per volume | `J * N <= 65,536` blocks, 256 MiB; refused at probe |
+| Replay reads per volume | 65,536 ring blocks, plus 65,536 data blocks with `DATA_CHECK` |
+| Data-check blocks | 256 per transaction; `J - 2` after the tail per group |
 | File size | 2^63 - 1 bytes |
 | Extent item | 2^21 blocks; 64 blocks for a written item with `INTEGRITY` |
+| Mapping query answer | not limited by items; at most 17 leaves visited |
 | Inode numbers per group | 1 ..= 2^56 - 1, never reused |
 | Inodes per group | limited by space, about 273 bytes per inode in full leaves |
 | Name | 1 ..= 255 bytes, no NUL or `/`, not `.` or `..` |
@@ -874,36 +1112,49 @@ bitmap blocks. These are bounds, not measurements.
 | Extended attribute change, reserved for POSIX2 | 60 |
 
 A write chunk shrinks until it touches at most 32 mapping leaves and 48
-bitmap blocks. A truncate step frees until it touches at most 32 leaves and
+bitmap blocks. A data-check chunk also writes at most 256 new data blocks. A truncate step frees until it touches at most 32 leaves and
 128 bitmap blocks. Operations join a running transaction while the sum of
 their reservations stays at or below 250. The ring holds at least two
 maximal transactions because `J >= 512`.
 
 ### Recovery bounds
 
-Per group, replay reads at most `J` blocks and writes at most `J - 2`
-homes and `S` summary blocks. A mount then reads `S` summary blocks for the
-free count. For the default journal, that is about 4 MiB of reads before
-summaries. Orphan reclamation is not part of mount. Admission limits must
-cap `J` and the group count. A hostile image with 64 groups and the maximum
-journal would otherwise ask for 16 GiB of replay reads.
+Per group, replay reads at most `J` ring blocks. With `DATA_CHECK` it
+also reads at most `J - 2` data blocks to verify them. It writes at most
+`J - 2` homes and `S` summary blocks. A mount then reads `S` summary blocks
+for the free count. For the default journal, that is about 4 MiB of ring
+reads per group, plus up to about 4 MiB of data reads with `DATA_CHECK`,
+before summaries. Orphan reclamation is not part of mount.
+
+The header rule `J * N <= 65,536` turns this into a bound for the whole
+volume: at most 65,536 ring blocks (256 MiB), plus at most 65,536 data
+blocks (256 MiB) with `DATA_CHECK`, so 512 MiB of replay reads in all. The
+probe checks the rule before it reads any journal block and refuses with
+both values. Without the rule, an image with 64 groups and the largest
+journal would ask for 16 GiB of ring reads, and 32 GiB with data checks.
 
 ### Crash states
 
 The table uses the [restart contract](crash-contract.md#what-can-survive)
-for one synced overwrite. O is the old file and N the new file.
+for one synced overwrite. O is the old file and N the new file. A volume
+uses the two-flush rows or the `DATA_CHECK` row for each transaction,
+according to the descriptor flag.
 
 | Barrier | None of this barrier's writes persist | All persist | Interrupted persistence |
 | --- | --- | --- | --- |
 | Reopen: replay, then tail | Old or Redo, as found | Installed | Repeated replay yields the same state |
-| Data to fresh or unwritten blocks | Old | Old | Old. Free and unwritten blocks may hold any bytes |
-| Ring commit: descriptor and images | Old | Redo | Old if any image of the newest transaction fails. Refuse if a valid transaction follows a discarded one |
+| Two flushes: data to fresh or unwritten blocks | Old | Old | Old. Free and unwritten blocks may hold any bytes |
+| Two flushes: ring commit, descriptor and images | Old | Redo | Old if any image of the newest transaction fails. Refuse if a valid transaction follows a discarded one |
+| `DATA_CHECK`: data, descriptor and images, one flush | Old | Redo | Old if any image or new data block of the newest transaction fails its check. Refuse if a valid transaction follows a discarded one |
 | Install homes (deferred) | Redo | Redo | Redo overrides any mixture |
 | Tail record (deferred) | Redo | Installed | Redo from the older tail. Refuse if neither tail is valid |
 | Caller sync | Installed or Redo | Installed or Redo | No barrier remains for an operation already committed |
 
-An operation is acknowledged after the ring commit flush. A failed data or
-commit flush stops the group writer, as today. Redo can now cover many
+An operation is acknowledged after the ring commit flush, which is the
+only flush with `DATA_CHECK`. A failed data or commit flush stops the group
+writer, as today. With `DATA_CHECK`, a new data block damaged after the
+acknowledgement also yields Old, or a refusal when a later transaction
+follows ([data-check commits](#data-check-commits)). Redo can now cover many
 transactions. META2 derives a new [regression gate](crash-contract.md#regression-gate)
 count from this table and the operation set in the [verification plan](#verification-plan).
 
@@ -917,7 +1168,10 @@ them.
   count. Multi-block structures use fallible reservation and fail with a
   resource error.
 - Count every step. Use the bounds in [traversal bounds](#traversal-bounds)
-  and admission limits for `J`, the group count and FSCK memory.
+  and an admission limit for FSCK memory.
+- Check `J * N <= 65,536` at probe, before any replay. Check the data
+  counts against 256 per transaction and `J - 2` per ring before reading
+  any data block.
 - Return a typed error. Mounts stop writing to a group after a metadata
   error. Data digest errors fail only the affected reads.
 
@@ -931,7 +1185,7 @@ them.
 | Mapping leaf and inline items | `format2_extent_leaf` |
 | Orphan leaf | `format2_orphan_leaf` |
 | Bitmap and summary | `format2_bitmap` |
-| Tail records, descriptors and replay selection | `format2_journal` |
+| Tail records, descriptors, replay selection and data-check verification | `format2_journal` |
 | Multi-block lookups, scans and parent walks | `format2_tree_walk` |
 | Attribute leaf and inline entries, reserved | `format2_xattr` |
 | Legacy images into the migration planner | `format2_migrate` |
@@ -952,8 +1206,8 @@ it checks:
 - every directory entry: key from the name, type, target, link counts,
   directory parent and reachability from the root without recursion;
 - the orphan tree against link counts and truncate cursors;
-- mapping items for ranges, states, digest counts and allocation
-  generations;
+- mapping items for ranges, states, digest counts, and allocation and
+  data generations;
 - exclusive ownership of every group block by a fixed region, a tree
   block, an extent or the free bitmap, reporting leaks and double use;
 - summaries and the free count against the bitmap;
@@ -1041,8 +1295,9 @@ In-place conversion is rejected because the regions overlap and would need
 their own crash contract. Legacy images are small, at most 335 inodes per
 group.
 
-Legacy writes remain supported until the [cutover decision](#o6-legacy-cutover).
-A kernel driver never supports legacy formats.
+Legacy images become read-only one release after `astrafs migrate` and
+META2 pass their gates ([O6](#o6-legacy-cutover)). Until then legacy writes
+remain supported. A kernel driver never supports legacy formats.
 
 ## Decision log
 
@@ -1092,6 +1347,11 @@ inode.
 - Unlimited extent length with digests: rejected. Item size would be
   unbounded.
 
+The 64-block limit on items with digests does not limit mapping length.
+The [mapping query](#mapping-query) merges adjacent items that are
+contiguous and share a state, so iomap sees one mapping per contiguous run
+rather than one per 256 KiB.
+
 ### D4 Checksum granularity and placement
 
 **Chosen:** CRC32C per 4 KiB block, bound to its context and stored inline
@@ -1116,14 +1376,21 @@ only to the physical address and allocation generation.
 ### D5 Data write strategy
 
 **Chosen:** copy on write for written blocks, in place for unwritten
-blocks and fresh blocks for holes. Data is flushed before the commit.
+blocks and fresh blocks for holes. Data is flushed before the commit, or
+with it under `DATA_CHECK` ([O5](#o5-journal-flushes-and-log-items)).
+
+Every overwrite of a written block therefore needs a commit. XFS and ext4
+skip their log for an overwrite that changes no allocation or size, so
+their `fdatasync` costs one data write and one flush. Format 2 accepts
+two flushes, or one with `DATA_CHECK`, plus a descriptor, a mapping leaf
+and a bitmap block ([O1](#o1-overwrite-guarantee)).
 
 - Data redo for every write (current): rejected as the only path. It
   writes data twice and limits a transaction to 32 data blocks on Linux.
-  It remains an option for small overwrites in [O1](#o1-overwrite-guarantee).
-- In-place overwrite with digest intents: not chosen. It is weaker and
-  needs another barrier ([O1](#o1-overwrite-guarantee)).
-- In-place overwrite without digests: reserved as `NOCOW` for the owner.
+  It remains a measured option for small overwrites ([O1](#o1-overwrite-guarantee) B).
+- In-place overwrite with digest intents: rejected ([O1](#o1-overwrite-guarantee) C).
+- In-place overwrite without digests: reserved as `NOCOW` behind its
+  incompat bit ([O1](#o1-overwrite-guarantee) D).
 
 ### D6 Metadata updates
 
@@ -1140,7 +1407,8 @@ images. This keeps the CORE5 replay model and the restart states.
 ### D7 Journal
 
 **Chosen:** a ring of descriptors and checksummed images per group. Each
-commit uses one flush. Install and checkpoint are batched.
+commit uses one flush. With `DATA_CHECK`, new data shares that flush.
+Install and checkpoint are batched.
 
 - The current two control blocks: rejected. They need four flushes per
   transaction and install every transaction at once.
@@ -1160,7 +1428,7 @@ commit uses one flush. Install and checkpoint are batched.
 ### D9 Block envelope and parent pointers
 
 **Chosen:** a 64-byte envelope with magic, own address, volume ID, group,
-owner, level and generation. CRC32C stays at byte 4092 as in all current
+owner, owner generation, level and generation. CRC32C stays at byte 4092 as in all current
 formats. Parent pointers hold only addresses.
 
 - CRC at the start of the block (XFS): rejected for consistency with the
@@ -1184,89 +1452,146 @@ creates per second.
 
 **Chosen:** a volatile sequence per inode, as XFS uses. A persisted value
 would add a field and logging without protecting a cache that outlives the
-inode.
+inode. One sequence covers the whole inode, so a merged answer that spans
+many items stays valid until any of them changes.
 
-## Open decisions
+## Decisions
 
-The owner must decide these. Do not decide them silently in an
-implementation.
+The owner recorded these decisions on 2026-12-18. Each entry gives the
+choice, the rejected options with their reasons, and what follows from it.
+An implementation must not change them silently. A change needs a new owner
+decision recorded here.
 
 ### O1 Overwrite guarantee
 
-- **A. Copy on write always.** Keeps per-transaction atomicity.
-  Fragments files under random overwrites. Logs three metadata blocks and
-  a descriptor per small synced overwrite.
-- **B. Hybrid.** Synced overwrites of at most a few blocks go through the
-  journal as data images with their digest. Larger writes use COW. This
-  keeps atomicity and avoids fragmentation for small writes. Small writes
-  pay a deferred home write.
-- **C. In place with digest intents.** Logs old and new digests before the
-  data write. In-flight blocks may tear. Needs an extra flush.
-- **D. `NOCOW` files without digests.** An opt-in per file. No integrity
-  for those files and no atomic overwrite.
+**Decided 2026-12-18:** A, copy on write always, is the default.
 
-**Recommendation:** A as the default and B behind measurements in META2.
-Keep D reserved until the owner wants it. Reject C.
+- **A. Copy on write always.** Chosen. Every block in a transaction
+  switches from old to new together. Random overwrites fragment files.
+- **B. Hybrid.** Kept as an option that META2 measures. Synced overwrites
+  of at most a few blocks would go through the journal as data images with
+  their digests. This avoids fragmentation for small writes and pays a
+  deferred home write. Because no data is written outside the ring, such an
+  overwrite commits with one flush even without `DATA_CHECK`.
+- **D. `NOCOW` files without digests.** Kept reserved behind incompat bit 2
+  as the future escape hatch for databases and virtual machine images.
+  Those files would have no digests and no atomic overwrite. A later owner
+  decision defines and enables it.
+- **C. In place with digest intents.** Rejected. Blocks in flight may tear,
+  so a crash leaves blocks that fail their digests instead of an old or new
+  state, and the scheme needs an extra flush.
+
+Every overwrite of a written block needs a commit under A. When an
+overwrite changes no allocation or size, XFS and ext4 can skip the log, so
+`fdatasync` costs one data write and one flush. Under A, a 4 KiB overwrite
+and `fdatasync` costs two flushes, or one with `DATA_CHECK`, and also writes
+a descriptor, a mapping leaf and a bitmap block. The
+[guardrails](#performance-guardrails) count and time this case. See also
+[data writes](#data-writes) and [D5](#d5-data-write-strategy).
 
 ### O2 Integrity default
 
-- On for new images: consistent with mounting untrusted media safely.
-  Costs CPU per block and about 0.1–1.2% space.
-- Opt-in: faster default, weaker positioning.
+**Decided 2026-12-18:** integrity is on for new images once the INTEGRITY1
+guardrails pass. `mkfs --no-integrity` turns it off. Until then, format-2
+images are created without `INTEGRITY`. If the guardrails fail, the
+default stays off until a later change passes them.
 
-**Recommendation:** on by default once the INTEGRITY1 guardrails pass.
+- **On for new images.** Chosen. It is consistent with mounting untrusted
+  media safely. It costs CPU per block and about 0.1–1.2% of space.
+- **Opt-in.** Rejected. The default would be faster, but most images would
+  then have no detection of data damage.
+
+INTEGRITY1 must add a faster CRC32C in safe Rust with no new dependency,
+such as slicing-by-8, and measure it ([algorithm and CPU cost](#algorithm-and-cpu-cost)).
+An image made with `--no-integrity` cannot use `DATA_CHECK` and does not
+detect lost data writes.
 
 ### O3 Digest algorithms
 
-- CRC32C only.
-- Reserve an 8-byte algorithm such as xxHash64 for lower miss rates.
+**Decided 2026-12-18:** CRC32C only. The algorithm byte at header offset
+105, together with a new incompat bit, can add another algorithm later.
 
-**Recommendation:** CRC32C only. The algorithm byte and an incompat bit
-can add another later.
+- **Reserve an 8-byte algorithm now, such as xxHash64.** Rejected. It
+  would double the digest space and add a second implementation to test.
+  Its lower miss rate does not buy authentication, which stays out of
+  scope.
 
 ### O4 Directory hash key
 
-- One key per volume: simple, one value in the header.
-- One key per directory: limits a leaked key to one directory, costs 16
-  bytes per directory.
-- Unkeyed hash: predictable buckets.
+**Decided 2026-12-18:** one SipHash-2-4 key per volume, stored in the
+header.
 
-**Recommendation:** one key per volume. The bucket cap already bounds the
-work.
+- **One key per directory.** Rejected. It limits a leaked key to one
+  directory but costs 16 bytes per directory. The 7-bit slot already caps
+  every bucket at 128 name comparisons, even with a leaked key.
+- **Unkeyed hash.** Rejected. Anyone could compute collisions and fill a
+  bucket, so that chosen names fail with `ENOSPC`.
 
 ### O5 Journal flushes and log items
 
-- Two flushes per synced operation: data, then commit.
-- One flush with data-check entries: replay reads and verifies new data
-  blocks. Needs `DATA_CHECK` and longer recovery.
-- Byte-range items (`DELTA_LOG`): smaller logs, replay depends on homes.
+**Decided 2026-12-18:** define `DATA_CHECK` now. The format freezes with
+both commit orders defined: two flushes, and one flush with `DATA_CHECK`.
+META2 prototypes both. The [guardrails](#choosing-the-commit-order) choose
+the default once INTEGRITY1 provides digests on the Linux path.
 
-**Recommendation:** freeze with two flushes and whole-block images. Test
-the others only if the guardrails fail.
+- **Two flushes.** Defined: data, then commit. It is the only order for
+  images without `INTEGRITY` and for `NOCOW` files.
+- **One flush with `DATA_CHECK`.** Defined in
+  [data-check commits](#data-check-commits). It requires `INTEGRITY`. The
+  writer issues data blocks, descriptor and images together and flushes
+  once. Replay reads the new data blocks named by logged written items and
+  verifies their digests. A failing block discards that transaction.
+  Replay refuses if a valid transaction chains after it, matching the
+  existing rule.
+- **Freeze with two flushes and leave `DATA_CHECK` undefined.** Rejected.
+  This was the first recommendation. Defining both orders now lets META2
+  prototype them against the frozen format and lets measurements choose.
+- **Byte-range items (`DELTA_LOG`).** Not part of the freeze. They write
+  the fewest log bytes, but replay would depend on home contents. The bit
+  stays reserved and undefined ([D6](#d6-metadata-updates)).
+
+The definition adds a data generation to mapping items, an owner generation
+to the envelope, a flag and a data count to the descriptor, a crash-state
+row and a replay bound. Replay may read twice as many blocks as before
+([recovery bounds](#recovery-bounds)). Damage to new data after the
+acknowledgement behaves differently in the two orders ([risks](#risks)).
 
 ### O6 Legacy cutover
 
-- Keep legacy writes indefinitely: no disruption, two engines to maintain.
-- Read-only after migration ships: one writable engine.
+**Decided 2026-12-18:** legacy images become read-only one release after
+`astrafs migrate` and META2 pass their gates. A kernel driver never
+supports legacy formats.
 
-**Recommendation:** make legacy images read-only one release after
-`astrafs migrate` and META2 pass their gates.
+- **Keep legacy writes indefinitely.** Rejected. Two writable engines
+  would each need maintenance, tests and a crash contract.
+- **Read-only as soon as migration ships.** Rejected. The one-release delay
+  leaves a release in which users can migrate while legacy writes still
+  work.
 
 ### O7 Inode record size
 
-- 256 bytes: 15 per leaf, a 112-byte fork area.
-- 512 bytes: room for inline ACLs and security labels, 7 per leaf.
+**Decided 2026-12-18:** 256 bytes. The header field allows 512 behind a
+later incompat bit.
 
-**Recommendation:** 256 bytes. The header field allows 512 behind an
-incompat bit.
+- **512 bytes.** Rejected. It leaves room for inline ACLs and security
+  labels, but holds 7 records per leaf instead of 15, which about doubles
+  inode tree blocks and scan reads. Attributes that do not fit inline use
+  the attribute fork or tree.
 
 ### O8 Lost metadata writes
 
-- Accept detection by FSCK only, as XFS and ext4 do.
-- Add parent generations and log every path to the root.
+**Decided 2026-12-18:** FSCK alone detects lost metadata writes, as in XFS
+and ext4. Revisit after POWER1.
 
-**Recommendation:** accept FSCK detection. Revisit if POWER1 finds lost
-writes.
+- **Parent generations, logging every path to the root.** Rejected. Each
+  small synced change would log every internal node above the changed
+  leaf ([D9](#d9-block-envelope-and-parent-pointers)), against the
+  guardrails.
+
+Lost data writes are different. Digests catch them, because stale content
+fails its binding ([digest and binding](#digest-and-binding)). Reads return
+`EIO`, and with `DATA_CHECK` replay discards the transaction. Files without
+digests, under `--no-integrity` or `NOCOW`, have no such check.
 
 ## Verification plan
 
@@ -1276,29 +1601,39 @@ none.
 - **Crash matrix.** In the simulator, interrupt each barrier with none,
   all and every prefix and torn subset. Cover create, write into a hole,
   COW overwrite, unwritten conversion, rename with replacement, unlink
-  while open, truncate steps, mkdir and a long symlink. Interrupt replay
-  repeatedly. Compare every outcome with [crash states](#crash-states).
+  while open, truncate steps, mkdir and a long symlink. Run every case in
+  both commit orders. Interrupt replay repeatedly. Compare every outcome
+  with [crash states](#crash-states).
+- **Data-check cases.** Drop, tear or damage each new data block of a
+  data-check transaction, before and after the acknowledgement. Check the
+  discard, the refusal when a transaction follows, and the report. Check
+  that a reused block never receives new content while its transaction is
+  live.
 - **Fault injection.** Inject I/O errors and failed flushes at each
   barrier. Add torn writes at 512-byte granularity, misdirected writes,
   dropped data writes, stale ring blocks from an earlier lap and bit flips
-  in every structure.
+  in every structure. Add data counts that disagree with the items and
+  rings whose counts exceed `J - 2`.
+- **Probe limits.** Images with `J * N` above 65,536 are refused before any
+  journal read, and the message names both values.
 - **Fuzzing.** Run every target in [untrusted images](#untrusted-images)
   in the test workspace. Check for no panic, bounded allocation, bounded
   steps and typed errors.
 - **Model tests.** Compare each tree kind with an ordered map through
   splits and merges. Compare allocation with a bitmap model and the
   namespace with a model of links and cycles. Compare mappings with a
-  block model covering holes, unwritten blocks, COW and tails. Show that a
-  digest fails after moving a block to another inode, offset or allocation
-  generation.
+  block model covering holes, unwritten blocks, COW and tails. Compare
+  mapping query answers with the model, including merges across items and
+  the stop after 16 leaves. Show that a digest fails after moving a block
+  to another inode, offset or allocation generation.
 - **Golden images.** Check in small images: fresh, populated, and each
-  feature combination. Record expected block bytes and check output. Keep
-  legacy images for migration. A future kernel decoder must accept the
-  same images.
+  feature combination, including `DATA_CHECK` and `--no-integrity`. Record
+  expected block bytes and check output. Keep legacy images for migration.
+  A future kernel decoder must accept the same images.
 - **FSCK cases.** Violate each decoder rule once. Add double ownership,
   leaks, link count errors, orphan mismatches, wrong keys, cycles,
-  digest damage, stale allocation generations, summary drift and ring
-  contradictions.
+  digest damage, stale allocation or data generations, summary drift and
+  ring contradictions.
 - **fstests.** Repeat the FSTESTS1 run and compare with its baseline.
 
 ## Performance guardrails
@@ -1324,88 +1659,161 @@ PERF1 counted the version 3 traffic. A 4 KiB overwrite writes 16 KiB with
 writes 24 KiB with 5 flushes. [PERF2](perf2.md#five-barriers) found that
 flushes take 82.9% of overwrite time and 69.2% of rename time.
 
+PERF1 did not measure `fdatasync`. The v3 FUSE mount ignores the
+`datasync` flag ([callbacks.rs](../platform/linux/src/mount/callbacks.rs)),
+so its `fdatasync` takes the `fsync` path. This document assumes the v3
+`fdatasync` rate equals its `fsync` rate. That is an estimate, not a
+measurement.
+
 ### Deterministic limits
 
-These run in the simulator, in CI, with integrity on.
+These run in the simulator, in CI, with integrity on. With integrity off
+only the two-flush column applies.
 
-| Synced operation | Flushes at most | Bytes at sync time at most | Basis |
-| --- | ---: | ---: | --- |
-| 4 KiB COW overwrite | 2 | 20 KiB | data, descriptor, mapping leaf, bitmap block, inode leaf |
-| 4 KiB hybrid overwrite (O1 B) | 2 | 16 KiB | descriptor, data image, mapping leaf, inode leaf |
-| 128 KiB overwrite | 2 | 144 KiB | 32 data blocks plus four log blocks |
-| Rename in one directory | 2 | 16 KiB | descriptor, directory leaf, up to two inode leaves |
+| Synced operation | Flushes, two-flush order | Flushes, `DATA_CHECK` | Bytes at sync time at most | Basis |
+| --- | ---: | ---: | ---: | --- |
+| 4 KiB COW overwrite and `fsync` | 2 | 1 | 20 KiB | data, descriptor, mapping leaf, bitmap block, inode leaf |
+| 4 KiB COW overwrite and `fdatasync` | 2 | 1 | 16 KiB | data, descriptor, mapping leaf, bitmap block; for inline items the inode leaf replaces the mapping leaf |
+| 4 KiB hybrid overwrite and `fsync` (O1 B) | 1 | 1 | 16 KiB | descriptor, data image, mapping leaf, inode leaf; no data outside the ring |
+| 4 KiB hybrid overwrite and `fdatasync` (O1 B) | 1 | 1 | 12 KiB | descriptor, data image, mapping leaf |
+| 128 KiB overwrite and sync | 2 | 1 | 144 KiB | 32 data blocks plus four log blocks |
+| Rename in one directory | 1 | 1 | 16 KiB | no data; descriptor, directory leaf, up to two inode leaves |
+
+The rows assume that the allocator finds the new block in the old block's
+bitmap block, which the test arranges. Otherwise one more bitmap block is
+logged. The rename row assumes a directory of one leaf.
 
 Deferred home writes are counted and reported separately. In the worst
 case they add one home write per logged metadata block. Repeated changes to
-a hot block share one home write per checkpoint.
+a hot block share one home write per checkpoint. The hybrid rows add one
+deferred home write per data image.
 
 ### Timed limits
 
 Run in the PERF1 guest with both builds, or on PERF5 hardware. Use
-matched trials and counters off.
+matched trials and counters off. Each run measures XFS on the same guest
+and reports the XFS ratio for every workload.
 
-| Workload | Must not fall below | Expected | Basis of the expectation |
-| --- | --- | --- | --- |
-| First random 4 KiB read, integrity off | 0.95 × v3 | about 1.0 × | same read path once the mapping is cached |
-| First random 4 KiB read, integrity on | 0.90 × v3 | about 0.96 × | about 6 µs of CRC on 158.42 µs |
-| 4 KiB overwrite and `fsync` | 1.0 × v3 | about 2.0 × | `1 / (0.171 + 0.829 * 2/5)` with constant flush cost |
-| 128 KiB overwrite and sync | 1.0 × v3 | above 1.0 × | fewer flushes and 45% fewer bytes; no flush share measured |
-| Rename and directory sync | 1.0 × v3 | about 1.7 × | `1 / (0.308 + 0.692 * 2/5)` |
-| Peak memory, 1,000 versus 1,000,000 files | difference within the cache budget | | on-demand metadata |
+| Workload | Must not fall below | Expected versus v3 | Expected XFS advantage | Basis of the expectation |
+| --- | --- | --- | --- | --- |
+| First random 4 KiB read, integrity off | 0.95 × v3 | about 1.0× | about 4.2× | same read path once the mapping is cached |
+| First random 4 KiB read, integrity on | 0.90 × v3 | about 0.96× | about 4.4× | about 6 µs of bytewise CRC on 158.42 µs; a faster CRC lowers it |
+| 4 KiB overwrite and `fsync`, two flushes | 1.0 × v3 | about 1.99× | about 4.0× | `1 / (0.171 + 0.829 * 2/5)` |
+| 4 KiB overwrite and `fsync`, `DATA_CHECK` | 1.0 × v3 | about 2.97× | about 2.7× | `1 / (0.171 + 0.829 * 1/5)` |
+| 4 KiB overwrite and `fdatasync`, two flushes | 1.0 × v3 | about 1.99× | not estimated | same flushes as `fsync`; v3 rate assumed equal to its `fsync` rate |
+| 4 KiB overwrite and `fdatasync`, `DATA_CHECK` | 1.0 × v3 | about 2.97× | not estimated | same flushes as `fsync`; v3 rate assumed equal to its `fsync` rate |
+| 128 KiB overwrite and sync | 1.0 × v3 | above 1.0× | below 8.25× | fewer flushes and 45% fewer bytes; no flush share measured |
+| Rename and directory sync | 1.0 × v3 | about 2.24× | about 4.4× | `1 / (0.308 + 0.692 * 1/5)`; no data, so one flush in either order |
 
-The expected values are estimates. They assume that the time per flush
-does not change. They are not results. The XFS ratio is reported for each
-workload. Format 2 alone is not expected to close it.
+The expected values are estimates, not results. They assume that the time
+per flush does not change, and they ignore changes in bytes written. The
+expected XFS advantage divides the XFS review ratio by the expected
+speedup, for example `8.00 / 1.99`. XFS `fdatasync` was not measured, so
+that ratio has no estimate. XFS can complete an overwrite and `fdatasync`
+with one data write and one flush, so its advantage there is expected to
+be larger than for `fsync`. That expectation is qualitative. Format 2 alone
+is not expected to close the gap to XFS.
+
+Peak memory with 1,000 versus 1,000,000 files must differ by no more than
+the cache budget, because metadata loads on demand. Kernel memory in XFS is
+not comparable, so this check has no XFS ratio.
+
+### Choosing the commit order
+
+These rules choose the default order for new images with integrity on.
+Images without `INTEGRITY` always use two flushes.
+
+1. Both orders must pass every deterministic limit, the crash matrix and
+   the data-check cases.
+2. Both orders run the timed workloads in the same matched trials.
+3. `DATA_CHECK` becomes the default only if it passes every timed limit,
+   and if its median over six matched trials beats two-flush order on both
+   4 KiB `fsync` and `fdatasync`, in at least five of the six trial pairs.
+   Otherwise two flushes stay the default.
+4. Replay time for a full default ring is reported for both orders, with
+   and without damaged data blocks.
 
 ## Implementation plan
 
 FSTESTS1 runs first. Each stage below is a separate review with its own
 tests. No stage changes the default format until its guardrails pass.
 
-1. **META2a: codecs.** Envelope, header version 2, anchor, nodes,
-   leaves, bitmap, summary and journal 5 records. Add fuzz targets and
-   golden vectors. Nothing mounts.
-2. **META2b: journal 5.** Ring commit, replay, deferred install and
-   checkpoint in the simulator. Crash matrix for metadata-only operations.
+1. **META2a: codecs.** Envelope with owner generation, header version 2
+   with the `J * N` rule, anchor, nodes, leaves with data generations,
+   bitmap, summary, and journal 5 records with data-check fields. Add fuzz
+   targets and golden vectors. Nothing mounts. The format is frozen when
+   these codecs and golden vectors confirm the layout.
+2. **META2b: journal 5.** Ring commit in both orders, replay with
+   data-check verification, deferred install and checkpoint in the
+   simulator. The data-check prototype computes digests with the core's
+   CRC32C. Crash matrix for metadata-only operations and data-check cases.
    Format-2 `mkfs`.
 3. **META2c: trees and data.** Inode, directory, mapping and orphan trees
-   loaded on demand. Copy on write, unwritten blocks and the mapping query.
-   FSCK for format 2. Linux mount behind an option. Remove the fixed
-   tables on that path.
-4. **INTEGRITY1.** Digests, binding, verification on read, `check
-   --data`, damage reporting and the integrity flag. Measure CPU and
-   write amplification against the guardrails.
+   loaded on demand. Copy on write, unwritten blocks and the merging
+   mapping query. FSCK for format 2. Linux mount behind an option. Remove
+   the fixed tables on that path. Check the deterministic limits in both
+   orders.
+4. **INTEGRITY1.** Digests and binding on the Linux path, verification on
+   read, `check --data`, damage reporting, the integrity flag and
+   `mkfs --no-integrity`. Add a faster CRC32C in safe Rust with no new
+   dependency, such as slicing-by-8, and measure it against the bytewise
+   table. Measure CPU and write amplification against the guardrails. Run
+   the timed comparison of both commit orders and set the defaults.
 5. **POSIX1.** Persist owners, modes, timestamps, birth time and
    generations. Add symlinks, device nodes, FIFOs and sockets. Enforce
    permissions in the mount.
-6. **Migration.** `astrafs migrate` with a compare mode, then the legacy
-   cutover chosen in [O6](#o6-legacy-cutover).
+6. **Migration.** `astrafs migrate` with a compare mode. Legacy images
+   become read-only one release after migration and META2 pass their gates
+   ([O6](#o6-legacy-cutover)).
 7. **POSIX2.** Extended attributes, ACLs and quotas within the
    reservations above.
 
-KCORE1 then builds the kernel-facing core on format 2 only.
+KCORE1 then builds the kernel-facing core on format 2 only. It must settle
+stable pages and verification before up-to-date folios
+([data checksums in the kernel](#data-checksums-in-the-kernel)).
 
 ## Risks
 
 - **Small synced writes.** COW logs more metadata blocks than today's data
   redo. Bytes at sync time may rise from 16 KiB to 20 KiB. If fewer
-  flushes do not offset that, O1 B or O5 must change the design.
+  flushes do not offset that, the measured options decide: the hybrid
+  ([O1](#o1-overwrite-guarantee) B) or one-flush commits
+  ([O5](#o5-journal-flushes-and-log-items)).
+- **`fdatasync` after overwrites.** XFS and ext4 skip their log when an
+  overwrite changes no allocation or size. Format 2 always commits, so it
+  cannot match their `fdatasync` cost per overwrite. Only `NOCOW`, which is
+  reserved, would remove the commit.
+- **Data-check rollback.** With `DATA_CHECK`, damage to a new data block
+  after the acknowledgement makes replay discard an acknowledged
+  transaction, with every operation that shared it. If a later transaction
+  follows, the volume is refused until repair. Two-flush order reports the
+  same damage as `EIO` on that block only. Replay reports every discard. A
+  repair option that keeps such a transaction and marks the damaged blocks
+  is later work. The commit-order choice should weigh this.
 - **Fragmentation.** Random overwrites can leave one item per block.
   Large files then cost more metadata and lose sequential read speed until
   defragmentation exists.
 - **COW on a full volume.** Overwrites fail without free space. The
-  reserve size is an estimate.
+  reserve size is an estimate. The data-check reuse rule keeps more blocks
+  busy until the next checkpoint.
 - **Lost metadata writes.** These are detected only by FSCK
-  ([O8](#o8-lost-metadata-writes)).
+  ([O8](#o8-lost-metadata-writes)) until POWER1 is reviewed.
 - **fuse-iomap.** Kernel-direct reads bypass digest verification.
   Kernel-direct writes need the server to read data back to compute
   digests. Either way, FUSEIOMAP1 has extra cost or a stated gap.
-- **CRC speed.** The core's CRC is bytewise and unsafe-free. Without a
-  faster safe implementation, integrity costs more CPU than the estimate.
+- **Kernel data checksums.** Stable pages make stores wait for writeback,
+  and no precedent for verified buffered reads through iomap was confirmed
+  ([data checksums in the kernel](#data-checksums-in-the-kernel)). KCORE1
+  must settle both.
+- **CRC speed.** The core's CRC is bytewise and unsafe-free. INTEGRITY1
+  must add a faster safe implementation ([O2](#o2-integrity-default)). If
+  it misses the guardrails, integrity stays off by default.
 - **Pinned memory.** Deferred install keeps up to `J - 2` blocks per group in
   memory unless checkpoints run early.
-- **Hostile parameters.** A large `J` and many groups raise replay work.
-  Admission limits must cap them before replay.
+- **Replay size.** This is now a rule. The probe refuses `J * N` above
+  65,536 before replay, which caps replay reads at 256 MiB per volume, or
+  512 MiB with `DATA_CHECK`. How long those reads take on slow media is not
+  measured.
 - **Scope.** This design replaces most of the on-disk code. The staged
   plan keeps every stage reviewable, and legacy formats stay unchanged
   until migration passes.

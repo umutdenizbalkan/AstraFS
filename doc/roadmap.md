@@ -26,9 +26,11 @@ combined sparse mapping schedule in both cache modes. It found no
 production defect. Real hardware, sustained reclaim, forced teardown and
 physical power loss remain open.
 
-[AFS-FORMAT1](format1.md) is ready for review. It designs one versioned
-on-disk layout for dynamic metadata, file data outside the journal,
-per-block data digests and POSIX attributes. It changes no code. See the
+[AFS-FORMAT1](format1.md) specifies one versioned on-disk layout for
+dynamic metadata, file data outside the journal, per-block data digests and
+POSIX attributes. The owner recorded its [decisions](format1.md#decisions)
+on 2026-12-18. The format freezes once META2a's codecs and golden vectors
+confirm the layout. It changes no code. See the
 [mainline track](#mainline-track) for its place in the order.
 
 [AFS-TOOLS1 · #28](https://github.com/umutdenizbalkan/AstraFS/pull/28) adds the [unified image CLI](management.md). It shares the
@@ -42,8 +44,8 @@ changing publication, drain or sync boundaries.
 
 ## Production roadmap
 
-**AFS-LINUX2 is complete. AFS-FSTESTS1 is next, then the
-[FORMAT1](format1.md) review.** The [mainline track](#mainline-track)
+**AFS-LINUX2 and the [FORMAT1](format1.md) specification are complete.
+AFS-FSTESTS1 is next, then the FORMAT1 implementation stages.** The [mainline track](#mainline-track)
 sets the current order. The tables below show dependencies between the
 qualification milestones. META1, META2, INTEGRITY1 and POSIX1 now
 implement the FORMAT1 design. A device or performance milestone can wait
@@ -72,8 +74,8 @@ gate in POWER1.
 
 | Order | Milestone | Evidence to collect |
 | ---: | --- | --- |
-| 6 | AFS-INTEGRITY1 | Implement the [FORMAT1 integrity design](format1.md#file-data-integrity). Test persistent checksums bound to file, range and version, atomic data and checksum updates, corruption detection, read errors and offline scrubbing. Measure CPU and write amplification. Specify the separate threat model for authentication. |
-| 7 | AFS-META1 | Accept the [FORMAT1 layout](format1.md) after its [open decisions](format1.md#open-decisions). It specifies versioned dynamic metadata, durable roots, block ownership, space reservations, bounded traversal, integrity records, compatibility, refusal, crash states and migration from existing layouts. |
+| 6 | AFS-INTEGRITY1 | Implement the [FORMAT1 integrity design](format1.md#file-data-integrity). Test persistent checksums bound to file, range and version, atomic data and checksum updates, corruption detection, read errors and offline scrubbing. Add a faster CRC32C in safe Rust with no new dependency and measure it. Add `mkfs --no-integrity`. Measure CPU and write amplification, and time both commit orders to [choose the default](format1.md#choosing-the-commit-order). Specify the separate threat model for authentication. |
+| 7 | AFS-META1 | Accept the [FORMAT1 layout](format1.md) with its recorded [decisions](format1.md#decisions), and freeze it once META2a's codecs and golden vectors confirm it. It specifies versioned dynamic metadata, durable roots, block ownership, space reservations, bounded traversal, integrity records, compatibility, refusal, crash states and migration from existing layouts. |
 | 8 | AFS-META2 | Implement [FORMAT1 stages 1–3](format1.md#implementation-plan): growth beyond the fixed catalog within a group. Test exhaustion, interrupted root publication, recovery, delayed reclamation, stale page reuse and independent offline ownership checks. Verify old formats against the META1 contract. |
 
 FORMAT1 places the integrity records and dynamic metadata in one
@@ -194,17 +196,25 @@ These observations date from 2026-12-17.
    - Verifies a reproducible baseline and the reason for each exclusion.
    - Excludes fixes and new features.
    - FORMAT1 implementation does not land before this baseline exists.
-2. **AFS-FORMAT1** — Review [format 2](format1.md) and settle its
-   [open decisions](format1.md#open-decisions). Then implement it as
-   META2, INTEGRITY1 and POSIX1 in the [staged plan](format1.md#implementation-plan).
-   - Verifies the reviewed layout. Each implementation stage verifies its
-     own crash matrix, fuzz targets, golden images and guardrails.
+2. **AFS-FORMAT1** — Specify [format 2](format1.md) and record its
+   [decisions](format1.md#decisions), done on 2026-12-18. Then implement it
+   as META2, INTEGRITY1 and POSIX1 in the [staged plan](format1.md#implementation-plan).
+   The format freezes once META2a's codecs and golden vectors confirm the
+   layout.
+   - Verifies the recorded decisions now and the frozen layout after
+     META2a. Each implementation stage verifies its own crash matrix, fuzz
+     targets, golden images and guardrails.
    - Excludes kernel code, shared namespaces and authentication.
 3. **AFS-KCORE1** — Make the core usable inside a kernel module. Support
    format 2 only. Use fallible allocation everywhere and bound stack use.
    Keep input paths free of panics. Build with the kernel's Rust toolchain.
+   Settle the [kernel needs for data digests](format1.md#data-checksums-in-the-kernel):
+   stable pages during writeback, so that an `mmap` store cannot change a
+   block between digest computation and the device write, and verification
+   before a folio is marked up to date.
    - Verifies a kernel-compatible build, the fuzz corpus and no panics on
-     hostile images.
+     hostile images. It records how the driver uses iomap's read, direct
+     I/O and writeback hooks for digests.
    - Excludes the module itself and VFS glue.
 4. **AFS-FUSEIOMAP1** — Serve format-2 mappings through fuse-iomap where
    the kernel offers it. Compare it with classic FUSE, including the

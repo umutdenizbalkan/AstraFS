@@ -56,17 +56,27 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   revision and configuration. Verifies a reproducible baseline and the
   reason for each exclusion. Excludes fixes and new features. FORMAT1
   implementation waits for this baseline.
-- [ ] **AFS-FORMAT1** — Review the [format 2 design](format1.md) and
-  settle its [open decisions](format1.md#open-decisions). The design
-  covers layouts, limits, transactions, integrity, POSIX attributes,
-  migration, verification and [pre-registered guardrails](format1.md#performance-guardrails).
-  Verifies a reviewed freeze candidate. Excludes code, tests and on-disk
-  changes. META2, INTEGRITY1 and POSIX1 implement it.
+- [x] **AFS-FORMAT1 specification** — Specify [format 2](format1.md) and
+  record the owner's [decisions](format1.md#decisions) of 2026-12-18. The
+  specification covers layouts, limits, transactions, both commit orders
+  including [data-check commits](format1.md#data-check-commits), integrity,
+  POSIX attributes, migration, verification and
+  [pre-registered guardrails](format1.md#performance-guardrails). Verifies
+  that each decision records its choice, date and rejected options, and
+  that every relative link resolves. Excludes code, tests, on-disk changes
+  and measurements.
+- [ ] **AFS-FORMAT1 format frozen** — Freeze format 2 once META2a's codecs
+  and golden vectors confirm the layout. Until then the specification is a
+  freeze candidate. META2, INTEGRITY1 and POSIX1 implement it.
 - [ ] **AFS-KCORE1** — Make the core usable inside a kernel module.
   Support format 2 only, use fallible allocation everywhere, bound stack
-  use and keep input paths free of panics. Verifies a build with the
-  kernel's Rust toolchain and the fuzz corpus on hostile images. Excludes
-  the module and VFS glue.
+  use and keep input paths free of panics. Settle the
+  [kernel needs for data digests](format1.md#data-checksums-in-the-kernel):
+  stable pages during writeback, so that a store cannot change a block
+  between digest and device write, and verification before a folio is
+  marked up to date. Verifies a build with the kernel's Rust toolchain,
+  the fuzz corpus on hostile images and a design for both digest needs.
+  Excludes the module and VFS glue.
 - [ ] **AFS-FUSEIOMAP1** — Serve format-2 mappings through fuse-iomap
   where the kernel offers it. Compare it with classic FUSE. Verifies the
   data path, mapping invalidation and the [integrity gap](format1.md#risks),
@@ -127,8 +137,9 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   Each mount selects one root. This milestone exercised one writer at a time.
 - [ ] **AFS-META1** — Define [dynamic metadata](roadmap.md#integrity-and-metadata),
   durable roots, page ownership, reachability, integrity records, transaction
-  budgets, migration and safe reclamation. [FORMAT1](format1.md) proposes
-  this definition. Check it when the owner accepts that design.
+  budgets, migration and safe reclamation. [FORMAT1](format1.md) gives
+  this definition, and the owner recorded its [decisions](format1.md#decisions)
+  on 2026-12-18. Check it when the format freezes after META2a.
 - [ ] **AFS-META2** — Implement growth past fixed catalog reservations.
   Exercise exhaustion, interrupted publication, page reuse, compatibility
   and bounded recovery. Cross-group allocation stays separate. Follow
@@ -372,12 +383,17 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
 - [ ] **AFS-INTEGRITY1** — Detect post-checkpoint data corruption and verify
   atomic checksum updates. Define offline scrubbing and refusal when no
   trustworthy copy survives. Evaluate authentication separately. Follow
-  the [FORMAT1 integrity design](format1.md#file-data-integrity).
+  the [FORMAT1 integrity design](format1.md#file-data-integrity). Add a
+  faster CRC32C in safe Rust with no new dependency, such as slicing-by-8,
+  and measure it. Add `mkfs --no-integrity`. Time both commit orders and
+  [choose the default](format1.md#choosing-the-commit-order).
 - [ ] **AFS-SOAK1** — Exercise long mixed workloads, near-full volumes,
   reclaim and interrupted recovery against an independent model.
 - [ ] **AFS-POWER1** — Qualify physical loss of power on each supported
   storage stack. Compare restart outcomes against an external record
   of acknowledged operations. See the [qualification plan](roadmap.md#linux-behavior-and-qualification).
+  Then revisit [lost metadata writes](format1.md#o8-lost-metadata-writes),
+  which format 2 leaves to FSCK.
 
 ## Performance and storage experiments
 
