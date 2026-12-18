@@ -4,6 +4,12 @@
 needs independent evidence before a production recommendation. Keep
 milestone history and implementation tasks in the [work checklist](TODO.md).
 
+The [production roadmap](roadmap.md#production-roadmap) maps these gates
+to planned work. LINUX2 and MEDIA1 cover controlled failures. MEDIA2
+checks a disposable drive. SOAK1 and POWER1 require separate evidence
+for sustained workloads and physical power loss. Keep each unsupported
+operation and untested storage stack explicit.
+
 ## Image integrity and recovery
 
 - [ ] Establish bounded parsing and recovery on untrusted images, including
