@@ -140,7 +140,7 @@ report the Unix epoch. Use this for single-user testing only.
 | Links and directory changes | Hard links, mkdir, rmdir, unlink and atomic in-group rename including replacement and `RENAME_NOREPLACE`. Directory cycles fail with `EINVAL`. Unsupported rename flags return `EOPNOTSUPP`. |
 | Capacity | Data or catalog exhaustion returns `ENOSPC`. The fixed catalog reservation may fill first. Statfs reports data blocks and leaves inode limits unspecified. |
 | Handles | 256 simultaneous user opens including directories. Exhaustion returns `EMFILE`. Unknown or mismatched handles return `EBADF`. A separate limit of 1024 distinct retained lookup IDs bounds directory tombstones. |
-| Sync and errors | File sync, data-only sync and directory sync issue a whole-group barrier. A poisoned journal rejects further operations with `EIO`. A reported backing I/O error can require reopening. |
+| Sync and errors | File sync, data-only sync and directory sync issue a whole-group barrier. The first backing error latches the session. Only an interrupted flush is restarted. Later mutations and syncs return `EIO`. [LINUX2](linux2.md#failure-matrix) maps each failing phase to its caller and restart state. |
 | Space reservation and hole punching | `fallocate` returns `EOPNOTSUPP`. [HARDEN5](harden5.md) checks dirty and synced ranges across remount. |
 | Interrupts | A delivered interrupt can claim an outstanding read reply. Backing I/O still drains. Mutations keep their normal commit and error handling. |
 | Outside this pass | No persistent permission changes, ACLs, xattrs, quotas, symlinks, exchange rename, special files or raw-device backend. Unsupported callbacks use FUSE defaults. |
@@ -172,11 +172,18 @@ uses a private inode pin for that read. In either mode, writable shared
 mappings can dirty pages. Only kernel-marked delayed writes may use the
 target inode pin in place of a guessed handle. Check `msync(MS_SYNC)`
 and file sync for delayed errors including `ENOSPC`. Unsynced dirty data
-can disappear on daemon loss.
+can disappear on daemon loss. Linux reports a refused delayed write once
+per open file description. The page cache can still show the refused
+bytes, and a later successful sync elsewhere does not prove they were
+stored. Allocator exhaustion fails only its request. The same errno from
+the backing file stops the session. See [both kinds of
+ENOSPC](linux2.md#two-kinds-of-enospc).
 
 On backing I/O failure, stop using the session and check the daemon's
 exit status after unmount. [A failed publication](harden2.md#backing-errors)
-can leave either the old checkpoint or a committed transaction. Preserve
+can leave either the old checkpoint or a committed transaction. A failed
+caller sync and a failed final shutdown sync are reported even when
+the new checkpoint already survived. Preserve
 the image and inspect a copy before deciding how to recover. Blindly
 resubmitting an operation can repeat a committed change. Neither mode
 protects against a backing store that breaks flush ordering.
@@ -190,7 +197,7 @@ cargo test --locked -p astrafs-linux --test mounted -- --ignored --test-threads=
 
 The ordinary suite runs [image and recovery tests](../platform/linux/tests/images.rs)
 and [adapter tests](../platform/linux/src/mount/tests.rs) without FUSE access.
-The second command runs thirteen [kernel mount tests](../platform/linux/tests/mounted.rs).
+The second command runs 32 [kernel mount tests](../platform/linux/tests/mounted.rs).
 The backing fault tests require two simultaneous user FUSE mounts.
 [Linux CI](../.github/workflows/linux.yml) runs these in a dedicated job.
 They cover both cache modes, replacement of an open file, cross-directory
@@ -201,7 +208,9 @@ check copied bytes, delayed errors, failed shutdown and subsequent recovery
 in both modes. The paged test grows a four-page catalog, moves a file,
 shrinks the catalog and checks its bytes across both cache modes.
 [Incremental tests](core9.md#verification) check overwrites and failed
-syncs across the same modes.
+syncs across the same modes. [LINUX2 tests](linux2.md) add one-shot
+backing faults, each durability call, a failing second root and a
+combined sparse mapping schedule with offline recovery checks.
 
 The [overlap test](conc1.md#verification) requires two backing reads to
 arrive before either is answered, with independent files and reversed replies.

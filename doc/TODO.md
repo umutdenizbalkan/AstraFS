@@ -237,6 +237,16 @@ while dedicated read qualification remains open.
   bounded pressure in both cache modes. Verify hole-punch refusal, read
   cancellation with all workers occupied and progress after backing I/O
   drains. Extend [admission and grouped repair properties](harden5.md#recovery-admission).
+- [x] **AFS-LINUX2** — Inject [one-shot backing failures](linux2.md#failure-matrix)
+  at each journal phase, caller sync and shutdown in both cache modes.
+  Check [each durability call](linux2.md#durability-calls), [a failing
+  second root](linux2.md#two-roots) and [predicted recovery](linux2.md#predicted-recovery).
+  Combine [dirty mappings, sparse copies, truncate, regrowth and refused
+  hole punches](linux2.md#combined-sparse-schedule) under bounded pressure.
+  Real hardware, sustained reclaim, forced teardown and power loss remain open.
+- [ ] Race a sibling request past its final check against another group's
+  failure. Report a failed final shutdown sync with the same phase
+  sentence as other [backing failures](linux2.md#limitations).
 - [ ] **AFS-LINUX2** — Extend delayed error and uncertain sync tests in both
   cache modes. Combine dirty mappings, sparse copies, truncate, regrowth and
   refused hole punching under pressure. Verify recovery and remounted bytes.

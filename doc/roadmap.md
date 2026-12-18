@@ -19,6 +19,13 @@ The changes above have merged. The [XFS review](xfs-review.md)
 explains which comparisons have matching workloads, and why a fixed wait
 cannot help the single-client control. Mounted durability remains unchanged.
 
+[AFS-LINUX2](linux2.md) is ready for review. It checks one-shot backing
+failures, each durability call, a failing second root, predicted recovery
+and a combined sparse mapping schedule in both cache modes. It found no
+production defect. Real hardware, sustained reclaim, forced teardown and
+physical power loss remain open. MEDIA1 still needs an approved disposable
+virtual block device.
+
 [AFS-TOOLS1 · #28](https://github.com/umutdenizbalkan/AstraFS/pull/28) adds the [unified image CLI](management.md). It shares the
 Linux operations with `astrafs-linux` and preserves the legacy command grammar.
 

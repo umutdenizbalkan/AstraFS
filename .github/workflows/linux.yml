@@ -264,6 +264,7 @@ jobs:
           cargo +stable test --locked -p astrafs-linux --features deferred-admission
           cargo +stable test --locked -p astrafs-linux --features deferred-admission --test mounted -- --ignored --test-threads=1
           cargo +stable test --locked -p astrafs-linux --features perf-counters,deferred-admission --lib mount::
+          cargo +stable test --locked -p astrafs-linux --features perf-counters,deferred-admission --test mounted -- --ignored --test-threads=1
       - name: Run balanced smoke trials and calibrate one handoff
         shell: bash
         run: |
@@ -445,6 +446,13 @@ jobs:
           test -r /dev/fuse && test -w /dev/fuse
       - name: Test both CLIs, single and concurrent mounts, shared errors and restart
         run: cargo +stable test --locked -p astrafs-linux --test mounted -- --ignored --test-threads=1 --nocapture
+      - name: Repeat LINUX2 failure delivery and the combined sparse schedule
+        shell: bash
+        run: |
+          set -euo pipefail
+          for round in 1 2 3; do
+            cargo +stable test --locked -p astrafs-linux --test mounted -- --ignored --test-threads=1 delivery:: sparse::schedule
+          done
       - name: Exercise the mounted PERF1 workload without timing thresholds
         run: |
           cargo +stable run --quiet --locked --release -p astrafs-linux --features perf-counters --example perf -- fuse "$RUNNER_TEMP" 1 > "$RUNNER_TEMP/perf.csv"

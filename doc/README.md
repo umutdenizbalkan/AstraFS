@@ -74,6 +74,14 @@ See the [trial rows](read1.csv), [paired summaries](read1-pairs.csv) and
 [handoff calibration](read1-wake.csv). Mounted defaults are unchanged.
 Dedicated hardware qualification remains open.
 
+[AFS-LINUX2](linux2.md) injects one-shot backing failures at each journal
+phase, at caller sync and at shutdown in both cache modes. AstraFS
+latches the first error without a retry. Each failure reaches its caller
+and the daemon's exit status, and recovery matches a prediction made from
+the surviving bytes. A second root reports the shared failure. A combined
+sparse schedule checks dirty mappings, truncation, regrowth and refused
+hole punches against a byte oracle across remount. No production code changed.
+
 [AFS-FSCK1](fsck.md) powers `astrafs check IMAGE` for unmounted images.
 It checks every group's restart view, counts reachable names and verifies
 the data partition without writing, flushing or replaying.

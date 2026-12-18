@@ -28,7 +28,9 @@ operation and untested storage stack explicit.
 - [ ] Qualify durability and failure reporting on each supported backing
   stack. Include physical power interruption, delayed errors, mixed writes
   and repeated recovery. [HARDEN2](harden2.md#backing-errors) controls the
-  surviving bytes in a test filesystem.
+  surviving bytes in a test filesystem. [LINUX2](linux2.md#failure-matrix)
+  adds one-shot faults at each phase, caller and shutdown sync failures and
+  recovery predicted from the surviving bytes. No device has been tested.
 - [x] Ship [read-only consistency diagnosis](fsck.md#verification) for
   single-group v1–v3 images.
 - [x] Check [v4 group ownership](group1.md#verification) in read-only
@@ -55,12 +57,15 @@ operation and untested storage stack explicit.
 
 - [ ] Validate the supported operation and permission model, including
   partial writes across commits, namespace persistence, error delivery,
-  mount lifecycle and resource exhaustion.
+  mount lifecycle and resource exhaustion. [LINUX2](linux2.md#durability-calls)
+  traces error delivery for each durability call and both kinds of `ENOSPC`.
 - [ ] Demonstrate consistent reads and copies under concurrent mapping,
   truncate, invalidation and memory pressure. Keep the [AFS-F01 regression](harden2.md#sparse-copy-correctness)
   in both cache modes whenever the seek policy changes. [HARDEN5](harden5.md)
-  covers selected schedules and bounded pressure. Sustained reclaim,
-  arbitrary dirty ranges and real hole punching remain open.
+  covers selected schedules and bounded pressure. [LINUX2](linux2.md#combined-sparse-schedule)
+  combines them with a byte oracle across remount under a private memory
+  limit. Sustained reclaim, arbitrary dirty ranges and real hole punching
+  remain open.
 - [ ] Verify publication and reclamation with parallel readers and writers,
   ordered locking, cancellation, stale completions, cross-group operations
   and bounded progress. [CONC1](conc1.md) covers parallel file reads,

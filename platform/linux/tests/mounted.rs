@@ -110,7 +110,8 @@ impl Mounted {
         }
     }
 
-    fn unmount(mut self, expected_error: Option<&str>) {
+    /// Unmount every root, then return the daemon's exit code and diagnostics.
+    fn stop(mut self) -> (Option<i32>, String) {
         self.detach_peer();
         assert!(
             Command::new("fusermount3")
@@ -122,12 +123,12 @@ impl Mounted {
         );
         self.active = false;
         let status = self.daemon.wait().unwrap();
-        let log = self.diagnostics();
-        assert_eq!(
-            status.code(),
-            Some(i32::from(expected_error.is_some())),
-            "{log}"
-        );
+        (status.code(), self.diagnostics())
+    }
+
+    fn unmount(self, expected_error: Option<&str>) {
+        let (code, log) = self.stop();
+        assert_eq!(code, Some(i32::from(expected_error.is_some())), "{log}");
         if let Some(message) = expected_error {
             assert!(log.contains(message), "expected {message:?} in {log:?}");
         }
@@ -448,6 +449,12 @@ mod sparse;
 
 #[path = "mounted/backing.rs"]
 mod backing;
+
+#[path = "mounted/lower.rs"]
+mod lower;
+
+#[path = "mounted/delivery.rs"]
+mod delivery;
 
 #[test]
 #[ignore = "requires /dev/fuse"]
