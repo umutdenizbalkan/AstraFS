@@ -40,6 +40,16 @@ remain trusted. The adapter uses nix for effective user and group IDs
 and libc constants. The tests additionally borrow descriptors for sparse
 seeks and use directory-relative rename and FIFO creation.
 
+The [FSTESTS1 harness](fstests1.md#harness-design) preloads a test-only C
+library, [mount-source.c](../platform/linux/fstests/mount-source.c), into
+the daemon it starts. The library wraps libc `mount()` and replaces the
+source string `astrafs` with the image path for FUSE mounts, so fstests can
+find its mounts. It reads no request or reply buffers, holds no state and
+passes every other call through unchanged. Cargo never builds it. The
+harness installs it only in disposable test environments, never with the
+image CLI. [Linux CI](../.github/workflows/linux.yml) checks its syntax and
+header. Any product fix belongs in the mount's own source option.
+
 The [PERF1 example](../platform/linux/examples/perf/main.rs) uses safe nix
 wrappers for filesystem type and cache advice on a borrowed file. Its
 dev-only rustix 1.1.6 dependency adds the time feature for a process CPU
@@ -55,6 +65,8 @@ returns. The mapping timer owns no buffer and ends before backing I/O.
 The worker timer travels in the existing owned job. The experimental
 publisher retains immutable input and exclusive journal access until drain
 or abandonment. The mount never calls it. No new FFI is involved.
+[PERF6](perf6.md) adds `fdatasync` through the standard library's safe
+`File::sync_data`. It adds no dependency, FFI or unsafe operation.
 
 [PERF3](perf3.md) moves a counter guard through the existing read closure.
 Only the winner of the original ticket can time a reply. The counter

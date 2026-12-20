@@ -1738,8 +1738,13 @@ flushes take 82.9% of overwrite time and 69.2% of rename time.
 PERF1 did not measure `fdatasync`. The v3 FUSE mount ignores the
 `datasync` flag ([callbacks.rs](../platform/linux/src/mount/callbacks.rs)),
 so its `fdatasync` takes the `fsync` path. This document assumes the v3
-`fdatasync` rate equals its `fsync` rate. That is an estimate, not a
-measurement.
+`fdatasync` rate equals its `fsync` rate. [PERF6](perf6.md) measured both
+on another guest, whose syncs cost far less than PERF1's. There the v3
+`fdatasync` wrote the same blocks and issued the same five flushes per
+overwrite as `fsync`. Its 4 KiB rate was 446.7 against 420.0 ops/s, within
+the spread of the trials. XFS was 17.0× faster with `fdatasync` and 17.4×
+faster with `fsync` in the same runs. Those ratios are a baseline for
+that guest, not for the PERF1 guest that the expectations below use.
 
 ### Deterministic limits
 
@@ -1776,19 +1781,23 @@ and reports the XFS ratio for every workload.
 | First random 4 KiB read, integrity on | 0.90 × v3 | about 0.96× | about 4.4× | about 6 µs of bytewise CRC on 158.42 µs; a faster CRC lowers it |
 | 4 KiB overwrite and `fsync`, two flushes | 1.0 × v3 | about 1.99× | about 4.0× | `1 / (0.171 + 0.829 * 2/5)` |
 | 4 KiB overwrite and `fsync`, `DATA_CHECK` | 1.0 × v3 | about 2.97× | about 2.7× | `1 / (0.171 + 0.829 * 1/5)` |
-| 4 KiB overwrite and `fdatasync`, two flushes | 1.0 × v3 | about 1.99× | not estimated | same flushes as `fsync`; v3 rate assumed equal to its `fsync` rate |
-| 4 KiB overwrite and `fdatasync`, `DATA_CHECK` | 1.0 × v3 | about 2.97× | not estimated | same flushes as `fsync`; v3 rate assumed equal to its `fsync` rate |
+| 4 KiB overwrite and `fdatasync`, two flushes | 1.0 × v3 | about 1.99× | not estimated; [PERF6](perf6.md) baseline 17.0× on another guest (`fsync` 17.4×) | same flushes as `fsync`; v3 rate assumed equal to its `fsync` rate |
+| 4 KiB overwrite and `fdatasync`, `DATA_CHECK` | 1.0 × v3 | about 2.97× | not estimated; [PERF6](perf6.md) baseline 17.0× on another guest (`fsync` 17.4×) | same flushes as `fsync`; v3 rate assumed equal to its `fsync` rate |
 | 128 KiB overwrite and sync | 1.0 × v3 | above 1.0× | below 8.25× | fewer flushes and 45% fewer bytes; no flush share measured |
 | Rename and directory sync | 1.0 × v3 | about 2.24× | about 4.4× | `1 / (0.308 + 0.692 * 1/5)`; no data, so one flush in either order |
 
 The expected values are estimates, not results. They assume that the time
 per flush does not change, and they ignore changes in bytes written. The
 expected XFS advantage divides the XFS review ratio by the expected
-speedup, for example `8.00 / 1.99`. XFS `fdatasync` was not measured, so
-that ratio has no estimate. XFS can complete an overwrite and `fdatasync`
-with one data write and one flush, so its advantage there is expected to
-be larger than for `fsync`. That expectation is qualitative. Format 2 alone
-is not expected to close the gap to XFS.
+speedup, for example `8.00 / 1.99`. PERF1 did not measure XFS
+`fdatasync`, so that ratio has no estimate. [PERF6](perf6.md) measured it
+on a guest where XFS led 4 KiB `fsync` by 17.4× rather than 8.00×, so its
+ratios cannot stand in for PERF1's. XFS can complete an overwrite and
+`fdatasync` with one data write and one flush, so its advantage there is
+expected to be larger than for `fsync`. That expectation is qualitative.
+PERF6 saw it for 128 KiB overwrites, 11.5× against 8.5×, but not for
+4 KiB, 17.0× against 17.4×. Format 2 alone is not expected to close the
+gap to XFS.
 
 Peak memory with 1,000 versus 1,000,000 files must differ by no more than
 the cache budget, because metadata loads on demand. Kernel memory in XFS is
@@ -1811,7 +1820,7 @@ Images without `INTEGRITY` always use two flushes.
 
 ## Implementation plan
 
-FSTESTS1 runs first. Each stage below is a separate review with its own
+[FSTESTS1](fstests1.md) set its baseline first. Each stage below is a separate review with its own
 tests. No stage changes the default format until its guardrails pass.
 
 1. **META2a: codecs.** Envelope with owner generation, header version 2

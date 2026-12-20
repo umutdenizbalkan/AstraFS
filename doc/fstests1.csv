@@ -1,0 +1,802 @@
+test,outcome,fstests,reason,seconds,daemon,daemon_detail,fsck_test,fsck_scratch,unmount,ext4_outcome,ext4_reason,class,milestone,evidence
+generic/001,fail,fail,output mismatch,5.8,ok,,clean,clean,clean,pass,,fixed capacity limits,META2,iter 1 chain ... cp: cannot create regular file 'sub/a000.2': No space left on device
+generic/002,fail,fail,output mismatch,3.1,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,touch: setting times of 'test/tmp.1': Operation not supported
+generic/003,notrun,notrun,relatime not supported by the current kernel,4.2,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,relatime not supported by the current kernel
+generic/004,notrun,notrun,O_TMPFILE is not supported,2.8,ok,,clean,clean,clean,pass,,unsupported operations,META2,O_TMPFILE is not supported
+generic/005,notrun,notrun,Require symlinks support,2.8,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,Require symlinks support
+generic/006,fail,fail,output mismatch,3.5,ok,,clean,clean,clean,pass,,fixed capacity limits,META2,creat: No space left on device
+generic/007,pass,pass,,63.4,ok,,clean,clean,clean,pass,,,,
+generic/008,notrun,notrun,xfs_io fzero failed (old kernel/wrong fs?),2.9,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io fzero failed (old kernel/wrong fs?)
+generic/009,notrun,notrun,xfs_io fzero failed (old kernel/wrong fs?),2.8,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io fzero failed (old kernel/wrong fs?)
+generic/010,pass,pass,,4.0,ok,,clean,clean,clean,pass,,,,
+generic/011,pass,pass,,10.8,ok,,clean,clean,clean,pass,,,,
+generic/012,notrun,notrun,xfs_io fpunch failed (old kernel/wrong fs?),2.9,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io fpunch failed (old kernel/wrong fs?)
+generic/013,fail,fail,output mismatch,7.2,ok,,clean,clean,clean,pass,,fixed capacity limits,META2,mkdir: cannot create directory 'test/fsstress.013.3': No space left on device
+generic/014,pass,pass,,22.2,ok,,clean,clean,clean,pass,,,,
+generic/015,notrun,notrun,Filesystem fuse not supported in _scratch_mkfs_sized,2.9,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,Filesystem fuse not supported in _scratch_mkfs_sized
+generic/016,notrun,notrun,xfs_io fpunch failed (old kernel/wrong fs?),2.9,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io fpunch failed (old kernel/wrong fs?)
+generic/017,notrun,notrun,xfs_io fiemap failed (old kernel/wrong fs?),2.9,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io fiemap failed (old kernel/wrong fs?)
+generic/018,notrun,notrun,defragmentation not supported for fstype 'fuse',6.5,ok,,clean,clean,clean,pass,,unsupported operations,not planned,defragmentation not supported for fstype 'fuse'
+generic/020,notrun,notrun,attr namespace user not supported by this filesystem type: fuse,2.8,ok,,clean,clean,clean,pass,,"xattrs, ACLs or quotas",POSIX2,attr namespace user not supported by this filesystem type: fuse
+generic/021,notrun,notrun,xfs_io fpunch failed (old kernel/wrong fs?),2.8,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io fpunch failed (old kernel/wrong fs?)
+generic/022,notrun,notrun,xfs_io fpunch failed (old kernel/wrong fs?),2.9,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io fpunch failed (old kernel/wrong fs?)
+generic/023,notrun,notrun,Require symlinks support,3.0,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,Require symlinks support
+generic/024,notrun,notrun,Require symlinks support,2.9,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,Require symlinks support
+generic/025,notrun,notrun,Require symlinks support,2.9,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,Require symlinks support
+generic/026,notrun,notrun,ACLs not supported by this filesystem type: fuse,3.0,ok,,clean,clean,clean,notrun,ext4 does not define maximum ACL count,"xattrs, ACLs or quotas",POSIX2,ACLs not supported by this filesystem type: fuse
+generic/027,notrun,notrun,Filesystem fuse not supported in _scratch_mkfs_sized,2.9,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,Filesystem fuse not supported in _scratch_mkfs_sized
+generic/028,pass,pass,,8.1,ok,,clean,clean,clean,pass,,,,
+generic/029,pass,pass,,12.4,ok,,clean,clean,clean,pass,,,,
+generic/030,pass,pass,,15.4,ok,,clean,clean,clean,pass,,,,
+generic/031,notrun,notrun,xfs_io fcollapse failed (old kernel/wrong fs?),2.9,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io fcollapse failed (old kernel/wrong fs?)
+generic/032,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),3.2,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
+generic/033,notrun,notrun,xfs_io fzero failed (old kernel/wrong fs?),2.9,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io fzero failed (old kernel/wrong fs?)
+generic/034,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s0/scratch.img to be valid block disk,2.9,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/035,fail,fail,output mismatch,2.8,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,touch: setting times of 'test/12248/file1': Operation not supported
+generic/036,pass,pass,,13.6,ok,,clean,clean,clean,pass,,,,
+generic/037,notrun,notrun,attr namespace user not supported by this filesystem type: fuse,2.9,ok,,clean,clean,clean,pass,,"xattrs, ACLs or quotas",POSIX2,attr namespace user not supported by this filesystem type: fuse
+generic/038,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),2.9,ok,,clean,clean,clean,notrun,This test requires at least 10GB free on /var/tmp/astrafs-fstests/ext4/s0/scratch to run,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
+generic/039,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s1/scratch.img to be valid block disk,2.9,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/040,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s2/scratch.img to be valid block disk,3.4,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/041,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s3/scratch.img to be valid block disk,3.0,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/042,notrun,notrun,fuse does not support shutdown,6.3,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,fuse does not support shutdown
+generic/043,notrun,notrun,fuse does not support shutdown,6.4,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,fuse does not support shutdown
+generic/044,notrun,notrun,fuse does not support shutdown,6.3,ok,,clean,clean,clean,fail,output mismatch,fstests FUSE limits,KERNEL1,fuse does not support shutdown
+generic/045,notrun,notrun,fuse does not support shutdown,6.3,ok,,clean,clean,clean,fail,output mismatch,fstests FUSE limits,KERNEL1,fuse does not support shutdown
+generic/046,notrun,notrun,fuse does not support shutdown,6.4,ok,,clean,clean,clean,fail,output mismatch,fstests FUSE limits,KERNEL1,fuse does not support shutdown
+generic/047,notrun,notrun,fuse does not support shutdown,6.4,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,fuse does not support shutdown
+generic/048,notrun,notrun,fuse does not support shutdown,6.3,ok,,clean,clean,clean,notrun,This test requires at least 10GB free on /var/tmp/astrafs-fstests/ext4/s2/scratch to run,fstests FUSE limits,KERNEL1,fuse does not support shutdown
+generic/049,notrun,notrun,fuse does not support shutdown,6.3,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,fuse does not support shutdown
+generic/050,notrun,notrun,fuse does not support shutdown,6.3,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,fuse does not support shutdown
+generic/051,notrun,notrun,fuse does not support shutdown,6.4,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,fuse does not support shutdown
+generic/052,notrun,notrun,fuse does not support shutdown,6.4,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,fuse does not support shutdown
+generic/053,notrun,notrun,ACLs not supported by this filesystem type: fuse,2.9,ok,,clean,clean,clean,pass,,"xattrs, ACLs or quotas",POSIX2,ACLs not supported by this filesystem type: fuse
+generic/054,notrun,notrun,fuse does not support shutdown,6.5,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,fuse does not support shutdown
+generic/055,notrun,notrun,fuse does not support shutdown,6.3,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,fuse does not support shutdown
+generic/056,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s2/scratch.img to be valid block disk,3.0,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/057,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s3/scratch.img to be valid block disk,2.9,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/058,notrun,notrun,xfs_io fpunch failed (old kernel/wrong fs?),3.0,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io fpunch failed (old kernel/wrong fs?)
+generic/059,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s1/scratch.img to be valid block disk,3.1,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/060,notrun,notrun,xfs_io fpunch failed (old kernel/wrong fs?),2.9,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io fpunch failed (old kernel/wrong fs?)
+generic/061,notrun,notrun,xfs_io fpunch failed (old kernel/wrong fs?),2.9,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io fpunch failed (old kernel/wrong fs?)
+generic/062,notrun,notrun,attr namespace user not supported by this filesystem type: fuse,3.0,ok,,clean,clean,clean,pass,,"xattrs, ACLs or quotas",POSIX2,attr namespace user not supported by this filesystem type: fuse
+generic/063,notrun,notrun,xfs_io fpunch failed (old kernel/wrong fs?),3.3,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io fpunch failed (old kernel/wrong fs?)
+generic/064,notrun,notrun,xfs_io fiemap failed (old kernel/wrong fs?),2.9,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io fiemap failed (old kernel/wrong fs?)
+generic/065,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s3/scratch.img to be valid block disk,2.8,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/066,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s0/scratch.img to be valid block disk,3.1,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/067,notrun,notrun,Require symlinks support,3.7,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,Require symlinks support
+generic/068,notrun,notrun,fuse does not support freezing,3.2,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,fuse does not support freezing
+generic/069,timeout,timeout,no verdict within 900s,902.4,ok,,clean,clean,clean,pass,,slow synchronous writes,untracked,no verdict within 900s
+generic/070,notrun,notrun,attr namespace user not supported by this filesystem type: fuse,3.5,ok,,clean,clean,clean,pass,,"xattrs, ACLs or quotas",POSIX2,attr namespace user not supported by this filesystem type: fuse
+generic/071,notrun,notrun,xfs_io falloc -k failed (old kernel/wrong fs?),3.8,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc -k failed (old kernel/wrong fs?)
+generic/072,notrun,notrun,xfs_io fcollapse failed (old kernel/wrong fs?),3.0,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io fcollapse failed (old kernel/wrong fs?)
+generic/073,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s3/scratch.img to be valid block disk,5.7,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/074,fail,fail,output mismatch,18.7,ok,,clean,clean,clean,pass,,fixed capacity limits,META2,"reproduced: fstest -F, a 512-byte pwrite into a sparse file returned ENOSPC on an empty 8 GiB image"
+generic/075,pass,pass,,13.0,ok,,clean,clean,clean,pass,,,,
+generic/076,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s2/scratch.img to be local device,2.9,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,require scratch.img to be local device
+generic/077,notrun,notrun,attr namespace user not supported by this filesystem type: fuse,7.4,ok,,clean,clean,clean,pass,,"xattrs, ACLs or quotas",POSIX2,attr namespace user not supported by this filesystem type: fuse
+generic/078,notrun,notrun,Require symlinks support,3.3,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,Require symlinks support
+generic/079,notrun,notrun,file system doesn't support chattr +ia,3.4,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,file system doesn't support chattr +ia
+generic/080,fail,fail,output mismatch,5.5,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,mtime not updated
+generic/081,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s3/scratch.img to be valid block disk,4.6,ok,,clean,clean,clean,notrun,This test requires dm snapshot support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/082,notrun,notrun,disk quotas not supported by this filesystem type: fuse,3.2,ok,,clean,clean,clean,notrun,Installed kernel not built with CONFIG_QFMT_V2,"xattrs, ACLs or quotas",POSIX2,disk quotas not supported by this filesystem type: fuse
+generic/083,notrun,notrun,Filesystem fuse not supported in _scratch_mkfs_sized,3.3,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,Filesystem fuse not supported in _scratch_mkfs_sized
+generic/084,fail,fail,output mismatch,11.7,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,touch: setting times of 'scratch/084.target': Operation not supported
+generic/085,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s3/scratch.img to be valid block disk,2.8,ok,,clean,clean,clean,notrun,This test requires dm linear support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/086,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),2.9,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
+generic/087,notrun,notrun,chown is not supported fuse,3.0,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,chown is not supported fuse
+generic/088,notrun,notrun,chown is not supported fuse,4.1,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,chown is not supported fuse
+generic/089,fail,fail,output mismatch,221.6,ok,,clean,clean,clean,pass,,fixed capacity limits,META2,touch: cannot touch '00000879': No space left on device
+generic/090,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s0/scratch.img to be valid block disk,2.9,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/091,fail,fail,output mismatch,26.8,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,touch: setting times of 'test/junk': Operation not supported
+generic/092,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),2.9,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
+generic/093,notrun,notrun,attr namespace security not supported by this filesystem type: fuse,2.9,ok,,clean,clean,clean,pass,,"xattrs, ACLs or quotas",POSIX2,attr namespace security not supported by this filesystem type: fuse
+generic/094,notrun,notrun,xfs_io fiemap failed (old kernel/wrong fs?),3.0,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io fiemap failed (old kernel/wrong fs?)
+generic/095,pass,pass,,13.1,ok,,clean,clean,clean,pass,,,,
+generic/096,notrun,notrun,xfs_io fzero failed (old kernel/wrong fs?),3.2,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io fzero failed (old kernel/wrong fs?)
+generic/097,notrun,notrun,attr namespace user not supported by this filesystem type: fuse,2.8,ok,,clean,clean,clean,pass,,"xattrs, ACLs or quotas",POSIX2,attr namespace user not supported by this filesystem type: fuse
+generic/098,pass,pass,,10.7,ok,,clean,clean,clean,pass,,,,
+generic/099,notrun,notrun,chmod is not supported fuse,4.1,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,chmod is not supported fuse
+generic/100,fail,fail,output mismatch,29.1,ok,,clean,clean,clean,pass,,fixed capacity limits,META2,tar: tmp/populate_root/d2/d2/d0/d1/d0: Cannot mkdir: No space left on device
+generic/101,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s3/scratch.img to be valid block disk,2.9,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/102,notrun,notrun,Filesystem fuse not supported in _scratch_mkfs_sized,3.0,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,Filesystem fuse not supported in _scratch_mkfs_sized
+generic/103,notrun,notrun,attr namespace user not supported by this filesystem type: fuse,3.5,ok,,clean,clean,clean,pass,,"xattrs, ACLs or quotas",POSIX2,attr namespace user not supported by this filesystem type: fuse
+generic/104,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s2/scratch.img to be valid block disk,2.9,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/105,notrun,notrun,chown is not supported fuse,2.9,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,chown is not supported fuse
+generic/106,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s0/scratch.img to be valid block disk,3.0,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/107,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s1/scratch.img to be valid block disk,3.2,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/108,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s2/scratch.img to be valid block disk,3.9,ok,,clean,clean,clean,notrun,scsi_debug module not found,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/109,notrun,notrun,Require symlinks support,2.7,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,Require symlinks support
+generic/110,notrun,notrun,Reflink not supported by test filesystem type: fuse,3.1,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
+generic/111,notrun,notrun,Reflink not supported by test filesystem type: fuse,3.1,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
+generic/112,pass,pass,,10.8,ok,,clean,clean,clean,pass,,,,
+generic/113,pass,pass,,14.6,ok,,clean,clean,clean,pass,,,,
+generic/114,notrun,notrun,device block size: 4096 greater than 512,3.4,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,device block size: 4096 greater than 512
+generic/115,notrun,notrun,Reflink not supported by test filesystem type: fuse,3.1,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
+generic/116,notrun,notrun,Reflink not supported by test filesystem type: fuse,3.0,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
+generic/117,notrun,notrun,attr namespace user not supported by this filesystem type: fuse,2.8,ok,,clean,clean,clean,pass,,"xattrs, ACLs or quotas",POSIX2,attr namespace user not supported by this filesystem type: fuse
+generic/118,notrun,notrun,Reflink not supported by test filesystem type: fuse,4.2,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
+generic/119,notrun,notrun,Reflink not supported by test filesystem type: fuse,3.5,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
+generic/120,fail,fail,output mismatch,21.5,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,touch: setting times of 'scratch/testfile': Operation not supported
+generic/121,notrun,notrun,Dedupe not supported by test filesystem type: fuse,3.1,ok,,clean,clean,clean,notrun,Dedupe not supported by test filesystem type: ext4,unsupported operations,not planned,Dedupe not supported by test filesystem type: fuse
+generic/122,notrun,notrun,Dedupe not supported by test filesystem type: fuse,4.4,ok,,clean,clean,clean,notrun,Dedupe not supported by test filesystem type: ext4,unsupported operations,not planned,Dedupe not supported by test filesystem type: fuse
+generic/123,fail,fail,output mismatch,3.4,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,mkdir: cannot change permissions of 'test/123subdir': Operation not supported
+generic/124,pass,pass,,13.2,ok,,clean,clean,clean,pass,,,,
+generic/125,notrun,notrun,chmod is not supported fuse,3.0,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,chmod is not supported fuse
+generic/126,notrun,notrun,chown is not supported fuse,3.0,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,chown is not supported fuse
+generic/127,pass,pass,,281.6,ok,,clean,clean,clean,pass,,,,
+generic/128,notrun,notrun,chmod is not supported fuse,2.9,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,chmod is not supported fuse
+generic/129,pass,pass,,190.0,ok,,clean,clean,clean,pass,,,,
+generic/130,pass,pass,,11.1,ok,,clean,clean,clean,pass,,,,
+generic/131,fail,fail,output mismatch,4.0,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,touch: setting times of 'test/lock_file': Operation not supported
+generic/132,pass,pass,,47.9,ok,,clean,clean,clean,pass,,,,
+generic/133,pass,pass,,107.2,ok,,clean,clean,clean,pass,,,,
+generic/134,notrun,notrun,Reflink not supported by test filesystem type: fuse,3.2,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
+generic/135,pass,pass,,8.4,ok,,clean,clean,clean,pass,,,,
+generic/136,notrun,notrun,Dedupe not supported by test filesystem type: fuse,2.8,ok,,clean,clean,clean,notrun,Dedupe not supported by test filesystem type: ext4,unsupported operations,not planned,Dedupe not supported by test filesystem type: fuse
+generic/137,notrun,notrun,Reflink not supported by test filesystem type: fuse,3.0,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
+generic/138,notrun,notrun,Reflink not supported by test filesystem type: fuse,4.5,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
+generic/139,notrun,notrun,Reflink not supported by test filesystem type: fuse,2.7,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
+generic/140,notrun,notrun,Reflink not supported by test filesystem type: fuse,2.9,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
+generic/141,fail,fail,output mismatch,6.7,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,mmap: Operation not permitted
+generic/142,notrun,notrun,Reflink not supported by test filesystem type: fuse,4.5,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
+generic/143,notrun,notrun,Reflink not supported by test filesystem type: fuse,2.9,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
+generic/144,notrun,notrun,Reflink not supported by test filesystem type: fuse,2.9,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
+generic/145,notrun,notrun,Reflink not supported by test filesystem type: fuse,3.3,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
+generic/146,notrun,notrun,Reflink not supported by test filesystem type: fuse,3.1,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
+generic/147,notrun,notrun,Reflink not supported by test filesystem type: fuse,2.8,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
+generic/148,notrun,notrun,Reflink not supported by test filesystem type: fuse,2.9,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
+generic/149,notrun,notrun,Reflink not supported by test filesystem type: fuse,3.4,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
+generic/150,notrun,notrun,Reflink not supported by test filesystem type: fuse,3.1,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
+generic/151,notrun,notrun,Reflink not supported by test filesystem type: fuse,2.8,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
+generic/152,notrun,notrun,Reflink not supported by test filesystem type: fuse,2.9,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
+generic/153,notrun,notrun,Reflink not supported by test filesystem type: fuse,3.2,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
+generic/154,notrun,notrun,Reflink not supported by test filesystem type: fuse,2.9,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
+generic/155,notrun,notrun,Reflink not supported by test filesystem type: fuse,2.8,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
+generic/156,notrun,notrun,Reflink not supported by test filesystem type: fuse,2.9,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
+generic/157,notrun,notrun,Reflink not supported by test filesystem type: fuse,3.0,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
+generic/158,notrun,notrun,Dedupe not supported by test filesystem type: fuse,3.0,ok,,clean,clean,clean,notrun,Dedupe not supported by test filesystem type: ext4,unsupported operations,not planned,Dedupe not supported by test filesystem type: fuse
+generic/159,notrun,notrun,file system doesn't support chattr +i,2.7,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,missing POSIX metadata,POSIX1,file system doesn't support chattr +i
+generic/160,notrun,notrun,file system doesn't support chattr +i,2.7,ok,,clean,clean,clean,notrun,Dedupe not supported by test filesystem type: ext4,missing POSIX metadata,POSIX1,file system doesn't support chattr +i
+generic/161,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.5,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/162,notrun,notrun,Dedupe not supported by scratch filesystem type: fuse,6.6,ok,,clean,clean,clean,notrun,Dedupe not supported by scratch filesystem type: ext4,unsupported operations,not planned,Dedupe not supported by scratch filesystem type: fuse
+generic/163,notrun,notrun,Dedupe not supported by scratch filesystem type: fuse,6.5,ok,,clean,clean,clean,notrun,Dedupe not supported by scratch filesystem type: ext4,unsupported operations,not planned,Dedupe not supported by scratch filesystem type: fuse
+generic/164,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.5,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/165,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.3,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/166,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/167,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/168,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/169,fail,fail,output mismatch,10.5,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,touch: setting times of 'scratch/testfile': Operation not supported
+generic/170,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/171,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.3,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/172,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.5,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/173,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,8.1,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/174,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.3,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/175,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.3,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/176,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/177,notrun,notrun,xfs_io fpunch failed (old kernel/wrong fs?),3.1,ok,,clean,clean,clean,notrun,This test requires dm flakey support,unsupported operations,META2,xfs_io fpunch failed (old kernel/wrong fs?)
+generic/178,notrun,notrun,Reflink not supported by test filesystem type: fuse,2.9,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
+generic/179,notrun,notrun,Reflink not supported by test filesystem type: fuse,2.8,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
+generic/180,notrun,notrun,Reflink not supported by test filesystem type: fuse,3.0,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
+generic/181,notrun,notrun,Reflink not supported by test filesystem type: fuse,3.2,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
+generic/182,notrun,notrun,Dedupe not supported by test filesystem type: fuse,3.0,ok,,clean,clean,clean,notrun,Dedupe not supported by test filesystem type: ext4,unsupported operations,not planned,Dedupe not supported by test filesystem type: fuse
+generic/183,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/184,notrun,notrun,chmod is not supported fuse,2.9,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,chmod is not supported fuse
+generic/185,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.7,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/186,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.5,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/187,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.3,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/188,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/189,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,7.3,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/190,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/191,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.5,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/192,fail,fail,output mismatch,9.5,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,delta1 has value of 0
+generic/193,notrun,notrun,chmod is not supported fuse,4.9,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,chmod is not supported fuse
+generic/194,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.3,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/195,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/196,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/197,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.5,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/198,pass,pass,,5.0,ok,,clean,clean,clean,pass,,,,
+generic/199,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/200,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.5,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/201,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/202,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.5,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/203,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/204,notrun,notrun,Filesystem fuse not supported in _scratch_mkfs_sized,2.8,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,Filesystem fuse not supported in _scratch_mkfs_sized
+generic/205,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.5,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/206,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/207,pass,pass,,7.0,ok,,clean,clean,clean,pass,,,,
+generic/208,pass,pass,,203.0,ok,,clean,clean,clean,pass,,,,
+generic/209,pass,pass,,35.7,ok,,clean,clean,clean,pass,,,,
+generic/210,pass,pass,,2.9,ok,,clean,clean,clean,pass,,,,
+generic/211,notrun,notrun,Filesystem fuse not supported in _scratch_mkfs_sized,2.8,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,Filesystem fuse not supported in _scratch_mkfs_sized
+generic/212,pass,pass,,2.8,ok,,clean,clean,clean,pass,,,,
+generic/213,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),2.9,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
+generic/214,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),2.7,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
+generic/215,fail,fail,output mismatch,8.5,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,FAIL: mtime not update after mapped write
+generic/216,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/217,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/218,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.5,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/219,notrun,notrun,disk quotas not supported by this filesystem type: fuse,2.8,ok,,clean,clean,clean,notrun,Installed kernel not built with CONFIG_QFMT_V2,"xattrs, ACLs or quotas",POSIX2,disk quotas not supported by this filesystem type: fuse
+generic/220,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.3,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/221,fail,fail,output mismatch,3.9,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,failed to update ctime!
+generic/222,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/223,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),2.7,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
+generic/224,notrun,notrun,Filesystem fuse not supported in _scratch_mkfs_sized,2.7,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,Filesystem fuse not supported in _scratch_mkfs_sized
+generic/225,notrun,notrun,xfs_io fiemap failed (old kernel/wrong fs?),2.8,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io fiemap failed (old kernel/wrong fs?)
+generic/226,notrun,notrun,Filesystem fuse not supported in _scratch_mkfs_sized,3.0,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,Filesystem fuse not supported in _scratch_mkfs_sized
+generic/227,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/228,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),2.7,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
+generic/229,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/230,notrun,notrun,disk quotas not supported by this filesystem type: fuse,2.8,ok,,clean,clean,clean,notrun,Installed kernel not built with CONFIG_QFMT_V2,"xattrs, ACLs or quotas",POSIX2,disk quotas not supported by this filesystem type: fuse
+generic/231,notrun,notrun,disk quotas not supported by this filesystem type: fuse,2.8,ok,,clean,clean,clean,notrun,Installed kernel not built with CONFIG_QFMT_V2,"xattrs, ACLs or quotas",POSIX2,disk quotas not supported by this filesystem type: fuse
+generic/232,notrun,notrun,disk quotas not supported by this filesystem type: fuse,2.8,ok,,clean,clean,clean,notrun,Installed kernel not built with CONFIG_QFMT_V2,"xattrs, ACLs or quotas",POSIX2,disk quotas not supported by this filesystem type: fuse
+generic/233,notrun,notrun,disk quotas not supported by this filesystem type: fuse,2.9,ok,,clean,clean,clean,notrun,Installed kernel not built with CONFIG_QFMT_V2,"xattrs, ACLs or quotas",POSIX2,disk quotas not supported by this filesystem type: fuse
+generic/234,notrun,notrun,disk quotas not supported by this filesystem type: fuse,2.8,ok,,clean,clean,clean,notrun,Installed kernel not built with CONFIG_QFMT_V2,"xattrs, ACLs or quotas",POSIX2,disk quotas not supported by this filesystem type: fuse
+generic/235,notrun,notrun,disk quotas not supported by this filesystem type: fuse,2.9,ok,,clean,clean,clean,notrun,Installed kernel not built with CONFIG_QFMT_V2,"xattrs, ACLs or quotas",POSIX2,disk quotas not supported by this filesystem type: fuse
+generic/236,fail,fail,output mismatch,3.8,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,touch: setting times of 'test/ouch': Operation not supported
+generic/237,notrun,notrun,chown is not supported fuse,2.8,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,chown is not supported fuse
+generic/238,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/239,pass,pass,,23.9,ok,,clean,clean,clean,pass,,,,
+generic/240,notrun,notrun,"fs block size must be larger than the device block size. fs block size: 4096, device block size: 4096",2.9,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,"fs block size must be larger than the device block size. fs block size: 4096, device block size: 4096"
+generic/241,fail,fail,"[failed, exit status 1]",3.8,ok,,clean,clean,clean,pass,,fixed capacity limits,META2,[125] write failed on handle 9945 (No space left on device)
+generic/242,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.3,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/243,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.5,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/244,notrun,notrun,disk quotas not supported by this filesystem type: fuse,2.9,ok,,clean,clean,clean,notrun,Installed kernel not built with CONFIG_QFMT_V2,"xattrs, ACLs or quotas",POSIX2,disk quotas not supported by this filesystem type: fuse
+generic/245,fail,fail,output mismatch,2.9,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,touch: setting times of 'test-mv/aa/1': Operation not supported
+generic/246,pass,pass,,2.8,ok,,clean,clean,clean,pass,,,,
+generic/247,pass,pass,,25.9,ok,,clean,clean,clean,pass,,,,
+generic/248,pass,pass,,2.8,ok,,clean,clean,clean,pass,,,,
+generic/249,pass,pass,,12.9,ok,,clean,clean,clean,pass,,,,
+generic/250,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s0/scratch.img to be valid block disk,3.9,ok,,clean,clean,clean,notrun,This test requires dm error support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/251,notrun,notrun,FITRIM not supported on /var/tmp/astrafs-fstests/astrafs/s1/scratch,6.2,ok,,clean,clean,clean,pass,,unsupported operations,KERNEL1,FITRIM not supported on scratch
+generic/252,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s2/scratch.img to be valid block disk,3.7,ok,,clean,clean,clean,notrun,This test requires dm error support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/253,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/254,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.5,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/255,notrun,notrun,xfs_io fpunch failed (old kernel/wrong fs?),2.9,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io fpunch failed (old kernel/wrong fs?)
+generic/256,notrun,notrun,xfs_io fpunch failed (old kernel/wrong fs?),2.8,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io fpunch failed (old kernel/wrong fs?)
+generic/257,fail,fail,output mismatch,3.6,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,touch: setting times of 'test/ttt/1': Operation not supported
+generic/258,fail,fail,output mismatch,3.1,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,touch: setting times of 'test/timestamp-test.txt': Operation not supported
+generic/259,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.2,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/260,notrun,notrun,FITRIM not supported on /var/tmp/astrafs-fstests/astrafs/s2/scratch,6.3,ok,,clean,clean,clean,pass,,unsupported operations,KERNEL1,FITRIM not supported on scratch
+generic/261,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.5,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/262,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.5,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/263,fail,fail,output mismatch,11.1,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,touch: setting times of 'test/junk': Operation not supported
+generic/264,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/265,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,7.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/266,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,7.5,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/267,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,7.5,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/268,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,7.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/269,notrun,notrun,Filesystem fuse not supported in _scratch_mkfs_sized,2.6,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,Filesystem fuse not supported in _scratch_mkfs_sized
+generic/270,notrun,notrun,disk quotas not supported by this filesystem type: fuse,2.9,ok,,clean,clean,clean,notrun,Installed kernel not built with CONFIG_QFMT_V2,"xattrs, ACLs or quotas",POSIX2,disk quotas not supported by this filesystem type: fuse
+generic/271,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,7.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/272,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,7.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/273,notrun,notrun,Filesystem fuse not supported in _scratch_mkfs_sized,2.9,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,Filesystem fuse not supported in _scratch_mkfs_sized
+generic/274,notrun,notrun,xfs_io falloc -k failed (old kernel/wrong fs?),3.0,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc -k failed (old kernel/wrong fs?)
+generic/275,notrun,notrun,Filesystem fuse not supported in _scratch_mkfs_sized,2.9,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,Filesystem fuse not supported in _scratch_mkfs_sized
+generic/276,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,7.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/277,notrun,notrun,file system doesn't support chattr +A,3.0,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,file system doesn't support chattr +A
+generic/278,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,7.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/279,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,7.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/280,notrun,notrun,disk quotas not supported by this filesystem type: fuse,2.8,ok,,clean,clean,clean,notrun,Installed kernel not built with CONFIG_QFMT_V2,"xattrs, ACLs or quotas",POSIX2,disk quotas not supported by this filesystem type: fuse
+generic/281,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,7.5,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/282,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,7.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/283,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,7.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/284,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/285,pass,pass,,2.9,ok,,clean,clean,clean,pass,,,,
+generic/286,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),2.9,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
+generic/287,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.3,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/288,notrun,notrun,FITRIM not supported on /var/tmp/astrafs-fstests/astrafs/s2/scratch,6.3,ok,,clean,clean,clean,pass,,unsupported operations,KERNEL1,FITRIM not supported on scratch
+generic/289,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.5,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/290,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.3,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/291,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.3,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/292,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.5,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/293,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.3,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/294,notrun,notrun,Require symlinks support,2.9,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,Require symlinks support
+generic/295,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/296,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/297,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.3,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/298,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/299,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s1/scratch.img to be valid block disk,2.9,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/300,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s2/scratch.img to be valid block disk,2.8,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/301,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/302,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.5,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/303,notrun,notrun,Reflink not supported by test filesystem type: fuse,2.9,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
+generic/304,notrun,notrun,Dedupe not supported by test filesystem type: fuse,2.8,ok,,clean,clean,clean,notrun,Dedupe not supported by test filesystem type: ext4,unsupported operations,not planned,Dedupe not supported by test filesystem type: fuse
+generic/305,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/306,notrun,notrun,Require symlinks support,2.9,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,Require symlinks support
+generic/307,notrun,notrun,ACLs not supported by this filesystem type: fuse,2.8,ok,,clean,clean,clean,pass,,"xattrs, ACLs or quotas",POSIX2,ACLs not supported by this filesystem type: fuse
+generic/308,pass,pass,,2.9,ok,,clean,clean,clean,pass,,,,
+generic/309,fail,fail,output mismatch,3.8,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,touch: setting times of 'test/testdir_309/testfile': Operation not supported
+generic/310,fail,fail,output mismatch,74.0,ok,,clean,clean,clean,pass,,fixed capacity limits,META2,touch: cannot touch 'test/310/234': No space left on device
+generic/311,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s1/scratch.img to be valid block disk,2.8,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/312,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),2.7,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
+generic/313,fail,fail,output mismatch,7.0,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,ctime not updated after truncate down
+generic/314,notrun,notrun,chown is not supported fuse,2.8,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,chown is not supported fuse
+generic/315,notrun,notrun,xfs_io falloc -k failed (old kernel/wrong fs?),2.7,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc -k failed (old kernel/wrong fs?)
+generic/316,notrun,notrun,xfs_io fpunch failed (old kernel/wrong fs?),2.7,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io fpunch failed (old kernel/wrong fs?)
+generic/317,notrun,notrun,chmod is not supported fuse,2.9,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,chmod is not supported fuse
+generic/318,notrun,notrun,ACLs not supported by this filesystem type: fuse,2.8,ok,,clean,clean,clean,pass,,"xattrs, ACLs or quotas",POSIX2,ACLs not supported by this filesystem type: fuse
+generic/319,notrun,notrun,ACLs not supported by this filesystem type: fuse,2.9,ok,,clean,clean,clean,pass,,"xattrs, ACLs or quotas",POSIX2,ACLs not supported by this filesystem type: fuse
+generic/320,notrun,notrun,Filesystem fuse not supported in _scratch_mkfs_sized,2.8,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,Filesystem fuse not supported in _scratch_mkfs_sized
+generic/321,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s3/scratch.img to be valid block disk,2.8,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/322,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s0/scratch.img to be valid block disk,2.8,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/323,pass,pass,,127.0,ok,,clean,clean,clean,pass,,,,
+generic/324,notrun,notrun,defragmentation not supported for fstype 'fuse',2.8,ok,,clean,clean,clean,pass,,unsupported operations,not planned,defragmentation not supported for fstype 'fuse'
+generic/325,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s3/scratch.img to be valid block disk,2.9,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/326,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/327,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,7.9,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/328,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.3,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/329,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,7.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/330,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.3,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/331,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,8.5,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/332,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/333,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.5,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/334,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.3,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/335,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s1/scratch.img to be valid block disk,2.8,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/336,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/serial0/scratch.img to be valid block disk,2.6,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/337,notrun,notrun,attr namespace user not supported by this filesystem type: fuse,2.8,ok,,clean,clean,clean,pass,,"xattrs, ACLs or quotas",POSIX2,attr namespace user not supported by this filesystem type: fuse
+generic/338,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s3/scratch.img to be valid block disk,3.9,ok,,clean,clean,clean,notrun,This test requires dm error support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/339,pass,pass,,10.5,ok,,clean,clean,clean,pass,,,,
+generic/340,pass,pass,,84.9,ok,,clean,clean,clean,pass,,,,
+generic/341,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s2/scratch.img to be valid block disk,3.0,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/342,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s3/scratch.img to be valid block disk,2.9,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/343,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s0/scratch.img to be valid block disk,2.7,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/344,pass,pass,,348.3,ok,,clean,clean,clean,pass,,,,
+generic/345,pass,pass,,181.2,ok,,clean,clean,clean,pass,,,,
+generic/346,pass,pass,,239.6,ok,,clean,clean,clean,pass,,,,
+generic/347,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),6.8,ok,,clean,clean,clean,notrun,This test requires dm thin-pool support,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
+generic/348,notrun,notrun,Require symlinks support,2.6,ok,,clean,clean,clean,notrun,This test requires dm flakey support,missing POSIX metadata,POSIX1,Require symlinks support
+generic/352,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.3,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/353,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/354,pass,pass,,138.6,ok,,clean,clean,clean,pass,,,,
+generic/355,notrun,notrun,chmod is not supported fuse,2.9,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,chmod is not supported fuse
+generic/356,notrun,notrun,swapfiles are not supported,6.3,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,KERNEL1,swapfiles are not supported
+generic/357,notrun,notrun,swapfiles are not supported,6.3,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,KERNEL1,swapfiles are not supported
+generic/358,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.3,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/359,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.5,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/360,notrun,notrun,Require symlinks support,2.7,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,Require symlinks support
+generic/361,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s3/scratch.img to be valid block disk,2.8,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/362,pass,pass,,2.9,ok,,clean,clean,clean,pass,,,,
+generic/363,fail,fail,output mismatch,79.9,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,touch: setting times of 'test/junk': Operation not supported
+generic/364,pass,pass,,12.8,ok,,clean,clean,clean,pass,,,,
+generic/365,notrun,notrun,xfs_io fsmap support is missing,2.8,ok,,clean,clean,clean,pass,,environment,environment,xfs_io fsmap support is missing
+generic/366,notrun,notrun,512 byte dio alignment required,6.4,ok,,clean,clean,clean,pass,,unsupported operations,not planned,512 byte dio alignment required
+generic/368,notrun,notrun,filesystem doesn't support -o inlinecrypt,4.6,ok,,clean,clean,clean,notrun,/dev/loop4 doesn't support hardware-wrapped inline encryption keys,unsupported operations,not planned,filesystem doesn't support -o inlinecrypt
+generic/369,notrun,notrun,filesystem doesn't support -o inlinecrypt,4.4,ok,,clean,clean,clean,notrun,/dev/loop2 doesn't support hardware-wrapped inline encryption keys,unsupported operations,not planned,filesystem doesn't support -o inlinecrypt
+generic/370,notrun,notrun,chmod is not supported fuse,2.7,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,missing POSIX metadata,POSIX1,chmod is not supported fuse
+generic/371,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),2.9,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
+generic/372,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/373,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/374,notrun,notrun,Dedupe not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Dedupe not supported by scratch filesystem type: ext4,unsupported operations,not planned,Dedupe not supported by scratch filesystem type: fuse
+generic/375,notrun,notrun,chmod is not supported fuse,2.8,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,chmod is not supported fuse
+generic/376,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s1/scratch.img to be valid block disk,2.9,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/377,notrun,notrun,attr namespace user not supported by this filesystem type: fuse,2.8,ok,,clean,clean,clean,pass,,"xattrs, ACLs or quotas",POSIX2,attr namespace user not supported by this filesystem type: fuse
+generic/378,notrun,notrun,chmod is not supported fuse,2.9,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,chmod is not supported fuse
+generic/379,notrun,notrun,chown is not supported fuse,2.9,ok,,clean,clean,clean,notrun,Installed kernel not built with CONFIG_QFMT_V2,missing POSIX metadata,POSIX1,chown is not supported fuse
+generic/380,notrun,notrun,chown is not supported fuse,2.9,ok,,clean,clean,clean,notrun,Installed kernel not built with CONFIG_QFMT_V2,missing POSIX metadata,POSIX1,chown is not supported fuse
+generic/381,notrun,notrun,disk quotas not supported by this filesystem type: fuse,2.8,ok,,clean,clean,clean,notrun,Installed kernel not built with CONFIG_QFMT_V2,"xattrs, ACLs or quotas",POSIX2,disk quotas not supported by this filesystem type: fuse
+generic/382,notrun,notrun,disk quotas not supported by this filesystem type: fuse,2.9,ok,,clean,clean,clean,notrun,Installed kernel not built with CONFIG_QFMT_V2,"xattrs, ACLs or quotas",POSIX2,disk quotas not supported by this filesystem type: fuse
+generic/383,notrun,notrun,disk quotas not supported by this filesystem type: fuse,2.9,ok,,clean,clean,clean,notrun,Installed kernel not built with CONFIG_QFMT_V2,"xattrs, ACLs or quotas",POSIX2,disk quotas not supported by this filesystem type: fuse
+generic/384,notrun,notrun,disk quotas not supported by this filesystem type: fuse,3.1,ok,,clean,clean,clean,notrun,Installed kernel not built with CONFIG_QFMT_V2,"xattrs, ACLs or quotas",POSIX2,disk quotas not supported by this filesystem type: fuse
+generic/385,notrun,notrun,disk quotas not supported by this filesystem type: fuse,2.8,ok,,clean,clean,clean,notrun,Installed kernel not built with CONFIG_QFMT_V2,"xattrs, ACLs or quotas",POSIX2,disk quotas not supported by this filesystem type: fuse
+generic/386,notrun,notrun,disk quotas not supported by this filesystem type: fuse,2.8,ok,,clean,clean,clean,notrun,Installed kernel not built with CONFIG_QFMT_V2,"xattrs, ACLs or quotas",POSIX2,disk quotas not supported by this filesystem type: fuse
+generic/387,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.3,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/388,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s1/scratch.img to be local device,2.9,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,require scratch.img to be local device
+generic/389,notrun,notrun,O_TMPFILE is not supported,2.9,ok,,clean,clean,clean,pass,,unsupported operations,META2,O_TMPFILE is not supported
+generic/390,notrun,notrun,fuse does not support freezing,2.9,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,fuse does not support freezing
+generic/391,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),2.8,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
+generic/392,notrun,notrun,fuse does not support shutdown,6.4,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,fuse does not support shutdown
+generic/393,pass,pass,,14.5,ok,,clean,clean,clean,pass,,,,
+generic/394,fail,fail,output mismatch,2.8,ok,,clean,clean,clean,fail,output mismatch,environment,environment,ext4 control: fail
+generic/395,notrun,notrun,No encryption support for fuse,2.9,ok,,clean,clean,clean,pass,,unsupported operations,not planned,No encryption support for fuse
+generic/396,notrun,notrun,No encryption support for fuse,3.1,ok,,clean,clean,clean,pass,,unsupported operations,not planned,No encryption support for fuse
+generic/397,notrun,notrun,Require symlinks support,2.9,ok,,clean,clean,clean,notrun,"keyctl utility required, skipped this test",missing POSIX metadata,POSIX1,Require symlinks support
+generic/398,notrun,notrun,No encryption support for fuse,3.0,ok,,clean,clean,clean,fail,output mismatch,unsupported operations,not planned,No encryption support for fuse
+generic/399,notrun,notrun,No encryption support for fuse,2.8,ok,,clean,clean,clean,notrun,"keyctl utility required, skipped this test",unsupported operations,not planned,No encryption support for fuse
+generic/400,notrun,notrun,disk quotas not supported by this filesystem type: fuse,3.0,ok,,clean,clean,clean,notrun,Installed kernel not built with CONFIG_QFMT_V2,"xattrs, ACLs or quotas",POSIX2,disk quotas not supported by this filesystem type: fuse
+generic/401,notrun,notrun,Require symlinks support,2.9,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,Require symlinks support
+generic/402,notrun,notrun,xfs_io utimes failed (old kernel/wrong fs?),2.9,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,xfs_io utimes failed (old kernel/wrong fs?)
+generic/403,notrun,notrun,attr namespace trusted not supported by this filesystem type: fuse,2.6,ok,,clean,clean,clean,pass,,"xattrs, ACLs or quotas",POSIX2,attr namespace trusted not supported by this filesystem type: fuse
+generic/404,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),3.3,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
+generic/405,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s2/scratch.img to be valid block disk,7.0,ok,,clean,clean,clean,notrun,This test requires dm thin-pool support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/406,pass,pass,,11.0,ok,,clean,clean,clean,pass,,,,
+generic/407,notrun,notrun,Reflink not supported by test filesystem type: fuse,2.8,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
+generic/408,notrun,notrun,Dedupe not supported by test filesystem type: fuse,3.5,ok,,clean,clean,clean,notrun,Dedupe not supported by test filesystem type: ext4,unsupported operations,not planned,Dedupe not supported by test filesystem type: fuse
+generic/409,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s2/scratch.img to be local device,3.0,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,require scratch.img to be local device
+generic/410,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s3/scratch.img to be local device,2.9,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,require scratch.img to be local device
+generic/411,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s0/scratch.img to be local device,2.8,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,require scratch.img to be local device
+generic/412,pass,pass,,8.5,ok,,clean,clean,clean,pass,,,,
+generic/413,notrun,notrun,mount /var/tmp/astrafs-fstests/astrafs/s2/scratch.img with dax failed,4.4,ok,,clean,clean,clean,notrun,mount /dev/loop2 with dax failed,fstests FUSE limits,KERNEL1,mount scratch.img with dax failed
+generic/414,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.5,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/415,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.3,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/416,notrun,notrun,Filesystem fuse not supported in _scratch_mkfs_sized,3.0,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,Filesystem fuse not supported in _scratch_mkfs_sized
+generic/417,notrun,notrun,fuse does not support shutdown,6.5,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,fuse does not support shutdown
+generic/418,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s3/test.img to be valid block disk,2.8,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,require test.img to be valid block disk
+generic/419,notrun,notrun,No encryption support for fuse,3.0,ok,,clean,clean,clean,notrun,"keyctl utility required, skipped this test",unsupported operations,not planned,No encryption support for fuse
+generic/420,notrun,notrun,xfs_io fpunch failed (old kernel/wrong fs?),3.0,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io fpunch failed (old kernel/wrong fs?)
+generic/421,notrun,notrun,No encryption support for fuse,3.2,ok,,clean,clean,clean,notrun,"keyctl utility required, skipped this test",unsupported operations,not planned,No encryption support for fuse
+generic/422,notrun,notrun,xfs_io falloc -k failed (old kernel/wrong fs?),2.9,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc -k failed (old kernel/wrong fs?)
+generic/423,notrun,notrun,Require symlinks support,2.8,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,Require symlinks support
+generic/424,notrun,notrun,file system doesn't support any of /usr/bin/chattr +a/+c/+d/+i,3.0,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,file system doesn't support any of /usr/bin/chattr +a/+c/+d/+i
+generic/425,notrun,notrun,attr namespace user not supported by this filesystem type: fuse,3.0,ok,,clean,clean,clean,pass,,"xattrs, ACLs or quotas",POSIX2,attr namespace user not supported by this filesystem type: fuse
+generic/426,fail,fail,output mismatch,5.7,ok,,clean,clean,clean,pass,,fixed capacity limits,META2,test/426-dir/file000210: open(O_CREAT): No space left on device
+generic/427,notrun,notrun,Filesystem fuse not supported in _scratch_mkfs_sized,3.0,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,Filesystem fuse not supported in _scratch_mkfs_sized
+generic/428,pass,pass,,3.0,ok,,clean,clean,clean,pass,,,,
+generic/429,notrun,notrun,No encryption support for fuse,3.2,ok,,clean,clean,clean,notrun,"keyctl utility required, skipped this test",unsupported operations,not planned,No encryption support for fuse
+generic/430,pass,pass,,3.1,ok,,clean,clean,clean,pass,,,,
+generic/431,pass,pass,,2.9,ok,,clean,clean,clean,pass,,,,
+generic/432,pass,pass,,3.2,ok,,clean,clean,clean,pass,,,,
+generic/433,pass,pass,,3.1,ok,,clean,clean,clean,pass,,,,
+generic/434,notrun,notrun,fuse does not support mknod/mkfifo,2.8,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,fuse does not support mknod/mkfifo
+generic/435,notrun,notrun,No encryption support for fuse,3.0,ok,,clean,clean,clean,notrun,"keyctl utility required, skipped this test",unsupported operations,not planned,No encryption support for fuse
+generic/436,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),5.4,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
+generic/437,pass,pass,,4.1,ok,,clean,clean,clean,pass,,,,
+generic/438,pass,pass,,354.9,ok,,clean,clean,clean,pass,,,,
+generic/439,notrun,notrun,xfs_io fpunch failed (old kernel/wrong fs?),3.1,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io fpunch failed (old kernel/wrong fs?)
+generic/440,notrun,notrun,No encryption support for fuse,2.9,ok,,clean,clean,clean,notrun,"keyctl utility required, skipped this test",unsupported operations,not planned,No encryption support for fuse
+generic/441,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s2/scratch.img to be valid block disk,3.9,ok,,clean,clean,clean,notrun,This test requires dm error support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/443,pass,pass,,2.8,ok,,clean,clean,clean,pass,,,,
+generic/444,notrun,notrun,chmod is not supported fuse,3.0,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,chmod is not supported fuse
+generic/445,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),3.2,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
+generic/446,notrun,notrun,xfs_io fpunch failed (old kernel/wrong fs?),3.0,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io fpunch failed (old kernel/wrong fs?)
+generic/447,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/448,pass,pass,,3.2,ok,,clean,clean,clean,pass,,,,
+generic/449,notrun,notrun,chmod is not supported fuse,3.2,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,chmod is not supported fuse
+generic/450,notrun,notrun,Only test on sector size < half of block size,3.0,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,Only test on sector size < half of block size
+generic/451,pass,pass,,32.9,ok,,clean,clean,clean,pass,,,,
+generic/452,fail,fail,check: possible mount failures,6.5,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,tests/generic/452: line 34: scratch/ls: Permission denied
+generic/453,notrun,notrun,fuse does not allow unrestricted byte streams for names,3.1,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,fuse does not allow unrestricted byte streams for names
+generic/454,notrun,notrun,attr namespace user not supported by this filesystem type: fuse,2.9,ok,,clean,clean,clean,pass,,"xattrs, ACLs or quotas",POSIX2,attr namespace user not supported by this filesystem type: fuse
+generic/455,notrun,notrun,This test requires a valid $LOGWRITES_DEV,6.9,ok,,clean,clean,clean,notrun,This test requires a valid $LOGWRITES_DEV,fstests FUSE limits,KERNEL1,This test requires a valid $LOGWRITES_DEV
+generic/456,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),3.0,ok,,clean,clean,clean,notrun,This test requires dm flakey support,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
+generic/457,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,11.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/458,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/459,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s3/scratch.img to be valid block disk,4.0,ok,,clean,clean,clean,notrun,This test requires dm thin-pool support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/460,pass,pass,,24.1,ok,,clean,clean,clean,pass,,,,
+generic/461,notrun,notrun,fuse does not support shutdown,7.2,ok,,clean,clean,clean,fsck damage,,fstests FUSE limits,KERNEL1,fuse does not support shutdown
+generic/462,notrun,notrun,chmod is not supported fuse,3.0,ok,,clean,clean,clean,notrun,mount /dev/loop2 with dax failed,missing POSIX metadata,POSIX1,chmod is not supported fuse
+generic/463,notrun,notrun,Reflink not supported by test filesystem type: fuse,3.0,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
+generic/464,fail,fail,output mismatch,77.2,ok,,clean,clean,clean,pass,,fixed capacity limits,META2,tests/generic/464: line 46: scratch/96: No space left on device
+generic/465,pass,pass,,8.3,ok,,clean,clean,clean,pass,,,,
+generic/466,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s2/scratch.img to be valid block disk,2.9,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/467,fail,fail,output mismatch,4.6,ok,,clean,clean,clean,pass,,unsupported operations,untracked,open_by_handle(test/467-dir/file000000) returned 116 incorrectly on a linked file!
+generic/468,notrun,notrun,fuse does not support shutdown,6.4,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,fuse does not support shutdown
+generic/469,notrun,notrun,xfs_io falloc -k failed (old kernel/wrong fs?),2.8,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc -k failed (old kernel/wrong fs?)
+generic/470,notrun,notrun,This test requires a valid $LOGWRITES_DEV,2.9,ok,,clean,clean,clean,notrun,This test requires a valid $LOGWRITES_DEV,fstests FUSE limits,KERNEL1,This test requires a valid $LOGWRITES_DEV
+generic/471,fail,fail,output mismatch,3.3,ok,,clean,clean,clean,pass,,fixed capacity limits,META2,Failed to create file number 236: 28
+generic/472,notrun,notrun,swapfiles are not supported,6.5,ok,,clean,clean,clean,pass,,unsupported operations,KERNEL1,swapfiles are not supported
+generic/474,notrun,notrun,fuse does not support shutdown,6.3,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,fuse does not support shutdown
+generic/475,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s2/scratch.img to be valid block disk,3.9,ok,,clean,clean,clean,notrun,This test requires dm error support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/476,pass,pass,,90.4,ok,,clean,clean,clean,pass,,,,
+generic/477,fail,fail,output mismatch,10.6,ok,,clean,clean,clean,pass,,unsupported operations,untracked,open_by_handle(test/file000000) returned 116 incorrectly on a linked file!
+generic/478,fail,fail,output mismatch,13.8,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,touch: setting times of 'test/ofd_testfile': Operation not supported
+generic/479,notrun,notrun,Require symlinks support,2.9,ok,,clean,clean,clean,notrun,This test requires dm flakey support,missing POSIX metadata,POSIX1,Require symlinks support
+generic/480,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s3/scratch.img to be valid block disk,2.8,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/481,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s0/scratch.img to be valid block disk,2.8,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/482,notrun,notrun,This test requires a valid $LOGWRITES_DEV,7.0,ok,,clean,clean,clean,notrun,This test requires a valid $LOGWRITES_DEV,fstests FUSE limits,KERNEL1,This test requires a valid $LOGWRITES_DEV
+generic/483,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s2/scratch.img to be valid block disk,2.9,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/484,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s3/scratch.img to be valid block disk,3.7,ok,,clean,clean,clean,notrun,This test requires dm error support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/485,notrun,notrun,xfs_io falloc -k failed (old kernel/wrong fs?),2.9,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc -k failed (old kernel/wrong fs?)
+generic/486,notrun,notrun,attr namespace user not supported by this filesystem type: fuse,3.0,ok,,clean,clean,clean,pass,,"xattrs, ACLs or quotas",POSIX2,attr namespace user not supported by this filesystem type: fuse
+generic/487,notrun,notrun,This test requires a valid $SCRATCH_LOGDEV,3.8,ok,,clean,clean,clean,notrun,This test requires a valid $SCRATCH_LOGDEV,fstests FUSE limits,KERNEL1,This test requires a valid $SCRATCH_LOGDEV
+generic/488,notrun,notrun,Filesystem fuse not supported in _scratch_mkfs_sized,2.6,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,Filesystem fuse not supported in _scratch_mkfs_sized
+generic/489,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s0/scratch.img to be valid block disk,2.8,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/490,pass,pass,,3.1,ok,,clean,clean,clean,pass,,,,
+generic/491,notrun,notrun,fuse does not support freezing,3.0,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,fuse does not support freezing
+generic/492,notrun,notrun,xfs_io label failed (old kernel/wrong fs?),2.7,ok,,clean,clean,clean,pass,,unsupported operations,KERNEL1,xfs_io label failed (old kernel/wrong fs?)
+generic/493,notrun,notrun,swapfiles are not supported,6.5,ok,,clean,clean,clean,notrun,Dedupe not supported by scratch filesystem type: ext4,unsupported operations,KERNEL1,swapfiles are not supported
+generic/494,notrun,notrun,swapfiles are not supported,6.4,ok,,clean,clean,clean,pass,,unsupported operations,KERNEL1,swapfiles are not supported
+generic/495,notrun,notrun,chmod is not supported fuse,2.8,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,chmod is not supported fuse
+generic/496,notrun,notrun,swapfiles are not supported,6.4,ok,,clean,clean,clean,pass,,unsupported operations,KERNEL1,swapfiles are not supported
+generic/497,notrun,notrun,swapfiles are not supported,6.4,ok,,clean,clean,clean,pass,,unsupported operations,KERNEL1,swapfiles are not supported
+generic/498,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s1/scratch.img to be valid block disk,2.9,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/499,notrun,notrun,xfs_io falloc -k failed (old kernel/wrong fs?),2.8,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc -k failed (old kernel/wrong fs?)
+generic/500,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s3/scratch.img to be valid block disk,7.5,ok,,clean,clean,clean,notrun,This test requires dm thin-pool support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/501,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/502,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s1/scratch.img to be valid block disk,2.9,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/503,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),3.0,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
+generic/504,fail,fail,output mismatch,5.3,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,touch: setting times of 'test/flock_testfile_504': Operation not supported
+generic/505,notrun,notrun,chown is not supported fuse,2.9,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,chown is not supported fuse
+generic/506,notrun,notrun,disk quotas not supported by this filesystem type: fuse,2.8,ok,,clean,clean,clean,notrun,Installed kernel not built with CONFIG_QFMT_V2,"xattrs, ACLs or quotas",POSIX2,disk quotas not supported by this filesystem type: fuse
+generic/507,notrun,notrun,file system doesn't support chattr +ASai,3.0,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,file system doesn't support chattr +ASai
+generic/508,notrun,notrun,lsattr not supported by test filesystem type: fuse,4.9,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,lsattr not supported by test filesystem type: fuse
+generic/509,notrun,notrun,O_TMPFILE is not supported,2.9,ok,,clean,clean,clean,notrun,This test requires dm flakey support,unsupported operations,META2,O_TMPFILE is not supported
+generic/510,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s1/scratch.img to be valid block disk,2.9,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/511,notrun,notrun,xfs_io falloc -k failed (old kernel/wrong fs?),3.0,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc -k failed (old kernel/wrong fs?)
+generic/512,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),3.6,ok,,clean,clean,clean,notrun,This test requires dm flakey support,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
+generic/513,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/514,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.3,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/515,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/516,notrun,notrun,Dedupe not supported by test filesystem type: fuse,2.8,ok,,clean,clean,clean,notrun,Dedupe not supported by test filesystem type: ext4,unsupported operations,not planned,Dedupe not supported by test filesystem type: fuse
+generic/517,notrun,notrun,Dedupe not supported by scratch filesystem type: fuse,6.3,ok,,clean,clean,clean,notrun,Dedupe not supported by scratch filesystem type: ext4,unsupported operations,not planned,Dedupe not supported by scratch filesystem type: fuse
+generic/518,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/519,pass,pass,,7.3,ok,,clean,clean,clean,pass,,,,
+generic/520,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s3/scratch.img to be valid block disk,4.3,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/523,notrun,notrun,attr namespace user not supported by this filesystem type: fuse,2.7,ok,,clean,clean,clean,pass,,"xattrs, ACLs or quotas",POSIX2,attr namespace user not supported by this filesystem type: fuse
+generic/524,pass,pass,,149.6,ok,,clean,clean,clean,pass,,,,
+generic/525,pass,pass,,8.4,ok,,clean,clean,clean,notrun,filesystem does not support huge file size,,,
+generic/526,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s3/scratch.img to be valid block disk,5.4,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/527,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s0/scratch.img to be valid block disk,2.9,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/528,notrun,notrun,inode creation time not supported by this filesystem,2.9,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,inode creation time not supported by this filesystem
+generic/529,notrun,notrun,ACLs not supported by this filesystem type: fuse,2.8,ok,,clean,clean,clean,pass,,"xattrs, ACLs or quotas",POSIX2,ACLs not supported by this filesystem type: fuse
+generic/530,notrun,notrun,fuse does not support shutdown,7.8,ok,,clean,clean,clean,fail,output mismatch,fstests FUSE limits,KERNEL1,fuse does not support shutdown
+generic/531,notrun,notrun,O_TMPFILE is not supported,2.9,ok,,clean,clean,clean,fail,output mismatch,unsupported operations,META2,O_TMPFILE is not supported
+generic/532,fail,fail,output mismatch,2.8,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,touch: setting times of 'test/532.2353.test': Operation not supported
+generic/533,notrun,notrun,attr namespace user not supported by this filesystem type: fuse,3.0,ok,,clean,clean,clean,pass,,"xattrs, ACLs or quotas",POSIX2,attr namespace user not supported by this filesystem type: fuse
+generic/534,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s3/scratch.img to be valid block disk,2.8,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/535,notrun,notrun,chmod is not supported fuse,2.9,ok,,clean,clean,clean,notrun,This test requires dm flakey support,missing POSIX metadata,POSIX1,chmod is not supported fuse
+generic/536,notrun,notrun,fuse does not support shutdown,6.5,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,fuse does not support shutdown
+generic/537,notrun,notrun,FSTRIM not supported,6.4,ok,,clean,clean,clean,pass,,unsupported operations,KERNEL1,FSTRIM not supported
+generic/538,notrun,notrun,Need device logical block size(4096) < fs block size(4096),2.9,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,Need device logical block size(4096) < fs block size(4096)
+generic/539,notrun,notrun,xfs_io fpunch failed (old kernel/wrong fs?),2.9,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io fpunch failed (old kernel/wrong fs?)
+generic/540,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/541,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.5,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/542,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,7.8,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/543,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/544,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/545,notrun,notrun,file system doesn't support chattr +i,3.0,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,file system doesn't support chattr +i
+generic/546,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),5.5,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
+generic/547,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s0/scratch.img to be valid block disk,3.0,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/548,notrun,notrun,No encryption support for fuse,3.1,ok,,clean,clean,clean,notrun,"keyctl utility required, skipped this test",unsupported operations,not planned,No encryption support for fuse
+generic/549,notrun,notrun,No encryption support for fuse,3.0,ok,,clean,clean,clean,notrun,"keyctl utility required, skipped this test",unsupported operations,not planned,No encryption support for fuse
+generic/550,notrun,notrun,No encryption support for fuse,4.0,ok,,clean,clean,clean,notrun,"keyctl utility required, skipped this test",unsupported operations,not planned,No encryption support for fuse
+generic/551,timeout,timeout,no verdict within 900s,900.6,ok,,clean,clean,clean,pass,,slow synchronous writes,untracked,no verdict within 900s
+generic/552,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s1/scratch.img to be valid block disk,2.9,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/553,notrun,notrun,xfs_io chattr +i failed (old kernel/wrong fs?),3.2,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,xfs_io chattr +i failed (old kernel/wrong fs?)
+generic/554,notrun,notrun,swapfiles are not supported,7.1,ok,,clean,clean,clean,pass,,unsupported operations,KERNEL1,swapfiles are not supported
+generic/555,notrun,notrun,xfs_io chattr +ia failed (old kernel/wrong fs?),2.8,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,xfs_io chattr +ia failed (old kernel/wrong fs?)
+generic/556,notrun,notrun,fuse does not support casefold feature,3.0,ok,,clean,clean,clean,notrun,ext4 does not support casefold feature,unsupported operations,not planned,fuse does not support casefold feature
+generic/557,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s2/scratch.img to be valid block disk,2.9,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/558,notrun,notrun,fuse does not have a fixed number of inodes available,5.5,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,fuse does not have a fixed number of inodes available
+generic/559,notrun,notrun,"duperemove utility required, skipped this test",2.8,ok,,clean,clean,clean,notrun,"duperemove utility required, skipped this test",environment,environment,"duperemove utility required, skipped this test"
+generic/560,notrun,notrun,"duperemove utility required, skipped this test",3.0,ok,,clean,clean,clean,notrun,"duperemove utility required, skipped this test",environment,environment,"duperemove utility required, skipped this test"
+generic/561,notrun,notrun,"duperemove utility required, skipped this test",2.8,ok,,clean,clean,clean,notrun,"duperemove utility required, skipped this test",environment,environment,"duperemove utility required, skipped this test"
+generic/562,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/563,notrun,notrun,cgroup2 not mounted on /sys/fs/cgroup,5.3,ok,,clean,clean,clean,notrun,cgroup2 not mounted on /sys/fs/cgroup,environment,environment,cgroup2 not mounted on /sys/fs/cgroup
+generic/564,notrun,notrun,fuse does not support mknod/mkfifo,2.7,ok,,clean,clean,clean,fail,output mismatch,missing POSIX metadata,POSIX1,fuse does not support mknod/mkfifo
+generic/565,pass,pass,,6.5,ok,,clean,clean,clean,notrun,ext4 does not support cross-device copy_file_range,,,
+generic/566,notrun,notrun,disk quotas not supported by this filesystem type: fuse,2.8,ok,,clean,clean,clean,notrun,Installed kernel not built with CONFIG_QFMT_V2,"xattrs, ACLs or quotas",POSIX2,disk quotas not supported by this filesystem type: fuse
+generic/567,notrun,notrun,xfs_io fpunch failed (old kernel/wrong fs?),3.8,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io fpunch failed (old kernel/wrong fs?)
+generic/568,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),2.8,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
+generic/569,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),3.0,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
+generic/570,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s2/scratch.img to be valid block disk,2.9,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/571,fail,fail,output mismatch,9.6,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,touch: setting times of 'test/setlease_testfile': Operation not supported
+generic/572,notrun,notrun,"fsverity utility required, skipped this test",2.8,ok,,clean,clean,clean,notrun,"fsverity utility required, skipped this test",environment,environment,"fsverity utility required, skipped this test"
+generic/573,notrun,notrun,"fsverity utility required, skipped this test",2.9,ok,,clean,clean,clean,notrun,"fsverity utility required, skipped this test",environment,environment,"fsverity utility required, skipped this test"
+generic/574,notrun,notrun,"fsverity utility required, skipped this test",2.7,ok,,clean,clean,clean,notrun,"fsverity utility required, skipped this test",environment,environment,"fsverity utility required, skipped this test"
+generic/575,notrun,notrun,"fsverity utility required, skipped this test",5.6,ok,,clean,clean,clean,notrun,"fsverity utility required, skipped this test",environment,environment,"fsverity utility required, skipped this test"
+generic/576,notrun,notrun,"fsverity utility required, skipped this test",2.7,ok,,clean,clean,clean,notrun,"fsverity utility required, skipped this test",environment,environment,"fsverity utility required, skipped this test"
+generic/577,notrun,notrun,"fsverity utility required, skipped this test",2.8,ok,,clean,clean,clean,notrun,"fsverity utility required, skipped this test",environment,environment,"fsverity utility required, skipped this test"
+generic/578,notrun,notrun,xfs_io fiemap failed (old kernel/wrong fs?),2.8,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,META2,xfs_io fiemap failed (old kernel/wrong fs?)
+generic/579,notrun,notrun,"fsverity utility required, skipped this test",5.1,ok,,clean,clean,clean,notrun,"fsverity utility required, skipped this test",environment,environment,"fsverity utility required, skipped this test"
+generic/580,notrun,notrun,No encryption support for fuse,2.9,ok,,clean,clean,clean,pass,,unsupported operations,not planned,No encryption support for fuse
+generic/581,notrun,notrun,chmod is not supported fuse,2.8,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,chmod is not supported fuse
+generic/582,notrun,notrun,No encryption support for fuse,3.0,ok,,clean,clean,clean,pass,,unsupported operations,not planned,No encryption support for fuse
+generic/583,notrun,notrun,No encryption support for fuse,2.9,ok,,clean,clean,clean,notrun,encryption policy '-c 5 -n 6 -v 2 -f 0' is unusable; probably missing kernel crypto API support,unsupported operations,not planned,No encryption support for fuse
+generic/584,notrun,notrun,No encryption support for fuse,3.0,ok,,clean,clean,clean,notrun,encryption policy '-c 9 -n 9 -v 2 -f 0' is unusable; probably missing kernel crypto API support,unsupported operations,not planned,No encryption support for fuse
+generic/585,fail,fail,output mismatch,8.0,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,touch: setting times of 'test/tmp.bQ9R4rlRB8/foo': Operation not supported
+generic/586,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),2.9,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
+generic/587,notrun,notrun,chown is not supported fuse,2.9,ok,,clean,clean,clean,notrun,Installed kernel not built with CONFIG_QFMT_V2,missing POSIX metadata,POSIX1,chown is not supported fuse
+generic/588,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.5,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/589,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s1/scratch.img to be local device,2.9,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,require scratch.img to be local device
+generic/590,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),2.8,ok,,clean,clean,clean,notrun,This test requires at least 8GB free on /var/tmp/astrafs-fstests/ext4/s2/scratch to run,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
+generic/591,pass,pass,,2.9,ok,,clean,clean,clean,pass,,,,
+generic/592,notrun,notrun,No encryption support for fuse,2.8,ok,,clean,clean,clean,pass,,unsupported operations,not planned,No encryption support for fuse
+generic/593,notrun,notrun,No encryption support for fuse,2.9,ok,,clean,clean,clean,notrun,"keyctl utility required, skipped this test",unsupported operations,not planned,No encryption support for fuse
+generic/594,notrun,notrun,disk quotas not supported by this filesystem type: fuse,3.0,ok,,clean,clean,clean,notrun,Installed kernel not built with CONFIG_QFMT_V2,"xattrs, ACLs or quotas",POSIX2,disk quotas not supported by this filesystem type: fuse
+generic/595,notrun,notrun,No encryption support for fuse,2.9,ok,,clean,clean,clean,notrun,"keyctl utility required, skipped this test",unsupported operations,not planned,No encryption support for fuse
+generic/596,notrun,notrun,"accton utility required, skipped this test",2.8,ok,,clean,clean,clean,notrun,"accton utility required, skipped this test",environment,environment,"accton utility required, skipped this test"
+generic/597,notrun,notrun,chmod is not supported fuse,2.9,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,chmod is not supported fuse
+generic/598,notrun,notrun,chmod is not supported fuse,3.0,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,chmod is not supported fuse
+generic/599,notrun,notrun,fuse does not support shutdown,6.4,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,fuse does not support shutdown
+generic/600,notrun,notrun,disk quotas not supported by this filesystem type: fuse,2.7,ok,,clean,clean,clean,notrun,Installed kernel not built with CONFIG_QFMT_V2,"xattrs, ACLs or quotas",POSIX2,disk quotas not supported by this filesystem type: fuse
+generic/601,notrun,notrun,disk quotas not supported by this filesystem type: fuse,2.8,ok,,clean,clean,clean,notrun,Installed kernel not built with CONFIG_QFMT_V2,"xattrs, ACLs or quotas",POSIX2,disk quotas not supported by this filesystem type: fuse
+generic/602,notrun,notrun,No encryption support for fuse,3.0,ok,,clean,clean,clean,pass,,unsupported operations,not planned,No encryption support for fuse
+generic/603,notrun,notrun,disk quotas not supported by this filesystem type: fuse,2.8,ok,,clean,clean,clean,notrun,Installed kernel not built with CONFIG_QFMT_V2,"xattrs, ACLs or quotas",POSIX2,disk quotas not supported by this filesystem type: fuse
+generic/604,fail,fail,output mismatch,10.5,ok,,clean,clean,clean,pass,,fixed capacity limits,META2,scratch/149: No space left on device
+generic/605,notrun,notrun,mount /var/tmp/astrafs-fstests/astrafs/s1/scratch.img with dax=always failed,4.4,ok,,clean,clean,clean,notrun,mount /dev/loop4 with dax=always failed,fstests FUSE limits,KERNEL1,mount scratch.img with dax=always failed
+generic/606,notrun,notrun,mount /var/tmp/astrafs-fstests/astrafs/s2/scratch.img with dax=always failed,4.4,ok,,clean,clean,clean,notrun,mount /dev/loop2 with dax=always failed,fstests FUSE limits,KERNEL1,mount scratch.img with dax=always failed
+generic/607,notrun,notrun,xfs_io chattr +x failed (old kernel/wrong fs?),2.8,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,xfs_io chattr +x failed (old kernel/wrong fs?)
+generic/608,notrun,notrun,mount /var/tmp/astrafs-fstests/astrafs/s0/scratch.img with dax=always failed,4.4,ok,,clean,clean,clean,notrun,mount /dev/loop7 with dax=always failed,fstests FUSE limits,KERNEL1,mount scratch.img with dax=always failed
+generic/609,pass,pass,,3.0,ok,,clean,clean,clean,pass,,,,
+generic/610,notrun,notrun,xfs_io fzero failed (old kernel/wrong fs?),2.9,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io fzero failed (old kernel/wrong fs?)
+generic/611,notrun,notrun,attr namespace user not supported by this filesystem type: fuse,2.8,ok,,clean,clean,clean,pass,,"xattrs, ACLs or quotas",POSIX2,attr namespace user not supported by this filesystem type: fuse
+generic/612,notrun,notrun,Reflink not supported by test filesystem type: fuse,3.0,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
+generic/613,notrun,notrun,No encryption support for fuse,2.9,ok,,clean,clean,clean,pass,,unsupported operations,not planned,No encryption support for fuse
+generic/614,notrun,notrun,test requires delayed allocation buffered writes,6.3,ok,,clean,clean,clean,pass,,unsupported operations,not planned,test requires delayed allocation buffered writes
+generic/615,pass,pass,,32.2,ok,,clean,clean,clean,pass,,,,
+generic/616,fail,fail,output mismatch,70.0,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,touch: setting times of 'test/junk': Operation not supported
+generic/617,fail,fail,output mismatch,14.1,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,touch: setting times of 'test/junk': Operation not supported
+generic/618,notrun,notrun,attr namespace user not supported by this filesystem type: fuse,2.8,ok,,clean,clean,clean,pass,,"xattrs, ACLs or quotas",POSIX2,attr namespace user not supported by this filesystem type: fuse
+generic/619,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),2.8,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
+generic/620,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s0/scratch.img to be valid block disk,5.0,ok,,clean,clean,clean,notrun,This test requires dm zero support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/621,notrun,notrun,No encryption support for fuse,2.9,ok,,clean,clean,clean,pass,,unsupported operations,not planned,No encryption support for fuse
+generic/622,notrun,notrun,chmod is not supported fuse,2.9,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,chmod is not supported fuse
+generic/623,notrun,notrun,xfs_io shutdown failed (old kernel/wrong fs?),4.4,ok,,clean,clean,clean,fsck damage,,fstests FUSE limits,KERNEL1,xfs_io shutdown failed (old kernel/wrong fs?)
+generic/624,notrun,notrun,"fsverity utility required, skipped this test",2.8,ok,,clean,clean,clean,notrun,"fsverity utility required, skipped this test",environment,environment,"fsverity utility required, skipped this test"
+generic/625,notrun,notrun,"fsverity utility required, skipped this test",2.8,ok,,clean,clean,clean,notrun,"fsverity utility required, skipped this test",environment,environment,"fsverity utility required, skipped this test"
+generic/626,notrun,notrun,Filesystem fuse not supported in _scratch_mkfs_sized,2.8,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,Filesystem fuse not supported in _scratch_mkfs_sized
+generic/627,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s3/scratch.img to be valid block disk,3.0,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/628,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,7.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/629,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s1/scratch.img to be valid block disk,3.8,ok,,clean,clean,clean,notrun,This test requires dm error support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/630,notrun,notrun,Dedupe not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Dedupe not supported by scratch filesystem type: ext4,unsupported operations,not planned,Dedupe not supported by scratch filesystem type: fuse
+generic/631,notrun,notrun,attr namespace trusted not supported by this filesystem type: fuse,2.9,ok,,clean,clean,clean,pass,,"xattrs, ACLs or quotas",POSIX2,attr namespace trusted not supported by this filesystem type: fuse
+generic/632,pass,pass,,6.9,ok,,clean,clean,clean,pass,,,,
+generic/633,notrun,notrun,chown is not supported fuse,2.9,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,chown is not supported fuse
+generic/634,fail,fail,output mismatch,8.4,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,touch: setting times of 'scratch/t_s32_min': Operation not supported
+generic/635,notrun,notrun,fuse does not support shutdown,6.4,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,fuse does not support shutdown
+generic/636,notrun,notrun,chmod is not supported fuse,2.7,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,chmod is not supported fuse
+generic/637,fail,fail,output mismatch,3.3,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,touch: setting times of 'test-637/1': Operation not supported
+generic/638,pass,pass,,3.0,ok,,clean,clean,clean,pass,,,,
+generic/639,pass,pass,,4.3,ok,,clean,clean,clean,pass,,,,
+generic/640,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s0/scratch.img to be valid block disk,2.9,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/641,notrun,notrun,chmod is not supported fuse,2.9,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,chmod is not supported fuse
+generic/642,pass,pass,,164.6,ok,,clean,clean,clean,pass,,,,
+generic/643,notrun,notrun,swapfiles are not supported,6.5,ok,,clean,clean,clean,pass,,unsupported operations,KERNEL1,swapfiles are not supported
+generic/644,notrun,notrun,idmapped mounts not support by fuse,2.7,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,idmapped mounts not support by fuse
+generic/645,notrun,notrun,idmapped mounts not support by fuse,3.0,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,idmapped mounts not support by fuse
+generic/646,notrun,notrun,fuse does not support shutdown,6.5,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,fuse does not support shutdown
+generic/647,pass,pass,,2.9,ok,,clean,clean,clean,pass,,,,
+generic/648,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,7.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/649,notrun,notrun,Reflink not supported by test filesystem type: fuse,2.9,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
+generic/650,pass,pass,,52.9,ok,,clean,clean,clean,pass,,,,
+generic/651,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/652,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/653,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/654,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/655,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/656,notrun,notrun,idmapped mounts not support by fuse,2.8,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,idmapped mounts not support by fuse
+generic/657,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/658,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.5,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/659,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/660,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/661,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/662,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/663,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/664,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/665,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/666,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/667,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.5,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/668,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.5,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/669,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/670,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/671,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/672,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/673,notrun,notrun,chmod is not supported fuse,3.0,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,missing POSIX metadata,POSIX1,chmod is not supported fuse
+generic/674,notrun,notrun,chmod is not supported fuse,3.0,ok,,clean,clean,clean,notrun,Dedupe not supported by scratch filesystem type: ext4,missing POSIX metadata,POSIX1,chmod is not supported fuse
+generic/675,notrun,notrun,chmod is not supported fuse,2.8,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,missing POSIX metadata,POSIX1,chmod is not supported fuse
+generic/676,fail,fail,output mismatch,3.3,ok,,clean,clean,clean,pass,,fixed capacity limits,META2,File creation failed: No space left on device
+generic/677,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s1/scratch.img to be valid block disk,2.9,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/678,pass,pass,,2.9,ok,,clean,clean,clean,pass,,,,
+generic/679,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),2.8,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
+generic/680,notrun,notrun,chmod is not supported fuse,3.0,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,chmod is not supported fuse
+generic/681,notrun,notrun,disk quotas not supported by this filesystem type: fuse,2.9,ok,,clean,clean,clean,notrun,Installed kernel not built with CONFIG_QFMT_V2,"xattrs, ACLs or quotas",POSIX2,disk quotas not supported by this filesystem type: fuse
+generic/682,notrun,notrun,disk quotas not supported by this filesystem type: fuse,2.8,ok,,clean,clean,clean,notrun,Installed kernel not built with CONFIG_QFMT_V2,"xattrs, ACLs or quotas",POSIX2,disk quotas not supported by this filesystem type: fuse
+generic/683,notrun,notrun,chmod is not supported fuse,2.9,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,chmod is not supported fuse
+generic/684,notrun,notrun,chmod is not supported fuse,3.0,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,chmod is not supported fuse
+generic/685,notrun,notrun,chmod is not supported fuse,2.9,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,chmod is not supported fuse
+generic/686,notrun,notrun,chmod is not supported fuse,2.9,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,chmod is not supported fuse
+generic/687,notrun,notrun,chmod is not supported fuse,2.9,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,chmod is not supported fuse
+generic/688,notrun,notrun,chmod is not supported fuse,2.9,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,chmod is not supported fuse
+generic/689,notrun,notrun,idmapped mounts not support by fuse,2.9,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,idmapped mounts not support by fuse
+generic/690,notrun,notrun,Require symlinks support,2.8,ok,,clean,clean,clean,notrun,This test requires dm flakey support,missing POSIX metadata,POSIX1,Require symlinks support
+generic/691,notrun,notrun,disk quotas not supported by this filesystem type: fuse,2.9,ok,,clean,clean,clean,notrun,Installed kernel not built with CONFIG_QFMT_V2,"xattrs, ACLs or quotas",POSIX2,disk quotas not supported by this filesystem type: fuse
+generic/692,notrun,notrun,"fsverity utility required, skipped this test",2.7,ok,,clean,clean,clean,notrun,"fsverity utility required, skipped this test",environment,environment,"fsverity utility required, skipped this test"
+generic/693,notrun,notrun,No encryption support for fuse,2.9,ok,,clean,clean,clean,notrun,encryption policy '-c 1 -n 10 -v 2 -f 0' is unusable; probably missing kernel crypto API support,unsupported operations,not planned,No encryption support for fuse
+generic/694,timeout,timeout,no verdict within 900s,900.6,ok,,clean,clean,clean,pass,,slow synchronous writes,untracked,no verdict within 900s
+generic/695,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s3/scratch.img to be valid block disk,2.9,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/696,notrun,notrun,chmod is not supported fuse,2.8,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,chmod is not supported fuse
+generic/697,notrun,notrun,ACLs not supported by this filesystem type: fuse,2.8,ok,,clean,clean,clean,pass,,"xattrs, ACLs or quotas",POSIX2,ACLs not supported by this filesystem type: fuse
+generic/698,notrun,notrun,chown is not supported fuse,2.8,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,chown is not supported fuse
+generic/699,notrun,notrun,chown is not supported fuse,2.9,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,chown is not supported fuse
+generic/700,notrun,notrun,attr namespace user not supported by this filesystem type: fuse,2.9,ok,,clean,clean,clean,notrun,Require selinux to be enabled,"xattrs, ACLs or quotas",POSIX2,attr namespace user not supported by this filesystem type: fuse
+generic/701,timeout,timeout,no verdict within 900s,900.3,ok,,clean,clean,clean,pass,,slow synchronous writes,untracked,no verdict within 900s
+generic/702,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/703,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s3/scratch.img to be valid block disk,3.0,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/704,notrun,notrun,scsi_debug module not found,2.8,ok,,clean,clean,clean,notrun,scsi_debug module not found,environment,environment,scsi_debug module not found
+generic/705,notrun,notrun,fuse does not support shutdown,7.0,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,fuse does not support shutdown
+generic/706,pass,pass,,3.0,ok,,clean,clean,clean,pass,,,,
+generic/707,fail,fail,output mismatch,156.1,ok,,clean,clean,clean,pass,,fixed capacity limits,META2,mkdir: cannot create directory 'scratch/dir227': No space left on device
+generic/708,pass,pass,,3.2,ok,,clean,clean,clean,pass,,,,
+generic/709,notrun,notrun,xfs_io exchangerange support is missing,2.9,ok,,clean,clean,clean,notrun,xfs_io exchangerange support is missing,environment,environment,xfs_io exchangerange support is missing
+generic/710,notrun,notrun,xfs_io exchangerange support is missing,2.8,ok,,clean,clean,clean,notrun,xfs_io exchangerange support is missing,environment,environment,xfs_io exchangerange support is missing
+generic/711,notrun,notrun,xfs_io swapext not supported on fuse,2.9,ok,,clean,clean,clean,notrun,xfs_io swapext not supported on ext4,unsupported operations,not planned,xfs_io swapext not supported on fuse
+generic/712,notrun,notrun,xfs_io exchangerange support is missing,2.8,ok,,clean,clean,clean,notrun,xfs_io exchangerange support is missing,environment,environment,xfs_io exchangerange support is missing
+generic/713,notrun,notrun,xfs_io exchangerange -s 64k -l 64k support is missing,2.9,ok,,clean,clean,clean,notrun,xfs_io exchangerange -s 64k -l 64k support is missing,environment,environment,xfs_io exchangerange -s 64k -l 64k support is missing
+generic/714,notrun,notrun,xfs_io exchangerange support is missing,2.8,ok,,clean,clean,clean,notrun,xfs_io exchangerange support is missing,environment,environment,xfs_io exchangerange support is missing
+generic/715,notrun,notrun,xfs_io exchangerange -s 64k -l 64k support is missing,2.8,ok,,clean,clean,clean,notrun,xfs_io exchangerange -s 64k -l 64k support is missing,environment,environment,xfs_io exchangerange -s 64k -l 64k support is missing
+generic/716,notrun,notrun,xfs_io exchangerange support is missing,2.9,ok,,clean,clean,clean,notrun,xfs_io exchangerange support is missing,environment,environment,xfs_io exchangerange support is missing
+generic/717,notrun,notrun,xfs_io exchangerange support is missing,2.9,ok,,clean,clean,clean,notrun,xfs_io exchangerange support is missing,environment,environment,xfs_io exchangerange support is missing
+generic/718,notrun,notrun,xfs_io exchangerange support is missing,2.6,ok,,clean,clean,clean,notrun,xfs_io exchangerange support is missing,environment,environment,xfs_io exchangerange support is missing
+generic/719,notrun,notrun,xfs_io exchangerange support is missing,2.6,ok,,clean,clean,clean,notrun,xfs_io exchangerange support is missing,environment,environment,xfs_io exchangerange support is missing
+generic/720,notrun,notrun,xfs_io exchangerange support is missing,2.9,ok,,clean,clean,clean,notrun,xfs_io exchangerange support is missing,environment,environment,xfs_io exchangerange support is missing
+generic/721,notrun,notrun,xfs_io startupdate support is missing,2.8,ok,,clean,clean,clean,notrun,xfs_io startupdate support is missing,environment,environment,xfs_io startupdate support is missing
+generic/722,notrun,notrun,xfs_io exchangerange support is missing,2.8,ok,,clean,clean,clean,notrun,xfs_io exchangerange support is missing,environment,environment,xfs_io exchangerange support is missing
+generic/723,notrun,notrun,xfs_io exchangerange support is missing,2.8,ok,,clean,clean,clean,notrun,xfs_io exchangerange support is missing,environment,environment,xfs_io exchangerange support is missing
+generic/724,notrun,notrun,xfs_io exchangerange support is missing,3.0,ok,,clean,clean,clean,notrun,xfs_io exchangerange support is missing,environment,environment,xfs_io exchangerange support is missing
+generic/725,notrun,notrun,xfs_io exchangerange support is missing,2.6,ok,,clean,clean,clean,notrun,xfs_io exchangerange support is missing,environment,environment,xfs_io exchangerange support is missing
+generic/726,notrun,notrun,chmod is not supported fuse,3.0,ok,,clean,clean,clean,notrun,xfs_io exchangerange support is missing,missing POSIX metadata,POSIX1,chmod is not supported fuse
+generic/727,notrun,notrun,chmod is not supported fuse,2.9,ok,,clean,clean,clean,notrun,xfs_io exchangerange support is missing,missing POSIX metadata,POSIX1,chmod is not supported fuse
+generic/728,notrun,notrun,attr namespace user not supported by this filesystem type: fuse,3.1,ok,,clean,clean,clean,pass,,"xattrs, ACLs or quotas",POSIX2,attr namespace user not supported by this filesystem type: fuse
+generic/729,pass,pass,,2.9,ok,,clean,clean,clean,pass,,,,
+generic/730,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s2/test.img to be valid block disk,2.9,ok,,clean,clean,clean,notrun,scsi_debug module not found,fstests FUSE limits,KERNEL1,require test.img to be valid block disk
+generic/731,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s3/test.img to be valid block disk,2.8,ok,,clean,clean,clean,notrun,scsi_debug module not found,fstests FUSE limits,KERNEL1,require test.img to be valid block disk
+generic/732,fail,fail,check: possible mount failures,6.6,ok,,clean,clean,clean,pass,,unsupported operations,untracked,mount.fuse.astrafs: scratch.img is already mounted
+generic/733,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/734,notrun,notrun,Reflink not supported by test filesystem type: fuse,2.8,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
+generic/735,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),2.9,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
+generic/736,fail,fail,output mismatch,3.5,ok,,clean,clean,clean,pass,,fixed capacity limits,META2,Failed to create file number 236: 28
+generic/737,notrun,notrun,fuse does not support shutdown,6.4,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,fuse does not support shutdown
+generic/738,notrun,notrun,fuse does not support freezing,2.8,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,fuse does not support freezing
+generic/739,notrun,notrun,No encryption support for fuse,2.9,ok,,clean,clean,clean,pass,,unsupported operations,not planned,No encryption support for fuse
+generic/740,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s0/scratch.img to be valid block disk,2.9,ok,,clean,clean,clean,notrun,not suitable for this filesystem type: ext4,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/741,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s1/scratch.img to be valid block disk,2.9,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/742,notrun,notrun,xfs_io fpunch failed (old kernel/wrong fs?),2.8,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io fpunch failed (old kernel/wrong fs?)
+generic/743,notrun,notrun,xfs_io madvise doesn't support -R,3.9,ok,,clean,clean,clean,notrun,xfs_io madvise doesn't support -R,environment,environment,xfs_io madvise doesn't support -R
+generic/744,notrun,notrun,fuse does not support duplicate fsid,3.0,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,fstests FUSE limits,KERNEL1,fuse does not support duplicate fsid
+generic/745,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s1/scratch.img to be valid block disk,2.9,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/746,notrun,notrun,xfs_io fiemap failed (old kernel/wrong fs?),2.8,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io fiemap failed (old kernel/wrong fs?)
+generic/747,notrun,notrun,Filesystem fuse not supported in _scratch_mkfs_sized,2.8,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,Filesystem fuse not supported in _scratch_mkfs_sized
+generic/748,notrun,notrun,attr namespace user not supported by this filesystem type: fuse,3.1,ok,,clean,clean,clean,pass,,"xattrs, ACLs or quotas",POSIX2,attr namespace user not supported by this filesystem type: fuse
+generic/749,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),2.9,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
+generic/750,pass,pass,,93.9,ok,,clean,clean,clean,pass,,,,
+generic/751,notrun,notrun,Cannot find debugfs on /sys/kernel/debug,2.7,ok,,clean,clean,clean,notrun,Cannot find debugfs on /sys/kernel/debug,environment,environment,Cannot find debugfs on /sys/kernel/debug
+generic/752,notrun,notrun,xfs_io exchangerange support is missing,2.9,ok,,clean,clean,clean,notrun,xfs_io exchangerange support is missing,environment,environment,xfs_io exchangerange support is missing
+generic/753,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s1/scratch.img to be valid block disk,3.9,ok,,clean,clean,clean,notrun,This test requires dm error support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/754,notrun,notrun,Require symlinks support,2.7,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,Require symlinks support
+generic/755,fail,fail,output mismatch,4.9,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,touch: setting times of 'test/unlink-ctime1.2492': Operation not supported
+generic/756,fail,fail,output mismatch,6.1,ok,,clean,clean,clean,pass,,fixed capacity limits,META2,test/756-dir/file000210: open(O_CREAT): No space left on device
+generic/757,notrun,notrun,This test requires a valid $LOGWRITES_DEV,7.0,ok,,clean,clean,clean,notrun,This test requires a valid $LOGWRITES_DEV,fstests FUSE limits,KERNEL1,This test requires a valid $LOGWRITES_DEV
+generic/758,notrun,notrun,xfs_io fzero failed (old kernel/wrong fs?),2.7,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io fzero failed (old kernel/wrong fs?)
+generic/759,fail,fail,output mismatch,20.5,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,touch: setting times of 'test/junk': Operation not supported
+generic/760,fail,fail,output mismatch,16.3,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,touch: setting times of 'test/junk': Operation not supported
+generic/761,pass,pass,,26.0,ok,,clean,clean,clean,pass,,,,
+generic/762,notrun,notrun,disk quotas not supported by this filesystem type: fuse,2.7,ok,,clean,clean,clean,notrun,Installed kernel not built with CONFIG_QFMT_V2,"xattrs, ACLs or quotas",POSIX2,disk quotas not supported by this filesystem type: fuse
+generic/763,pass,pass,,2.8,ok,,clean,clean,clean,pass,,,,
+generic/764,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s0/scratch.img to be valid block disk,3.0,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/765,notrun,notrun,write atomic not supported by this block device,2.8,ok,,clean,clean,clean,notrun,write atomic not supported by this block device,unsupported operations,KERNEL1,write atomic not supported by this block device
+generic/766,notrun,notrun,fuse does not support shutdown,6.3,ok,,clean,clean,clean,notrun,This test requires a valid $SCRATCH_LOGDEV,fstests FUSE limits,KERNEL1,fuse does not support shutdown
+generic/767,notrun,notrun,scsi_debug module not found,2.8,ok,,clean,clean,clean,notrun,scsi_debug module not found,environment,environment,scsi_debug module not found
+generic/768,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s0/scratch.img to be valid block disk,2.8,ok,,clean,clean,clean,notrun,xfs_io pwrite doesn't support -A,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/769,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s1/scratch.img to be valid block disk,2.8,ok,,clean,clean,clean,notrun,xfs_io pwrite doesn't support -A,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/770,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s2/scratch.img to be valid block disk,2.8,ok,,clean,clean,clean,notrun,xfs_io pwrite doesn't support -A,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/771,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s3/scratch.img to be valid block disk,2.8,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/772,notrun,notrun,src/file_attr not built,3.0,ok,,clean,clean,clean,notrun,src/file_attr not built,environment,environment,src/file_attr not built
+generic/773,notrun,notrun,write atomic not supported by this block device,2.9,ok,,clean,clean,clean,notrun,write atomic not supported by this block device,unsupported operations,KERNEL1,write atomic not supported by this block device
+generic/774,notrun,notrun,need fio >= 3.38 (found 3.36),6.8,ok,,clean,clean,clean,notrun,need fio >= 3.38 (found 3.36),environment,environment,need fio >= 3.38 (found 3.36)
+generic/775,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),6.4,ok,,clean,clean,clean,notrun,xfs_io pwrite doesn't support -A,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
+generic/776,notrun,notrun,write atomic not supported by this block device,3.1,ok,,clean,clean,clean,notrun,write atomic not supported by this block device,unsupported operations,KERNEL1,write atomic not supported by this block device
+generic/777,fail,fail,output mismatch,8.5,ok,,clean,clean,clean,pass,,unsupported operations,untracked,open_by_handle(test/file000000) returned 116 incorrectly on a linked file!
+generic/778,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),6.4,ok,,clean,clean,clean,notrun,xfs_io pwrite doesn't support -A,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
+generic/779,notrun,notrun,Require symlinks support,2.8,ok,,clean,clean,clean,notrun,This test requires dm flakey support,missing POSIX metadata,POSIX1,Require symlinks support
+generic/781,notrun,notrun,"scratch device too small, 8388608 < 16777216",3.0,ok,,clean,clean,clean,notrun,"scratch device too small, 8388608 < 16777216",environment,environment,"scratch device too small, 8388608 < 16777216"
+generic/782,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s1/scratch.img to be valid block disk,2.8,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/783,notrun,notrun,fuse does not support casefold feature,2.7,ok,,clean,clean,clean,notrun,ext4 does not support casefold feature,unsupported operations,not planned,fuse does not support casefold feature
+generic/784,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s3/scratch.img to be valid block disk,2.9,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/785,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s0/scratch.img to be valid block disk,2.8,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/786,notrun,notrun,Require fcntl setdeleg support,2.7,ok,,clean,clean,clean,notrun,Require fcntl setdeleg support,environment,environment,Require fcntl setdeleg support
+generic/787,notrun,notrun,Require fcntl setdeleg support,2.7,ok,,clean,clean,clean,notrun,Require fcntl setdeleg support,environment,environment,Require fcntl setdeleg support
+generic/788,notrun,notrun,"fsverity utility required, skipped this test",2.8,ok,,clean,clean,clean,notrun,"fsverity utility required, skipped this test",environment,environment,"fsverity utility required, skipped this test"
+generic/789,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s0/scratch.img to be valid block disk,2.9,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/790,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s1/scratch.img to be valid block disk,2.7,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/791,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s2/scratch.img to be valid block disk,3.8,ok,,clean,clean,clean,notrun,This test requires dm error support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/792,notrun,notrun,chmod is not supported fuse,2.8,ok,,clean,clean,clean,notrun,This test requires dm flakey support,missing POSIX metadata,POSIX1,chmod is not supported fuse
+generic/793,notrun,notrun,"scratch device too small, 8388608 < 16777216",3.0,ok,,clean,clean,clean,notrun,"scratch device too small, 8388608 < 16777216",environment,environment,"scratch device too small, 8388608 < 16777216"
+generic/794,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s1/scratch.img to be valid block disk,2.8,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/795,fail,fail,output mismatch,141.2,ok,,clean,clean,clean,pass,,fixed capacity limits,META2,cp: error copying 'scratch/orig0' to 'scratch/fsv0': No space left on device
+generic/796,notrun,notrun,xfs_io falloc -k failed (old kernel/wrong fs?),2.9,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc -k failed (old kernel/wrong fs?)
+generic/797,notrun,notrun,xfs_io falloc -k failed (old kernel/wrong fs?),2.9,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc -k failed (old kernel/wrong fs?)
+generic/798,notrun,notrun,xfs_io cachestat support is missing,2.6,ok,,clean,clean,clean,notrun,xfs_io cachestat support is missing,environment,environment,xfs_io cachestat support is missing
+generic/799,fail,fail,output mismatch,3.1,ok,,clean,clean,clean,pass,,missing POSIX metadata,POSIX1,touch: setting times of 'test/799/tmp.1': Operation not supported
+generic/800,pass,pass,,23.7,ok,,clean,clean,clean,pass,,,,
+generic/801,notrun,notrun,xfs_io fwzero support is missing,3.0,ok,,clean,clean,clean,notrun,xfs_io fwzero support is missing,environment,environment,xfs_io fwzero support is missing
+generic/802,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/803,notrun,notrun,Cannot find debugfs on /sys/kernel/debug,2.7,ok,,clean,clean,clean,notrun,Cannot find debugfs on /sys/kernel/debug,environment,environment,Cannot find debugfs on /sys/kernel/debug
+generic/804,notrun,notrun,Cannot find debugfs on /sys/kernel/debug,2.8,ok,,clean,clean,clean,notrun,Cannot find debugfs on /sys/kernel/debug,environment,environment,Cannot find debugfs on /sys/kernel/debug
+generic/805,notrun,notrun,require /var/tmp/astrafs-fstests/astrafs/s0/scratch.img to be valid block disk,3.0,ok,,clean,clean,clean,notrun,This test requires dm linear support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
+generic/806,notrun,notrun,attr namespace user not supported by this filesystem type: fuse,2.7,ok,,clean,clean,clean,pass,,"xattrs, ACLs or quotas",POSIX2,attr namespace user not supported by this filesystem type: fuse
+generic/807,notrun,notrun,Reflink not supported by test filesystem type: fuse,2.9,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
+generic/808,notrun,notrun,xfs_io fpunch failed (old kernel/wrong fs?),2.8,ok,,clean,clean,clean,notrun,"fsverity utility required, skipped this test",unsupported operations,META2,xfs_io fpunch failed (old kernel/wrong fs?)
+generic/809,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,6.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
+generic/810,notrun,notrun,xfs_io fpunch failed (old kernel/wrong fs?),2.8,ok,,clean,clean,clean,notrun,"fsverity utility required, skipped this test",unsupported operations,META2,xfs_io fpunch failed (old kernel/wrong fs?)
+generic/811,notrun,notrun,xfs_io pwrite doesn't support -U,2.7,ok,,clean,clean,clean,notrun,xfs_io pwrite doesn't support -U,environment,environment,xfs_io pwrite doesn't support -U

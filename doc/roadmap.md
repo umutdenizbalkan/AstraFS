@@ -44,8 +44,9 @@ changing publication, drain or sync boundaries.
 
 ## Production roadmap
 
-**AFS-LINUX2 and the [FORMAT1](format1.md) specification are complete.
-AFS-FSTESTS1 is next, then the FORMAT1 implementation stages.** The [mainline track](#mainline-track)
+**AFS-LINUX2, the [FORMAT1](format1.md) specification and the
+[FSTESTS1 baseline](fstests1.md) are complete. The FORMAT1 implementation
+stages are next, starting with META2a.** The [mainline track](#mainline-track)
 sets the current order. The tables below show dependencies between the
 qualification milestones. META1, META2, INTEGRITY1 and POSIX1 now
 implement the FORMAT1 design. A device or performance milestone can wait
@@ -140,7 +141,9 @@ These points were checked against the code on `main` after LINUX2.
   checksum after checkpoint.
 - `astrafs`, `mkfs.astrafs` and `fsck.astrafs` format, check and repair
   private images offline. Six fuzz targets cover the legacy structures.
-- No fstests results, kernel code or device admission exist yet.
+- No kernel code or device admission exists yet. The
+  [FSTESTS1 baseline](fstests1.md) of 2026-12-18 passed 80 of 801 generic
+  `auto` tests on the FUSE mount, with no crash or image damage.
 - On the emulated guest, synced operations are 8–10× slower than XFS,
   mostly in flushes ([XFS review](xfs-review.md)).
 
@@ -196,6 +199,8 @@ These observations date from 2026-12-17.
    - Verifies a reproducible baseline and the reason for each exclusion.
    - Excludes fixes and new features.
    - FORMAT1 implementation does not land before this baseline exists.
+   - Done on 2026-12-18: the [baseline](fstests1.md) and its
+     [per-test results](fstests1.csv).
 2. **AFS-FORMAT1** — Specify [format 2](format1.md) and record its
    [decisions](format1.md#decisions), done on 2026-12-18. Then implement it
    as META2, INTEGRITY1 and POSIX1 in the [staged plan](format1.md#implementation-plan).
