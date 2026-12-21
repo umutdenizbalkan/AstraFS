@@ -69,6 +69,11 @@ meets every deterministic limit ([pricing](#5-pricing)).
 | P2 (`R = 10` in the model) | 8 KiB per commit, a larger ring layout | every byte row, and keeps every flush row |
 | B2 | 12 to 16 KiB per commit, half the ring | every byte row and the two-maximal-transaction rule at `J = 512` |
 
+A follow-up note, [Q6 feasibility across interrupted recoveries](q6-feasibility.md),
+asks whether any design over ordinary journal blocks can meet the accepted
+policy across arbitrarily many interrupted recoveries, and names the
+premises on which the answer depends. It changes no result below.
+
 ## Contents
 
 1. [Contract](#1-contract)
@@ -429,15 +434,16 @@ contradiction in a complete set retains its own refusal.
 exactly one missing image, a valid `PAR` tagged with the transaction
 sequence and a rebuilt image with the identity the descriptor names. The runs
 do not establish equivalence between that predicate and the raw-byte
-proposal. A scratch check (`xor2.py`) shows what the raw rule must catch.
+proposal. A scratch check (`xor2.py`, Python 3.13.18, no arguments, which reads the CRC32C and envelope helpers from the part of `addr_check.py` before its line `bm = envelope`) shows what the raw rule must catch.
 Take two generation-2 metadata images `I1` (home address 1027) and `I2`
 (home address 1031), each with a valid C2, and `PAR = I1 XOR I2`. Rebuilding
 `I1` from the true parity gives `I1` exactly (C2 `0xd4c2e77c`). From a
 **zero** parity the rebuild is `I2`: its C2 is valid, but its address field
 names 1031 and the entry names 1027, so the binding check rejects it. From a
 **stale** generation-1 parity the rebuild has a valid C2 as well, because
-CRC32C is linear over equal-length blocks and an XOR of three valid blocks is
-again a valid block, yet its stored C2 is `0xa2d35c17` and not the C2
+the fixed-length CRC32C calculation with the project's initial and final
+XOR is affine. The XOR of three equal-length C2-sealed blocks therefore still
+passes C2. That does not establish a valid image. Its stored C2 is `0xa2d35c17` and not the C2
 `0xd4c2e77c` that the descriptor entry records for `I1`. **C2 alone therefore
 cannot validate a rebuild.** The descriptor entry's checksum and the
 address and generation binding must pass.
@@ -811,10 +817,18 @@ durable floor. The witness reverts. A cut at the fence leaves no new
 witness or floor. The next fault removes a required image. Recovery
 discards 2. The exhaustive run also reported loss after a cut before
 the bump became durable, and mixed homes after two tail faults. That
-exhaustive trace differs from the direct one: it interrupts the witness bump
-and the search's first fault reverts `W0` after a checkpoint. A covering floor
-would require refusal on a failed image, and a completed checkpoint
-would have advanced `c`. Neither is present in the discard example.
+exhaustive trace differs from the direct one. The verified facts of the
+separate search trace (`lost:wit|lost:img`, `DATA_CHECK` mode): transaction 2
+is committed, and a checkpoint through 2 is begun and **cut at its first step**.
+The tail still reads `k = 1, c = 1`, so no tail records the checkpoint and `c`
+has not advanced. A power cut then leaves the witness `W0`, and the fault
+reverts it. Recovery installs and is cut after its second step, with the new
+witness absent. The next fault removes the image, and recovery stops at 1
+with 2 acknowledged. The exact flush state inside the interrupted checkpoint
+was not retained, so only these facts are claimed. **A completed checkpoint
+covering the discarded transaction would already have advanced `c`**, and a
+covering floor would require refusal on a failed image. Neither is present in
+the direct fence trace.
 G2 excludes a second fault before a completed recovery.
 
 A history with two faults in one interval was not run and is outside the
@@ -1046,7 +1060,7 @@ estimates assume no reuse of the listed buffers.
 | B2, per copy | 254, 252, 2 | 1,036,224 | 128 | 12,240 | 36,864 | 1,085,456 |
 | P2 | 508, 500, 2 | 2,056,000 | 128 | 12,240 | 40,960 | 2,109,328 |
 
-The twelve rows below recompute the bound for each `J` with the scratch script `mem2.py`.
+The twelve rows below recompute the bound for each `J` with the scratch script `mem2.py` (Python 3.13.18, no arguments, no input files, prints one line per `J` and design).
 Values are rounded to the nearest hundredth of a MiB. Reserve in bytes using
 the formula above. At `J = 1,024` the transaction counts are 5, 5, 3 and 5,
 and at `J = 65,536` they are 262, 262, 131 and 260.
