@@ -819,13 +819,17 @@ discards 2. The exhaustive run also reported loss after a cut before
 the bump became durable, and mixed homes after two tail faults. That
 exhaustive trace differs from the direct one. The verified facts of the
 separate search trace (`lost:wit|lost:img`, `DATA_CHECK` mode): transaction 2
-is committed, and a checkpoint through 2 is begun and **cut at its first step**.
-The tail still reads `k = 1, c = 1`, so no tail records the checkpoint and `c`
-has not advanced. A power cut then leaves the witness `W0`, and the fault
-reverts it. Recovery installs and is cut after its second step, with the new
-witness absent. The next fault removes the image, and recovery stops at 1
-with 2 acknowledged. The exact flush state inside the interrupted checkpoint
-was not retained, so only these facts are claimed. **A completed checkpoint
+is committed, and a checkpoint through 2 is begun and interrupted at its first
+step by **one** power loss. The tail still reads `k = 1, c = 1`, so no tail
+records the checkpoint and `c` has not advanced. After that single power loss
+the first fault reverts the witness `W0`. Recovery then **selected
+transaction 2 for installation** and was interrupted at its second step, which
+the search counts as before the witness-bump flush returned. The bytes after
+that power loss show the new witness absent and the tail and homes unchanged.
+The step table was not retained, so whether any home write had begun is not
+claimed. The next fault removes the image, and recovery stops at 1 with 2
+acknowledged. The exact flush state inside the interrupted checkpoint was not
+retained, so only these facts are claimed. **A completed checkpoint
 covering the discarded transaction would already have advanced `c`**, and a
 covering floor would require refusal on a failed image. Neither is present in
 the direct fence trace.
