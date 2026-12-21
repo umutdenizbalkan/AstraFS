@@ -45,7 +45,8 @@ and evidence for each milestone. [READ1](read1.md#decision) has hosted
 results and [LINUX2](linux2.md) is complete. [FSTESTS1](fstests1.md)
 set the fstests baseline. Continue with the [mainline track](#mainline-track)
 at the FORMAT1 implementation stages, starting with META2a once the owner
-has reviewed the [checksum coverage correction](format1.md#checksum-coverage).
+has reviewed the [checksum coverage correction](format1.md#checksum-coverage)
+and [amendment A1](format1.md#a1-review-follow-up), including Q4 and Q5.
 Dedicated read
 qualification, dispatcher tuning, MEDIA1 and MEDIA2 are
 [deferred](roadmap.md#deferred-work).
@@ -85,12 +86,31 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   implementations, one of them the core's routine, agreed on all 65
   values. Verifies the arithmetic only. Excludes owner acceptance, codecs,
   replay, FSCK, crash testing and any code change.
-- [ ] **AFS-FORMAT1 coverage review** — The owner reviews
-  [D13](format1.md#d13-checksum-coverage) and the
-  [open items](format1.md#open-review-items). Q2: file blocks that end with
-  their own CRC32C share one data digest per binding, against the O8
-  rationale. Q3: whether a descriptor with a wrong chain refuses the volume.
-  META2a starts after this review.
+- [x] **AFS-FORMAT1 review follow-up proposal** — Apply the owner's
+  direction on Q1 to Q3 as [amendment A1](format1.md#a1-review-follow-up),
+  awaiting acceptance. Q1 keeps [D13](format1.md#d13-checksum-coverage) for
+  metadata and chains, with the residue statement limited to C1 and C2
+  blocks and a [valid generation-2 pair](format1-crc.md#fixtures). Q2
+  replaces the data digest with XXH64: 8 bytes per block, algorithm 2 and
+  incompat bit 5, kind-2 images only with a verified digest, and recomputed
+  [layout limits](format1.md#file-mappings). Q3 refuses a
+  [chain conflict](format1.md#predecessor-chain). Replay gains a first
+  flush, durable [retirement](format1.md#discarded-history) and
+  [install evidence](format1.md#install-evidence). Three XXH64
+  implementations agreed on 17 [vectors](format1-crc.md#xxh64-data-digests),
+  and three CRC32C implementations on the generation-2 pair. A
+  [restart model](format1-model.md) checked both restart cases, interrupted
+  replay and chain conflicts. Verifies arithmetic and a bounded abstract
+  model only. Excludes owner acceptance, the Q4 to Q6 choices, codecs,
+  replay, FSCK, crash tests, measurements and any code or dependency
+  change.
+- [ ] **AFS-FORMAT1 coverage and A1 review** — The owner accepts, changes
+  or rejects [D13](format1.md#d13-checksum-coverage) and
+  [A1](format1.md#a1-review-follow-up), and decides the
+  [open items](format1.md#open-review-items): Q4, retirement by zeroing or
+  by an epoch; Q5, the install evidence mechanism; Q6, whether journal
+  damage after acknowledgement blocks the freeze. Q4 and Q5 can change the
+  tail and descriptor layouts. META2a starts after this review.
 - [ ] **AFS-FORMAT1 format frozen** — Freeze format 2 once META2a's codecs
   and golden vectors confirm the layout. Until then the specification is a
   freeze candidate. META2, INTEGRITY1 and POSIX1 implement it.
@@ -173,8 +193,11 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
 - [ ] META2a encodes the [coverage fixtures](format1-crc.md#fixtures) with
   the real codecs, asserts every value and decodes each
   [negative case](format1-crc.md#negative-cases) to its required outcome.
-  META2b and META2c add the replay and FSCK cases in the
-  [verification plan](format1.md#verification-plan).
+  It also encodes the [XXH64 vectors](format1-crc.md#xxh64-data-digests)
+  and the generation-2 pair, and keeps the CRC32C digest values as
+  regression controls. META2b and META2c add the replay and FSCK cases in
+  the [verification plan](format1.md#verification-plan), including the A1
+  restart cases that the [model](format1-model.md) found.
 - [x] **AFS-CORE4** — Implement [volatile inode records](../core/src/metadata.rs),
   nonzero 64-bit identities and B+ tree lookup. Evaluate fixed and variable
   records in the [metadata guide](metadata.md#representation-choices).
@@ -426,10 +449,14 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
 - [ ] **AFS-INTEGRITY1** — Detect post-checkpoint data corruption and verify
   atomic checksum updates. Define offline scrubbing and refusal when no
   trustworthy copy survives. Evaluate authentication separately. Follow
-  the [FORMAT1 integrity design](format1.md#file-data-integrity). Add a
-  faster CRC32C in safe Rust with no new dependency, such as slicing-by-8,
-  and measure it. Add `mkfs --no-integrity`. Time both commit orders and
-  [choose the default](format1.md#choosing-the-commit-order).
+  the [FORMAT1 integrity design](format1.md#file-data-integrity). Implement
+  XXH64 data digests in safe Rust, usable without `std`, with bounded
+  buffers, and review any dependency. Measure them against the guardrails.
+  Separately, add a faster CRC32C for metadata in safe Rust with no new
+  dependency, such as slicing-by-8, and measure it. Add
+  `mkfs --no-integrity`. Time both commit orders and
+  [choose the default](format1.md#choosing-the-commit-order). One-flush
+  commits stay experimental until then.
 - [ ] **AFS-SOAK1** — Exercise long mixed workloads, near-full volumes,
   reclaim and interrupted recovery against an independent model.
 - [ ] **AFS-POWER1** — Qualify physical loss of power on each supported

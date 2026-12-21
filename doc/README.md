@@ -103,6 +103,10 @@ or image. The owner recorded its [decisions](format1.md#decisions) on
 2026-12-18. The format freezes once the first codecs and golden vectors
 confirm the layout. A proposed [checksum coverage](format1.md#checksum-coverage)
 correction, with [reference vectors](format1-crc.md), awaits owner review.
+So does [amendment A1](format1.md#a1-review-follow-up), which follows the
+owner's direction: XXH64 data digests, refusal of chain conflicts and new
+replay rules checked by a [restart model](format1-model.md). Two of its
+choices, Q4 and Q5, are open.
 
 [AFS-FSTESTS1](fstests1.md) runs the 801 generic tests in fstests' `auto`
 group against the FUSE mount, with an ext4 control on loop devices. 80
@@ -144,7 +148,7 @@ shutdown identifies the journal phase and warns about ambiguous commits.
 The [mainline track](roadmap.md#mainline-track) has its [fstests
 baseline](fstests1.md). The FORMAT1 implementation stages come next,
 after owner review of the [checksum coverage](format1.md#checksum-coverage)
-correction. The [production roadmap](roadmap.md#production-roadmap)
+correction and [amendment A1](format1.md#a1-review-follow-up). The [production roadmap](roadmap.md#production-roadmap)
 separates the disposable USB trial from long-duration and physical
 power-loss qualification.
 See the [work checklist](TODO.md) for milestone scopes and the
@@ -198,7 +202,11 @@ cargo test --workspace
   feature flags and migration. Its decisions are recorded, and it freezes
   after the first codecs and golden vectors.
 - [Format 2 checksum coverage vectors](format1-crc.md) give fixtures,
-  reference values and negative cases for the proposed coverage correction.
+  reference values and negative cases for the proposed coverage correction,
+  and the XXH64 digest vectors of amendment A1.
+- [Format 2 restart model](format1-model.md) gives the assumptions,
+  transitions, results and counterexamples of the small state model behind
+  the replay rules of amendment A1.
 
 ## Verification
 

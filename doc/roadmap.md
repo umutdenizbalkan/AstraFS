@@ -47,7 +47,9 @@ changing publication, drain or sync boundaries.
 **AFS-LINUX2, the [FORMAT1](format1.md) specification and the
 [FSTESTS1 baseline](fstests1.md) are complete. The FORMAT1 implementation
 stages are next, starting with META2a after the owner reviews the proposed
-[checksum coverage correction](format1.md#checksum-coverage).** The [mainline track](#mainline-track)
+[checksum coverage correction](format1.md#checksum-coverage) and
+[amendment A1](format1.md#a1-review-follow-up) and decides its open items
+Q4 and Q5.** The [mainline track](#mainline-track)
 sets the current order. The tables below show dependencies between the
 qualification milestones. META1, META2, INTEGRITY1 and POSIX1 now
 implement the FORMAT1 design. A device or performance milestone can wait
@@ -76,7 +78,7 @@ gate in POWER1.
 
 | Order | Milestone | Evidence to collect |
 | ---: | --- | --- |
-| 6 | AFS-INTEGRITY1 | Implement the [FORMAT1 integrity design](format1.md#file-data-integrity). Test persistent checksums bound to file, range and version, atomic data and checksum updates, corruption detection, read errors and offline scrubbing. Add a faster CRC32C in safe Rust with no new dependency and measure it. Add `mkfs --no-integrity`. Measure CPU and write amplification, and time both commit orders to [choose the default](format1.md#choosing-the-commit-order). Specify the separate threat model for authentication. |
+| 6 | AFS-INTEGRITY1 | Implement the [FORMAT1 integrity design](format1.md#file-data-integrity). Test persistent checksums bound to file, range and version, atomic data and checksum updates, corruption detection, read errors and offline scrubbing. Implement the XXH64 data digests that [A1](format1.md#a1-review-follow-up) proposes in safe Rust, usable without `std`, after a dependency review, and measure them. Separately, add a faster CRC32C for metadata in safe Rust with no new dependency and measure it. Add `mkfs --no-integrity`. Measure CPU and write amplification, and time both commit orders to [choose the default](format1.md#choosing-the-commit-order). Specify the separate threat model for authentication. |
 | 7 | AFS-META1 | Accept the [FORMAT1 layout](format1.md) with its recorded [decisions](format1.md#decisions), and freeze it once META2a's codecs and golden vectors confirm it. It specifies versioned dynamic metadata, durable roots, block ownership, space reservations, bounded traversal, integrity records, compatibility, refusal, crash states and migration from existing layouts. |
 | 8 | AFS-META2 | Implement [FORMAT1 stages 1–3](format1.md#implementation-plan): growth beyond the fixed catalog within a group. Test exhaustion, interrupted root publication, recovery, delayed reclamation, stale page reuse and independent offline ownership checks. Verify old formats against the META1 contract. |
 
@@ -208,7 +210,12 @@ These observations date from 2026-12-17.
    The format freezes once META2a's codecs and golden vectors confirm the
    layout. A proposed [checksum coverage](format1.md#checksum-coverage)
    correction of 2026-12-21, with [reference vectors](format1-crc.md),
-   awaits owner review before META2a.
+   awaits owner review before META2a. So does
+   [amendment A1](format1.md#a1-review-follow-up) of the same date. On the
+   owner's direction it proposes XXH64 data digests, refusal of chain
+   conflicts and new replay rules for discarded history and partial
+   installation, with a [restart model](format1-model.md). The retirement
+   and install evidence mechanisms, Q4 and Q5, are still open.
    - Verifies the recorded decisions now and the frozen layout after
      META2a. Each implementation stage verifies its own crash matrix, fuzz
      targets, golden images and guardrails.
