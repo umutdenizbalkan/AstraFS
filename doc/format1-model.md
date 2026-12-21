@@ -241,7 +241,9 @@ documents. F1 turns part of the journal damage into refusals.
 
 - The bounds are small: one group, at most four commits, three crashes
   and one fault. A larger ring or longer history may reach cases these
-  runs did not. The results are not a proof.
+  runs did not. The results are not a proof. "One fault" means at most one
+  fault in a whole bounded history, not one per restart interval
+  ([fault scope](#fault-scope-of-the-model)).
 - The model leaves out what [Assumptions](#assumptions) excludes. Its
   checks are ideal, so it says nothing about the checksum algorithms,
   which the [vectors](format1-crc.md) cover.
@@ -407,3 +409,104 @@ trace program has SHA-256
 ran under Python 3.13.18 on 2026-12-21 in scratch space outside the
 checkout. The first program was not modified; its SHA-256 still matches
 the value above.
+
+## PR 40 review corrections
+
+Review of PR #40 on 2026-12-21 changed or added rules, so this section says
+which results still apply. The original model, its extension and every
+result above stay as run. Nothing here is a test of an implementation.
+
+### What changed
+
+- **V4.** V3 with the strict adjacent-publication rule of
+  [adjacent publications](format1.md#adjacent-publications): a floor record
+  keeps `c`, next, chain and epoch and raises the floor; clearing a floor
+  needs `c` equal to the floor and the same epoch or the next; two floor-0
+  tails need equal `c`, next and chain and an epoch exactly one higher. V3
+  accepted a floor-0 pair whose `c` advanced at the same epoch. V4 is a
+  31-line subclass of the extension that replaces the pair predicate.
+- **Decision table.** The [decision table](format1.md#decision-for-a-transaction)
+  was written into the specification. The extension's recovery already
+  applied it, so no rule of the model changed.
+- **Not modelled.** Hybrid images, the memory and read bounds, and
+  counter exhaustion. They are checked by arithmetic or by the traces below.
+
+### Which results still apply
+
+| Result | Status |
+| --- | --- |
+| Original model, V0 to V2e | Unchanged. The first program's SHA-256 is unchanged |
+| V3 runs A3, A3T, A3N, W3 and B4, and traces T1 to T5 | Unchanged as run. They use the V3 pair rule, which differs from V4 only for the pair of two floor-0 tails with `c` advancing |
+| V4 reruns of A3, A3T, A3N, W3 and B4 | Run on 2026-12-21. Every state count and every finding count equals V3's. See below |
+| Trace outputs that print the tail pair of a sample | Differ in which sample is printed first. The counts do not differ |
+
+### V4 runs
+
+| Run | Bounds | States | Findings against V3 |
+| --- | --- | ---: | --- |
+| A3 | A3 above | 13,156,098 | identical |
+| A3T | A3 with tail faults | 16,497,476 | identical, including 273,736 contradictory-pair refusals, all lost tail writes |
+| A3N | A3 without a fault, V3x pair rules | 797,376 | none, as for V3 on the same bounds |
+| W3 | W3 above | 1,898,399 | none |
+| B4 | B4 above | 9,320,560 | none |
+
+No run without a fault refused, lost an acknowledged transaction or found
+gap evidence. A3N ran with V4 only, on the bounds of the V3 run that gave
+the same 797,376 states. The counterfactuals V3x and V3y of the extension
+were not re-run: the strict rule only narrows the pair predicate that V3x
+already applies, and their result concerns the floor record's epoch.
+
+### Traces
+
+A trace driver of 184 lines built the cases below from the model's
+transitions. Its helper module is the head of the earlier trace program, so
+importing it runs nothing else. Every case printed the expected outcome.
+
+| Trace | Cases | Outcome |
+| --- | --- | --- |
+| T6 decision matrix | No successor or a successor, crossed with no floor, a durable floor, or a floor and a partial home install, crossed with no failure, an external data failure, an image failure and a missing descriptor: 24 cases | 24 of 24 match the [table](format1.md#decision-for-a-transaction). An active floor never permits Old. Every refusal has no write or flush step. Uncovered cases show the Q6 limits: an image failure with no successor and no floor discards, and a missing descriptor ends the scan |
+| T7 failed fence | Sequence 3 exists only in the device cache, the fence fails and the cache survives a kernel crash. 82 crash states of the first recovery before the fence returned | Reclassified by the bytes found: install in 2, end in 54, discard in 26. No refusal, no resurrection, no mixed homes |
+| T7 failed final-tail flush | 4 crash states before the final tail's flush returned: 3 with the floor record's tail, 1 with the new tail | Every reopen is allowed for its bytes. No refusal, no mixed homes |
+
+### Hybrid ring wrap
+
+An abstract program, 36 lines, models a ring of `R = 510` blocks with
+variable-length transactions and no data. The first transaction takes three
+blocks and leaves its raw kind-2 image at index 2. Then 253 transactions of
+two blocks and one of three advance the cursor by 509 blocks, and
+checkpoints along the way keep the writer inside the ring. The epoch does
+not change. The cursor then stands at index 2 again, 512 blocks written in
+all and `512 mod 510 = 2`, and the slot holds transaction 1's raw image.
+With a fixed stride of 3 the cursor visits 170 slots, all multiples of 3,
+and never reaches a hybrid image's position. The model of the extension has
+no hybrid images, so it cannot show this. The result is a requirement, see
+[raw hybrid images](format1.md#raw-hybrid-images-at-the-expected-cursor).
+
+### Recovery reads and memory
+
+These are arithmetic, not a model run. With `J = 512` (`R = 510`) and two
+transactions of 250 distinct images, each transaction takes 251 ring blocks:
+502 blocks, 500 images. A retaining recovery reads 502 ring blocks and holds
+500 images (2,048,000 bytes). A recovery that buffers 251 images rereads at
+least 249 and reads at least 751. Rereading all 500 reads 1,002. The
+[recovery bounds](format1.md#recovery-bounds) give the general figures.
+
+### Fault scope of the model
+
+Every bounded history of A3, A3T, W3, B4 injected at most one fault in all
+(`fmax = 1`). The agreed policy covers at most one fault between two
+restarts, which several faults in one history would exercise. That is
+stronger and untested here, and nothing narrows the policy.
+
+### Provenance of the corrections
+
+Temporary Python programs outside the checkout, Python 3.13.18, 2026-12-21:
+
+| File | Lines | SHA-256 |
+| --- | ---: | --- |
+| V4 subclass | 31 | `8b367614f710a7a61edba4522288420d2ab24c52665dc3c94c54a554ab4887c5` |
+| Trace driver | 184 | `413d925155b3021b606149b3fff9d350aba9f6ab6a1d5c97db9812f2bfcd5d05` |
+| Ring-wrap program | 36 | `54ad85fd1f7a9ec5b5c223184420af984489f237d20c6cb34048c6ee188f37d5` |
+
+The extension (`27adc601…`), the trace program (`ae79e670…`) and the first
+program (`b5f760ab…`) are unchanged.

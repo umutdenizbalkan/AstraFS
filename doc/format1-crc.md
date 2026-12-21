@@ -359,10 +359,33 @@ Every fixture is sealed with C2, so its whole-block CRC32C is
 | Discard tail and the successor at epoch 1 | Valid successor |
 | Tail and the successor at epoch 1 | Refuse: future epoch |
 | Tail and the floor tail at epoch 1 | Refuse: contradictory pair. A floor record keeps the epoch |
-| Floor tail and the checkpoint tail below the floor | Refuse: contradictory pair. A floor-0 tail after a floor record needs `c` at least the floor |
+| Floor tail and the checkpoint tail below the floor | Refuse: contradictory pair. A floor-0 tail after a floor record needs `c` equal to the floor ([clearing a floor](format1.md#adjacent-publications)) |
+| Discard tail (slot B, `k` 3, `c` 5, next 7, epoch 1) and recovery tail (slot A, `k` 4, `c` 6, next 9, epoch 1) | **Refuse: contradictory pair.** Both floors are 0 and `c` advances from 5 to 6 with the epoch unchanged. A same-epoch advance of `c` needs the floor record of F1 in between, and a recovery that installs nothing keeps `c`, the position and the chain. Each tail is valid alone. Added in the review of 2026-12-21 after an earlier rule accepted this pair |
 | Floor equal to `c`, or past the bound | Invalid slot. The other slot is used alone |
 
 A refusal in this table writes and flushes nothing.
+
+**Which pairs can occur.** These fixtures are isolated arithmetic. The
+pairs reuse one set of values to show each rule, and several are not
+reachable histories: the existing tail has `k` 2 and `c` 5, and a volume
+cannot reach that from format, where the first tail has `k` 1 and `c` 1. The
+[adjacent-publications table](format1.md#adjacent-publications) lists a
+reachable history, from format through the first writable open, a commit,
+a floor and a completion. The transition classes are:
+
+| Pair | Class | Reachable from format |
+| --- | --- | --- |
+| Tail, floor tail | Floor record after a checkpoint tail | As a pair, yes, with other values |
+| Floor tail, checkpoint tail | Completion without a new epoch | Yes |
+| Floor tail, recovery tail | Completion with the final recovery tail | Yes |
+| Tail, discard tail | Recovery without installation | Yes |
+| Tail, floor tail at epoch 1 | Negative | No, it never occurs |
+| Floor tail, checkpoint tail below the floor | Negative | No |
+| Discard tail, recovery tail | Negative: two floor-0 tails with `c` advancing | No |
+
+The decisions about which pairs refuse come from the
+[transition table](format1.md#adjacent-publications) and need no new
+bytes. The fixtures and hashes above did not change.
 
 ## Checks run
 
@@ -414,6 +437,13 @@ the checkout:
 These checks confirm values only. The format still has no XXH64 code, and
 INTEGRITY1 chooses the implementation under the
 [dependency rules](format1.md#implementation-plan).
+
+The PR #40 review corrections (see the [model note](format1-model.md#pr-40-review-corrections))
+reused these fixtures without new bytes: the pair predicate of the transition table
+was applied to every ordered pair of the five tail fixtures (Tail, Floor,
+Checkpoint, Recovery, Discard) with `k` differing by one. Exactly four are
+valid: Tail then Floor, Floor then Checkpoint, Floor then Recovery and Tail
+then Discard. Discard then Recovery is rejected, as required.
 
 The decisions of 2026-12-21 added these checks, again in temporary
 programs outside the checkout:

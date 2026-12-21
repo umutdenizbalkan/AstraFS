@@ -131,6 +131,31 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   recalculated. Verifies decisions, arithmetic and a bounded abstract
   model only. Excludes the Q6 mechanism, the tail-fallback policy, codecs,
   replay, FSCK, crash tests, measurements and any code change.
+- [x] **AFS-FORMAT1 PR #40 review corrections** — Make the install floor
+  authoritative through one [decision table](format1.md#decision-for-a-transaction),
+  and reject [non-adjacent tail pairs](format1.md#adjacent-publications),
+  including a discard tail followed by a recovery tail that skips F1.
+  Correct the [failed-flush oracle](format1.md#commit-and-selection):
+  the same bytes give the same classification, and reopen reclassifies the
+  bytes it finds. Bound memory and reads across both
+  [recovery phases](format1.md#recovery-bounds), keeping every approved
+  limit. Qualify the [hybrid and chain-conflict claims](format1.md#raw-hybrid-images-at-the-expected-cursor)
+  and the fault scope. A [model rerun](format1-model.md#pr-40-review-corrections)
+  with the strict pair rule (V4), 24 decision traces, two failed-flush
+  traces, a ring-wrap test and the I/O arithmetic back it. Verifies a
+  bounded abstract model and arithmetic only. Excludes any protocol, code,
+  CI or dependency change, the Q6 and Q7 decisions and the Q8 choice.
+- [ ] **AFS-FORMAT1 Q8 recovery memory against reads** — The owner chooses
+  between retaining every validated image through the fence (the working
+  rule), rereading at install, or a mix
+  ([Q8](format1.md#open-review-items)). Retaining keeps every approved
+  limit. Rereading adds up to `J - 2 + I` ring reads per group and exceeds
+  the approved replay cap. No limit is raised without the decision.
+- [ ] **AFS-FORMAT1 raw hybrid images at the cursor** — Before hybrid is
+  enabled, either exclude raw kind-2 images from positions the cursor can
+  reach, or show that no descriptor row can be reached by file content
+  ([open requirement](format1.md#raw-hybrid-images-at-the-expected-cursor)).
+  Part of Q6 and Q7.
 - [ ] **AFS-FORMAT1 Q6 and tail fallback** — Evaluate independent durable
   commit evidence against redundancy for
   [journal damage after acknowledgement](format1.md#journal-damage-after-acknowledgement)

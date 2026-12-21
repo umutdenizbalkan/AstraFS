@@ -111,7 +111,10 @@ install floor that covers installation
 freezes only when the first codecs and golden vectors confirm the layout, a
 reviewed mechanism meets the policy for journal damage after
 acknowledgement (Q6), and a tail-fallback policy (Q7) is documented with
-restart evidence.
+restart evidence. The PR #40 review corrections make the install floor
+authoritative through one decision table, tighten the two-slot checks,
+bound recovery memory and reads, and qualify hybrid-image claims. Q8,
+retaining or rereading images during recovery, is open.
 
 [AFS-FSTESTS1](fstests1.md) runs the 801 generic tests in fstests' `auto`
 group against the FUSE mount, with an ext4 control on loop devices. 80

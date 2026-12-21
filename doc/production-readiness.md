@@ -57,7 +57,10 @@ track](roadmap.md#mainline-track) adds the [kernel entry gates](#mainline-entry)
   [Q6 policy](format1.md#journal-damage-after-acknowledgement) forbids that
   loss but no mechanism meets it yet, and the
   [tail-fallback](format1.md#tail-fallback) policy is open. Both gate the
-  format freeze. The model is not evidence for any implementation.
+  format freeze. Recovery memory against reads (Q8) is open, and raw hybrid
+  images at the expected cursor must be resolved before hybrid is enabled
+  ([requirement](format1.md#raw-hybrid-images-at-the-expected-cursor)). The
+  model is not evidence for any implementation.
 - [x] Ship [read-only consistency diagnosis](fsck.md#verification) for
   single-group v1–v3 images.
 - [x] Check [v4 group ownership](group1.md#verification) in read-only
