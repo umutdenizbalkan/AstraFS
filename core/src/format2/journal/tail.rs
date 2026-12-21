@@ -1,0 +1,334 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+// Copyright 2026 Umut Deniz Balkan
+
+//! Tail records A and B, their slot states and the adjacent-publication
+//! rules for two valid slots.
+//!
+//! A valid pair is consistent, not fresh: neither slot shows that no newer
+//! slot existed. The sole-tail and older-tail policy (Q7) is open, so
+//! [`select_tail`] reports a sole tail as [`TailSelection::Sole`] and leaves the
+//! fallback decision to the caller.
+
+use crate::{
+    Block,
+    format2::{
+        bytes::{u32_at, u64_at},
+        envelope::{
+            self, CHECKSUM, Context, Envelope, Expect, Generation, Magic, finish, reserved,
+        },
+        error::{Error, Field, Problem, Result, Structure, expect, range},
+        layout::TailSlot,
+    },
+};
+
+const T: Structure = Structure::Tail;
+const P: Structure = Structure::TailPair;
+/// Tail flags bit 0: summaries and free count exact.
+pub const CLEAN: u32 = 1;
+
+/// The logical fields of a tail record. The checkpoint sequence `c` is the
+/// envelope generation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tail {
+    /// The publication count `k >= 1`. Its parity names the slot.
+    pub k: u64,
+    /// The checkpoint sequence.
+    pub c: u64,
+    /// The ring position of descriptor `c + 1`.
+    pub next: u64,
+    /// C5: the C2 checksum of descriptor `c`, 0 when `c = 1`.
+    pub chain: u32,
+    pub flags: u32,
+    pub epoch: u64,
+    /// The install floor `a`, or 0.
+    pub floor: u64,
+}
+
+impl Tail {
+    pub const fn slot(&self) -> TailSlot {
+        TailSlot::for_count(self.k)
+    }
+
+    /// Encode into the slot that `k` names.
+    pub fn encode(&self, context: &Context, out: &mut Block) -> Result<()> {
+        out.fill(0);
+        let address = context.group.tail_address(self.slot());
+        Envelope {
+            magic: Magic::Tail,
+            address,
+            volume_id: context.volume_id,
+            group: context.group.id(),
+            level: 0,
+            count: 0,
+            owner: 0,
+            generation: self.c,
+            owner_generation: 0,
+        }
+        .write(out);
+        out[64..72].copy_from_slice(&self.k.to_le_bytes());
+        out[72..80].copy_from_slice(&self.next.to_le_bytes());
+        out[80..84].copy_from_slice(&self.chain.to_le_bytes());
+        out[84..88].copy_from_slice(&self.flags.to_le_bytes());
+        out[88..96].copy_from_slice(&self.epoch.to_le_bytes());
+        out[96..104].copy_from_slice(&self.floor.to_le_bytes());
+        let slot = self.slot();
+        finish(out, |block| Tail::decode(block, slot, context).map(|_| ()))
+    }
+
+    /// Check the envelope and body of the block read from `slot`.
+    pub fn decode(block: &Block, slot: TailSlot, context: &Context) -> Result<Self> {
+        let address = context.group.tail_address(slot);
+        // The tail defines the checkpoint sequence, so only `c >= 1` applies.
+        let expected = Expect::group(Magic::Tail, address, Generation::AtMost(u64::MAX));
+        let envelope = envelope::check(block, &expected, context)?;
+        Self::check_body(block, &envelope, slot, context).map_err(|e| e.at_opt(Some(address)))
+    }
+
+    fn check_body(
+        block: &Block,
+        envelope: &Envelope,
+        slot: TailSlot,
+        context: &Context,
+    ) -> Result<Self> {
+        let read = |at| u64_at(block, at).unwrap_or(0);
+        let tail = Self {
+            k: read(64),
+            c: envelope.generation,
+            next: read(72),
+            chain: u32_at(block, 80).unwrap_or(0),
+            flags: u32_at(block, 84).unwrap_or(0),
+            epoch: read(88),
+            floor: read(96),
+        };
+        range(T, Field::PublicationCount, 1, u64::MAX, tail.k)?;
+        if tail.slot() != slot {
+            return Err(Error::new(
+                T,
+                Field::PublicationCount,
+                Problem::Unknown { value: tail.k },
+            ));
+        }
+        let group = &context.group;
+        range(
+            T,
+            Field::NextPosition,
+            group.ring_start(),
+            group.ring_start() + group.ring_len() - 1,
+            tail.next,
+        )?;
+        if tail.c == 1 {
+            expect(T, Field::Chain, 0, tail.chain.into())?;
+        }
+        let undefined = tail.flags & !CLEAN;
+        if undefined != 0 {
+            return Err(Error::new(
+                T,
+                Field::TailFlags,
+                Problem::Unknown {
+                    value: undefined.into(),
+                },
+            ));
+        }
+        if tail.floor != 0 {
+            let limit = group.floor_limit(tail.c).ok_or(Error::new(
+                T,
+                Field::InstallFloor,
+                Problem::Overflow,
+            ))?;
+            range(T, Field::InstallFloor, tail.c + 1, limit, tail.floor)?;
+        }
+        reserved(T, 104, CHECKSUM, block)?;
+        Ok(tail)
+    }
+
+    /// Counter check before recovery's fence: `publications` more tails, and
+    /// one epoch step if the last is a final recovery tail. Neither counter
+    /// wraps. The error names the field.
+    pub fn require_publications(&self, publications: u64, advances_epoch: bool) -> Result<()> {
+        if self.k.checked_add(publications).is_none() {
+            return Err(Error::new(T, Field::PublicationCount, Problem::Overflow));
+        }
+        if advances_epoch && self.epoch.checked_add(1).is_none() {
+            return Err(Error::new(T, Field::Epoch, Problem::Overflow));
+        }
+        Ok(())
+    }
+}
+
+/// The state of one slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotState {
+    /// All 4,096 bytes are zero.
+    Blank,
+    /// Not blank, and fails C2, the envelope, the parity of `k`, a reserved
+    /// byte, the floor bound or another field rule. Reported.
+    Invalid(Error),
+    Valid(Tail),
+}
+
+pub fn classify_slot(block: &Block, slot: TailSlot, context: &Context) -> SlotState {
+    if block.iter().all(|&b| b == 0) {
+        return SlotState::Blank;
+    }
+    match Tail::decode(block, slot, context) {
+        Ok(tail) => SlotState::Valid(tail),
+        Err(e) => SlotState::Invalid(e),
+    }
+}
+
+/// The three permitted publications between a stale slot and the next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transition {
+    /// The newer slot raises the floor and keeps `c`, next, chain and epoch.
+    FloorRecord,
+    /// The newer slot clears the floor with `c = a`. `final_recovery` is true
+    /// when it advances the epoch by one.
+    Completion { final_recovery: bool },
+    /// Both floors are 0, `c`, next and chain are kept and the epoch advances
+    /// by exactly one.
+    RecoveryWithoutInstallation,
+}
+
+/// The adjacent-publication rule for a stale slot and the next one.
+///
+/// **Provisional, needs an owner decision:** the transition table says every
+/// field it does not list is equal, and it lists no flags. This codec
+/// therefore requires equal flags, so the clean bit can never change between
+/// two valid slots (`doc/format2-codecs.md`, open question T1).
+pub fn check_pair(stale: &Tail, newer: &Tail) -> core::result::Result<Transition, PairError> {
+    let attempted = if newer.floor != 0 {
+        Transition::FloorRecord
+    } else if stale.floor != 0 {
+        Transition::Completion {
+            final_recovery: newer.epoch != stale.epoch,
+        }
+    } else {
+        Transition::RecoveryWithoutInstallation
+    };
+    let refuse = |field, expected: u64, actual: u64| PairError {
+        attempted,
+        error: Error::new(P, field, Problem::Expected { expected, actual }),
+    };
+    let next_k = stale.k.checked_add(1).ok_or(PairError {
+        attempted,
+        error: Error::new(P, Field::PublicationCount, Problem::Overflow),
+    })?;
+    if newer.k != next_k {
+        return Err(refuse(Field::PublicationCount, next_k, newer.k));
+    }
+    let same = |field, a: u64, b: u64| {
+        if a == b {
+            Ok(())
+        } else {
+            Err(refuse(field, a, b))
+        }
+    };
+    let epoch_step = stale.epoch.checked_add(1);
+    match attempted {
+        Transition::FloorRecord => {
+            if newer.floor <= stale.floor {
+                return Err(PairError {
+                    attempted,
+                    error: Error::new(
+                        P,
+                        Field::InstallFloor,
+                        Problem::Range {
+                            min: stale.floor + 1,
+                            max: u64::MAX,
+                            actual: newer.floor,
+                        },
+                    ),
+                });
+            }
+            same(Field::Generation, stale.c, newer.c)?;
+            same(Field::NextPosition, stale.next, newer.next)?;
+            same(Field::Chain, stale.chain.into(), newer.chain.into())?;
+            same(Field::Epoch, stale.epoch, newer.epoch)?;
+        }
+        Transition::Completion { .. } => {
+            same(Field::Generation, stale.floor, newer.c)?;
+            if newer.epoch != stale.epoch && Some(newer.epoch) != epoch_step {
+                return Err(refuse(Field::Epoch, stale.epoch, newer.epoch));
+            }
+        }
+        Transition::RecoveryWithoutInstallation => {
+            same(Field::Generation, stale.c, newer.c)?;
+            same(Field::NextPosition, stale.next, newer.next)?;
+            same(Field::Chain, stale.chain.into(), newer.chain.into())?;
+            match epoch_step {
+                Some(step) => same(Field::Epoch, step, newer.epoch)?,
+                None => {
+                    return Err(PairError {
+                        attempted,
+                        error: Error::new(P, Field::Epoch, Problem::Overflow),
+                    });
+                }
+            }
+        }
+    }
+    same(Field::TailFlags, stale.flags.into(), newer.flags.into())?;
+    Ok(attempted)
+}
+
+/// A contradictory pair: the transition the newer slot's floors suggest and
+/// the first field that breaks it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PairError {
+    pub attempted: Transition,
+    pub error: Error,
+}
+
+/// The outcome of tail selection. Only the first two variants give a tail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TailSelection {
+    /// Two valid slots that form a permitted transition. Consistent only.
+    Pair {
+        selected: Tail,
+        stale: Tail,
+        transition: Transition,
+    },
+    /// One valid slot. What a sole tail proves is limited, and the Q7 policy
+    /// for using it is open.
+    Sole { tail: Tail, other: SlotState },
+    /// Both slots are blank: the group is not formatted.
+    Unformatted,
+    /// No valid slot, and not both blank. Replay refuses.
+    NoValidSlot { a: SlotState, b: SlotState },
+    /// Two valid slots that are not adjacent publications. Replay refuses.
+    Contradictory {
+        selected: Tail,
+        stale: Tail,
+        reason: PairError,
+    },
+}
+
+/// Classify both slots and apply the pair rules. Reads no ring block and
+/// decides nothing about freshness or fallback.
+pub fn select_tail(a: &Block, b: &Block, context: &Context) -> TailSelection {
+    let sa = classify_slot(a, TailSlot::A, context);
+    let sb = classify_slot(b, TailSlot::B, context);
+    match (sa, sb) {
+        (SlotState::Blank, SlotState::Blank) => TailSelection::Unformatted,
+        (SlotState::Valid(tail), other) | (other, SlotState::Valid(tail))
+            if !matches!(other, SlotState::Valid(_)) =>
+        {
+            TailSelection::Sole { tail, other }
+        }
+        (SlotState::Valid(x), SlotState::Valid(y)) => {
+            let (selected, stale) = if x.k > y.k { (x, y) } else { (y, x) };
+            match check_pair(&stale, &selected) {
+                Ok(transition) => TailSelection::Pair {
+                    selected,
+                    stale,
+                    transition,
+                },
+                Err(reason) => TailSelection::Contradictory {
+                    selected,
+                    stale,
+                    reason,
+                },
+            }
+        }
+        (a, b) => TailSelection::NoValidSlot { a, b },
+    }
+}

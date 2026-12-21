@@ -24,20 +24,48 @@ const TABLE: [u32; 256] = {
 };
 
 pub(crate) fn crc32c(bytes: &[u8]) -> u32 {
-    let mut crc = !0u32;
-    for &byte in bytes {
-        crc = TABLE[usize::from(crc as u8 ^ byte)] ^ (crc >> 8);
+    let mut crc = Crc32c::new();
+    crc.update(bytes);
+    crc.finish()
+}
+
+/// The same CRC fed in pieces, for inputs that are not one contiguous slice,
+/// such as an inode leaf with its record checksum fields masked.
+#[derive(Clone, Copy)]
+pub(crate) struct Crc32c(u32);
+
+impl Crc32c {
+    pub(crate) const fn new() -> Self {
+        Self(!0)
     }
-    !crc
+
+    pub(crate) fn update(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.0 = TABLE[usize::from(self.0 as u8 ^ byte)] ^ (self.0 >> 8);
+        }
+    }
+
+    pub(crate) const fn finish(self) -> u32 {
+        !self.0
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::crc32c;
+    use super::{Crc32c, crc32c};
 
     #[test]
     fn castagnoli_check_values() {
         assert_eq!(crc32c(b""), 0);
         assert_eq!(crc32c(b"123456789"), 0xe306_9283);
+    }
+
+    #[test]
+    fn pieces_match_one_slice() {
+        let mut crc = Crc32c::new();
+        for piece in [&b"1234"[..], b"", b"5", b"6789"] {
+            crc.update(piece);
+        }
+        assert_eq!(crc.finish(), 0xe306_9283);
     }
 }
