@@ -208,10 +208,12 @@ tests, and rerun a test alone before acting on it.
 fstests is commit `71641219a506ac62bfa231592394265ca812670e` of
 2026-11-10, "generic: check that RWF_DONTCACHE I/O drops its folios". It
 was cloned from the [GitHub mirror](https://github.com/kdave/xfstests)
-because this environment cannot reach `git.kernel.org`. The hash was not
-compared with the kernel.org repository. It was built with `make` and
-unchanged. The users `fsgqa`, `fsgqa2` and `123456-fsgqa` and the group
-`fsgqa` exist as fstests requires. The test list is every entry of
+because this environment could not reach `git.kernel.org` at the time.
+On 2026-12-21 the same commit, with tree
+`7080c5651be398ecf1103a588c9a1ca1022a5844`, was the `master` head of the
+[kernel.org repository](https://git.kernel.org/pub/scm/fs/xfs/xfstests-dev.git).
+It was built unchanged with `make`. The users `fsgqa`, `fsgqa2` and
+`123456-fsgqa` and the group `fsgqa` exist as fstests requires. The test list is every entry of
 `tests/generic/group.list` in the `auto` group: 801 tests.
 
 ### AstraFS
