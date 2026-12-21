@@ -53,7 +53,10 @@ stages are next, starting with META2a's provisional codecs. The owner
 accepted the [checksum coverage correction](format1.md#checksum-coverage)
 and [amendment A1](format1.md#a1-review-follow-up) on 2026-12-21 and chose
 R2 and F1 ([A1 decisions](format1.md#a1-decisions)). The Q6 mechanism and
-the tail-fallback policy, Q7, are open and gate the freeze. Q8, retaining
+the tail-fallback policy, Q7, are open and gate the freeze. The
+[decision paper](q6-q7-decision.md) evaluates the candidates, finds none that meets
+the accepted policy under faults in two restart intervals, and ranks them only
+under a conditional guarantee. The owner has not decided. Q8, retaining
 or rereading images in recovery, was decided on 2026-12-21: retention,
 which changes no layout.** The
 [mainline track](#mainline-track) sets the current order. The tables below
@@ -227,7 +230,8 @@ These observations date from 2026-12-17.
    vectors confirm the layout, a reviewed mechanism meets the
    [Q6 policy](format1.md#journal-damage-after-acknowledgement), and a
    [tail-fallback](format1.md#tail-fallback) policy is documented with
-   restart evidence.
+   restart evidence. The [Q6 and Q7 decision paper](q6-q7-decision.md)
+   evaluates the mechanisms and leaves the choice to the owner.
    - Verifies the recorded decisions now and the frozen layout after those
      three conditions hold. Each implementation stage verifies its own
      crash matrix, fuzz targets, golden images and guardrails.
