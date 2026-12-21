@@ -1,17 +1,20 @@
 # AFS-FORMAT1 · Checksum coverage and digest vectors
 
-**Proposed correction, 2026-12-21, awaiting owner review.** This page
-supports the [checksum coverage](format1.md#checksum-coverage) section of
-the format 2 design. It is not an owner decision. The layout is not frozen.
-No encoder, decoder, replay or FSCK implements these rules yet. The checks
+**Correction proposed and accepted 2026-12-21.** This page supports the
+[checksum coverage](format1.md#checksum-coverage) section of the format 2
+design. The owner accepted the correction on 2026-12-21
+([A1 decisions](format1.md#a1-decisions)). The layout is not frozen. No
+encoder, decoder, replay or FSCK implements these rules yet. The checks
 below are arithmetic only, and no calculation can establish crash safety.
 
-**Review follow-up, 2026-12-21, owner direction awaiting acceptance.** The
-proposed [amendment A1](format1.md#a1-review-follow-up) keeps CRC32C for
-metadata and replaces the data digest with XXH64. This page adds the
+**Review follow-up, accepted 2026-12-21.**
+[Amendment A1](format1.md#a1-review-follow-up) keeps CRC32C for metadata
+and replaces the data digest with XXH64. This page adds the
 [XXH64 vectors](#xxh64-data-digests) and a
 [valid generation-2 pair](#fixtures). The CRC32C values of the first
-correction stay as recorded. They now serve as regression controls.
+correction stay as recorded. They now serve as regression controls. The
+decisions recorded with the acceptance add the
+[epoch and install floor vectors](#epoch-and-install-floor-vectors).
 
 ## Problem
 
@@ -146,7 +149,7 @@ failed descriptor ends the scan, under the existing
 | N6b Nonzero padding | Leaf A, byte 3904 set to `01` | C2 becomes `0xbb2138b3`. Rejected | C3 becomes `0xfc9d89c5`. Rejected by C3 and by the zero rule |
 | N7 Internal inode node | Internal node, byte 316 (in child 15's address) XOR `01` | C2 changes from `0x283f3909` to `0xb31417ca`. Rejected | Same, because C3 does not apply at level 1. A mask applied there would keep `0x283f3909` and accept it |
 | N8 Raw data image, final byte | Data, byte 4095 XOR `ff`, as a kind-2 image | C7 changes from `0xed96b643` to `0x40ebe512`. Image fails | Same. A `[0, 4092)` rule would give `0x20db77bc` for both versions and miss it |
-| N9 Wrong predecessor | Successor whose chain names descriptor B, `0x78b72612`, after descriptor A, with its own C2 recomputed (`0xa7b875ae`) | Both whole-descriptor chains are `0x48674bc7`. Accepted as a successor | Chain differs from descriptor A's `0x5c4ed587`. Not a valid successor. First correction: replay stops. Q3 direction: a [chain conflict](format1.md#predecessor-chain); replay refuses and reports position 7, sequence 6, expected `0x5c4ed587` and actual `0x78b72612` |
+| N9 Wrong predecessor | Successor whose chain names descriptor B, `0x78b72612`, after descriptor A, with its own C2 recomputed (`0xa7b875ae`) | Both whole-descriptor chains are `0x48674bc7`. Accepted as a successor | Chain differs from descriptor A's `0x5c4ed587`. Not a valid successor. First correction: replay stops. Decided 2026-12-21: both carry epoch 0, the tail's, so this is a current-epoch [chain conflict](format1.md#predecessor-chain); replay refuses and reports position 7, sequence 6, expected `0x5c4ed587` and actual `0x78b72612` |
 | N10 Leaf sealed with C2 | Leaf A with `0x8ae87ebb` stored at `[4092, 4096)` | This was the rule | Prescribed C3 `0xcd54cfcd` differs. Rejected. A decoder that accepted either candidate would accept it, and also leaf B under the same stored value |
 | N11 Codeword-shaped file data | See [below](#codeword-shaped-file-data) | Digest cannot tell the versions apart | First correction: unchanged CRC32C digest. Q2 direction: XXH64 digests differ ([XXH64 vectors](#xxh64-data-digests)); the CRC32C values remain regression controls |
 
@@ -161,8 +164,10 @@ the old `t + 1` and fails, and under the Q3 direction replay refuses. The
 [restart model](format1-model.md#results) reached this case only with a
 damaged or lost descriptor. It also found the limit of the chain: if the
 new `t + 1` happens to be byte-identical to the old one, the old `t + 2`
-passes. The proposed retirement rules address that case
-([Q4](format1.md#open-review-items)).
+passes. R2, decided for [Q4](format1.md#open-review-items) on 2026-12-21,
+addresses that case. The replay that stopped publishes a final recovery
+tail with a new epoch, so the new `t + 1` carries that epoch and the old
+`t + 2` carries an earlier one. The scan ends there as retired history.
 
 ## Codeword-shaped file data
 
@@ -275,6 +280,113 @@ by chance with probability about 2^-64, and anyone who can write the
 device can compute matching digests. A lost write whose old bytes equal the
 new bytes is not detectable and needs no detection.
 
+## Epoch and install floor vectors
+
+The [decisions of 2026-12-21](format1.md#a1-decisions) add an epoch at
+tail `[88, 96)` and descriptor `[72, 80)`, and an install floor at tail
+`[96, 104)` ([tail record](format1.md#tail-record)). Both were reserved
+zero bytes, so the existing tail and successor, with epoch 0 and floor 0,
+keep their bytes and checksums. These fixtures continue the ring of the
+[fixtures](#fixtures) above, with `s = 2` and `J = 1024`. Tails use count 0,
+flags 0 and the generation `c`. Slot A is block 3 and holds even `k`; slot
+B is block 4 and holds odd `k`. The floor bound is
+`5 < a <= 5 + floor(1022 / 2) = 516`.
+
+| Fixture | Slot, block | `k` | `c` | Next | Chain | Epoch | Floor |
+| --- | --- | ---: | ---: | ---: | --- | ---: | ---: |
+| Tail, existing | A, 3 | 2 | 5 | 7 | descriptor A's C2, `0x5c4ed587` | 0 | 0 |
+| Floor tail | B, 4 | 3 | 5 | 7 | `0x5c4ed587` | 0 | 6 |
+| Checkpoint tail | A, 3 | 4 | 6 | 9 | the successor's C2, `0xa0eee6eb` | 0 | 0 |
+| Recovery tail | A, 3 | 4 | 6 | 9 | `0xa0eee6eb` | 1 | 0 |
+| Discard tail | B, 4 | 3 | 5 | 7 | `0x5c4ed587` | 1 | 0 |
+
+The successor at epoch 1 is the successor with `LE64` 1 at `[72, 80)`. Its
+entries and chain are unchanged. The floor tail is the floor record a
+checkpoint or recovery publishes before installing sequence 6. The
+checkpoint tail and the recovery tail are the two ways to finish it. The
+discard tail is a final recovery tail after a discard with nothing to
+install.
+
+Bytes `[64, 112)` of three tails and `[64, 80)` of the successor at epoch 1:
+
+```text
+Floor tail      03 00 00 00 00 00 00 00  07 00 00 00 00 00 00 00
+                87 d5 4e 5c 00 00 00 00  00 00 00 00 00 00 00 00
+                06 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00
+Recovery tail   04 00 00 00 00 00 00 00  09 00 00 00 00 00 00 00
+                eb e6 ee a0 00 00 00 00  01 00 00 00 00 00 00 00
+                00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00
+Discard tail    03 00 00 00 00 00 00 00  07 00 00 00 00 00 00 00
+                87 d5 4e 5c 00 00 00 00  01 00 00 00 00 00 00 00
+                00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00
+Successor, e 1  87 d5 4e 5c 00 00 00 00  01 00 00 00 00 00 00 00
+```
+
+Four negative fixtures change one field each:
+
+| Fixture | Built as | Change |
+| --- | --- | --- |
+| Floor tail at epoch 1 | Floor tail | Epoch 1 |
+| Checkpoint tail below the floor | Checkpoint tail | `c` 5, next 7, chain `0x5c4ed587` |
+| Floor equal to `c` | Floor tail | Floor 5 |
+| Floor past the bound | Floor tail | Floor 517 |
+
+| Fixture | C2 | SHA-256 |
+| --- | --- | --- |
+| Tail, existing | `0xdd4a2a23` | `803d761956e0d5ab0231c494638dde2c3ebf9fb50ce73f966671499949627052` |
+| Successor, existing | `0xa0eee6eb` | `bf5d2a2478ee16d67ce300eae4c390b65bc49433c7387f8d1343a43942f769f8` |
+| Floor tail | `0x3df72684` | `6b4238f6cb6b4cf4047badb6bce662664956deb8dec4a12268c81dff73c4f025` |
+| Checkpoint tail | `0xa25699c7` | `e9f23ca30f0231f08872578f87831c66ddb0e840fd6eaa3aed704a21cddefd7a` |
+| Recovery tail | `0xeaf6cc4d` | `d89b5072a7db28792e8997605c1ee47eafabb5adaca41764d4c7c71e989609d0` |
+| Discard tail | `0x48b4671a` | `2d8c17191a42c7b4f043276d54bfbc0420505ad859b02d421b2e1c1ef7a106e8` |
+| Successor at epoch 1 | `0xc70983e7` | `0bacd62c42972a2c1d89169f3b15aa5d926155a0526983819861b16d9074a0b4` |
+| Floor tail at epoch 1 | `0x7557730e` | `2094566a447bd0aac9e79be34f72b0fe40b7765d9388754adfbf044a2ec26815` |
+| Checkpoint tail below the floor | `0xd0d4d664` | `0a0d916c684885b6ce2ebdc6de7bd51bc100192e5935845411aef5b707460a06` |
+| Floor equal to `c` | `0x2306ac8e` | `5e3654437ab69be4fc4c585df2362abe649af0220cc612007d8230a00fa89dbb` |
+| Floor past the bound | `0xcb7c145a` | `06ef6d12dc3f27cd3d402f02ac71318cf0bd3d11828f199c803176870842b200` |
+
+Every fixture is sealed with C2, so its whole-block CRC32C is
+`0x48674bc7`. Required outcomes under the
+[selection rules](format1.md#selecting-a-tail) and the
+[predecessor chain](format1.md#predecessor-chain):
+
+| Slots and ring | Outcome |
+| --- | --- |
+| Tail and floor tail | Valid pair. The floor tail is selected, and sequence 6 must be found: the successor at epoch 0 is accepted |
+| Floor tail and checkpoint tail | Valid pair. The checkpoint tail is selected |
+| Floor tail and recovery tail | Valid pair. The recovery tail is selected |
+| Tail and discard tail | Valid pair. The discard tail is selected. The successor at epoch 0 has an earlier epoch and ends the scan as retired history |
+| Discard tail and the successor at epoch 1 | Valid successor |
+| Tail and the successor at epoch 1 | Refuse: future epoch |
+| Tail and the floor tail at epoch 1 | Refuse: contradictory pair. A floor record keeps the epoch |
+| Floor tail and the checkpoint tail below the floor | Refuse: contradictory pair. A floor-0 tail after a floor record needs `c` equal to the floor ([clearing a floor](format1.md#adjacent-publications)) |
+| Discard tail (slot B, `k` 3, `c` 5, next 7, epoch 1) and recovery tail (slot A, `k` 4, `c` 6, next 9, epoch 1) | **Refuse: contradictory pair.** Both floors are 0 and `c` advances from 5 to 6 with the epoch unchanged. A same-epoch advance of `c` needs the floor record of F1 in between, and a recovery that installs nothing keeps `c`, the position and the chain. Each tail is valid alone. Added in the review of 2026-12-21 after an earlier rule accepted this pair |
+| Floor equal to `c`, or past the bound | Invalid slot. The other slot is used alone |
+
+A refusal in this table writes and flushes nothing.
+
+**Which pairs can occur.** These fixtures are isolated arithmetic. The
+pairs reuse one set of values to show each rule, and several are not
+reachable histories: the existing tail has `k` 2 and `c` 5, and a volume
+cannot reach that from format, where the first tail has `k` 1 and `c` 1. The
+[adjacent-publications table](format1.md#adjacent-publications) lists a
+reachable history, from format through the first writable open, a commit,
+a floor and a completion. The transition classes are:
+
+| Pair | Class | Reachable from format |
+| --- | --- | --- |
+| Tail, floor tail | Floor record after a checkpoint tail | As a pair, yes, with other values |
+| Floor tail, checkpoint tail | Completion without a new epoch | Yes |
+| Floor tail, recovery tail | Completion with the final recovery tail | Yes |
+| Tail, discard tail | Recovery without installation | Yes |
+| Tail, floor tail at epoch 1 | Negative | No, it never occurs |
+| Floor tail, checkpoint tail below the floor | Negative | No |
+| Discard tail, recovery tail | Negative: two floor-0 tails with `c` advancing | No |
+
+The decisions about which pairs refuse come from the
+[transition table](format1.md#adjacent-publications) and need no new
+bytes. The fixtures and hashes above did not change.
+
 ## Checks run
 
 The first correction's CRC32C values were computed as described below.
@@ -325,6 +437,32 @@ the checkout:
 These checks confirm values only. The format still has no XXH64 code, and
 INTEGRITY1 chooses the implementation under the
 [dependency rules](format1.md#implementation-plan).
+
+The PR #40 review corrections (see the [model note](format1-model.md#pr-40-review-corrections))
+reused these fixtures without new bytes: the pair predicate of the transition table
+was applied to every ordered pair of the five tail fixtures (Tail, Floor,
+Checkpoint, Recovery, Discard) with `k` differing by one. Exactly four are
+valid: Tail then Floor, Floor then Checkpoint, Floor then Recovery and Tail
+then Discard. Discard then Recovery is rejected, as required.
+
+The decisions of 2026-12-21 added these checks, again in temporary
+programs outside the checkout:
+
+1. **Encoder.** A new Python encoder built the 11 fixtures in
+   [epoch and install floor vectors](#epoch-and-install-floor-vectors). It
+   rebuilt descriptor A, leaf A at generation 6, the existing tail and the
+   existing successor, and reproduced their recorded bytes and hashes
+   exactly. `od` confirmed the placement of each new field.
+2. **CRC32C.** The bitwise reference, the core routine compiled unchanged
+   with rustc 1.97.0, and the `crc32c` package 2.9.post0 each computed the
+   C2 value and the whole-block value of all 11 fixtures, 22 values. They
+   agreed on every value.
+3. **Hashes.** `sha256sum` and Python's `hashlib` agree on the 11 hashes.
+
+The required outcomes follow from the rules, applied by hand. The
+[restart model](format1-model.md#decided-rules-2026-12-21) applies the same
+rules to abstract states, not to these bytes. No codec decodes these
+fixtures yet.
 
 These checks confirm checksum values only. They do not show that a codec
 selects the right coverage, that replay follows the chain, or that FSCK

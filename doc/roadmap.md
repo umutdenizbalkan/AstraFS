@@ -29,8 +29,11 @@ physical power loss remain open.
 [AFS-FORMAT1](format1.md) specifies one versioned on-disk layout for
 dynamic metadata, file data outside the journal, per-block data digests and
 POSIX attributes. The owner recorded its [decisions](format1.md#decisions)
-on 2026-12-18. The format freezes once META2a's codecs and golden vectors
-confirm the layout. It changes no code. See the
+on 2026-12-18 and accepted the coverage correction and amendment A1 on
+2026-12-21 ([A1 decisions](format1.md#a1-decisions)). The format freezes
+only when META2a's codecs and golden vectors confirm the layout, a reviewed
+mechanism meets the Q6 damage policy, and a tail-fallback policy is
+documented with restart evidence. It changes no code. See the
 [mainline track](#mainline-track) for its place in the order.
 
 [AFS-TOOLS1 · #28](https://github.com/umutdenizbalkan/AstraFS/pull/28) adds the [unified image CLI](management.md). It shares the
@@ -46,15 +49,19 @@ changing publication, drain or sync boundaries.
 
 **AFS-LINUX2, the [FORMAT1](format1.md) specification and the
 [FSTESTS1 baseline](fstests1.md) are complete. The FORMAT1 implementation
-stages are next, starting with META2a after the owner reviews the proposed
-[checksum coverage correction](format1.md#checksum-coverage) and
-[amendment A1](format1.md#a1-review-follow-up) and decides its open items
-Q4 and Q5.** The [mainline track](#mainline-track)
-sets the current order. The tables below show dependencies between the
-qualification milestones. META1, META2, INTEGRITY1 and POSIX1 now
-implement the FORMAT1 design. A device or performance milestone can wait
-for hardware while independent design work continues. Check off only the
-evidence actually obtained in the [work checklist](TODO.md).
+stages are next, starting with META2a's provisional codecs. The owner
+accepted the [checksum coverage correction](format1.md#checksum-coverage)
+and [amendment A1](format1.md#a1-review-follow-up) on 2026-12-21 and chose
+R2 and F1 ([A1 decisions](format1.md#a1-decisions)). The Q6 mechanism and
+the tail-fallback policy, Q7, are open and gate the freeze. Q8, retaining
+or rereading images in recovery, was decided on 2026-12-21: retention,
+which changes no layout.** The
+[mainline track](#mainline-track) sets the current order. The tables below
+show dependencies between the qualification milestones. META1, META2,
+INTEGRITY1 and POSIX1 now implement the FORMAT1 design. A device or
+performance milestone can wait for hardware while independent design work
+continues. Check off only the evidence actually obtained in the
+[work checklist](TODO.md).
 
 ### Linux and removable media
 
@@ -78,8 +85,8 @@ gate in POWER1.
 
 | Order | Milestone | Evidence to collect |
 | ---: | --- | --- |
-| 6 | AFS-INTEGRITY1 | Implement the [FORMAT1 integrity design](format1.md#file-data-integrity). Test persistent checksums bound to file, range and version, atomic data and checksum updates, corruption detection, read errors and offline scrubbing. Implement the XXH64 data digests that [A1](format1.md#a1-review-follow-up) proposes in safe Rust, usable without `std`, after a dependency review, and measure them. Separately, add a faster CRC32C for metadata in safe Rust with no new dependency and measure it. Add `mkfs --no-integrity`. Measure CPU and write amplification, and time both commit orders to [choose the default](format1.md#choosing-the-commit-order). Specify the separate threat model for authentication. |
-| 7 | AFS-META1 | Accept the [FORMAT1 layout](format1.md) with its recorded [decisions](format1.md#decisions), and freeze it once META2a's codecs and golden vectors confirm it. It specifies versioned dynamic metadata, durable roots, block ownership, space reservations, bounded traversal, integrity records, compatibility, refusal, crash states and migration from existing layouts. |
+| 6 | AFS-INTEGRITY1 | Implement the [FORMAT1 integrity design](format1.md#file-data-integrity). Test persistent checksums bound to file, range and version, atomic data and checksum updates, corruption detection, read errors and offline scrubbing. Implement the XXH64 data digests that [A1](format1.md#a1-review-follow-up) specifies in safe Rust, usable without `std`, after a dependency review, and measure them. Separately, add a faster CRC32C for metadata in safe Rust with no new dependency and measure it. Add `mkfs --no-integrity`. Measure CPU and write amplification, and time both commit orders to [choose the default](format1.md#choosing-the-commit-order). Specify the separate threat model for authentication. |
+| 7 | AFS-META1 | Accept the [FORMAT1 layout](format1.md) with its recorded [decisions](format1.md#decisions), and freeze it under the [freeze conditions](format1.md#implementation-plan): codecs and golden vectors confirm it, a reviewed Q6 mechanism, and a tail-fallback policy with restart evidence. It specifies versioned dynamic metadata, durable roots, block ownership, space reservations, bounded traversal, integrity records, compatibility, refusal, crash states and migration from existing layouts. |
 | 8 | AFS-META2 | Implement [FORMAT1 stages 1–3](format1.md#implementation-plan): growth beyond the fixed catalog within a group. Test exhaustion, interrupted root publication, recovery, delayed reclamation, stale page reuse and independent offline ownership checks. Verify old formats against the META1 contract. |
 
 FORMAT1 places the integrity records and dynamic metadata in one
@@ -207,18 +214,23 @@ These observations date from 2026-12-17.
 2. **AFS-FORMAT1** — Specify [format 2](format1.md) and record its
    [decisions](format1.md#decisions), done on 2026-12-18. Then implement it
    as META2, INTEGRITY1 and POSIX1 in the [staged plan](format1.md#implementation-plan).
-   The format freezes once META2a's codecs and golden vectors confirm the
-   layout. A proposed [checksum coverage](format1.md#checksum-coverage)
-   correction of 2026-12-21, with [reference vectors](format1-crc.md),
-   awaits owner review before META2a. So does
-   [amendment A1](format1.md#a1-review-follow-up) of the same date. On the
-   owner's direction it proposes XXH64 data digests, refusal of chain
-   conflicts and new replay rules for discarded history and partial
-   installation, with a [restart model](format1-model.md). The retirement
-   and install evidence mechanisms, Q4 and Q5, are still open.
-   - Verifies the recorded decisions now and the frozen layout after
-     META2a. Each implementation stage verifies its own crash matrix, fuzz
-     targets, golden images and guardrails.
+   The [checksum coverage](format1.md#checksum-coverage) correction of
+   2026-12-21, with [reference vectors](format1-crc.md), and
+   [amendment A1](format1.md#a1-review-follow-up) of the same date were
+   accepted on 2026-12-21 with clarifications
+   ([A1 decisions](format1.md#a1-decisions)). A1 brings XXH64 data digests,
+   refusal of current-epoch chain conflicts, an epoch that retires
+   discarded history (R2) and an install floor that covers installation
+   (F1), with [tail vectors](format1-crc.md#epoch-and-install-floor-vectors)
+   and a [restart model](format1-model.md). META2a's codecs may start and
+   stay provisional. The format freezes only when the codecs and golden
+   vectors confirm the layout, a reviewed mechanism meets the
+   [Q6 policy](format1.md#journal-damage-after-acknowledgement), and a
+   [tail-fallback](format1.md#tail-fallback) policy is documented with
+   restart evidence.
+   - Verifies the recorded decisions now and the frozen layout after those
+     three conditions hold. Each implementation stage verifies its own
+     crash matrix, fuzz targets, golden images and guardrails.
    - Excludes kernel code, shared namespaces and authentication.
 3. **AFS-KCORE1** — Make the core usable inside a kernel module. Support
    format 2 only. Use fallible allocation everywhere and bound stack use.
