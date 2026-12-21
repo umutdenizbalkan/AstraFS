@@ -44,7 +44,9 @@ The [production roadmap](roadmap.md#production-roadmap) gives the order
 and evidence for each milestone. [READ1](read1.md#decision) has hosted
 results and [LINUX2](linux2.md) is complete. [FSTESTS1](fstests1.md)
 set the fstests baseline. Continue with the [mainline track](#mainline-track)
-at the FORMAT1 implementation stages, starting with META2a. Dedicated read
+at the FORMAT1 implementation stages, starting with META2a once the owner
+has reviewed the [checksum coverage correction](format1.md#checksum-coverage).
+Dedicated read
 qualification, dispatcher tuning, MEDIA1 and MEDIA2 are
 [deferred](roadmap.md#deferred-work).
 
@@ -74,6 +76,21 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   that each decision records its choice, date and rejected options, and
   that every relative link resolves. Excludes code, tests, on-disk changes
   and measurements.
+- [x] **AFS-FORMAT1 checksum coverage correction** — Propose one
+  [coverage table](format1.md#checksum-coverage) for format 2. Kind-1
+  journal entries and chains store checksums over `[0, 4092)`, inode leaves
+  mask their record CRC fields, and kind-2 images keep all 4,096 bytes. The
+  [reference vectors](format1-crc.md) reproduce the constant whole-block
+  residue and give 12 fixture blocks and 13 negative cases. Three CRC32C
+  implementations, one of them the core's routine, agreed on all 65
+  values. Verifies the arithmetic only. Excludes owner acceptance, codecs,
+  replay, FSCK, crash testing and any code change.
+- [ ] **AFS-FORMAT1 coverage review** — The owner reviews
+  [D13](format1.md#d13-checksum-coverage) and the
+  [open items](format1.md#open-review-items). Q2: file blocks that end with
+  their own CRC32C share one data digest per binding, against the O8
+  rationale. Q3: whether a descriptor with a wrong chain refuses the volume.
+  META2a starts after this review.
 - [ ] **AFS-FORMAT1 format frozen** — Freeze format 2 once META2a's codecs
   and golden vectors confirm the layout. Until then the specification is a
   freeze candidate. META2, INTEGRITY1 and POSIX1 implement it.
@@ -153,6 +170,11 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   Exercise exhaustion, interrupted publication, page reuse, compatibility
   and bounded recovery. Cross-group allocation stays separate. Follow
   [FORMAT1 stages 1–3](format1.md#implementation-plan).
+- [ ] META2a encodes the [coverage fixtures](format1-crc.md#fixtures) with
+  the real codecs, asserts every value and decodes each
+  [negative case](format1-crc.md#negative-cases) to its required outcome.
+  META2b and META2c add the replay and FSCK cases in the
+  [verification plan](format1.md#verification-plan).
 - [x] **AFS-CORE4** — Implement [volatile inode records](../core/src/metadata.rs),
   nonzero 64-bit identities and B+ tree lookup. Evaluate fixed and variable
   records in the [metadata guide](metadata.md#representation-choices).

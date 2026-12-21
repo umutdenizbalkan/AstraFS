@@ -4,8 +4,10 @@
 implements it. Existing images keep their current formats and behavior.
 The owner recorded the [decisions](#decisions) on 2026-12-18, so this
 specification is the freeze candidate. The format is frozen only after
-META2a's codecs and golden vectors confirm the layout. Implementation waits
-for the [FSTESTS1 baseline](roadmap.md#mainline-track).
+META2a's codecs and golden vectors confirm the layout. The
+[FSTESTS1 baseline](fstests1.md) is recorded. A proposed correction of
+the [checksum coverage](#checksum-coverage), dated 2026-12-21, awaits owner
+review. META2a starts after that review.
 
 Format 2 stores metadata in on-disk trees that are loaded on demand. It
 writes file data outside the journal and adds a digest for every 4 KiB
@@ -141,14 +143,130 @@ KCORE1:
   numbers.
 - CRC32C is the [existing function](../core/src/checksum.rs): reflected
   Castagnoli polynomial `0x82f63b78`, initial value and final XOR all ones.
-  It maps `"123456789"` to `0xe3069283`.
-- Each metadata block stores the CRC32C of bytes 0..4092 at byte 4092,
-  as all current formats do.
+  It maps `"123456789"` to `0xe3069283` and the empty input to 0.
+- Byte ranges are half-open: `[a, b)` holds bytes `a` through `b - 1`.
+  `LE32(x)` is the `u32` value `x` stored least significant byte first.
+- [Checksum coverage](#checksum-coverage) defines every checksum in one
+  table. An ordinary metadata block stores `LE32(CRC32C(block[0, 4092)))`
+  at `[4092, 4096)`, as all current formats do. Inode leaves use a masked
+  variant.
 - Reserved bytes are zero. Decoders reject a nonzero reserved byte. A
   later feature flag can assign meaning to reserved bytes.
 - A failed check returns a typed corruption error with the structure,
   block address and field. Arithmetic on decoded values is checked.
 - "Generation" means a journal sequence number unless stated otherwise.
+
+## Checksum coverage
+
+**Proposed correction, 2026-12-21, awaiting owner review.** This section
+replaces the earlier wording, under which a journal entry stored the
+CRC32C of a whole 4,096-byte image and a chain held the CRC32C of the
+previous descriptor without naming the bytes. It is not an owner decision
+and does not freeze the layout. Field sizes and offsets are unchanged.
+[D13](#d13-checksum-coverage) gives the rationale. The
+[coverage vectors](format1-crc.md) give reference values and negative
+cases.
+
+This table is the only definition of what each checksum covers. Other
+sections refer to its rows. Offsets in C4 are relative to the record and
+all others to the block.
+
+| Row | Check | Stored at | Value |
+| --- | --- | --- | --- |
+| C1 | Volume header | `[4092, 4096)` | `LE32(CRC32C(block[0, 4092)))` |
+| C2 | Envelope block, except C3 | `[4092, 4096)` | `LE32(CRC32C(block[0, 4092)))` |
+| C3 | Inode leaf: `AFS2INOD` at level 0 | `[4092, 4096)` | `LE32(CRC32C(M))`, where `M` is `block[0, 4092)` with `[316 + 256i, 320 + 256i)` replaced by four zero bytes for every slot `i` in `0 ..= 14` |
+| C4 | Inode record | record `[252, 256)` | `LE32(CRC32C(record[0, 252)))` |
+| C5 | Chain: descriptor `[64, 68)`, tail record `[80, 84)` | as listed | `LE32(CRC32C(P[0, 4092)))` for the predecessor descriptor `P`: the value its C2 check verified. 0 when the predecessor is checkpoint sequence 1 |
+| C6 | Descriptor entry `i`, kind 1 | `[88 + 16i, 92 + 16i)` | the image's canonical checksum: C3 for an inode leaf, C2 otherwise. It equals the image's own `[4092, 4096)` |
+| C7 | Descriptor entry `i`, kind 2 | `[88 + 16i, 92 + 16i)` | `LE32(CRC32C(image[0, 4096)))` |
+| C8 | Data digest `j` of a written item | item `[32 + 4j, 36 + 4j)` | `LE32(CRC32C(binding \|\| block[0, 4096)))`, unchanged ([digest and binding](#digest-and-binding)) |
+
+A block's canonical checksum is its C1, C2 or C3 value. Slot `i` of an
+inode leaf occupies `[64 + 256i, 320 + 256i)`, so its record CRC lies at
+`[316 + 256i, 320 + 256i)`: `[316, 320)` for slot 0 and `[3900, 3904)` for
+slot 14. The padding after the slots is `[3904, 4092)`.
+
+### Selecting the coverage
+
+Only the magic `[0, 8)` and the level `[36, 37)` choose between C2 and C3.
+Both lie inside every coverage. No count, length or offset changes a
+coverage.
+
+- **Expected type.** A tree walk, a tail read and a descriptor read know
+  the magic and level they expect. They compute the coverage those
+  expected values prescribe. A block whose stored magic or level differs
+  then fails, as a block of the wrong type in that position always does.
+- **Unknown type.** A kind-1 image in replay may be an anchor, a bitmap or
+  a tree node at any level. A later FSCK salvage scan may read blocks of
+  unknown type. The stored magic and level select the coverage. They must
+  name a type and level allowed in that position.
+- **One candidate.** A decoder may compute both candidates in one pass
+  before it reads any field. It accepts the block only if the stored
+  checksum equals the candidate that the selecting magic and level
+  prescribe. A block whose stored checksum matches only the other candidate
+  is corrupt. A decoder never accepts whichever candidate happens to match.
+
+The rule "checksum before any field" therefore has one exception. Magic
+and level are read to select the coverage. Their values are validated
+only after the selected checksum passes.
+
+### Inode leaf checksum
+
+C3 changes only the checksum input. The stored record CRCs stay in place,
+and their checks are never skipped. A decoder:
+
+- checks C4 independently for every live slot, `i < count`;
+- requires every byte of the unused slots, `count ..= 14`, and of the
+  padding `[3904, 4092)` to be zero.
+
+A masked byte is therefore protected by C4 in a live slot and by the zero
+rule in an unused one. C3 does not apply to inode nodes at levels 1 to 7,
+to other leaf kinds or to other block types. Digests in mapping items and
+image CRCs in descriptor entries are checksums of other blocks. They are
+covered like any other field and are never masked.
+
+CRC32C is linear. Any message followed by `LE32` of its own CRC32C has the
+CRC32C `0x48674bc7`. More generally, two blocks that differ only inside
+such a codeword, at the same offset and length, have the same CRC32C over
+any range that holds the codeword. Under C2, a changed record with a
+recomputed record CRC would leave the leaf checksum unchanged. Excluding
+only the leaf's last four bytes does not help. The
+[negative cases](format1-crc.md#negative-cases) show both.
+
+### Journal checksums
+
+- **Metadata images.** A kind-1 entry stores the image's canonical
+  checksum (C6), never the CRC32C of the whole sealed image, which is
+  `0x48674bc7` for every sealed block. The writer seals the image and
+  stores the same value in the entry. Replay recomputes the canonical
+  checksum from the bytes it read. The result must equal both the image's
+  stored checksum and the entry. Agreement between the entry and the
+  stored checksum alone is not enough, because a damaged body under an
+  intact trailer would pass. The image must then pass its envelope and body
+  checks, including C4 and the zero rule for an inode leaf.
+- **Data images.** A kind-2 entry covers all 4,096 raw bytes (C7). Replay
+  also checks the data digest (C8) independently. The 64-byte binding is
+  unchanged.
+- **Chains.** A chain (C5) stores the predecessor's verified checksum,
+  never the CRC32C of a whole descriptor, which would be the same for every
+  descriptor. [Predecessor chain](#predecessor-chain) gives the rules.
+
+### What the checks provide
+
+These checks detect accidental damage. They are not authentication: anyone
+who can write the device can compute matching values. A 32-bit check also
+cannot detect every change. The correction removes the cases in which two
+valid blocks share a check value by construction. It does not make
+detection collision-free, and one such case remains open for file data
+([Q2](#open-review-items)).
+
+Legacy formats keep their own rules. Journal versions 2 to 4 already bind
+metadata images over `[0, 4092)` and compare the embedded CRC separately
+(`payload_crc` in [record.rs](../core/src/journal/record.rs)).
+[CORE8](core8.md) gives the reason: an outer checksum over the trailer
+gives every valid codeword the same residue. Format 2 applies the same rule
+to its own journal.
 
 ## Volume layout
 
@@ -204,7 +322,7 @@ Offset  Size  Field                     Rule
 192     64    reserved                  zero
 256     3072  group rows                64 rows of 48 bytes; rows >= N all zero
 3328    764   reserved                  zero
-4092    4     CRC32C                    over bytes 0..4092
+4092    4     CRC32C                    C1: LE32(CRC32C(block[0, 4092)))
 ```
 
 The probe keeps the [v0 rules](v0.md#read-only-probe). It checks the CRC
@@ -280,7 +398,8 @@ Offset  Size  Field         Rule
 56      8     owner gen     0 for group structures; the inode generation for
                             per-inode trees
 64      4028  body          type-specific
-4092    4     CRC32C        over bytes 0..4092
+4092    4     CRC32C        canonical checksum: C3 for an inode leaf at
+                            level 0, C2 for every other block
 ```
 
 | Magic | Structure | Owner | Level |
@@ -297,13 +416,17 @@ Offset  Size  Field         Rule
 | `AFS2JTAL` | Journal tail record | 0 | 0 |
 | `AFS2JDSC` | Journal descriptor | 0 | 0 |
 
-A decoder checks the envelope in this order: CRC, magic, address, volume
-ID, group, level, flags, count, owner, generation and owner generation. It
-checks the body only after the envelope passes. The caller states the
-expected magic, owner, owner generation and level. A block that is valid but
-not the expected one is corrupt in that position. The owner generation lets
-replay compute a data binding from a mapping leaf alone
-([data-check commits](#data-check-commits)).
+A decoder checks the envelope in this order: canonical checksum, magic,
+address, volume ID, group, level, flags, count, owner, generation and owner
+generation. Magic and level select the checksum's coverage before it is
+checked, as [selecting the coverage](#selecting-the-coverage) describes. The
+decoder checks the body only after the envelope passes. For an inode leaf,
+the body checks include every live record's CRC and the zero rule for
+unused slots and padding ([inode leaf checksum](#inode-leaf-checksum)). The
+caller states the expected magic, owner, owner generation and level. A
+block that is valid but not the expected one is corrupt in that position.
+The owner generation lets replay compute a data binding from a mapping leaf
+alone ([data-check commits](#data-check-commits)).
 
 Parents do not store child generations or checksums
 ([D9](#d9-block-envelope-and-parent-pointers)). The envelope detects
@@ -331,7 +454,7 @@ Offset  Size  Field               Rule
 120     8     free blocks         advisory; exact after a clean unmount
 128     8     reserve blocks      withheld from ordinary allocation; < G
 136     3956  reserved            zero
-4092    4     CRC32C
+4092    4     CRC32C              C2
 ```
 
 Inode 1 is the root directory of every group. The free block count is
@@ -365,7 +488,11 @@ once. Its work is bounded by the number of blocks in the tree.
 ### Fixed-record leaves
 
 Inode and orphan leaves hold records of one size, sorted by key. Unused
-record space is zero.
+record space is zero. Record `i` starts at `64 + i * size`. An inode leaf's
+slots end at byte 3904, and an orphan leaf's at byte 4064. The rest of the
+body is zero padding. Each inode record carries its own CRC (C4), and the
+inode leaf's checksum masks those fields (C3). Orphan leaves use C2
+([checksum coverage](#checksum-coverage)).
 
 | Leaf | Record | Capacity | Key |
 | --- | ---: | ---: | --- |
@@ -414,7 +541,9 @@ would need a ninth level fails with `ENOSPC`.
 ## Inodes
 
 Inode records are 256 bytes. Each record has its own CRC32C so that a
-later journal can log single records.
+later journal can log single records. The leaf checksum excludes these CRC
+fields, so every live record's CRC is checked on its own
+([inode leaf checksum](#inode-leaf-checksum)).
 
 ```text
 Offset  Size  Field                 Rule
@@ -450,7 +579,8 @@ Offset  Size  Field                 Rule
 136     112   fork area             data fork [0, 8a), attr fork [8a, 112);
                                     with a = 0 the data fork is all 112 bytes
 248     4     reserved              zero
-252     4     CRC32C                over bytes 0..252
+252     4     CRC32C                C4: LE32(CRC32C(record[0, 252))); the leaf
+                                    checksum masks this field (C3)
 ```
 
 Flags bits 0-5 are immutable, append-only, no-dump, no-atime, sync and
@@ -682,10 +812,10 @@ Offset  Size  Field             Rule
                                 generation = checkpoint sequence c
 64      8     checkpoint count  k >= 1; A holds even k, B holds odd k
 72      8     next position     ring position of descriptor c + 1
-80      4     chain             CRC32C of descriptor c; 0 when c = 1
+80      4     chain             C5: checksum of descriptor c; 0 when c = 1
 84      4     flags             bit 0 clean: summaries and free count exact
 88      4004  reserved          zero
-4092    4     CRC32C
+4092    4     CRC32C            C2
 ```
 
 Format writes B with `k = 1` and `c = 1` and zeroes A. All transactions
@@ -700,23 +830,79 @@ sequence, and the second would overwrite the only recent tail.
 Offset    Size  Field       Rule
 0         64    envelope    AFS2JDSC; address = ring position;
                             generation = transaction sequence; count n = 1 ..= 250
-64        4     chain       CRC32C of the previous descriptor, or the tail's chain
+64        4     chain       C5: checksum of descriptor t - 1; for the first
+                            descriptor after the tail, the tail's chain
 68        2     flags       bit 0 data check, only with DATA_CHECK; other bits zero
 70        2     data count  with bit 0: 1 ..= 256 data blocks to verify; else 0
 72        8     reserved    zero
 80 + 16i  8     home i      anchor, bitmap or dynamic area; unique in the transaction
-88 + 16i  4     image CRC   CRC32C of the whole 4,096-byte image
+88 + 16i  4     image CRC   kind 1: the image's canonical checksum (C6);
+                            kind 2: CRC32C of image [0, 4096) (C7)
 92 + 16i  1     kind        1 metadata image, 2 data image
 93 + 16i  3     reserved    zero
-4092      4     CRC32C
+4092      4     CRC32C      C2
 ```
 
-A metadata image must also pass the envelope check. Its address must equal
-the home and its generation must equal the transaction sequence. Its group
+A metadata image passes the [image check](#journal-checksums) first: its
+recomputed canonical checksum equals both its stored checksum and the
+entry. It must also pass the envelope check. Its address must equal the
+home and its generation must equal the transaction sequence. Its group
 must be this group and its magic must be a loggable type: anchor, bitmap
-or tree node. A data image has no envelope. Its digest is in an extent
-item logged in the same transaction. Kind 2 exists only for the hybrid
-policy in [O1](#o1-overwrite-guarantee).
+or tree node. Its body must pass the checks of its type, including every
+record CRC and the zero rule in an inode leaf. A data image has no
+envelope. Its entry covers all 4,096 bytes (C7), and its digest is in an
+extent item logged in the same transaction. Kind 2 exists only for the
+hybrid policy in [O1](#o1-overwrite-guarantee).
+
+### Predecessor chain
+
+The chain links each descriptor to the one before it. Replay uses it to
+tell a successor from a block left by an earlier lap of the ring or by an
+abandoned history.
+
+- **Value.** The chain of descriptor `t` is the C2 checksum of descriptor
+  `t - 1`: the CRC32C of its bytes `[0, 4092)`, as verified when that
+  descriptor was written or read (C5). It is never the CRC32C of a whole descriptor,
+  which is `0x48674bc7` for every sealed descriptor.
+- **Tail.** A tail record with checkpoint sequence `c` stores the checksum
+  of descriptor `c`. The first descriptor after the tail, sequence `c + 1`,
+  stores the same value. Replay compares that descriptor with the tail's
+  chain and never rereads descriptor `c`, whose ring position may already
+  hold newer blocks. Format writes `c = 1` with chain 0, so the first
+  descriptor, sequence 2, stores 0.
+- **Positions.** Let `R = J - 2` and `r = address - (s + 3)`. A descriptor
+  at index `r` with `n` images keeps image `i` at index `(r + 1 + i) mod R`.
+  The next descriptor is at index `(r + 1 + n) mod R`. The tail's next
+  position is the expected position of descriptor `c + 1`. For example,
+  with `s = 2` and `J = 1024`, a descriptor at block 1025 with two images
+  keeps them at blocks 1026 and 5, and the next descriptor is at block 6.
+- **Valid successor.** A block is a valid successor of descriptor `t` when
+  it passes C2 and the descriptor's envelope and body checks, was read at
+  the expected position after `t` and holds that address, names this volume
+  and group, carries sequence `t + 1` and stores `t`'s verified checksum as
+  its chain. For the first descriptor after the tail, the tail supplies the
+  expected position, the sequence `c + 1` and the chain. The test does not
+  include the successor's images.
+- **Ring reuse.** Positions before the tail's next position may hold blocks
+  from earlier laps. Replay reads forward from the tail. It takes each
+  expected chain from the tail or from the descriptor it verified just
+  before. A descriptor from an earlier lap carries a smaller sequence. A
+  descriptor from an abandoned history, left behind when an earlier replay
+  stopped before it, carries another chain. Either one fails the test and
+  ends the scan.
+- **Writer.** The writer keeps the checksum of its newest descriptor in
+  memory for the next chain. A checkpoint through sequence `c` writes
+  descriptor `c`'s checksum into the tail. The tail that replay writes
+  stores the checksum of the newest accepted descriptor. If replay accepts
+  none, the chain stays the tail's chain.
+
+A descriptor at the expected position with sequence `t + 1` but another
+chain fails the test like any other failing descriptor. Replay stops there
+and reports it. It is not evidence that `t` was followed, so `t` counts as
+the newest transaction. A data-check failure in `t` then discards `t`, and
+an image failure in `t` discards it without a refusal. Whether such a
+descriptor should refuse the volume instead is open
+([Q3](#open-review-items)).
 
 ### Commit and selection
 
@@ -725,18 +911,19 @@ durable, and for a data-check transaction its new data blocks too. The
 writer issues them together and then flushes once. It writes the next
 transaction only after that flush returns. Restart:
 
-1. Read both tail records. A valid copy passes the CRC, the envelope and
-   the parity rule for `k`. If no copy is valid, refuse, unless both blocks
-   are blank (not formatted). If both copies are valid, use the larger
-   `k`. The other copy must hold `k - 1` and a sequence no larger than `c`.
-2. From `next position`, read descriptors in order. Each must pass its
-   checks, carry the next sequence and chain to the previous descriptor.
-   Every image must match its CRC and pass its own checks. For a
-   data-check transaction, verify its new data blocks
+1. Read both tail records. A valid copy passes its checksum (C2), the
+   envelope and the parity rule for `k`. If no copy is valid, refuse,
+   unless both blocks are blank (not formatted). If both copies are valid,
+   use the larger `k`. The other copy must hold `k - 1` and a sequence no larger than `c`.
+2. From `next position`, read descriptors in order. Each must be a
+   [valid successor](#predecessor-chain) of the previous descriptor, or of
+   the tail for the first one. Every image must pass its
+   [image check](#journal-checksums) and its own checks. For a data-check
+   transaction, verify its new data blocks
    ([data-check commits](#data-check-commits)).
 3. Stop at the first descriptor that fails. If a descriptor is valid but
    one of its images fails, discard that transaction. Refuse if a valid
-   descriptor with the next sequence chains to the discarded one.
+   successor of the discarded descriptor exists.
 4. If a new data block of a data-check transaction `t` fails its digest,
    check whether `t` is followed. If it is, accept `t` and record each
    damaged block. If `t` is the newest transaction, discard it
@@ -747,8 +934,9 @@ transaction only after that flush returns. Restart:
    the summaries of the installed bitmap blocks. Flush, write the next tail
    record, then flush.
 
-A transaction `t` is followed when a valid descriptor with sequence
-`t + 1` chains to `t`'s descriptor. That descriptor alone is the evidence,
+A transaction `t` is followed when its descriptor has a
+[valid successor](#predecessor-chain), with sequence `t + 1` and `t`'s
+checksum as its chain. That descriptor alone is the evidence,
 even if its own images fail later: the writer issued it only after `t`'s
 flush returned.
 
@@ -786,9 +974,9 @@ the descriptor is, so replay checks it.
   its envelope's owner fields. An inode record supplies its own.
 - **Hybrid data images.** When the same transaction holds a data image for
   the block, replay checks the image instead of the home
-  ([O1](#o1-overwrite-guarantee) B). A data image that matches its CRC but
-  fails its digest contradicts its own transaction, so replay treats it as
-  a failed image.
+  ([O1](#o1-overwrite-guarantee) B). A data image that matches its entry
+  (C7) but fails its digest contradicts its own transaction, so replay
+  treats it as a failed image.
 - **Data failure in a followed transaction.** The following descriptor
   proves that `t`'s flush had returned, so its new data was durable when
   `t` was acknowledged. A failed block is therefore damage after the
@@ -850,7 +1038,8 @@ this window.
 
 Installation is deferred and batched. A checkpoint writes the homes of
 all committed transactions, including summaries, and flushes. It then
-writes the tail record for the newest installed sequence and flushes.
+writes the tail record for the newest installed sequence, with that
+descriptor's checksum as the chain, and flushes.
 Ring space before the new tail becomes reusable only after that flush. A
 torn tail write therefore falls back to the previous tail, whose ring
 contents are still intact. A checkpoint runs when the ring passes half
@@ -976,13 +1165,28 @@ Offset  Size  Field
 The allocation generation is the sequence of the transaction that
 allocated the physical range. A block read under the wrong inode, offset,
 physical address, volume or allocation fails its digest. Stale content
-fails too. A lost data write leaves older bytes in the block: free
+normally fails too. A lost data write leaves older bytes in the block: free
 space, data from an earlier allocation, or the previous content of this
 one. Those bytes were digested under another binding or for other content,
-so they fail. Lost data writes are therefore caught on read, or during
-replay with `DATA_CHECK`. Files without digests, under
-`--no-integrity` or `NOCOW`, get no such check
+so they fail, except in the case below. Lost data writes are therefore
+caught on read, or during replay with `DATA_CHECK`. Files without digests,
+under `--no-integrity` or `NOCOW`, get no such check
 ([O8](#o8-lost-metadata-writes)).
+
+**Exception, open for review.** CRC32C is linear
+([inode leaf checksum](#inode-leaf-checksum)). Two blocks that differ only
+inside a CRC32C codeword at the same offset and length get the same digest
+under one binding. A codeword here is a message followed by `LE32` of its
+CRC32C. The inner CRC's initial value and final XOR do not matter if both
+versions use the same ones. A file whose 4 KiB blocks each end with their
+own CRC32C, such as an AstraFS image kept in a regular file, therefore has
+one digest per binding for all such blocks. A lost or stale write between
+two such versions passes verification on read and in `DATA_CHECK` replay,
+even across allocations. A hybrid data image of such content passes both C7
+and its digest. A wrong binding still fails. The
+[vectors](format1-crc.md#codeword-shaped-file-data) show these cases. The
+coverage correction leaves the digest unchanged. The choice is open
+([Q2](#open-review-items)).
 
 ### Publication
 
@@ -1208,7 +1412,10 @@ count from this table and the operation set in the [verification plan](#verifica
 Every structure above lists its checks. These rules apply to all of
 them.
 
-- Check the CRC before any field and the envelope before the body.
+- Check the checksum before any field and the envelope before the body.
+  Magic and level are read first only to select the coverage
+  ([selecting the coverage](#selecting-the-coverage)). Check every live
+  inode record's CRC and the zero rule even when the leaf checksum passes.
 - Size every buffer from fixed per-block maxima, never from an on-disk
   count. Multi-block structures use fallible reservation and fail with a
   resource error.
@@ -1226,12 +1433,12 @@ them.
 | Volume header and group rows | `format2_header` |
 | Group anchor | `format2_anchor` |
 | Internal node | `format2_node` |
-| Inode leaf and records with forks | `format2_inode` |
+| Inode leaf with its masked checksum, records, forks and zero slots | `format2_inode` |
 | Directory leaf | `format2_dir_leaf` |
 | Mapping leaf and inline items | `format2_extent_leaf` |
 | Orphan leaf | `format2_orphan_leaf` |
 | Bitmap and summary | `format2_bitmap` |
-| Tail records, descriptors, replay selection and data-check verification | `format2_journal` |
+| Tail records, descriptors, image checks, chains, replay selection and data-check verification | `format2_journal` |
 | Multi-block lookups, scans and parent walks | `format2_tree_walk` |
 | Attribute leaf and inline entries, reserved | `format2_xattr` |
 | Legacy images into the migration planner | `format2_migrate` |
@@ -1246,13 +1453,17 @@ it checks:
 
 - both header copies, group rows and feature bits;
 - tail records and the ring, reporting clean, replay required or refusal.
+  Each descriptor is checked as a [valid successor](#predecessor-chain),
+  and each image against its entry ([image check](#journal-checksums)).
   For data-check transactions it applies replay's selection. Damaged
   blocks that replay would install are listed and exit with `corrupt` (4),
   as for `--data`. A newest transaction that replay would discard is
   reported with `replay_required`;
 - each anchor, then every tree with its height, key ranges, counts and
   envelopes;
-- every inode against the type table, fork rules and record CRC;
+- every inode leaf against its masked checksum (C3), every live record
+  against its own CRC (C4), unused slots and padding against zero, and
+  every inode against the type table and fork rules;
 - every directory entry: key from the name, type, target, link counts,
   directory parent and reachability from the root without recursion;
 - the orphan tree against link counts and truncate cursors;
@@ -1507,6 +1718,43 @@ would add a field and logging without protecting a cache that outlives the
 inode. One sequence covers the whole inode, so a merged answer that spans
 many items stays valid until any of them changes.
 
+### D13 Checksum coverage
+
+**Proposed 2026-12-21, awaiting owner review:** the table in
+[checksum coverage](#checksum-coverage). Ordinary blocks keep CRC32C over
+`[0, 4092)` at byte 4092, as D9 chose. Inode leaves mask the record CRC
+fields in their checksum input. Kind-1 journal entries and chains store
+canonical checksums. This entry is a specification correction. It is not an
+owner decision, and it changes no field size or offset.
+
+The text first written had three structural gaps. The
+[vectors](format1-crc.md#negative-cases) reproduce each one.
+
+- A kind-1 entry held the CRC32C of the whole sealed image. That value is
+  `0x48674bc7` for every sealed block, so any valid metadata block matched
+  any entry.
+- A chain held "the CRC32C of the previous descriptor". Read as the whole
+  descriptor, it is the same constant for every descriptor, and the chain
+  check passes vacuously.
+- An inode leaf checksum over `[0, 4092)` cannot see a changed record whose
+  own CRC was recomputed.
+
+Options considered:
+
+- **Whole-block CRC with another initial value, a prefix or a suffix.**
+  Rejected. The constant changes, but every sealed block still shares it.
+- **Excluding only the leaf's last four bytes.** Rejected for inode leaves.
+  Each record's own CRC still cancels.
+- **Dropping the record CRCs.** Rejected. It changes the record layout, and
+  a later journal needs them to log single records.
+- **Accepting either candidate checksum.** Rejected. A leaf sealed with the
+  unmasked value would again accept a changed record with a recomputed CRC.
+- **Copying the stored trailer into the entry and comparing only the two.**
+  Rejected. A damaged body under an intact trailer would pass. Replay
+  recomputes the checksum.
+- **Another algorithm.** Out of scope. [O3](#o3-digest-algorithms) chose
+  CRC32C.
+
 ## Decisions
 
 The owner recorded these decisions on 2026-12-18. Each entry gives the
@@ -1660,10 +1908,44 @@ fails its binding ([digest and binding](#digest-and-binding)). Reads return
 installs an earlier one and reports its damaged blocks. Files without
 digests, under `--no-integrity` or `NOCOW`, have no such check.
 
+### Open review items
+
+The [checksum coverage](#checksum-coverage) correction of 2026-12-21
+raised these questions. None is decided. O1 to O8 above stand as recorded
+until the owner decides otherwise.
+
+- **Q1 Coverage correction.** Accept, change or reject
+  [D13](#d13-checksum-coverage). META2a starts after this review.
+- **Q2 Codeword-shaped file data.** The data digest is CRC32C over the
+  binding and the block ([O3](#o3-digest-algorithms),
+  [D4](#d4-checksum-granularity-and-placement)). Under one binding it gives
+  every block that ends with its own CRC32C the same digest
+  ([exception](#digest-and-binding)). This conflicts with the rationale
+  recorded in O8: "Lost data writes are different. Digests catch them,
+  because stale content fails its binding." No CRC32C variant removes the
+  case. A prefix, suffix, initial value or final XOR does not change the
+  digest difference between two such blocks. A CRC with another generator
+  polynomial would move the same case to files sealed with that CRC. The
+  options include documenting the limit, or adding another digest algorithm
+  later through the header's algorithm byte and an incompat bit, which O3
+  allows. Any other construction needs its own review. The kind-2 image
+  check (C7) has the same limit for hybrid data images.
+- **Q3 Wrong chain.** A descriptor at the expected position with the next
+  sequence and a valid checksum, but another chain, ends the scan like any
+  failing descriptor ([predecessor chain](#predecessor-chain)). Its
+  predecessor then counts as the newest transaction. This is the correct
+  outcome for a descriptor left by an abandoned history. A writer fault or
+  a device that broke its flush promise could also produce one. Whether
+  replay should refuse instead, as it does when a valid successor follows a
+  discarded transaction, is open.
+
 ## Verification plan
 
-The milestones that implement format 2 add these checks. FORMAT1 adds
-none.
+The milestones that implement format 2 add these checks. FORMAT1 adds no
+code tests. The coverage correction ran [arithmetic checks](format1-crc.md#checks-run)
+in temporary programs outside the repository. They confirm checksum values
+only. They do not show that a codec, replay or FSCK behaves correctly, and
+they cannot establish crash safety.
 
 - **Crash matrix.** In the simulator, interrupt each barrier with none,
   all and every prefix and torn subset. Cover create, write into a hole,
@@ -1706,6 +1988,15 @@ none.
   feature combination, including `DATA_CHECK` and `--no-integrity`. Record
   expected block bytes and check output. Keep legacy images for migration.
   A future kernel decoder must accept the same images.
+- **Coverage vectors.** META2a encodes every
+  [reference fixture](format1-crc.md#fixtures) with the real codecs and
+  asserts its bytes and checksums. Each codec decodes every
+  [negative case](format1-crc.md#negative-cases) to its required outcome.
+  META2b replays a substituted metadata image, a damaged image body under
+  an intact trailer, a wrong predecessor, a descriptor from an abandoned
+  history and a ring wrap, each also with repeated replay. META2c adds FSCK
+  cases for masked leaves, nonzero unused slots, damaged record CRCs and
+  wrong chains.
 - **FSCK cases.** Violate each decoder rule once. Add double ownership,
   leaks, link count errors, orphan mismatches, wrong keys, cycles,
   digest damage, stale allocation or data generations, summary drift and
@@ -1826,7 +2117,9 @@ tests. No stage changes the default format until its guardrails pass.
 1. **META2a: codecs.** Envelope with owner generation, header version 2
    with the `J * N` rule, anchor, nodes, leaves with data generations,
    bitmap, summary, and journal 5 records with data-check fields. Add fuzz
-   targets and golden vectors. Nothing mounts. The format is frozen when
+   targets, golden vectors and the [coverage vectors](format1-crc.md).
+   Nothing mounts. META2a starts after the owner reviews the
+   [coverage correction](#d13-checksum-coverage). The format is frozen when
    these codecs and golden vectors confirm the layout.
 2. **META2b: journal 5.** Ring commit in both orders, replay with
    data-check verification, deferred install and checkpoint in the
@@ -1888,6 +2181,10 @@ stable pages and verification before up-to-date folios
   busy until the next checkpoint.
 - **Lost metadata writes.** These are detected only by FSCK
   ([O8](#o8-lost-metadata-writes)) until POWER1 is reviewed.
+- **Codeword-shaped file data.** Blocks that end with their own CRC32C
+  share one digest per binding. Lost or stale writes between such versions
+  pass digest checks on read and in `DATA_CHECK` replay. The choice is
+  open ([Q2](#open-review-items)).
 - **fuse-iomap.** Kernel-direct reads bypass digest verification.
   Kernel-direct writes need the server to read data back to compute
   digests. Either way, FUSEIOMAP1 has extra cost or a stated gap.

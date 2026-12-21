@@ -46,7 +46,8 @@ changing publication, drain or sync boundaries.
 
 **AFS-LINUX2, the [FORMAT1](format1.md) specification and the
 [FSTESTS1 baseline](fstests1.md) are complete. The FORMAT1 implementation
-stages are next, starting with META2a.** The [mainline track](#mainline-track)
+stages are next, starting with META2a after the owner reviews the proposed
+[checksum coverage correction](format1.md#checksum-coverage).** The [mainline track](#mainline-track)
 sets the current order. The tables below show dependencies between the
 qualification milestones. META1, META2, INTEGRITY1 and POSIX1 now
 implement the FORMAT1 design. A device or performance milestone can wait
@@ -205,7 +206,9 @@ These observations date from 2026-12-17.
    [decisions](format1.md#decisions), done on 2026-12-18. Then implement it
    as META2, INTEGRITY1 and POSIX1 in the [staged plan](format1.md#implementation-plan).
    The format freezes once META2a's codecs and golden vectors confirm the
-   layout.
+   layout. A proposed [checksum coverage](format1.md#checksum-coverage)
+   correction of 2026-12-21, with [reference vectors](format1-crc.md),
+   awaits owner review before META2a.
    - Verifies the recorded decisions now and the frozen layout after
      META2a. Each implementation stage verifies its own crash matrix, fuzz
      targets, golden images and guardrails.

@@ -101,7 +101,8 @@ attributes. The design lists byte layouts, limits, crash states,
 migration and pre-registered performance guardrails. It changes no code
 or image. The owner recorded its [decisions](format1.md#decisions) on
 2026-12-18. The format freezes once the first codecs and golden vectors
-confirm the layout.
+confirm the layout. A proposed [checksum coverage](format1.md#checksum-coverage)
+correction, with [reference vectors](format1-crc.md), awaits owner review.
 
 [AFS-FSTESTS1](fstests1.md) runs the 801 generic tests in fstests' `auto`
 group against the FUSE mount, with an ext4 control on loop devices. 80
@@ -141,7 +142,9 @@ shutdown identifies the journal phase and warns about ambiguous commits.
 [HARDEN1](hardening.md) covers image admission and partial persistence.
 
 The [mainline track](roadmap.md#mainline-track) has its [fstests
-baseline](fstests1.md). The FORMAT1 implementation stages come next. The [production roadmap](roadmap.md#production-roadmap)
+baseline](fstests1.md). The FORMAT1 implementation stages come next,
+after owner review of the [checksum coverage](format1.md#checksum-coverage)
+correction. The [production roadmap](roadmap.md#production-roadmap)
 separates the disposable USB trial from long-duration and physical
 power-loss qualification.
 See the [work checklist](TODO.md) for milestone scopes and the
@@ -194,6 +197,8 @@ cargo test --workspace
   metadata, data outside the journal, data digests, POSIX attributes,
   feature flags and migration. Its decisions are recorded, and it freezes
   after the first codecs and golden vectors.
+- [Format 2 checksum coverage vectors](format1-crc.md) give fixtures,
+  reference values and negative cases for the proposed coverage correction.
 
 ## Verification
 
