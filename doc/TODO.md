@@ -45,7 +45,7 @@ and evidence for each milestone. [READ1](read1.md#decision) has hosted
 results and [LINUX2](linux2.md) is complete. [FSTESTS1](fstests1.md)
 set the fstests baseline. META2a's [provisional codecs](format2-codecs.md)
 are written and await review, with three
-[open questions](format2-codecs.md#open-questions) for the owner. META2b
+[proposed rules](format2-codecs.md#proposed-rules) for the owner. META2b
 starts only after that review. The owner accepted the
 [checksum coverage correction](format1.md#checksum-coverage) and
 [amendment A1](format1.md#a1-review-follow-up) on 2026-12-21, with R2 and
@@ -301,16 +301,21 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   descriptors, pair outcomes, the successor classification, C1 to C8 and
   the kind-2 binding in isolation, with 11 goldens for structures without
   fixtures. An [independent checker](../tools/format2_vectors.py) rebuilds
-  35 blocks outside the Rust dependency graph, and nine
+  35 blocks and 24 boundary cases outside the Rust dependency graph, and nine
   [fuzz targets](format2-codecs.md#fuzzing) run in CI. The existing probe
   still [refuses version 2](../core/tests/format2/legacy.rs). These codecs
   are provisional until the format freezes. They exclude `mkfs`, replay,
   commits, checkpoints, tree traversal, FSCK, migration, hybrid enablement
   and performance, and establish no crash safety or durability.
-- [ ] Settle the META2a readings that need an owner decision: the summary
-  block's envelope count (S1), tail flags across a pair (T1) and a sealed
-  descriptor whose body fails at the expected position (D1)
-  ([open questions](format2-codecs.md#open-questions)).
+- [x] Implement the reviewed proposals for the summary block's envelope
+  count (S1), the clean flag (T1) and a sealed descriptor with an invalid
+  body (D1), and make each typed decoder enforce its own type, placement
+  and owner rules ([rule tests](../core/tests/format2/rules.rs),
+  [decoder tests](../core/tests/format2/decoders.rs)). The tests also cover
+  install floors near `2^64 - 1` and the precedence of kind-2 failures.
+- [ ] Owner confirmation of S1, T1 and D1. They stay proposed for review
+  until then ([proposed rules](format2-codecs.md#proposed-rules),
+  [unresolved cases](format2-codecs.md#unresolved-cases)).
 - [ ] META2b and META2c add the replay and FSCK cases in the
   [verification plan](format1.md#verification-plan), including the A1
   restart cases that the [model](format1-model.md) found and the

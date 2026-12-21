@@ -231,8 +231,7 @@ These observations date from 2026-12-17.
    (F1), with [tail vectors](format1-crc.md#epoch-and-install-floor-vectors)
    and a [restart model](format1-model.md). META2a's
    [codecs](format2-codecs.md) are written and stay provisional; three
-   readings of the format await the owner
-   ([open questions](format2-codecs.md#open-questions)). The format
+   [proposed rules](format2-codecs.md#proposed-rules) await the owner. The format
    freezes only when the codecs and golden vectors confirm the layout, a
    reviewed mechanism meets the [Q6 policy](format1.md#journal-damage-after-acknowledgement), and a
    [tail-fallback](format1.md#tail-fallback) policy is documented with

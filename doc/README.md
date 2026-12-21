@@ -221,7 +221,7 @@ cargo test --workspace
   vectors of the tail.
 - [Format 2 provisional codecs](format2-codecs.md) map each META2a
   structure to its tests, fuzz target and deferred checks, and record the
-  goldens, the independent checker and three open questions. The codecs
+  goldens, the independent checker and three proposed rules. The codecs
   mount nothing and freeze nothing.
 - [Format 2 restart model](format1-model.md) gives the assumptions,
   transitions, results and counterexamples of the small state model behind
