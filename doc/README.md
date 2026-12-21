@@ -155,10 +155,13 @@ shutdown identifies the journal phase and warns about ambiguous commits.
 [HARDEN1](hardening.md) covers image admission and partial persistence.
 
 The [mainline track](roadmap.md#mainline-track) has its [fstests
-baseline](fstests1.md). The FORMAT1 implementation stages come next,
-starting with META2a's provisional codecs, now that the owner has accepted
-the [checksum coverage](format1.md#checksum-coverage) correction and
-[amendment A1](format1.md#a1-review-follow-up). The [production roadmap](roadmap.md#production-roadmap)
+baseline](fstests1.md). The FORMAT1 implementation stages have begun:
+META2a's [provisional codecs](format2-codecs.md) encode and decode format 2
+blocks without mounting anything and await review, with three readings
+left for the owner. The owner accepted the
+[checksum coverage](format1.md#checksum-coverage) correction and
+[amendment A1](format1.md#a1-review-follow-up) before this stage began.
+The [production roadmap](roadmap.md#production-roadmap)
 separates the disposable USB trial from long-duration and physical
 power-loss qualification.
 See the [work checklist](TODO.md) for milestone scopes and the
@@ -216,6 +219,10 @@ cargo test --workspace
   reference values and negative cases for the accepted coverage correction,
   the XXH64 digest vectors of amendment A1, and the epoch and install floor
   vectors of the tail.
+- [Format 2 provisional codecs](format2-codecs.md) map each META2a
+  structure to its tests, fuzz target and deferred checks, and record the
+  goldens, the independent checker and three open questions. The codecs
+  mount nothing and freeze nothing.
 - [Format 2 restart model](format1-model.md) gives the assumptions,
   transitions, results and counterexamples of the small state model behind
   the replay rules of amendment A1, and its extension to the decided rules
@@ -249,7 +256,9 @@ with and without the deferred-admission candidate. It checks all four
 identities and runs the library and mounted suites with the candidate.
 Then it runs two balanced smoke pairs and checks their pair coverage.
 It checks the syntax and source headers of the [fstests harness](fstests1.md#harness-design),
-which needs root and does not run in CI.
+which needs root and does not run in CI. It compares every block the
+[format 2 codec](format2-codecs.md) tests write with an
+[independent Python encoder](../tools/format2_vectors.py).
 These checks run on pull requests and pushes to main.
 
 ```sh
@@ -275,9 +284,9 @@ keeps nightly instrumentation separate.
 
 | Area | Working through AFS-READ1 | Planned |
 | --- | --- | --- |
-| `core/` | device, checksum, header, volume, allocator, btree, inode, directory, file extents, transaction, journal, recovery, header repair, file operations, paged catalog, incremental updates, shared positional reads, storage groups, offline diagnosis and repair | [format 2](format1.md): dynamic metadata, data digests, POSIX attributes; later snapshots |
+| `core/` | device, checksum, header, volume, allocator, btree, inode, directory, file extents, transaction, journal, recovery, header repair, file operations, paged catalog, incremental updates, shared positional reads, storage groups, offline diagnosis and repair; [provisional format 2 codecs](format2-codecs.md) | [format 2](format1.md): dynamic metadata, data digests, POSIX attributes; later snapshots |
 | `platform/` | simulator, Linux file images, FUSE read workers, parallel group writers, [performance experiments](../platform/linux/examples/perf/main.rs), [read handoff comparison](../platform/linux/examples/read1/main.rs) | yarm |
-| `fuzz/` | header, compact and paged catalogs, recovery, incremental publication, grouped repair | broader metadata graphs |
+| `fuzz/` | header, compact and paged catalogs, recovery, incremental publication, grouped repair, format 2 codecs | format 2 tree walks, broader metadata graphs |
 | Management | [Unified image CLI](../platform/linux/src/cli.rs), `astrafs-linux` compatibility and [Linux helpers](management.md#compatibility-gate) | device and boot qualification |
 | `tests/` | File, metadata, tree, allocator, crash, corruption, group isolation and concurrent reader and writer tests | sustained pressure and cancellation |
 

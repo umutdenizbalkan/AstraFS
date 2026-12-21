@@ -43,9 +43,10 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
 The [production roadmap](roadmap.md#production-roadmap) gives the order
 and evidence for each milestone. [READ1](read1.md#decision) has hosted
 results and [LINUX2](linux2.md) is complete. [FSTESTS1](fstests1.md)
-set the fstests baseline. Continue with the [mainline track](#mainline-track)
-at the FORMAT1 implementation stages, starting with META2a's provisional
-codecs. The owner accepted the
+set the fstests baseline. META2a's [provisional codecs](format2-codecs.md)
+are written and await review, with three
+[open questions](format2-codecs.md#open-questions) for the owner. META2b
+starts only after that review. The owner accepted the
 [checksum coverage correction](format1.md#checksum-coverage) and
 [amendment A1](format1.md#a1-review-follow-up) on 2026-12-21, with R2 and
 F1 ([A1 decisions](format1.md#a1-decisions)). The format freeze still
@@ -207,8 +208,9 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   the [tail vectors](format1-crc.md#epoch-and-install-floor-vectors); a
   reviewed mechanism meets the [Q6 policy](format1.md#journal-damage-after-acknowledgement);
   and a tail-fallback policy is documented with restart evidence. Until
-  then the specification is a freeze candidate, and META2a's codecs are
-  provisional. META2, INTEGRITY1 and POSIX1 implement it.
+  then the specification is a freeze candidate, and META2a's
+  [codecs](format2-codecs.md) are provisional. META2, INTEGRITY1 and POSIX1
+  implement it.
 - [ ] **AFS-KCORE1** — Make the core usable inside a kernel module.
   Support format 2 only, use fallible allocation everywhere, bound stack
   use and keep input paths free of panics. Settle the
@@ -286,17 +288,38 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   Exercise exhaustion, interrupted publication, page reuse, compatibility
   and bounded recovery. Cross-group allocation stays separate. Follow
   [FORMAT1 stages 1–3](format1.md#implementation-plan).
-- [ ] META2a encodes the [coverage fixtures](format1-crc.md#fixtures) with
-  the real codecs, asserts every value and decodes each
-  [negative case](format1-crc.md#negative-cases) to its required outcome.
-  It also encodes the [XXH64 vectors](format1-crc.md#xxh64-data-digests),
-  the generation-2 pair and the
+- [x] META2a encodes the [coverage fixtures](format1-crc.md#fixtures) with
+  the real [codecs](../core/src/format2.rs), asserts every value and decodes
+  each [negative case](format1-crc.md#negative-cases) to its required
+  outcome ([fixture tests](../core/tests/format2/fixtures.rs)). It also
+  encodes the [XXH64 vectors](format1-crc.md#xxh64-data-digests), the
+  generation-2 pair and the
   [tail vectors](format1-crc.md#epoch-and-install-floor-vectors), and keeps
-  the CRC32C digest values as regression controls. These codecs stay
-  provisional until the format freezes. META2b and META2c add the replay
-  and FSCK cases in the [verification plan](format1.md#verification-plan),
-  including the A1 restart cases that the [model](format1-model.md) found
-  and the [restart rules of 2026-12-21](format1-model.md#decided-rules-2026-12-21).
+  the CRC32C digest values as regression controls. The
+  [codec notes](format2-codecs.md) map each structure to its tests. They
+  verify the header and layout, every block body, journal 5 tails,
+  descriptors, pair outcomes, the successor classification, C1 to C8 and
+  the kind-2 binding in isolation, with 11 goldens for structures without
+  fixtures. An [independent checker](../tools/format2_vectors.py) rebuilds
+  35 blocks outside the Rust dependency graph, and nine
+  [fuzz targets](format2-codecs.md#fuzzing) run in CI. The existing probe
+  still [refuses version 2](../core/tests/format2/legacy.rs). These codecs
+  are provisional until the format freezes. They exclude `mkfs`, replay,
+  commits, checkpoints, tree traversal, FSCK, migration, hybrid enablement
+  and performance, and establish no crash safety or durability.
+- [ ] Settle the META2a readings that need an owner decision: the summary
+  block's envelope count (S1), tail flags across a pair (T1) and a sealed
+  descriptor whose body fails at the expected position (D1)
+  ([open questions](format2-codecs.md#open-questions)).
+- [ ] META2b and META2c add the replay and FSCK cases in the
+  [verification plan](format1.md#verification-plan), including the A1
+  restart cases that the [model](format1-model.md) found and the
+  [restart rules of 2026-12-21](format1-model.md#decided-rules-2026-12-21).
+  They run histories produced by real commit and recovery code through the
+  META2a codecs, and add the checks those codecs
+  [defer](format2-codecs.md#what-meta2b-and-meta2c-still-need), with the
+  `format2_tree_walk` fuzz target. `format2_xattr` waits for POSIX2 and
+  `format2_migrate` for migration.
 - [x] **AFS-CORE4** — Implement [volatile inode records](../core/src/metadata.rs),
   nonzero 64-bit identities and B+ tree lookup. Evaluate fixed and variable
   records in the [metadata guide](metadata.md#representation-choices).

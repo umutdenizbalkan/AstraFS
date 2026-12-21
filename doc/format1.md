@@ -1,6 +1,7 @@
 # AFS-FORMAT1 · Format 2 design candidate
 
-**This is a design only.** No encoder, decoder, mount path or test
+**This is a design.** META2a's [provisional codecs](format2-codecs.md)
+encode and decode its blocks in isolation. No mount path, replay or FSCK
 implements it. Existing images keep their current formats and behavior.
 The owner recorded the [decisions](#decisions) on 2026-12-18, so this
 specification is the freeze candidate. The [FSTESTS1 baseline](fstests1.md)
@@ -10,10 +11,11 @@ is recorded. On 2026-12-21 the owner accepted the
 clarifications. The owner also chose an epoch to retire discarded history
 and an install floor to cover installation, and set the policy for journal
 damage after acknowledgement ([A1 decisions](#a1-decisions)). META2a's
-provisional codecs may now be written and reviewed. The format is frozen
-only after codecs and golden vectors confirm the layout, a reviewed
-mechanism meets the damage policy (Q6), and a tail-fallback policy is
-documented with restart evidence (Q7). Until then a review may still
+provisional codecs are written and await review, with three readings of
+this page for the owner ([open questions](format2-codecs.md#open-questions)).
+The format is frozen only after codecs and golden vectors confirm the
+layout, a reviewed mechanism meets the damage policy (Q6), and a
+tail-fallback policy is documented with restart evidence (Q7). Until then a review may still
 change the layout ([implementation plan](#implementation-plan)).
 
 Format 2 stores metadata in on-disk trees that are loaded on demand. It
@@ -3395,7 +3397,9 @@ tests. No stage changes the default format until its guardrails pass.
    [A1](#a1-review-follow-up), with R2 and F1, on 2026-12-21
    ([A1 decisions](#a1-decisions)). META2a's codecs are provisional until
    the freeze: they may be written and reviewed now, but a later review may
-   still change the layout. The format freezes only when all three hold:
+   still change the layout. The [codec notes](format2-codecs.md) map each
+   structure to its tests and name the checks left to META2b and META2c.
+   The format freezes only when all three hold:
    - the codecs and golden vectors confirm the layout;
    - a reviewed mechanism meets the Q6 policy;
    - a tail-fallback policy is documented with restart evidence (Q7).
