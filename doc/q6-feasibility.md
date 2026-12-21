@@ -42,8 +42,8 @@ listed premises. It is not a theorem about storage protocols in general.
 **Recommendation.** Do not certify any candidate under the literal policy.
 Ask the owner to choose among the alternatives of
 [section 5](#5-options-and-recommendation), each of which adds a named
-external assumption, or to keep the literal policy as an uncertified goal. A
-bound of `m = 1` (PR #41's G2) is one such alternative and needs the owner's
+external assumption, or to keep the literal policy as an uncertified goal. An
+event limit of one between completed recoveries, as in G2, needs the owner's
 explicit acceptance of a weaker guarantee. Mechanism choice and Q7 stay
 separate.
 
@@ -72,8 +72,9 @@ volatile record of a previous open such as "this group refused last time".
 3. Optional floor record, homes, then the final tail, each flushed.
 
 A failed or interrupted flush can leave **any permitted subset** of its
-writes durable. **The examples choose the empty subset and no surviving cache
-ambiguity**: after a cut, readable and durable contents are equal.
+writes durable. Cuts at the recovery fence here leave no new durable bytes.
+An interrupted commit flush can leave a nonempty subset, as specified in
+each history. Power cuts in these examples leave no surviving cache ambiguity.
 
 **What can separate observations.** Reads and comparisons are functions of the
 bytes. Valid reverted content can sometimes be detected from *other* evidence
@@ -94,8 +95,8 @@ points open, and each reading changes the answer.
 | --- | --- | --- |
 | Faults per history | **F-finite**: at most `f` in all. The model checked `f = 1` (F1) | Whether the guarantee is for `f = 1` only |
 | | **F-interval**: at most one per restart interval, unlimited intervals | The literal reading |
-| What ends an interval | **Any open**, including a refused open and one cut before its fence completes | Whether a refusal ends the history |
-| | **A completed recovery only** (PR #41's G2) | Whether "restart" means a completed one |
+| When a further fault is allowed | In PR #41 an interval runs from one crash to the next, including a crash during recovery. A fresh crash after a refusal can start another interval if the history continues | Whether the history continues after refusal, and whether reopening alone can start a fresh interval |
+| | **G2** retains the per-interval limit and also requires a completed recovery between faults | Whether to add this condition |
 | Previous durable content | **A**: the block's immediate predecessor in its durable sequence | The storage guarantee ([section 3](#3-what-a-lost-write-can-revert)) |
 | | **B**: a permitted earlier value, the pre-commit one at the extreme | |
 
@@ -106,9 +107,14 @@ separate and unchanged.
 
 ### 1.4 The starting state of the copy examples
 
-Examples 1 to 3 and 5 share this state. One volume group with an empty live
-ring and blank target positions. The tail is `T(k = 1, c = 1, e = 0)` with no
-floor and no successor. Homes are unchanged and no checkpoint has run. One
+Examples 1 to 3 and 5 use one group with an empty ring, blank targets,
+unchanged homes, no floor, no successor and no checkpoint. The **abstract
+start** (the one the scratch engine used) has `T(k = 1, c = 1, e = 0)`. For a
+writer after the first writable recovery, use the **reachable prefix** of
+Example 4 with `T(2,1,1,0)` selected and an epoch-1 descriptor in both
+histories. The tails stay fixed, and the same counts apply by reasoning: the
+copy engine does not model tails, and the counts depend only on the `D` and
+`I` blocks. One
 transaction `t = 2` has a descriptor `D` and one indispensable metadata image
 `I`. In a layout with `r` copies, `D` and `I` are written to `r` separate
 blocks each (`D0 .. Dr-1`, `I0 .. Ir-1`) in the **same** payload flush. No
@@ -125,7 +131,9 @@ nothing changes.
 ### 2.1 Example 0: the control from PR #41
 
 `pair67.py` of the earlier paper was rerun unchanged
-([section 6.3](#63-executed-reasoned-assumed)). Its B2 row is the two-copy case:
+([section 6.3](#63-executed-reasoned-assumed)). Its B2 row
+uses two images. Both copies of `I2` survive and both copies of `I1` are
+absent. Example 1 isolates the missing item in a one-image layout.
 
 ```text
 A2: durable observations identical: True; action on X: discard; action on Y: discard
@@ -136,8 +144,8 @@ P2 two images: durable observations identical: True; action on X: discard; actio
 ### 2.2 Example 1: two copies, a partial-persistence comparison
 
 Layout `D x2, I x2`. The ordinary comparison `X'` is a cut that persisted both
-descriptor copies and no image copy. It is **not** the pre-request state, so
-here `L = 2` (the two image copies) and not `|B| = 4`.
+descriptor copies and no image copy. Against `X'`, `|B| = L = 2` (the two
+image copies). Against the blank pre-request state, `|B| = L = 4`.
 
 | Step | Event | `D0 D1 I0 I1` | Recovery if it ran |
 | --- | --- | --- | --- |
@@ -178,9 +186,9 @@ Rule R*: refuse while between one and `r - 1` copies of `I` are valid.
 | Y after fault 3 | `d d d . . .`: the rule says discard, and the loss is silent |
 
 Each refusal changed no byte. If the policy lets the refused group be reopened,
-the next open sees the same bytes plus the next fault. If a refusal ends the
-history, the argument needs an operator to stop reopening, which the
-filesystem cannot verify.
+a further power cut can start a new interval before that open. If refusal
+permanently ends the history, that continuation is excluded. Enforcing a
+permanent stop across restarts requires an external rule or durable evidence.
 
 ### 2.5 Example 4: Q7 with a reachable history
 
@@ -373,16 +381,17 @@ histories**, however large the finite `L`.
 
 ### 4.3 Ordinary comparisons shorter than the theorem's
 
-The theorem compares with the pre-request state, so `B` holds every block the
-commit wrote. The partial-persistence examples compare with a cut that kept
-some of those blocks (Examples 1 and 2), so only the blocks the cut did not
-keep need reverting. Erasing every distinguishing block is sufficient and
-often not necessary.
+For each comparison, `B` contains exactly the addresses whose observed bytes
+differ. Writing the original bytes back to an address leaves it outside `B`.
+In Examples 1 and 2 every target changes against the blank pre-request
+state. Against the cut that kept all descriptors, only the images differ.
+Reaching the pre-request state is sufficient for a conflict. A shorter
+sequence can reach a different ordinary observation with disjoint outcomes.
 
 | Construction | Against the pre-request state | Against a shorter ordinary cut |
 | --- | --- | --- |
 | `r` copies of `D` and of `I` | `L = 2r` (4 for `r = 2`, 6 for `r = 3`) | cut kept every `D` copy: `L = r` (the image copies) |
-| A2 witness | witness, `D` and images | cut kept `D` only: lose the necessary image and the witness, `L = 2`, with `D` remaining |
+| A2 witness, PR #41's two-image direct trace | witness, `D`, `I1` and `I2` | cut kept `D` and `I2`. Revert the new witness and `I1`, `L = 2` |
 
 **"One interval per copy" holds for these constructions only.**
 
@@ -390,11 +399,11 @@ often not necessary.
 
 | Premise | Option that breaks it | Note |
 | --- | --- | --- |
-| Q1 | a bound on faults between completed repairs. A device guarantee that bounds reversions | the second is external |
+| Q1 | a bound excluding every sequence to the ordinary observation, or a distinguishing block no allowed sequence can revert to its ordinary value | A protected block still contributes to the observation. Its bytes prevent equality |
 | Q2 | a completed recovery between faults (Example 5). A durable refusal mark | the mark is a write, it must become durable before the next interruption, it can itself revert, and it cannot fix ordinary false refusals. It conflicts with the zero-write rule for refusals |
 | Q3 | none of interest: a cache ambiguity can only add histories | |
 | Q4 | none: it follows from the policy | |
-| Q5 | evidence in a block the policy exempts from reversion. A non-revertible device primitive | the exemption is an assumption, and the filesystem cannot verify it |
+| Q5 | a trusted observation outside all the block bytes in section 4.1, such as an independently read device counter | It must be available on reopen and distinguish the histories. Expanding the observation to include it brings the question back to Q1 |
 
 A refusal does not help in itself. Q6 allows it, but at observation `O` an
 ordinary history must be served, so a rule that refuses `O` has false refusals,
@@ -414,28 +423,39 @@ For each option, "verified" is what the filesystem can check from bytes and
 
 | Alternative | Bound | Example of a history it admits but another excludes |
 | --- | --- | --- |
-| **A. Simultaneously damaged addresses** `<= m` | the number of distinct addresses currently differing from their last acknowledged value | reverting the same address twice is one damaged address and two events. Under reading A it can also leave no visible change |
+| **A. Simultaneously damaged addresses** `<= m` | count distinct addresses whose current bytes differ because of added faults. For comparison, track the same actual writes and persistence outcomes at each address with the added faults omitted | An ordinary partial flush consumes no allowance. Two reversions at the same address use two events and affect at most one address. Under reading A they can leave no visible change |
 | **B. Outstanding fault events** `<= m` | events since the last completed repair | the same address twice uses two events |
-| **C. PR #41's G2 counter** | events since the last completed recovery; resets only when a recovery completes (final tail flush returned) | as B, with a fixed reset boundary. **In PR #41 the model stops on a refusal.** Extending the bound over repeated refusals is a proposal and was not modelled |
+| **C. PR #41's G2 counter** | at most one event between completed recoveries. Reset when the final tail flush has returned and the group reaches the running state | PR #41 also limited the search to two faults in total and stopped on refusal. Extending this rule across more faults or repeated refusals remains a proposal |
 
-Specify for each whether the original **per-interval limit also remains**.
-**Neither a fence nor a refusal counts as a completed repair.** A reset
-restores the required protection only if the completed recovery moves the
-evidence out of the revertible blocks. That is argued here for the model's A2
-and P2 only inside the bounded runs of PR #41, with no run for B2, and it is
-**unproved** beyond those bounds and for repeated refusals.
+For A and B the owner must specify whether the per-interval limit remains.
+G2 retains it. **Neither a fence nor a refusal counts as a completed repair.**
+An event counter can reset without establishing that protection has returned.
+Each candidate must show that the resulting state tolerates the next allowed
+fault, including any reliance on the latest tail. Installing at homes outside
+the fault scope can remove dependence on ring images. Restoring sufficient
+redundancy in fault-prone blocks can also protect an item: restoring a lost
+replica re-establishes tolerance of a single missing copy while both copies
+remain in the fault scope. That observation about one item proves no journal
+protocol. PR #41 found no forbidden outcomes in the bounded G2 runs for A2 and
+P2. B2 had no G2 run. A general restoration guarantee remains unproved.
+
+An ordinary interrupted flush can persist all three descriptor copies before
+acknowledgement and consumes zero added faults. Comparing against the last
+acknowledged value instead would count three damaged addresses, which is why
+alternative A compares against the same writes with the added faults omitted.
 
 | Option | Verified | Assumed externally | When the assumption fails |
 | --- | --- | --- | --- |
-| **Keep the literal policy** | the earlier checks | nothing | Section 4 applies, so no ordinary-journal-block design can be certified |
-| **A, B or C** with `m` | each completed recovery restores evidence (inside the modelled bounds) | at most `m` events or addresses between completed repairs, including while a group is refused or repeatedly cut | a breach can lose acknowledged history silently, and not every pattern does (Example 6) |
+| **Keep the literal policy** | the earlier checks | no additional bound | Section 4 rules out designs satisfying Q1 to Q5 |
+| **A, B or C** | the surviving bytes and their consistency checks | A limits concurrent damage. B limits events until the specified repair. C limits events until recovery completes. Continued protection during repeated interruptions or refusals requires the bound to hold throughout | a breach can lose acknowledged history silently, and not every pattern does (Example 6) |
 | **Evidence in an exempt block** | the block's own checks | the block class never reverts | it reverts and nothing else detects it. The owner must name the class |
 | **Durable refusal mark** | the mark | the mark never reverts, and the zero-write rule is waived | the mark reverts, and the group reopens as if unrefused. It needs its own copies and cannot cure false refusals |
 
 ### 5.2 Pricing a bound
 
-A bound `m` with simple replication needs `m + 1` copies of every protected
-item. The `m = 1` constructions are those of the
+For simple replication to leave a surviving copy of each item after any
+`m` distinct copy losses, it needs `m + 1` copies per item. The `m = 1`
+constructions are those of the
 [earlier paper](q6-q7-decision.md#5-pricing). For `m = 2` the reasoned
 construction is a **triple copy (B3)** of every descriptor, image and tail in
 the same flush. The figures are arithmetic from the same basis, not executed
@@ -453,8 +473,8 @@ and not modelled. They check under the stated assumptions:
 | Fits two maximal transactions | yes | no, needs `J >= 1,008` | no, needs `J >= 1,512` |
 | Working memory bound, `J = 512` | 2,121,792 B | 1,085,456 B | about 748,160 B (`T = 1`, `I = 167`, 12 pages assumed) |
 
-B3 already fails on the **third** fault event in Example 2, so its three copies
-bound events and are not a defence against the literal policy.
+In Example 2 B3 loses the last image copy on the **third** fault event.
+The literal policy permits that schedule.
 This table prices simple replication only. It is not a lower bound: the
 argument does not show that every mechanism needs `m + 1` copies or an ordering
 barrier. A parity design for `m = 2` is not evaluated.
@@ -463,9 +483,11 @@ barrier. A parity design for `m = 2` is not evaluated.
 
 **Recommend: do not certify any candidate under the literal policy. Present the
 owner with the alternatives above, each with its added external assumption, and
-let the owner choose.** A bound of `m = 1` is the cheapest option and is the
-case PR #41 modelled, but it is a weaker, external guarantee and needs the
-owner's explicit acceptance. It is not adopted here as a working guarantee.
+let the owner choose.** Among the replicated layouts priced here, two copies
+write fewer bytes than three. The figures do not rank all policy options. PR #41
+tested the event limit of one under G2 within its search bounds. Adopting
+that external limit would weaken the guarantee and needs the owner's
+explicit acceptance. The accepted policy remains unchanged.
 Mechanism choice and Q7 stay separate.
 
 **Strongest counterexample.** A refused group, or one whose recovery is cut at
@@ -476,9 +498,10 @@ silent loss.
 
 ### 5.4 Minimal unresolved owner decisions
 
-1. **Which histories are admitted:** F-interval with any open, or a bound with
-   a named repair boundary, which of A, B or C, the value of `m`, and whether
-   the per-interval limit also remains.
+1. **Which histories are admitted?** Define when an interval ends. Keep the
+   interval rule alone or specify a damage or event limit. For A or B, specify
+   `m` and whether the interval rule remains. B also needs a repair boundary.
+   C retains the interval rule and uses the G2 completion boundary.
 2. **Whether a refusal ends the history,** and whether a durable mark with its
    own failure scope is wanted, which changes the zero-write rule.
 3. **What a lost write can revert to:** reading A or B, and whether any block
@@ -528,9 +551,11 @@ python3 xor2.py     # PR 41 clarification; reads helpers from addr_check.py befo
 python3 mem2.py     # PR 41 working-memory rows
 ```
 
-No script takes arguments or input files. Predictions are in `pred.md` (first
-revision) and `pred2.md` (this one), each written before its script ran, and
-every prediction matched.
+The commands above take no arguments. The PR #41 control uses the q67 model,
+and `xor2.py` reads helpers from `addr_check.py`. The earlier paper records
+their hashes in section 4.10. Predictions are in `pred.md` (first revision)
+and `pred2.md` (this one), each written before its script ran, and every
+prediction matched.
 
 ```text
 d7e8084ad4bbbc40387a4f2673a5863c13639e1aa55b957ff1026265ae509df9  feas67.py
