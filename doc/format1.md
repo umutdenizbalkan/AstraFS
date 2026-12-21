@@ -1274,8 +1274,8 @@ read-only check, the repair preview and FSCK run only the first phase.
 This table is the only statement of the outcome for a transaction `t` whose
 descriptor is otherwise valid: it passes C2, the envelope, the epoch, the
 sequence and the chain at the expected position. A missing descriptor is
-not such a case, because there is nothing to judge. The first row below
-therefore states the missing-descriptor outcomes apart from the premise.
+not such a case, because there is nothing to judge. The missing-descriptor
+row below gives the outcome for a gap separately.
 Errors that do not concern a transaction stay distinct: a chain conflict, a
 future epoch and a read error each have their own typed response
 ([predecessor chain](#predecessor-chain)). `t` is *followed* when a
@@ -2112,8 +2112,9 @@ them. The rules:
 - Groups recover one at a time.
 - Every resource is reserved fallibly before the fence ([step 7](#commit-and-selection)).
   An insufficient budget returns a typed resource error. That group's
-  recovery issues zero writes and zero flushes, and the volume stays as it
-  was. The error may be retried with a larger budget.
+  recovery issues zero writes and zero flushes. Any earlier group whose
+  recovery completed stays recovered. The caller may retry with a larger
+  budget.
 - There is no automatic fallback to rereading. Rereading stays a possible
   future option, which needs its own owner decision and a raised read cap.
 - The existing read and pin limits, the `J * N` rule and every guardrail are
@@ -2189,13 +2190,19 @@ working memory is at most 2,092,944 bytes (1.996 MiB).
   `J * N <= 65,536` keeps it at 256 MiB per volume. The ring holds at most
   `I = 507` images at `J = 512` (2,076,672 bytes), 1,017 at `J = 1,024`
   (4,165,632 bytes) and 65,272 at `J = 65,536` (254.97 MiB).
-- The *total* adds the other state: `16 I + 64 T + 24 D + 6 * 4096` bytes,
-  at most `40 R + 24,576` because `T <= R / 2`. That is 2,121,792 bytes
-  (2.02 MiB) in all at `J = 512`, 4,231,328 (4.04 MiB) at `J = 1,024` and
-  270,012,624 (257.50 MiB) at `J = 65,536`, of which 2.5 MiB is not image
-  pages. The recovery reserves the total from the cache budget before the
-  fence. A budget below it is a resource error, and the image ceiling never
-  raises the 256 MiB pin limit.
+- The *total* for the listed buffers and records is
+  `4112 I + 64 T + 24 D + 24,576` bytes, including the image pages.
+  For peak accounting include the transaction under validation and its
+  staged images, even if the decision later discards them. Let
+  `K = ceil(R / 251)`. Each image consumes one ring position, as does each
+  descriptor, and a descriptor names at most 250 images. Thus `I + T <= R`,
+  `I <= 250 T` and `I <= R - K`. With `D <= R`, the total is bounded by
+  `4048 I + 64 (I + T) + 24 D + 24,576 <= 4136 R - 4048 K + 24,576`.
+  This gives 2,121,792 bytes at `J = 512`, 4,231,328 at `J = 1,024` and
+  270,012,624 at `J = 65,536` (about 2.02, 4.04 and 257.50 MiB).
+  Reserve the required storage from the cache budget before the fence.
+  Account for any allocator overhead or alignment separately. Insufficient
+  budget is a resource error. The 256 MiB pin limit applies to image pages.
 
 Retained images are cache pages. The writer is admitted only after the
 final recovery tail, so recovery's retained images and the writer's pinned
@@ -2224,15 +2231,21 @@ to honour the evaluation order of a transaction without rereading it
 - per accepted image, its home, kind and checksum, 16 bytes;
 - per kind-2 image, its XXH64 digest over the binding and the block, and its
   home, 24 bytes more;
-- per `DATA_CHECK` data block, its physical address, expected digest and the
-  inode and logical block for the report, 32 bytes. A transaction has at
-  most 256 data blocks, so at most `32 * min(256, R)` bytes at a time, and
-  `32 * R` bytes in all if reports are kept.
+- per external `DATA_CHECK` block awaiting verification, keep the inode
+  number, inode generation, logical block, physical block, allocation
+  generation and expected digest. These six 64-bit fields take 48 bytes.
+  The group context supplies the first 24 bytes of the
+  [binding](#digest-and-binding). A transaction needs at most
+  `48 * min(256, R)` bytes for these records, reusable after each transaction.
+  Keep damage reports separately, up to `24 R` bytes, with the sequence
+  and report range recorded per transaction.
 
-All of it is bounded by `R` entries, with the descriptor buffer, one image
-page and one data page. Their reads stay within `R` ring blocks and `R` data
-blocks per group. **Deferred:** the matching of a kind-2 image to its
-mapping item needs the item records extracted from the mapping images. Their
+Each list has at most `R` entries. Budget the transaction records, tail and
+descriptor buffers, one image page and one data page as well. Reads stay
+within `R` ring blocks and `R` data blocks per group.
+
+**Deferred.** Matching a kind-2 image to its mapping item needs the item
+records extracted from the mapping images. Their
 bound depends on the hybrid item layout. It is left open until hybrid is
 eligible ([Q6 and Q7](#open-review-items)). A diagnostic that cannot bound
 that state must retain the mapping images or refuse hybrid transactions.
@@ -3175,7 +3188,12 @@ of 2026-12-21 extended it with the epoch, the install floor and tail faults
     [recovery bounds](#recovery-bounds). An insufficient budget returns a
     typed resource error before the fence, with zero writes and zero
     flushes, and never rereads. Also test repeated homes, which keep
-    distinct retained versions, and a group-at-a-time order;
+    distinct retained versions, and a group-at-a-time order. Fail resource
+    reservation in the second group after the first has completed and
+    check each group's result separately. Compare a diagnostic that
+    releases mapping images with one that retains them. Vary inode and
+    allocation generations independently and require identical C8 results
+    for each input without rereads.
   - each phase-2 step: a crash before, during and after the fence, the
     floor record, the homes and the final recovery tail, classified as in
     [crash classification](#crash-classification), including a crash right

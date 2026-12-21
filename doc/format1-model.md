@@ -480,6 +480,14 @@ evaluations where the V3 and V4 predicates disagree, taken in a V4 run:
 | A3 | 8,971,346 | 0 |
 | A3T | not obtained: the tally run ended without output | not known |
 
+**Direct comparison and aggregate counts are different evidence.** The
+tally is a direct comparison: it evaluates both predicates on every pair
+the run reaches. It found no disagreement in A3N, W3, B4 and A3. The equal
+state counts of the V3 and V4 runs, and for A3T alone, are aggregate
+evidence. Equal totals fit a predicate that never differs on the reached
+pairs, but do not prove it. A3T has only the aggregate: its 16,497,476
+states and its finding counts equal V3's, and its tally is unverified.
+
 So in the four runs tallied, the bounded histories never reach a pair on
 which the predicates differ. That is why their state and finding counts
 match V3's. A3T, whose tail faults are the likeliest to reach one, was not
@@ -555,3 +563,23 @@ Temporary Python programs outside the checkout, Python 3.13.18, 2026-12-21:
 
 The extension (`27adc601…`), the trace program (`ae79e670…`) and the first
 program (`b5f760ab…`) are unchanged.
+
+### Arithmetic checks for the recovery bounds
+
+Scratch Python, 2026-12-21, no model run:
+
+- **Combined bound.** For `J = 512`, 1,024 and 65,536, enumerating every
+  feasible `(I, T)` with `I + T <= R` and `I <= 250 T` gives a maximum of
+  `4112 I + 64 T + 24 R + 24,576` equal to `4136 R - 4048 K + 24,576`, with
+  `K = ceil(R / 251)`: 2,121,792, 4,231,328 and 270,012,624 bytes, at
+  `(I, T)` = (507, 3), (1,017, 5) and (65,272, 262). The earlier intermediate
+  figure `40 R + 24,576` bounded only the non-image bytes and left out the
+  `48 T` that remains when `I = R - T`. The three published totals did not
+  change. Allocator overhead is not included.
+- **Diagnostic record.** With `xxhash` 4.1.0, bindings that agree in volume,
+  group, inode, logical block and physical block but differ in inode
+  generation, allocation generation or both give four distinct 64-byte
+  bindings and four distinct XXH64 digests over the same block. A record
+  that keeps only inode, logical block, physical block and digest cannot
+  tell them apart. The six-field record is 48 bytes, 12,288 bytes (12 KiB)
+  for 256 blocks.
