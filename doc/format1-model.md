@@ -548,7 +548,7 @@ Temporary Python programs outside the checkout, Python 3.13.18, 2026-12-21:
 | V4 subclass | 31 | `8b367614f710a7a61edba4522288420d2ab24c52665dc3c94c54a554ab4887c5` |
 | Trace driver | 184 | `413d925155b3021b606149b3fff9d350aba9f6ab6a1d5c97db9812f2bfcd5d05` |
 | Ring-wrap program | 36 | `54ad85fd1f7a9ec5b5c223184420af984489f237d20c6cb34048c6ee188f37d5` |
-| V4 tally wrapper (A3N, W3 tallies; others unfinished) | 31 | `a60981d6cc4f1b3681fb2e122ff29268922638491281bd07dd7ba3c261392d3f` |
+| V4 tally wrapper (A3N, W3 tallies; others unfinished) | 32 | `a60981d6cc4f1b3681fb2e122ff29268922638491281bd07dd7ba3c261392d3f` |
 
 The extension (`27adc601…`), the trace program (`ae79e670…`) and the first
 program (`b5f760ab…`) are unchanged.
