@@ -3,7 +3,10 @@
 
 //! A tiny independent v0 model shared by the catalog and recovery properties.
 //! Two log slots, one metadata home at 6, data at 7 and four free blocks.
+//! The provisional format 2 properties share [`format2`].
 #![forbid(unsafe_code)]
+
+pub mod format2;
 
 use astrafs_core::{
     BLOCK_SIZE, Block, DirEntry, Extent, FileExtent, InodeId, InodeSlot, Mapping, Metadata,

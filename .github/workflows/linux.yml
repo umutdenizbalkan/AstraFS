@@ -152,6 +152,25 @@ jobs:
         run: cargo doc --locked --workspace --all-features --no-deps
       - name: Test workspace, both image CLIs and Linux group guide
         run: cargo test --workspace --locked
+      - name: Check provisional format 2 codecs against the independent vectors
+        run: |
+          python3 -I - tools/format2_vectors.py <<'PY'
+          import ast
+          import sys
+          from pathlib import Path
+
+          text = Path(sys.argv[1]).read_text(encoding="utf-8")
+          ast.parse(text)
+          if text.splitlines()[:2] != [
+              "# SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0",
+              "# Copyright 2026 Umut Deniz Balkan",
+          ]:
+              raise SystemExit(f"{sys.argv[1]}: expected the canonical header")
+          PY
+          dump="$RUNNER_TEMP/format2-blocks"
+          mkdir -p "$dump"
+          ASTRAFS_FORMAT2_DUMP="$dump" cargo test --locked -p astrafs-core --test format2
+          python3 -I tools/format2_vectors.py --compare "$dump"
       - name: Verify private Linux helper discovery, flags, exit codes and systemd gates
         run: |
           /usr/sbin/fsck --version
@@ -449,11 +468,13 @@ jobs:
         run: |
           rustup toolchain install nightly --profile minimal
           cargo +stable install cargo-fuzz --locked --version 0.13.2
-      - name: Check header, catalog, recovery, publication and grouped repair properties
+      - name: Check header, catalog, recovery, publication, grouped repair and format 2 codec properties
         env:
           CARGO_NET_OFFLINE: "true"
         run: |
-          for target in header catalog recovery paged publication group_repair
+          for target in header catalog recovery paged publication group_repair \
+            format2_header format2_anchor format2_node format2_inode format2_dir_leaf \
+            format2_extent_leaf format2_orphan_leaf format2_bitmap format2_journal
           do
             cargo +nightly fuzz run "$target" -- -runs=4096 -max_len=4097 \
               -len_control=0 -seed=13 -timeout=10 -rss_limit_mb=1024

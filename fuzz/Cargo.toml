@@ -63,5 +63,68 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "format2_header"
+path = "fuzz_targets/format2_header.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "format2_anchor"
+path = "fuzz_targets/format2_anchor.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "format2_node"
+path = "fuzz_targets/format2_node.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "format2_inode"
+path = "fuzz_targets/format2_inode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "format2_dir_leaf"
+path = "fuzz_targets/format2_dir_leaf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "format2_extent_leaf"
+path = "fuzz_targets/format2_extent_leaf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "format2_orphan_leaf"
+path = "fuzz_targets/format2_orphan_leaf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "format2_bitmap"
+path = "fuzz_targets/format2_bitmap.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "format2_journal"
+path = "fuzz_targets/format2_journal.rs"
+test = false
+doc = false
+bench = false
+
 [lints.rust]
 unsafe_code = "forbid"
