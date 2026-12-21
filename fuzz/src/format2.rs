@@ -13,11 +13,18 @@ use astrafs_core::{
     Block,
     format2::{
         Context, Error, Field, Structure,
-        dir::{self, DirEntry},
-        envelope::{self, CHECKSUM, Envelope, INODE_SLOTS, MAX_INODE, Magic},
+        dir::{self, DirEntry, DirLeaf},
+        envelope::{
+            self, CHECKSUM, Envelope, Expect, Generation, INODE_SLOTS, MAX_INODE, Magic, MagicRule,
+            Owner, Position,
+        },
         header::{Features, VolumeHeader, feature},
-        inode::{self, FORK, InodeRecord, Timestamp, fork, mode},
-        mapping::{INLINE_ITEMS, InlineItems, Item, ItemSpec, MAX_DIGEST_BLOCKS, State},
+        inode::{self, FORK, InodeLeaf, InodeRecord, Timestamp, fork, mode},
+        mapping::{
+            ExtentLeaf, INLINE_ITEMS, InlineItems, Item, ItemSpec, MAX_DIGEST_BLOCKS, State,
+        },
+        node::InternalNode,
+        orphan::OrphanLeaf,
     },
 };
 
@@ -278,6 +285,116 @@ pub fn refused(out: &Block) {
     assert!(out.iter().all(|&b| b == 0), "a refused encoding left bytes");
 }
 
+fn word(block: &Block, at: usize) -> u64 {
+    u64::from_le_bytes(block[at..at + 8].try_into().expect("eight bytes"))
+}
+
+/// What a typed tree decoder may accept, judged from the raw bytes: only its
+/// own type and level, only in the dynamic area, and only an owner that its
+/// type allows and the expectation names. Runs every tree decoder on `block`
+/// under every owner expectation and both magic rules, all of which name the
+/// stored address, type and level.
+fn own_type_only(block: &Block, context: &Context) {
+    let (address, owner, owner_generation) = (word(block, 8), word(block, 40), word(block, 56));
+    let stored = Magic::ALL.into_iter().find(|m| m.bytes() == block[..8]);
+    let Some(magic) = stored else { return };
+    let level = block[36];
+    let per_inode = [b"AFS2DIRT", b"AFS2EXTT"].contains(&(&magic.bytes()));
+    let local = if per_inode {
+        owner != 0 && owner < 1 << 56 && owner_generation != 0
+    } else {
+        owner == 0 && owner_generation == 0
+    };
+    let placed = context.group.data_start() <= address && address < context.group.end();
+    let named = Owner::Inode {
+        number: owner,
+        generation: owner_generation,
+    };
+    let zero = Owner::Inode {
+        number: 0,
+        generation: 0,
+    };
+    for (owner, fits) in [
+        (Owner::TypeRule, true),
+        (Owner::Group, !per_inode),
+        (named, per_inode),
+        (zero, false),
+    ] {
+        for rule in [MagicRule::Exactly(magic, level), MagicRule::Loggable] {
+            let expected = Expect {
+                magic: rule,
+                address,
+                owner,
+                generation: Generation::AtMost(u64::MAX),
+                position: Position::Unknown,
+            };
+            let node = InternalNode::decode(block, &expected, context).is_ok();
+            let leaves = [
+                (
+                    b"AFS2INOD",
+                    InodeLeaf::decode(block, &expected, context).is_ok(),
+                ),
+                (
+                    b"AFS2ORPH",
+                    OrphanLeaf::decode(block, &expected, context).is_ok(),
+                ),
+                (
+                    b"AFS2DIRT",
+                    DirLeaf::decode(block, &expected, context).is_ok(),
+                ),
+                (
+                    b"AFS2EXTT",
+                    ExtentLeaf::decode(block, &expected, context).is_ok(),
+                ),
+            ];
+            if node {
+                assert!(
+                    (1..=7).contains(&level),
+                    "a node decoder took level {level}"
+                );
+            }
+            for (own, accepted) in leaves {
+                assert!(
+                    !accepted || (block[..8] == own[..] && level == 0),
+                    "another type's decoder took {magic:?} at level {level}"
+                );
+            }
+            if node || leaves.iter().any(|l| l.1) {
+                assert!(placed, "a tree block at {address}");
+                assert!(local && fits, "{owner:?} for {magic:?}");
+            }
+        }
+    }
+}
+
+/// [`own_type_only`] for a tree block, for the same bytes moved to any block
+/// of the group, retyped as another tree and with another owner, each
+/// resealed.
+pub fn tree_rules(block: &Block, f: &mut Fields<'_>, context: &Context) {
+    own_type_only(block, context);
+    let change = f.u8();
+    let mut other = *block;
+    if change & 1 == 1 {
+        let address = f.edge(context.group.start(), context.group.data_start());
+        other[8..16].copy_from_slice(&address.to_le_bytes());
+    }
+    if change & 2 == 2 {
+        let magic =
+            [Magic::Inode, Magic::Orphan, Magic::Directory, Magic::Extent][usize::from(f.u8() % 4)];
+        other[..8].copy_from_slice(&magic.bytes());
+    }
+    if change & 4 == 4 {
+        let owner = f.edge(1, MAX_INODE);
+        other[40..48].copy_from_slice(&owner.to_le_bytes());
+    }
+    if change & 8 == 8 {
+        let generation = u64::from(f.u8() % 3);
+        other[56..64].copy_from_slice(&generation.to_le_bytes());
+    }
+    reseal(&mut other);
+    own_type_only(&other, context);
+}
+
 /// Up to `limit` written or unwritten items of at most `most` blocks, in
 /// increasing, disjoint logical order, in the dynamic area, with
 /// generations at most `newest`. Written items carry one drawn digest per
@@ -375,7 +492,7 @@ pub fn record(f: &mut Fields<'_>, number: u64, newest: u64, context: &Context) -
             let mut fork = [0; FORK];
             let integrity = context.features.integrity();
             if !drawn.is_empty()
-                && let Ok(used) = InlineItems::encode(&specs(&drawn), integrity, &mut fork)
+                && let Ok(used) = InlineItems::pack(&specs(&drawn), integrity, &mut fork)
             {
                 r.data_format = fork::EXTENTS;
                 r.data_bytes = used as u16;
@@ -435,7 +552,7 @@ pub fn record(f: &mut Fields<'_>, number: u64, newest: u64, context: &Context) -
             let digests = &digests[..usize::from(item.has_digests(context.features.integrity()))];
             let spec = [ItemSpec { item, digests }];
             let integrity = context.features.integrity();
-            match InlineItems::encode(&spec, integrity, &mut r.fork) {
+            match InlineItems::pack(&spec, integrity, &mut r.fork) {
                 Ok(used) => r.data_bytes = used as u16,
                 Err(e) => panic!("one block always fits: {e}"),
             }

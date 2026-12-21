@@ -14,13 +14,13 @@ use astrafs_core::{
 };
 use astrafs_properties::format2::{
     Fields, block_of, context, dynamic, envelope, mutate, past_checksum, refused, reseal,
-    round_trip, same_coverage,
+    round_trip, same_coverage, tree_rules,
 };
 use libfuzzer_sys::fuzz_target;
 
 fn decode(block: &Block, expected: &Expect, context: &Context) -> Option<Vec<NodeEntry>> {
     let result = InternalNode::decode(block, expected, context)
-        .map(|node| (node.envelope, node.entries().collect::<Vec<_>>()));
+        .map(|node| (*node.envelope(), node.entries().collect::<Vec<_>>()));
     round_trip(block, result, expected.address, |(header, entries), out| {
         InternalNode::encode(header, entries, expected, context, out)
     })
@@ -108,4 +108,6 @@ fuzz_target!(|input: &[u8]| {
         reseal(&mut block);
     }
     decode(&block, &expected, &context);
+    tree_rules(&seed, &mut f, &context);
+    tree_rules(&block, &mut f, &context);
 });

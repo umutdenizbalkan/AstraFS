@@ -18,7 +18,7 @@ use super::{
     bytes::{u8_at, u16_at, u32_at, u64_at},
     envelope::{
         self, CHECKSUM, Context, ENVELOPE, Envelope, Expect, INODE_SLOTS, MAX_INODE, MAX_LEVEL,
-        dynamic, finish, reserved,
+        Magic, dynamic, finish, reserved,
     },
     error::{Error, Field, Problem, Result, Structure, expect, range},
     mapping::{InlineItems, State},
@@ -443,7 +443,7 @@ impl InodeRecord {
                             },
                         ));
                     }
-                    let item = items.item(0, context).map(|i| i.item);
+                    let item = items.item(0, context).map(|i| *i.item());
                     let one = item.filter(|i| {
                         items.len() == 1
                             && i.logical == 0
@@ -489,7 +489,7 @@ impl InodeRecord {
 #[derive(Debug, Clone, Copy)]
 pub struct InodeLeaf<'a> {
     block: &'a Block,
-    pub envelope: Envelope,
+    envelope: Envelope,
 }
 
 fn slot(block: &Block, index: usize) -> &[u8; RECORD] {
@@ -539,8 +539,13 @@ impl<'a> InodeLeaf<'a> {
     /// Body checks after a passing envelope: for each live slot C4 and its
     /// fields, then strictly increasing numbers; then zero unused slots and
     /// zero padding.
-    pub fn check_body(block: &'a Block, envelope: &Envelope, context: &Context) -> Result<Self> {
+    pub(crate) fn check_body(
+        block: &'a Block,
+        envelope: &Envelope,
+        context: &Context,
+    ) -> Result<Self> {
         let at = |e: Error| e.at_opt(Some(envelope.address));
+        envelope::typed(envelope, Magic::Inode).map_err(at)?;
         expect(Structure::InodeLeaf, Field::Level, 0, envelope.level.into()).map_err(at)?;
         let count = usize::from(envelope.count);
         let mut previous = None;
@@ -575,6 +580,11 @@ impl<'a> InodeLeaf<'a> {
             block,
             envelope: *envelope,
         })
+    }
+
+    /// The checked envelope.
+    pub const fn envelope(&self) -> &Envelope {
+        &self.envelope
     }
 
     pub fn len(&self) -> usize {

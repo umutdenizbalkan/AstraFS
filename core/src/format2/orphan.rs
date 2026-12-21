@@ -8,7 +8,9 @@
 
 use super::{
     bytes::{u8_at, u64_at},
-    envelope::{self, CHECKSUM, Context, ENVELOPE, Envelope, Expect, MAX_INODE, finish, reserved},
+    envelope::{
+        self, CHECKSUM, Context, ENVELOPE, Envelope, Expect, MAX_INODE, Magic, finish, reserved,
+    },
     error::{Error, Field, Problem, Result, Structure, expect, range},
 };
 use crate::Block;
@@ -79,7 +81,7 @@ fn record(block: &Block, index: usize) -> Result<OrphanRecord> {
 #[derive(Debug, Clone, Copy)]
 pub struct OrphanLeaf<'a> {
     block: &'a Block,
-    pub envelope: Envelope,
+    envelope: Envelope,
 }
 
 impl<'a> OrphanLeaf<'a> {
@@ -121,8 +123,9 @@ impl<'a> OrphanLeaf<'a> {
         Self::check_body(block, &envelope)
     }
 
-    pub fn check_body(block: &'a Block, envelope: &Envelope) -> Result<Self> {
+    pub(crate) fn check_body(block: &'a Block, envelope: &Envelope) -> Result<Self> {
         let at = |e: Error| e.at_opt(Some(envelope.address));
+        envelope::typed(envelope, Magic::Orphan).map_err(at)?;
         expect(O, Field::Level, 0, envelope.level.into()).map_err(at)?;
         let count = usize::from(envelope.count);
         let mut previous = None;
@@ -148,6 +151,11 @@ impl<'a> OrphanLeaf<'a> {
             block,
             envelope: *envelope,
         })
+    }
+
+    /// The checked envelope.
+    pub const fn envelope(&self) -> &Envelope {
+        &self.envelope
     }
 
     pub fn len(&self) -> usize {

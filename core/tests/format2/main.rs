@@ -6,8 +6,10 @@
 //! `doc/format2-codecs.md` for the matrix from structures to these tests.
 
 mod blocks;
+mod decoders;
 mod fixtures;
 mod header;
 mod journal;
 mod legacy;
+mod rules;
 mod support;

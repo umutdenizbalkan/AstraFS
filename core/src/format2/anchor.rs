@@ -79,7 +79,11 @@ impl Anchor {
     }
 
     /// Body checks after a passing envelope.
-    pub fn check_body(block: &Block, envelope: &Envelope, context: &Context) -> Result<Self> {
+    pub(crate) fn check_body(
+        block: &Block,
+        envelope: &Envelope,
+        context: &Context,
+    ) -> Result<Self> {
         Self::body(block, context).map_err(|e| e.at_opt(Some(envelope.address)))
     }
 

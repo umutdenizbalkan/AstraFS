@@ -163,12 +163,19 @@ pub enum Problem {
     OtherCoverage { stored: u32, computed: u32 },
     /// The field must equal a value fixed by the format or by the context.
     Expected { expected: u64, actual: u64 },
+    /// The volume ID differs. Both values are complete, so a difference in
+    /// any byte is visible.
+    Identity {
+        expected: [u8; 16],
+        actual: [u8; 16],
+    },
     /// The field lies outside an inclusive range.
     Range { min: u64, max: u64, actual: u64 },
     /// A reserved or unused byte is nonzero. The offset is within the block,
     /// or within the record or payload when no block is known.
     NonzeroReserved { offset: u16 },
-    /// Keys must strictly increase.
+    /// Values must strictly increase: keys in a block, or an install floor
+    /// above the checkpoint or the stale floor.
     Order { previous: u64, actual: u64 },
     /// A range starts before the previous one ends.
     Overlap { previous_end: u64, start: u64 },

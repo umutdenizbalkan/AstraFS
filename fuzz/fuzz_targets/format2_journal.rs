@@ -16,7 +16,7 @@ use astrafs_core::{
                 Refusal, Successor,
             },
             image::{self, DataBlock, ImageError},
-            tail::{self, SlotState, Tail, TailSelection, Transition},
+            tail::{self, CheckedTail, SlotState, Tail, TailSelection, Transition},
         },
         layout::TailSlot,
         mapping::{Binding, InlineItems, Item, ItemSpec, State},
@@ -30,8 +30,81 @@ use libfuzzer_sys::fuzz_target;
 
 // Tail pairs ----------------------------------------------------------------
 
-/// Tail selection agrees with each slot's own state and with the pair rule.
-/// A valid slot is canonical.
+/// A slot's state from its raw bytes, by the format's rules and `u128`
+/// arithmetic. It shares no code with the decoder but the layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    Blank,
+    Invalid,
+    CleanFloor,
+    Valid,
+}
+
+fn word(block: &Block, at: usize) -> u64 {
+    u64::from_le_bytes(block[at..at + 8].try_into().unwrap())
+}
+
+fn slot_model(block: &Block, slot: TailSlot, context: &Context) -> Slot {
+    if block.iter().all(|&b| b == 0) {
+        return Slot::Blank;
+    }
+    let group = &context.group;
+    let odd = slot == TailSlot::B;
+    let (k, c, next, floor) = (
+        word(block, 64),
+        word(block, 48),
+        word(block, 72),
+        word(block, 96),
+    );
+    let half = |at: usize| u32::from_le_bytes(block[at..at + 4].try_into().unwrap());
+    let ring = u64::from(group.journal()) - 2;
+    let first = group.start() + 3;
+    let bound = u128::from(c) + u128::from(ring / 2);
+    let formed = crc32c(&block[..4092]) == half(4092)
+        && &block[..8] == b"AFS2JTAL"
+        && word(block, 8) == group.start() + 1 + u64::from(odd)
+        && block[16..32] == context.volume_id
+        && half(32) == group.id()
+        && block[36..48] == [0; 12]
+        && c != 0
+        && word(block, 56) == 0
+        && k != 0
+        && (k % 2 == 1) == odd
+        && (first..first + ring).contains(&next)
+        && (c != 1 || half(80) == 0)
+        && half(84) <= 1
+        && (floor == 0 || (c < floor && u128::from(floor) <= bound))
+        && block[104..4092].iter().all(|&b| b == 0);
+    match (formed, floor != 0 && half(84) == 1) {
+        (false, _) => Slot::Invalid,
+        (true, true) => Slot::CleanFloor,
+        (true, false) => Slot::Valid,
+    }
+}
+
+/// The three transitions in `u128`, with T1. `None` is a contradiction.
+fn pair_model(s: &Tail, n: &Tail) -> Option<Transition> {
+    let one_more = |a: u64, b: u64| u128::from(a) + 1 == u128::from(b);
+    let unmoved = (s.c, s.next, s.chain) == (n.c, n.next, n.chain);
+    let clean = n.flags & 1 == 1;
+    if !one_more(s.k, n.k) {
+        None
+    } else if n.floor != 0 {
+        (n.floor > s.floor && unmoved && s.epoch == n.epoch && !clean)
+            .then_some(Transition::FloorRecord)
+    } else if s.floor != 0 {
+        let final_recovery = one_more(s.epoch, n.epoch);
+        (n.c == s.floor && (final_recovery && !clean || s.epoch == n.epoch))
+            .then_some(Transition::Completion { final_recovery })
+    } else {
+        (unmoved && one_more(s.epoch, n.epoch) && !clean)
+            .then_some(Transition::RecoveryWithoutInstallation)
+    }
+}
+
+/// Tail selection agrees with the raw-byte model of each slot and with the
+/// pair model. A valid slot is canonical, and a clean floor is never treated
+/// as a missing slot.
 fn select(a: &Block, b: &Block, context: &Context) -> TailSelection {
     for (block, slot) in [(a, TailSlot::A), (b, TailSlot::B)] {
         let address = context.group.tail_address(slot);
@@ -41,20 +114,41 @@ fn select(a: &Block, b: &Block, context: &Context) -> TailSelection {
             address,
             |t, out| t.encode(context, out),
         );
+        let state = match tail::classify_slot(block, slot, context) {
+            SlotState::Blank => Slot::Blank,
+            SlotState::Invalid(_) => Slot::Invalid,
+            SlotState::CleanFloor { error, .. } => {
+                assert_eq!(
+                    (error.address, error.field),
+                    (Some(address), Field::TailFlags)
+                );
+                Slot::CleanFloor
+            }
+            SlotState::Valid(_) => Slot::Valid,
+        };
+        assert_eq!(state, slot_model(block, slot, context));
     }
     let sa = tail::classify_slot(a, TailSlot::A, context);
     let sb = tail::classify_slot(b, TailSlot::B, context);
     let selection = tail::select_tail(a, b, context);
-    let valid = |s: &SlotState| matches!(s, SlotState::Valid(_));
+    let clean = |s: &SlotState| matches!(s, SlotState::CleanFloor { .. });
+    if clean(&sa) || clean(&sb) {
+        assert_eq!(selection, TailSelection::CleanFloor { a: sa, b: sb });
+        return selection;
+    }
+    let ordered = |x: CheckedTail, y: CheckedTail| if x.k > y.k { (x, y) } else { (y, x) };
     match (selection, sa, sb) {
         (TailSelection::Unformatted, SlotState::Blank, SlotState::Blank) => {}
         (TailSelection::Sole { tail, other }, SlotState::Valid(t), o)
         | (TailSelection::Sole { tail, other }, o, SlotState::Valid(t)) => {
-            assert!(!valid(&o));
+            assert!(!matches!(o, SlotState::Valid(_)));
             assert_eq!((tail, other), (t, o));
         }
-        (TailSelection::NoValidSlot { a, b }, x, y) => {
-            assert!(!valid(&x) && !valid(&y));
+        (
+            TailSelection::NoValidSlot { a, b },
+            x @ (SlotState::Blank | SlotState::Invalid(_)),
+            y @ (SlotState::Blank | SlotState::Invalid(_)),
+        ) => {
             assert_ne!((x, y), (SlotState::Blank, SlotState::Blank));
             assert_eq!((a, b), (x, y));
         }
@@ -67,7 +161,8 @@ fn select(a: &Block, b: &Block, context: &Context) -> TailSelection {
             SlotState::Valid(x),
             SlotState::Valid(y),
         ) => {
-            assert!(selected.k > stale.k && [x, y].contains(&selected) && [x, y].contains(&stale));
+            assert_eq!((selected, stale), ordered(x, y));
+            assert_eq!(pair_model(&stale, &selected), Some(transition));
             assert_eq!(tail::check_pair(&stale, &selected), Ok(transition));
         }
         (
@@ -79,7 +174,8 @@ fn select(a: &Block, b: &Block, context: &Context) -> TailSelection {
             SlotState::Valid(x),
             SlotState::Valid(y),
         ) => {
-            assert!(selected.k > stale.k && [x, y].contains(&selected) && [x, y].contains(&stale));
+            assert_eq!((selected, stale), ordered(x, y));
+            assert_eq!(pair_model(&stale, &selected), None);
             assert_eq!(tail::check_pair(&stale, &selected), Err(reason));
         }
         (selection, a, b) => panic!("{selection:?} from {a:?} and {b:?}"),
@@ -111,8 +207,13 @@ fn pairs(f: &mut Fields<'_>, context: &Context) {
         group.ring_start(),
         group.ring_start() + group.ring_len() - 1,
     );
-    let limit = |c: u64| group.floor_limit(c).unwrap_or(u64::MAX);
-    let c = f.edge(1, 1 << 40);
+    let limit = |c: u64| c.saturating_add(u64::from(group.journal() - 2) / 2);
+    // Small sequences, or ones whose floor bound nears or passes u64::MAX.
+    let c = if f.u8().is_multiple_of(4) {
+        u64::MAX - f.within(0, 1024)
+    } else {
+        f.edge(1, 1 << 40)
+    };
     let floor = if f.u8() & 1 == 0 {
         0
     } else {
@@ -123,12 +224,18 @@ fn pairs(f: &mut Fields<'_>, context: &Context) {
         c,
         next: f.edge(first, last),
         chain: if c == 1 { 0 } else { f.u32() },
-        flags: u32::from(f.u8() % 3),
+        // Mostly clear for a floor record, which may never be clean.
+        flags: match (floor, f.u8() % 16) {
+            (_, 0) => 2,
+            (0, n) => u32::from(n % 2),
+            (_, n) => u32::from(n == 1),
+        },
         epoch: f.edge(0, 1 << 40),
         floor,
     };
     let mut newer = Tail {
         k: stale.k.wrapping_add(1),
+        flags: 0,
         ..stale
     };
     let intended = match f.u8() % 4 {
@@ -142,6 +249,8 @@ fn pairs(f: &mut Fields<'_>, context: &Context) {
             newer.next = f.edge(first, last);
             newer.chain = f.u32();
             newer.floor = 0;
+            // Only a checkpoint tail may set the clean flag.
+            newer.flags = u32::from(!final_recovery && f.u8() & 1 == 1);
             newer.epoch = stale.epoch.wrapping_add(final_recovery.into());
             (stale.floor != 0 && newer.epoch >= stale.epoch)
                 .then_some(Transition::Completion { final_recovery })
@@ -173,10 +282,11 @@ fn pairs(f: &mut Fields<'_>, context: &Context) {
             Some(Field::Generation)
         }
         (Some(t), 1) => {
+            // `edge` also gives positions outside the ring, up to u64::MAX.
             newer.next = if newer.next == last {
                 first
             } else {
-                newer.next + 1
+                newer.next.wrapping_add(1)
             };
             (!matches!(t, Transition::Completion { .. })).then_some(Field::NextPosition)
         }
@@ -192,9 +302,13 @@ fn pairs(f: &mut Fields<'_>, context: &Context) {
             };
             Some(Field::Epoch)
         }
-        (Some(_), 4) => {
+        (Some(t), 4) => {
+            // A checkpoint tail may carry either value.
             newer.flags ^= 1;
-            Some(Field::TailFlags)
+            (t != Transition::Completion {
+                final_recovery: false,
+            })
+            .then_some(Field::TailFlags)
         }
         _ => None,
     };
@@ -211,6 +325,21 @@ fn pairs(f: &mut Fields<'_>, context: &Context) {
                 assert_eq!(reason.error.field, field);
             }
             (selection, off) => panic!("{selection:?} for {transition:?} with {off:?} off"),
+        }
+    }
+
+    // A sealed floor record made clean refuses, whatever the other slot
+    // holds, and never exposes an older tail.
+    for i in 0..2 {
+        if word(&slots[i], 96) != 0 {
+            let mut clean = slots;
+            clean[i][84] = 1;
+            reseal(&mut clean[i]);
+            for other in [clean[1 - i], [0; 4096]] {
+                clean[1 - i] = other;
+                let got = select(&clean[0], &clean[1], context);
+                assert!(matches!(got, TailSelection::CleanFloor { .. }), "{got:?}");
+            }
         }
     }
 
@@ -242,65 +371,113 @@ enum Want {
     Refused(Refusal),
 }
 
-/// Classification agrees with a model of the format's order: blank, the
-/// envelope, the body, then epoch, sequence and chain.
-fn judge(block: &Block, expected: &Expected, context: &Context) {
-    let want = Expect::group(
-        Magic::Descriptor,
-        expected.position,
-        Generation::AtMost(u64::MAX),
-    );
-    let model = if block.iter().all(|&b| b == 0) {
-        Want::End(End::Empty)
-    } else {
-        match envelope::check(block, &want, context) {
-            Err(e) => Want::End(End::Incomplete(e)),
-            Ok(env) => match Descriptor::check_body(block, &env, context) {
-                Err(e) => Want::End(End::BodyInvalid(e)),
-                Ok(d) => {
-                    let h = d.header;
-                    if h.epoch < expected.epoch {
-                        Want::End(End::Retired { epoch: h.epoch })
-                    } else if h.epoch > expected.epoch {
-                        Want::Refused(Refusal::FutureEpoch {
-                            position: expected.position,
-                            expected: expected.epoch,
-                            actual: h.epoch,
-                        })
-                    } else if h.sequence < expected.sequence {
-                        Want::End(End::EarlierLap {
-                            sequence: h.sequence,
-                        })
-                    } else if h.sequence > expected.sequence {
-                        Want::End(End::LargerSequence {
-                            sequence: h.sequence,
-                        })
-                    } else if h.chain != expected.chain {
-                        Want::Refused(Refusal::ChainConflict {
-                            position: expected.position,
-                            sequence: h.sequence,
-                            expected: expected.chain,
-                            stored: h.chain,
-                        })
-                    } else {
-                        Want::Valid(h)
-                    }
-                }
-            },
-        }
+/// Whether a descriptor body passes, from its raw bytes.
+fn body_model(block: &Block, context: &Context) -> bool {
+    let group = &context.group;
+    let half = |at: usize| u16::from_le_bytes([block[at], block[at + 1]]);
+    let count = usize::from(half(38));
+    let data_count = half(70);
+    let flags_pass = match half(68) {
+        0 => data_count == 0,
+        1 => context.features.data_check() && (1..=256).contains(&data_count),
+        _ => false,
     };
-    let outcome = match descriptor::classify(block, expected, context) {
-        Ok(Successor::Valid(d)) => Want::Valid(d.header),
-        Ok(Successor::End(end)) => Want::End(end),
-        Err(refusal) => Want::Refused(refusal),
+    let homes: Vec<u64> = (0..count).map(|i| word(block, 80 + 16 * i)).collect();
+    let dynamic = |home: u64| group.data_start() <= home && home < group.end();
+    let bitmap = |home: u64| group.bitmap_start() <= home && home < group.summary_start();
+    let entries_pass = homes.iter().enumerate().all(|(i, &home)| {
+        let at = 80 + 16 * i;
+        let allowed = match block[at + 12] {
+            1 => home == group.start() || bitmap(home) || dynamic(home),
+            2 => dynamic(home),
+            _ => false,
+        };
+        allowed && block[at + 13..at + 16] == [0; 3] && !homes[..i].contains(&home)
+    });
+    flags_pass && entries_pass && block[80 + 16 * count..4092].iter().all(|&b| b == 0)
+}
+
+/// Classification agrees with a model of the format's order: the cursor, a
+/// blank block, the envelope, the body (D1), then epoch, sequence and chain
+/// from the raw bytes.
+fn judge(block: &Block, expected: &Expected, context: &Context) {
+    let position = expected.position;
+    let ring = u64::from(context.group.journal()) - 2;
+    let first = context.group.start() + 3;
+    let want = Expect::group(Magic::Descriptor, position, Generation::AtMost(u64::MAX));
+    let outcome = outcome(block, expected, context);
+    if !(first..first + ring).contains(&position) {
+        // Refused before any byte is judged, blank or not.
+        let Want::Refused(Refusal::InvalidPosition { error }) = outcome else {
+            panic!("cursor {position} gave {outcome:?}")
+        };
+        assert_eq!(
+            (error.field, error.address),
+            (Field::Position, Some(position))
+        );
+        return;
+    }
+    if block.iter().all(|&b| b == 0) {
+        assert_eq!(outcome, Want::End(End::Empty));
+        return;
+    }
+    if let Err(e) = envelope::check(block, &want, context) {
+        assert_eq!(outcome, Want::End(End::Incomplete(e)));
+        return;
+    }
+    let body = Descriptor::decode(block, position, Generation::AtMost(u64::MAX), context);
+    assert_eq!(body.is_ok(), body_model(block, context));
+    let d = match body {
+        Err(error) => {
+            // A sealed descriptor with an invalid body refuses, whatever
+            // epoch, sequence and chain its bytes hold.
+            assert_eq!(
+                outcome,
+                Want::Refused(Refusal::InvalidBody { position, error })
+            );
+            return;
+        }
+        Ok(d) => d,
+    };
+    let (epoch, sequence) = (word(block, 72), word(block, 48));
+    let chain = u32::from_le_bytes(block[64..68].try_into().unwrap());
+    let model = if epoch < expected.epoch {
+        Want::End(End::Retired { epoch })
+    } else if epoch > expected.epoch {
+        Want::Refused(Refusal::FutureEpoch {
+            position,
+            expected: expected.epoch,
+            actual: epoch,
+        })
+    } else if sequence < expected.sequence {
+        Want::End(End::EarlierLap { sequence })
+    } else if sequence > expected.sequence {
+        Want::End(End::LargerSequence { sequence })
+    } else if chain != expected.chain {
+        Want::Refused(Refusal::ChainConflict {
+            position,
+            sequence,
+            expected: expected.chain,
+            stored: chain,
+        })
+    } else {
+        Want::Valid(d.header())
     };
     assert_eq!(outcome, model);
+}
+
+fn outcome(block: &Block, expected: &Expected, context: &Context) -> Want {
+    match descriptor::classify(block, expected, context) {
+        Ok(Successor::Valid(d)) => Want::Valid(d.header()),
+        Ok(Successor::End(end)) => Want::End(end),
+        Err(refusal) => Want::Refused(refusal),
+    }
 }
 
 fn decode(block: &Block, position: u64, generation: Generation, context: &Context) {
     let result = Descriptor::decode(block, position, generation, context).map(|d| {
         let entries: Vec<Entry> = (0..d.len()).filter_map(|i| d.entry(i)).collect();
-        (d.header, entries)
+        (d.header(), entries)
     });
     round_trip(block, result, position, |(header, entries), out| {
         Descriptor::encode(header, entries, context, out)
@@ -431,12 +608,7 @@ fn descriptors(f: &mut Fields<'_>, context: &Context) {
         return;
     };
     judge(&seed, &expected, context);
-    let got = match descriptor::classify(&seed, &expected, context) {
-        Ok(Successor::Valid(d)) => Want::Valid(d.header),
-        Ok(Successor::End(end)) => Want::End(end),
-        Err(refusal) => Want::Refused(refusal),
-    };
-    assert_eq!(got, outcome);
+    assert_eq!(self::outcome(&seed, &expected, context), outcome);
 
     // Mutations of the valid descriptor, resealed or not, and a blank slot.
     let mut block = mutate(&seed, f);
@@ -451,6 +623,22 @@ fn descriptors(f: &mut Fields<'_>, context: &Context) {
     );
     judge(&block, &expected, context);
     judge(&[0; 4096], &expected, context);
+
+    // The seed moved to any address and read there: never a successor
+    // outside the ring.
+    let mut moved = seed;
+    let position = f.edge(first, last);
+    moved[8..16].copy_from_slice(&position.to_le_bytes());
+    reseal(&mut moved);
+    for block in [&moved, &seed, &[0; 4096]] {
+        judge(block, &Expected { position, ..exact }, context);
+    }
+    // One body byte changed under a valid seal.
+    let mut body = seed;
+    let at = 68 + usize::from(f.u16()) % (4092 - 68);
+    body[at] ^= 1 << (f.u8() % 8);
+    reseal(&mut body);
+    judge(&body, &exact, context);
 }
 
 // Transactions --------------------------------------------------------------
@@ -505,7 +693,7 @@ fn transactions(f: &mut Fields<'_>, context: &Context, raw: &Block) {
         item,
         digests: &digests,
     }];
-    let used = InlineItems::encode(&spec, integrity, &mut fork).expect("up to four blocks fit");
+    let used = InlineItems::pack(&spec, integrity, &mut fork).expect("up to four blocks fit");
     let record = InodeRecord {
         number: inode,
         generation: inode_generation,
@@ -649,6 +837,65 @@ fn transactions(f: &mut Fields<'_>, context: &Context, raw: &Block) {
         other => panic!("a stray raw image gave {other:?}"),
     }
 
+    // The class of a kind-2 set depends on the set, not on its order. The
+    // stray image contradicts; a wrong C8 of a bound block outranks it.
+    if integrity && hybrid {
+        let j = usize::from(f.u8()) % digests.len();
+        for wrong in [false, true] {
+            let mut stored = digests.clone();
+            if wrong {
+                stored[j] ^= 1 << (f.u8() % 64);
+            }
+            let mut fork = [0; FORK];
+            let spec = [ItemSpec {
+                item,
+                digests: &stored,
+            }];
+            InlineItems::pack(&spec, true, &mut fork).expect("the same length");
+            let mut leaf_block = [0; 4096];
+            InodeLeaf::encode(
+                &envelope(Magic::Inode, home, sequence, context),
+                &[InodeRecord { fork, ..record }],
+                &leaf,
+                context,
+                &mut leaf_block,
+            )
+            .expect("the image");
+            let mut set: Vec<(Entry, &Block)> = more
+                .iter()
+                .copied()
+                .zip(with_stray.iter().copied())
+                .collect();
+            set[0] = (
+                Entry {
+                    checksum: envelope::canonical(&leaf_block),
+                    ..more[0]
+                },
+                &leaf_block,
+            );
+            for i in (1..set.len()).rev() {
+                set.swap(i, usize::from(f.u8()) % (i + 1));
+            }
+            let entries: Vec<Entry> = set.iter().map(|s| s.0).collect();
+            let images: Vec<&Block> = set.iter().map(|s| s.1).collect();
+            let at = |home| entries.iter().position(|e| e.home == home).unwrap();
+            match check(&entries, &images).0 {
+                Err(ImageError::Failure { entry, error }) if wrong => {
+                    assert_eq!(entry, at(physical + j as u64));
+                    assert_eq!(error.field, Field::Digest);
+                }
+                Err(ImageError::Contradiction { entry, .. }) if !wrong => {
+                    assert_eq!(entry, at(stray));
+                }
+                other => panic!("wrong C8 {wrong}: {other:?}"),
+            }
+            assert!(matches!(
+                check(&entries, &images[..images.len() - 1]).0,
+                Err(ImageError::Failure { entry, .. }) if entry == images.len() - 1
+            ));
+        }
+    }
+
     // A changed leaf image, resealed with its entry updated or not. Images
     // are judged before any binding, so a failing leaf image is reported
     // as entry 0 whatever the binding would say.
@@ -684,7 +931,11 @@ fuzz_target!(|input: &[u8]| {
     select(&raw, &resealed, &context);
     select(&resealed, &resealed, &context);
     let expected = Expected {
-        position: f.u64(),
+        // Mostly in the ring, so that the block itself is judged.
+        position: f.edge(
+            context.group.ring_start(),
+            context.group.ring_start() + context.group.ring_len() - 1,
+        ),
         sequence: f.u64(),
         chain: f.u32(),
         epoch: f.u64(),

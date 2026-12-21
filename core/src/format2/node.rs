@@ -29,7 +29,7 @@ pub struct NodeEntry {
 #[derive(Debug, Clone, Copy)]
 pub struct InternalNode<'a> {
     block: &'a Block,
-    pub envelope: Envelope,
+    envelope: Envelope,
 }
 
 fn entry(block: &Block, index: usize) -> NodeEntry {
@@ -82,8 +82,13 @@ impl<'a> InternalNode<'a> {
 
     /// Body checks after a passing envelope: strictly increasing keys,
     /// children in the dynamic area and zero unused bytes.
-    pub fn check_body(block: &'a Block, envelope: &Envelope, context: &Context) -> Result<Self> {
+    pub(crate) fn check_body(
+        block: &'a Block,
+        envelope: &Envelope,
+        context: &Context,
+    ) -> Result<Self> {
         let at = |e: Error| e.at_opt(Some(envelope.address));
+        // Only tree types pass the envelope check with a level above 0.
         range(N, Field::Level, 1, MAX_LEVEL.into(), envelope.level.into()).map_err(at)?;
         let count = usize::from(envelope.count);
         let mut previous = None;
@@ -110,6 +115,11 @@ impl<'a> InternalNode<'a> {
             block,
             envelope: *envelope,
         })
+    }
+
+    /// The checked envelope.
+    pub const fn envelope(&self) -> &Envelope {
+        &self.envelope
     }
 
     pub fn len(&self) -> usize {

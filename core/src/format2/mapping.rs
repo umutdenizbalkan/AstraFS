@@ -13,7 +13,7 @@
 
 use super::{
     bytes::{u8_at, u32_at, u64_at},
-    envelope::{self, Context, Envelope, Expect, finish, reserved},
+    envelope::{self, Context, Envelope, Expect, Magic, finish, reserved},
     error::{Error, Field, Problem, Result, Structure, expect, range},
     slotted,
     xxh64::Xxh64,
@@ -74,7 +74,11 @@ impl Item {
     /// `32 + 8n` for a written item with `INTEGRITY`, otherwise 32.
     pub const fn payload_len(&self, integrity: bool) -> usize {
         if self.has_digests(integrity) {
-            ITEM_HEADER + DIGEST * self.blocks as usize
+            // An unchecked block count may be any u32; saturate where usize
+            // has 32 bits. No payload that long fits a block.
+            DIGEST
+                .saturating_mul(self.blocks as usize)
+                .saturating_add(ITEM_HEADER)
         } else {
             ITEM_HEADER
         }
@@ -232,13 +236,22 @@ impl Item {
 /// An item with its payload, located in its block.
 #[derive(Debug, Clone, Copy)]
 pub struct ItemRef<'a> {
-    pub item: Item,
+    item: Item,
     payload: &'a [u8],
-    /// Offset of the payload in the block. Digest offsets are relative to it.
-    pub payload_offset: usize,
+    payload_offset: usize,
 }
 
 impl ItemRef<'_> {
+    /// The checked item.
+    pub const fn item(&self) -> &Item {
+        &self.item
+    }
+
+    /// Offset of the payload in the block. Digest offsets are relative to it.
+    pub const fn payload_offset(&self) -> usize {
+        self.payload_offset
+    }
+
     /// Digest `j` (C8), stored at payload `[32 + 8j, 40 + 8j)`.
     pub fn digest(&self, j: u32) -> Option<u64> {
         if j >= self.item.blocks {
@@ -292,7 +305,9 @@ impl Binding {
         state.finish()
     }
 
-    /// The binding of block `j` of an item owned by `inode`.
+    /// The binding of block `j` of an item owned by `inode`. `None` when `j`
+    /// lies past the item or an address overflows, which an unchecked item
+    /// can cause. It does not validate the item.
     pub fn for_item(
         context: &Context,
         inode: u64,
@@ -300,13 +315,16 @@ impl Binding {
         item: &Item,
         j: u32,
     ) -> Option<Self> {
-        (j < item.blocks).then(|| Self {
+        if j >= item.blocks {
+            return None;
+        }
+        Some(Self {
             volume_id: context.volume_id,
             group: context.group.id(),
             inode,
             inode_generation,
-            logical: item.logical + u64::from(j),
-            physical: item.physical + u64::from(j),
+            logical: item.logical.checked_add(j.into())?,
+            physical: item.physical.checked_add(j.into())?,
             allocation_generation: item.allocation_generation,
         })
     }
@@ -373,7 +391,7 @@ fn order(
 #[derive(Debug, Clone, Copy)]
 pub struct ExtentLeaf<'a> {
     block: &'a Block,
-    pub envelope: Envelope,
+    envelope: Envelope,
 }
 
 /// An item to encode with its digests.
@@ -434,8 +452,13 @@ impl<'a> ExtentLeaf<'a> {
         Self::check_body(block, &envelope, context)
     }
 
-    pub fn check_body(block: &'a Block, envelope: &Envelope, context: &Context) -> Result<Self> {
+    pub(crate) fn check_body(
+        block: &'a Block,
+        envelope: &Envelope,
+        context: &Context,
+    ) -> Result<Self> {
         let at = |e: Error| e.at_opt(Some(envelope.address));
+        envelope::typed(envelope, Magic::Extent).map_err(at)?;
         let count = usize::from(envelope.count);
         expect(
             Structure::SlottedLeaf,
@@ -457,6 +480,11 @@ impl<'a> ExtentLeaf<'a> {
             block,
             envelope: *envelope,
         })
+    }
+
+    /// The checked envelope.
+    pub const fn envelope(&self) -> &Envelope {
+        &self.envelope
     }
 
     pub fn len(&self) -> usize {
@@ -494,9 +522,16 @@ pub struct InlineItems<'a> {
 }
 
 impl<'a> InlineItems<'a> {
-    /// Encode up to two items into `fork`. Returns the bytes used. On error
-    /// `fork` is zero.
-    pub fn encode(items: &[ItemSpec<'_>], integrity: bool, fork: &mut [u8]) -> Result<usize> {
+    /// Pack one or two items into `fork` and return the bytes used. This only
+    /// lays out bytes. It checks the item count, the number of digests per
+    /// item and that the items fit, and leaves `fork` zero on an error. It
+    /// has no leaf generation, group or features, so it accepts items that
+    /// the format forbids, such as a zero length or overlapping keys. The
+    /// caller must encode the record with [`InodeLeaf::encode`], whose
+    /// decoder applies every item rule.
+    ///
+    /// [`InodeLeaf::encode`]: super::inode::InodeLeaf::encode
+    pub fn pack(items: &[ItemSpec<'_>], integrity: bool, fork: &mut [u8]) -> Result<usize> {
         fork.fill(0);
         let result = Self::write(items, integrity, fork);
         if result.is_err() {
@@ -511,7 +546,7 @@ impl<'a> InlineItems<'a> {
         let mut used = 0;
         for (i, spec) in items.iter().enumerate() {
             let len = spec.item.payload_len(integrity);
-            let end = used + INLINE_KEY + len;
+            let end = (used + INLINE_KEY).saturating_add(len);
             if end > fork.len() {
                 return Err(Error::new(
                     F,

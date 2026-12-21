@@ -211,7 +211,8 @@ pub(crate) fn dynamic(
     )
 }
 
-/// The decoded envelope fields. Construct one to encode a block.
+/// The envelope fields. Construct one to encode a block. Checked views keep
+/// theirs private and lend it read-only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Envelope {
     pub magic: Magic,
@@ -275,14 +276,27 @@ pub enum MagicRule {
 /// The owner a caller expects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Owner {
-    /// Group structures: owner 0 and owner generation 0.
+    /// Group structures: owner 0 and owner generation 0. A per-inode tree
+    /// never matches.
     Group,
-    /// A per-inode tree of this inode.
+    /// A per-inode tree of this inode. A group structure never matches.
     Inode { number: u64, generation: u64 },
     /// Unknown owner, as for a journal image. Only the type's local rule
     /// applies: 0 for group structures, a valid inode number and a nonzero
     /// generation for per-inode trees. The caller must still bind the owner.
     TypeRule,
+}
+
+/// A typed decoder's own magic. It holds whatever type the caller's
+/// [`Expect`] named, so an expectation cannot send a block to the wrong
+/// decoder.
+pub(crate) fn typed(envelope: &Envelope, magic: Magic) -> Result<()> {
+    expect(
+        Structure::Envelope,
+        Field::Magic,
+        u64::from_le_bytes(magic.bytes()),
+        u64::from_le_bytes(envelope.magic.bytes()),
+    )
 }
 
 /// The generation a caller expects.
@@ -413,9 +427,9 @@ fn check_inner(block: &Block, expected: &Expect, context: &Context) -> Result<En
         return Err(Error::new(
             E,
             Field::VolumeId,
-            Problem::Expected {
-                expected: u64::from_le_bytes(context.volume_id[..8].try_into().unwrap_or([0; 8])),
-                actual: u64::from_le_bytes(volume_id[..8].try_into().unwrap_or([0; 8])),
+            Problem::Identity {
+                expected: context.volume_id,
+                actual: volume_id,
             },
         ));
     }
@@ -431,6 +445,11 @@ fn check_inner(block: &Block, expected: &Expect, context: &Context) -> Result<En
                 actual: address,
             },
         ));
+    }
+    // A tree node lies in the dynamic area, whatever address the caller
+    // expects.
+    if magic.is_tree() {
+        dynamic(E, Field::Address, context, address)?;
     }
     let level = u8_at(block, 36).unwrap_or(0);
     let max_level = if magic.is_tree() { MAX_LEVEL } else { 0 };
@@ -450,12 +469,21 @@ fn check_inner(block: &Block, expected: &Expect, context: &Context) -> Result<En
     let owner = u64_at(block, 40).unwrap_or(0);
     let owner_generation = u64_at(block, 56).unwrap_or(0);
     let generation = u64_at(block, 48).unwrap_or(0);
-    let inode_owner = magic.per_inode();
-    match (inode_owner, expected.owner) {
-        (false, _) => expect(E, Field::Owner, 0, owner)?,
-        (true, Owner::Inode { number, .. }) => expect(E, Field::Owner, number, owner)?,
-        (true, Owner::TypeRule) => range(E, Field::Owner, 1, MAX_INODE, owner)?,
-        (true, Owner::Group) => expect(E, Field::Owner, 0, owner)?,
+    // The type's own owner rule comes first and holds under every
+    // expectation. The expectation can only narrow it.
+    if magic.per_inode() {
+        range(E, Field::Owner, 1, MAX_INODE, owner)?;
+    } else {
+        expect(E, Field::Owner, 0, owner)?;
+    }
+    match expected.owner {
+        Owner::TypeRule => {}
+        Owner::Group => expect(E, Field::Owner, 0, owner)?,
+        Owner::Inode { number, .. } => {
+            expect(E, Field::Owner, number, owner)?;
+            // No inode owns a group structure, not even inode 0.
+            range(E, Field::Owner, 1, MAX_INODE, owner)?;
+        }
     }
     match expected.generation {
         Generation::AtMost(newest) => range(E, Field::Generation, 1, newest, generation)?,
@@ -464,18 +492,13 @@ fn check_inner(block: &Block, expected: &Expect, context: &Context) -> Result<En
             expect(E, Field::Generation, value, generation)?;
         }
     }
-    match (inode_owner, expected.owner) {
-        (false, _) | (true, Owner::Group) => {
-            expect(E, Field::OwnerGeneration, 0, owner_generation)?;
-        }
-        (true, Owner::Inode { generation, .. }) => {
-            expect(E, Field::OwnerGeneration, generation, owner_generation)?;
-        }
-        (true, Owner::TypeRule) => {
-            if owner_generation == 0 {
-                return Err(Error::new(E, Field::OwnerGeneration, Problem::Zero));
-            }
-        }
+    if !magic.per_inode() {
+        expect(E, Field::OwnerGeneration, 0, owner_generation)?;
+    } else if owner_generation == 0 {
+        return Err(Error::new(E, Field::OwnerGeneration, Problem::Zero));
+    }
+    if let Owner::Inode { generation, .. } = expected.owner {
+        expect(E, Field::OwnerGeneration, generation, owner_generation)?;
     }
     Ok(Envelope {
         magic,

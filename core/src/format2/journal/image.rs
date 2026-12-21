@@ -9,7 +9,13 @@
 //! digest fails is an image failure, which the decision table judges by
 //! coverage and successor. A complete set whose images all pass and which
 //! still disagrees with its binding is a contradiction, which refuses in
-//! every column. Nothing here applies the decision table or reads a device.
+//! every column.
+//!
+//! The table's first failing row decides, and image failure is the earlier
+//! row. So every uniquely bound image has its C8 checked before a missing or
+//! duplicate binding of another image counts, and the order of the entries
+//! never changes the class of the outcome. Nothing here applies the decision
+//! table or reads a device.
 
 use super::descriptor::{Descriptor, Entry, Kind};
 use crate::{
@@ -35,7 +41,7 @@ const HB: Structure = Structure::HybridBinding;
 const DC: Structure = Structure::DataCheck;
 
 /// Run the body checks of a loggable block whose envelope passed.
-pub fn check_body(block: &Block, envelope: &Envelope, context: &Context) -> Result<()> {
+fn check_body(block: &Block, envelope: &Envelope, context: &Context) -> Result<()> {
     match (envelope.magic, envelope.level) {
         (Magic::Anchor, _) => Anchor::check_body(block, envelope, context).map(|_| ()),
         (Magic::Bitmap, _) => Bitmap::check_body(block, envelope, context).map(|_| ()),
@@ -137,7 +143,8 @@ pub enum ImageError {
     Failure { entry: usize, error: Error },
     /// Every image passed, and the set contradicts its own binding: kind 2
     /// without `INTEGRITY`, or not exactly one written item that maps the
-    /// home with this transaction as its data generation. Refuses always.
+    /// home with this transaction as its data generation. Reported only when
+    /// no uniquely bound image failed its C8. Refuses always.
     Contradiction { entry: usize, error: Error },
 }
 
@@ -158,7 +165,7 @@ fn for_each_item<'a>(
     context: &Context,
     mut visit: impl FnMut(Found<'a>) -> Result<()>,
 ) -> Result<()> {
-    let sequence = descriptor.header.sequence;
+    let sequence = descriptor.header().sequence;
     for (i, image) in images.iter().enumerate() {
         let Some(entry) = descriptor.entry(i) else {
             continue;
@@ -175,7 +182,7 @@ fn for_each_item<'a>(
         };
         let env = envelope::check(image, &expected, context)?;
         let fresh = |item: &ItemRef<'_>| {
-            item.item.state == State::Written && item.item.data_generation == sequence
+            item.item().state == State::Written && item.item().data_generation == sequence
         };
         match env.magic {
             Magic::Extent => {
@@ -218,12 +225,16 @@ fn for_each_item<'a>(
 /// Step 1 for every image, then step 2, the binding of every kind-2 image.
 /// `images[i]` is the block read for entry `i`; fewer images than entries
 /// means the rest are missing, an image failure.
+///
+/// Precedence, whatever the entry order: a failure of step 1, then a failed
+/// C8 of a uniquely bound image, then a contradiction. Within each, the
+/// lowest entry is reported.
 pub fn check_images(
     descriptor: &Descriptor<'_>,
     images: &[&Block],
     context: &Context,
 ) -> core::result::Result<(), ImageError> {
-    let sequence = descriptor.header.sequence;
+    let sequence = descriptor.header().sequence;
     for i in 0..descriptor.len() {
         let Some(entry) = descriptor.entry(i) else {
             continue;
@@ -248,6 +259,7 @@ pub fn check_images(
         };
         result.map_err(|error| ImageError::Failure { entry: i, error })?;
     }
+    let mut contradicts = None;
     for i in 0..descriptor.len() {
         let Some(entry) = descriptor.entry(i).filter(|e| e.kind == Kind::Data) else {
             continue;
@@ -268,7 +280,7 @@ pub fn check_images(
         let mut matches = 0u64;
         let mut first = None;
         for_each_item(descriptor, images, context, |found| {
-            let item = &found.item.item;
+            let item = found.item.item();
             if item.physical <= entry.home && entry.home - item.physical < u64::from(item.blocks) {
                 matches += 1;
                 first.get_or_insert(found);
@@ -279,7 +291,8 @@ pub fn check_images(
         let found = match (matches, first) {
             (1, Some(found)) => found,
             _ => {
-                return Err(contradiction(Error::new(
+                // Keep it, and still check the C8 of the other images.
+                contradicts.get_or_insert(contradiction(Error::new(
                     HB,
                     Field::Item,
                     Problem::Expected {
@@ -287,9 +300,10 @@ pub fn check_images(
                         actual: matches,
                     },
                 )));
+                continue;
             }
         };
-        let j = (entry.home - found.item.item.physical) as u32;
+        let j = (entry.home - found.item.item().physical) as u32;
         let data = images[i];
         verify_digest(
             &found.item,
@@ -301,7 +315,7 @@ pub fn check_images(
         )
         .map_err(|error| ImageError::Failure { entry: i, error })?;
     }
-    Ok(())
+    contradicts.map_or(Ok(()), Err)
 }
 
 /// One data block a data-check transaction must verify: the 48 bytes a
@@ -358,7 +372,7 @@ pub fn data_check_blocks(
     context: &Context,
     out: &mut [DataBlock],
 ) -> Result<usize> {
-    let header = descriptor.header;
+    let header = descriptor.header();
     if !header.data_check {
         return Ok(0);
     }
@@ -376,13 +390,13 @@ pub fn data_check_blocks(
     }
     let mut found = 0usize;
     for_each_item(descriptor, images, context, |f| {
-        for j in 0..f.item.item.blocks {
+        for j in 0..f.item.item().blocks {
             let block = DataBlock {
                 inode: f.inode,
                 inode_generation: f.inode_generation,
-                logical: f.item.item.logical + u64::from(j),
-                physical: f.item.item.physical + u64::from(j),
-                allocation_generation: f.item.item.allocation_generation,
+                logical: f.item.item().logical + u64::from(j),
+                physical: f.item.item().physical + u64::from(j),
+                allocation_generation: f.item.item().allocation_generation,
                 digest: f.item.digest(j).unwrap_or(0),
             };
             if let Some(seen) = out[..found].iter().find(|b| b.physical == block.physical) {

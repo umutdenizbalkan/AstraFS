@@ -14,7 +14,7 @@ use astrafs_core::{
 };
 use astrafs_properties::format2::{
     Fields, block_of, context, dynamic, entries, envelope, mutate, names, past_checksum, refused,
-    reseal, round_trip, same_coverage,
+    reseal, round_trip, same_coverage, tree_rules,
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -29,7 +29,7 @@ fn decode(block: &Block, expected: &Expect, context: &Context) -> Option<(bool, 
             .map(|e| (e.key, e.inode, e.kind, e.name.to_vec()))
             .collect();
         (
-            leaf.envelope,
+            *leaf.envelope(),
             leaf.check_keys(&context.hash_key).is_ok(),
             names,
         )
@@ -99,4 +99,6 @@ fuzz_target!(|input: &[u8]| {
         reseal(&mut block);
     }
     decode(&block, &expected, &context);
+    tree_rules(&seed, &mut f, &context);
+    tree_rules(&block, &mut f, &context);
 });

@@ -14,7 +14,7 @@ use astrafs_core::{
 };
 use astrafs_properties::format2::{
     Fields, block_of, context, dynamic, envelope, mutate, past_checksum, records, refused, reseal,
-    reseal_records, round_trip, same_coverage,
+    reseal_records, round_trip, same_coverage, tree_rules,
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -31,7 +31,7 @@ fn decode(block: &Block, expected: &Expect, context: &Context) -> Option<Vec<Ino
                 let item = items
                     .and_then(|items| items.item(k, context))
                     .expect("item");
-                for j in 0..item.item.blocks {
+                for j in 0..item.item().blocks {
                     if let Some(at) = item.digest_offset(j) {
                         assert!((base..=base + FORK - 8).contains(&at));
                         assert_eq!(
@@ -42,7 +42,7 @@ fn decode(block: &Block, expected: &Expect, context: &Context) -> Option<Vec<Ino
                 }
             }
         }
-        (leaf.envelope, records)
+        (*leaf.envelope(), records)
     });
     round_trip(block, result, expected.address, |(header, records), out| {
         InodeLeaf::encode(header, records, expected, context, out)
@@ -121,4 +121,6 @@ fuzz_target!(|input: &[u8]| {
         _ => reseal_records(&mut block),
     }
     decode(&block, &expected, &context);
+    tree_rules(&seed, &mut f, &context);
+    tree_rules(&block, &mut f, &context);
 });

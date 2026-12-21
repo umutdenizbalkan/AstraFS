@@ -11,7 +11,7 @@
 
 use super::{
     bytes::{u8_at, u64_at},
-    envelope::{self, Context, Envelope, Expect, MAX_INODE, finish},
+    envelope::{self, Context, Envelope, Expect, MAX_INODE, Magic, finish},
     error::{Error, Field, Problem, Result, Structure, expect, range},
     siphash::siphash24,
     slotted,
@@ -92,7 +92,7 @@ fn check_entry(key: u64, payload: &[u8]) -> Result<DirEntry<'_>> {
 #[derive(Debug, Clone, Copy)]
 pub struct DirLeaf<'a> {
     block: &'a Block,
-    pub envelope: Envelope,
+    envelope: Envelope,
 }
 
 impl<'a> DirLeaf<'a> {
@@ -161,8 +161,9 @@ impl<'a> DirLeaf<'a> {
         Self::check_body(block, &envelope)
     }
 
-    pub fn check_body(block: &'a Block, envelope: &Envelope) -> Result<Self> {
+    pub(crate) fn check_body(block: &'a Block, envelope: &Envelope) -> Result<Self> {
         let at = |e: Error| e.at_opt(Some(envelope.address));
+        envelope::typed(envelope, Magic::Directory).map_err(at)?;
         let count = usize::from(envelope.count);
         expect(
             Structure::SlottedLeaf,
@@ -180,6 +181,11 @@ impl<'a> DirLeaf<'a> {
             block,
             envelope: *envelope,
         })
+    }
+
+    /// The checked envelope.
+    pub const fn envelope(&self) -> &Envelope {
+        &self.envelope
     }
 
     pub fn len(&self) -> usize {

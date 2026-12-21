@@ -76,8 +76,8 @@ pub struct Header {
 #[derive(Debug, Clone, Copy)]
 pub struct Descriptor<'a> {
     block: &'a Block,
-    pub envelope: Envelope,
-    pub header: Header,
+    envelope: Envelope,
+    header: Header,
 }
 
 fn entry(block: &Block, index: usize) -> Result<Entry> {
@@ -124,6 +124,20 @@ fn check_home(e: &Entry, context: &Context) -> Result<()> {
             Problem::Unsupported { value: e.home },
         ))
     }
+}
+
+/// A descriptor is read only at a ring position.
+fn check_position(position: u64, context: &Context) -> Result<()> {
+    let group = &context.group;
+    let first = group.ring_start();
+    range(
+        D,
+        Field::Position,
+        first,
+        first + group.ring_len() - 1,
+        position,
+    )
+    .map_err(|e| e.at(position))
 }
 
 impl<'a> Descriptor<'a> {
@@ -176,19 +190,7 @@ impl<'a> Descriptor<'a> {
         generation: Generation,
         context: &Context,
     ) -> Result<Self> {
-        if context.group.ring_index(position).is_none() {
-            let group = &context.group;
-            return Err(Error::new(
-                D,
-                Field::Position,
-                Problem::Range {
-                    min: group.ring_start(),
-                    max: group.ring_start() + group.ring_len() - 1,
-                    actual: position,
-                },
-            )
-            .at(position));
-        }
+        check_position(position, context)?;
         let expected = Expect::group(Magic::Descriptor, position, generation);
         let envelope = envelope::check(block, &expected, context)?;
         Self::check_body(block, &envelope, context)
@@ -197,7 +199,7 @@ impl<'a> Descriptor<'a> {
     /// Body checks: flags, data count, entries, unique homes and zero unused
     /// entries. Kind 2 is accepted here: without `INTEGRITY` it contradicts
     /// the transaction's binding, which the image check refuses.
-    pub fn check_body(block: &'a Block, envelope: &Envelope, context: &Context) -> Result<Self> {
+    fn check_body(block: &'a Block, envelope: &Envelope, context: &Context) -> Result<Self> {
         let at = |e: Error| e.at_opt(Some(envelope.address));
         let flags = u16_at(block, 68).unwrap_or(0);
         let undefined = flags & !DATA_CHECK_FLAG;
@@ -263,6 +265,16 @@ impl<'a> Descriptor<'a> {
         })
     }
 
+    /// The checked envelope.
+    pub const fn envelope(&self) -> &Envelope {
+        &self.envelope
+    }
+
+    /// The checked header fields.
+    pub const fn header(&self) -> Header {
+        self.header
+    }
+
     pub fn len(&self) -> usize {
         usize::from(self.envelope.count)
     }
@@ -325,11 +337,6 @@ pub enum End {
     /// The block fails C2 or the envelope check: a recognizable incomplete
     /// end.
     Incomplete(Error),
-    /// **Provisional:** the block passes C2 and the envelope but fails a
-    /// descriptor body check. The format's table does not list this row.
-    /// This codec ends the scan and reports the error
-    /// (`doc/format2-codecs.md`, open question D1).
-    BodyInvalid(Error),
     /// A valid descriptor of an earlier epoch: retired history or an earlier
     /// lap.
     Retired { epoch: u64 },
@@ -351,9 +358,22 @@ pub enum Successor<'a> {
     End(End),
 }
 
-/// Typed refusals. Replay, check and repair write nothing on either.
+/// Typed refusals. Replay, check and repair write nothing on any of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
+    /// The expected position itself is not a ring position. The block was not
+    /// judged. A stored address that differs from a valid position is an
+    /// [`End::Incomplete`] instead.
+    InvalidPosition { error: Error },
+    /// **D1, proposed for review:** the block passes C2 and the whole
+    /// expected envelope and then fails a descriptor body check. It is no
+    /// recognizable tear, so it is not an end of the ring: it names no
+    /// successor and permits no discard, no installation and no scan past it.
+    /// The matching checksum does not prove where the bytes came from. Its
+    /// epoch, sequence and chain are not judged, since the body is not valid.
+    /// `error` keeps the field, the entry index when there is one and the
+    /// problem.
+    InvalidBody { position: u64, error: Error },
     /// A valid descriptor of a later epoch: a newer tail existed and is gone,
     /// or the ring was altered.
     FutureEpoch {
@@ -371,13 +391,16 @@ pub enum Refusal {
     },
 }
 
-/// Classify the block read at `expected.position`: by epoch, then sequence
-/// and chain.
+/// Classify the block read at `expected.position`: the position itself, a
+/// blank block, C2 and the envelope, the body, then epoch, sequence and
+/// chain. Meant for a metadata-only journal (see the module notes).
 pub fn classify<'a>(
     block: &'a Block,
     expected: &Expected,
     context: &Context,
 ) -> core::result::Result<Successor<'a>, Refusal> {
+    check_position(expected.position, context)
+        .map_err(|error| Refusal::InvalidPosition { error })?;
     if block.iter().all(|&b| b == 0) {
         return Ok(Successor::End(End::Empty));
     }
@@ -390,10 +413,12 @@ pub fn classify<'a>(
         Ok(envelope) => envelope,
         Err(e) => return Ok(Successor::End(End::Incomplete(e))),
     };
-    let descriptor = match Descriptor::check_body(block, &envelope, context) {
-        Ok(d) => d,
-        Err(e) => return Ok(Successor::End(End::BodyInvalid(e))),
-    };
+    let descriptor = Descriptor::check_body(block, &envelope, context).map_err(|error| {
+        Refusal::InvalidBody {
+            position: expected.position,
+            error,
+        }
+    })?;
     let h = descriptor.header;
     if h.epoch < expected.epoch {
         return Ok(Successor::End(End::Retired { epoch: h.epoch }));

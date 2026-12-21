@@ -11,10 +11,10 @@
 //! block only when the caller supplies it ([`Summary::compare`]). Rebuilding
 //! summaries and checking ownership against the trees are deferred.
 //!
-//! **Provisional, needs an owner decision:** the format does not state the
-//! envelope count of a summary block. This codec requires the number of
-//! entries the block describes, `min(1,007, M - 1,007 j)` for summary block
-//! `j` (`doc/format2-codecs.md`, open question S1).
+//! **S1, proposed for review:** the envelope count of summary block `j` is
+//! the exact number of bitmap blocks it covers, `min(1,007, M - 1,007 j)`,
+//! derived from the geometry. Every byte after those entries is zero. A
+//! bitmap block's count stays 0 (`doc/format2-codecs.md`).
 
 use super::{
     bytes::u16_at,
@@ -23,7 +23,7 @@ use super::{
         reserved,
     },
     error::{Error, Field, Problem, Result, Structure, expect, range},
-    layout::{BITS_PER_BITMAP_BLOCK, SUMMARY_ENTRIES_PER_BLOCK},
+    layout::{BITS_PER_BITMAP_BLOCK, SUMMARY_ENTRIES_PER_BLOCK, summary_count},
 };
 use crate::Block;
 
@@ -46,9 +46,9 @@ pub struct SummaryEntry {
 #[derive(Debug, Clone, Copy)]
 pub struct Bitmap<'a> {
     block: &'a Block,
-    pub envelope: Envelope,
+    envelope: Envelope,
     /// The bitmap block index `k`.
-    pub index: u64,
+    index: u64,
 }
 
 fn envelope_for(
@@ -111,7 +111,11 @@ impl<'a> Bitmap<'a> {
 
     /// Context check of the body: fixed regions and bits past the group
     /// end are set.
-    pub fn check_body(block: &'a Block, envelope: &Envelope, context: &Context) -> Result<Self> {
+    pub(crate) fn check_body(
+        block: &'a Block,
+        envelope: &Envelope,
+        context: &Context,
+    ) -> Result<Self> {
         let group = &context.group;
         let index = group.bitmap_index(envelope.address).ok_or(
             Error::new(
@@ -150,6 +154,16 @@ impl<'a> Bitmap<'a> {
         })
     }
 
+    /// The checked envelope.
+    pub const fn envelope(&self) -> &Envelope {
+        &self.envelope
+    }
+
+    /// The bitmap block index `k`.
+    pub const fn index(&self) -> u64 {
+        self.index
+    }
+
     /// Whether bit `i` of this block is set.
     pub fn is_set(&self, i: u64) -> Option<bool> {
         (i < BITS_PER_BITMAP_BLOCK).then(|| bit(self.block, i))
@@ -175,10 +189,10 @@ impl<'a> Bitmap<'a> {
 #[derive(Debug, Clone, Copy)]
 pub struct Summary<'a> {
     block: &'a Block,
-    pub envelope: Envelope,
+    envelope: Envelope,
     /// The summary block index `j`. Entry `i` describes bitmap block
     /// `1,007 j + i`.
-    pub index: u64,
+    index: u64,
 }
 
 fn entry(block: &Block, i: usize) -> SummaryEntry {
@@ -189,13 +203,20 @@ fn entry(block: &Block, i: usize) -> SummaryEntry {
     }
 }
 
-/// The entries summary block `j` describes.
-fn entries(context: &Context, index: u64) -> u64 {
-    let m = context.group.bitmap_blocks();
-    (m - index * SUMMARY_ENTRIES_PER_BLOCK).min(SUMMARY_ENTRIES_PER_BLOCK)
-}
-
 impl<'a> Summary<'a> {
+    fn required(index: u64, context: &Context) -> Result<u16> {
+        let group = &context.group;
+        summary_count(group.bitmap_blocks(), index).ok_or(Error::new(
+            SM,
+            Field::Address,
+            Problem::Range {
+                min: 0,
+                max: group.summary_blocks() - 1,
+                actual: index,
+            },
+        ))
+    }
+
     pub fn encode(
         index: u64,
         values: &[SummaryEntry],
@@ -205,15 +226,9 @@ impl<'a> Summary<'a> {
     ) -> Result<()> {
         out.fill(0);
         let group = &context.group;
-        range(SM, Field::Address, 0, group.summary_blocks() - 1, index)?;
+        let count = Self::required(index, context)?;
         let address = group.summary_start() + index;
-        expect(
-            SM,
-            Field::Count,
-            entries(context, index),
-            values.len() as u64,
-        )
-        .map_err(|e| e.at(address))?;
+        expect(SM, Field::Count, count.into(), values.len() as u64).map_err(|e| e.at(address))?;
         envelope_for(
             Magic::Summary,
             address,
@@ -246,7 +261,11 @@ impl<'a> Summary<'a> {
         Self::check_body(block, &envelope, context)
     }
 
-    pub fn check_body(block: &'a Block, envelope: &Envelope, context: &Context) -> Result<Self> {
+    pub(crate) fn check_body(
+        block: &'a Block,
+        envelope: &Envelope,
+        context: &Context,
+    ) -> Result<Self> {
         let at = |e: Error| e.at_opt(Some(envelope.address));
         let group = &context.group;
         let index = group.summary_index(envelope.address).ok_or(at(Error::new(
@@ -258,9 +277,9 @@ impl<'a> Summary<'a> {
                 actual: envelope.address,
             },
         )))?;
-        let count = entries(context, index);
-        expect(SM, Field::Count, count, envelope.count.into()).map_err(at)?;
-        for i in 0..count as usize {
+        let count = Self::required(index, context).map_err(at)?;
+        expect(SM, Field::Count, count.into(), envelope.count.into()).map_err(at)?;
+        for i in 0..usize::from(count) {
             let e = entry(block, i);
             range(
                 SM,
@@ -273,7 +292,7 @@ impl<'a> Summary<'a> {
             range(SM, Field::LongestRun, 0, e.free.into(), e.longest.into())
                 .map_err(|x| at(x.item(i)))?;
         }
-        reserved(SM, ENVELOPE + 4 * count as usize, CHECKSUM, block).map_err(at)?;
+        reserved(SM, ENVELOPE + 4 * usize::from(count), CHECKSUM, block).map_err(at)?;
         Ok(Self {
             block,
             envelope: *envelope,
@@ -281,13 +300,42 @@ impl<'a> Summary<'a> {
         })
     }
 
+    /// The checked envelope.
+    pub const fn envelope(&self) -> &Envelope {
+        &self.envelope
+    }
+
+    /// The summary block index `j`.
+    pub const fn index(&self) -> u64 {
+        self.index
+    }
+
     pub fn entry(&self, i: usize) -> Option<SummaryEntry> {
         (i < usize::from(self.envelope.count)).then(|| entry(self.block, i))
     }
 
-    /// Compare the entry for `bitmap` with the value recomputed from it. A
-    /// difference means the summary must be rebuilt, which is later work.
+    /// Compare the entry for `bitmap` with the value recomputed from it. The
+    /// bitmap must belong to the same volume and group. A difference means
+    /// the summary must be rebuilt, which is later work.
     pub fn compare(&self, bitmap: &Bitmap<'_>) -> Result<()> {
+        let at = |e: Error| e.at(self.envelope.address);
+        if bitmap.envelope.volume_id != self.envelope.volume_id {
+            return Err(at(Error::new(
+                SM,
+                Field::VolumeId,
+                Problem::Identity {
+                    expected: self.envelope.volume_id,
+                    actual: bitmap.envelope.volume_id,
+                },
+            )));
+        }
+        expect(
+            SM,
+            Field::Group,
+            self.envelope.group.into(),
+            bitmap.envelope.group.into(),
+        )
+        .map_err(at)?;
         let first = self.index * SUMMARY_ENTRIES_PER_BLOCK;
         let offset = bitmap
             .index

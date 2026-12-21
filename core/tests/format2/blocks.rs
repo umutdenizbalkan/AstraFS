@@ -31,7 +31,7 @@ use astrafs_core::{
     },
 };
 
-fn err(
+pub fn err(
     structure: Structure,
     address: u64,
     index: Option<u16>,
@@ -47,7 +47,7 @@ fn err(
     }
 }
 
-fn patch(base: &Block, change: impl FnOnce(&mut Block)) -> Block {
+pub fn patch(base: &Block, change: impl FnOnce(&mut Block)) -> Block {
     let mut block = *base;
     change(&mut block);
     reseal(&mut block);
@@ -110,11 +110,11 @@ pub fn orphan_block(records: &[OrphanRecord]) -> Result<Block, Error> {
     Ok(out)
 }
 
-const ROOT: Owner = Owner::Inode {
+pub const ROOT: Owner = Owner::Inode {
     number: 1,
     generation: 1,
 };
-const FILE: Owner = Owner::Inode {
+pub const FILE: Owner = Owner::Inode {
     number: 2,
     generation: 2,
 };
@@ -218,7 +218,7 @@ pub fn summary_block() -> Block {
 
 fn fork_of(items: &[ItemSpec<'_>]) -> ([u8; 112], u16) {
     let mut fork = [0; 112];
-    let used = InlineItems::encode(items, true, &mut fork).unwrap();
+    let used = InlineItems::pack(items, true, &mut fork).unwrap();
     (fork, used as u16)
 }
 
@@ -500,15 +500,18 @@ fn golden_bytes_at_known_offsets() {
     assert_eq!(leaf.len(), 8);
     let items: Vec<_> = (0..8).map(|i| leaf.item(i, &ctx()).unwrap()).collect();
     assert_eq!(
-        items.iter().map(|i| u64::from(i.item.blocks)).sum::<u64>(),
+        items
+            .iter()
+            .map(|i| u64::from(i.item().blocks))
+            .sum::<u64>(),
         459
     );
     assert_eq!(
         items.iter().map(|i| 12 + i.payload().len()).sum::<usize>(),
         4024
     );
-    assert_eq!(items[0].payload_offset, 4092 - 544);
-    assert_eq!(items[7].payload_offset, 164);
+    assert_eq!(items[0].payload_offset(), 4092 - 544);
+    assert_eq!(items[7].payload_offset(), 164);
     assert!(g.extent_leaf_dense[160..164].iter().all(|&b| b == 0));
     // Slotted digest offsets are payload-relative: [32 + 8j, 40 + 8j).
     assert_eq!(items[0].digest_offset(0), Some(3580));
@@ -530,7 +533,7 @@ fn golden_bytes_at_known_offsets() {
     assert_eq!(inline.len(), 2);
     let first = inline.item(0, &ctx()).unwrap();
     assert_eq!(
-        (first.payload_offset, first.digest_offset(0)),
+        (first.payload_offset(), first.digest_offset(0)),
         (464, Some(496))
     );
     assert_eq!(
@@ -546,7 +549,7 @@ fn golden_bytes_at_known_offsets() {
     );
     let second = inline.item(1, &ctx()).unwrap();
     assert_eq!(
-        (second.payload_offset, second.item.state),
+        (second.payload_offset(), second.item().state),
         (512, State::Unwritten)
     );
     assert_eq!(second.digest_offset(0), None);
@@ -614,7 +617,10 @@ fn goldens_decode_to_their_values() {
     assert_eq!(records[3].device(), Ok((1, 3)));
     let link = mixed.inline_items(5, &c).unwrap().item(0, &c).unwrap();
     assert_eq!(
-        (link.item.allocation_generation, link.item.data_generation),
+        (
+            link.item().allocation_generation,
+            link.item().data_generation
+        ),
         (3, 4)
     );
     let summary = Summary::decode(&g.summary, 1028, Generation::Exactly(5), &c).unwrap();
@@ -780,9 +786,9 @@ fn envelope_checks_in_order() {
         check(&patch(&bm, |b| b[23] = 9)),
         e(
             F::VolumeId,
-            Problem::Expected {
-                expected: raw(&[0, 1, 2, 3, 4, 5, 6, 7]),
-                actual: raw(&[0, 1, 2, 3, 4, 5, 6, 9])
+            Problem::Identity {
+                expected: VOLUME,
+                actual: [0, 1, 2, 3, 4, 5, 6, 9, 8, 9, 10, 11, 12, 13, 14, 15]
             }
         )
     );
@@ -2017,11 +2023,11 @@ fn inline_items_capacity() {
     let mut fork = [0; 112];
     // One item of up to 9 blocks, or two of up to 4 blocks together.
     assert_eq!(
-        InlineItems::encode(&[spec(written(0, 1029, 9), &NINE)], true, &mut fork),
+        InlineItems::pack(&[spec(written(0, 1029, 9), &NINE)], true, &mut fork),
         Ok(112)
     );
     assert_eq!(
-        InlineItems::encode(&[spec(written(0, 1029, 10), &TEN)], true, &mut fork),
+        InlineItems::pack(&[spec(written(0, 1029, 10), &TEN)], true, &mut fork),
         Err(Error {
             structure: Structure::DataFork,
             address: None,
@@ -2037,13 +2043,13 @@ fn inline_items_capacity() {
         spec(written(0, 1029, 2), &TWO),
         spec(written(2, 1031, 2), &TWO),
     ];
-    assert_eq!(InlineItems::encode(&two, true, &mut fork), Ok(112));
+    assert_eq!(InlineItems::pack(&two, true, &mut fork), Ok(112));
     let over = [
         spec(written(0, 1029, 3), &THREE),
         spec(written(3, 1032, 2), &TWO),
     ];
     assert_eq!(
-        InlineItems::encode(&over, true, &mut fork)
+        InlineItems::pack(&over, true, &mut fork)
             .unwrap_err()
             .problem,
         Problem::Capacity {
@@ -2052,7 +2058,7 @@ fn inline_items_capacity() {
         }
     );
     assert_eq!(
-        InlineItems::encode(&[], true, &mut fork).unwrap_err().field,
+        InlineItems::pack(&[], true, &mut fork).unwrap_err().field,
         Field::Count
     );
     let three = [
@@ -2061,7 +2067,7 @@ fn inline_items_capacity() {
         spec(unwritten(2, 1031, 1), &[]),
     ];
     assert_eq!(
-        InlineItems::encode(&three, true, &mut fork)
+        InlineItems::pack(&three, true, &mut fork)
             .unwrap_err()
             .problem,
         Problem::Range {
@@ -2077,7 +2083,7 @@ fn inline_items_capacity() {
         ..written(0, 1029, 1)
     };
     assert_eq!(
-        InlineItems::encode(&[spec(long, &[])], false, &mut fork),
+        InlineItems::pack(&[spec(long, &[])], false, &mut fork),
         Ok(40)
     );
     let record = InodeRecord {
@@ -2099,7 +2105,7 @@ fn inline_items_capacity() {
         spec(unwritten(0, 1029, 4), &[]),
         spec(unwritten(3, 1040, 1), &[]),
     ];
-    let used = InlineItems::encode(&overlap, true, &mut fork).unwrap();
+    let used = InlineItems::pack(&overlap, true, &mut fork).unwrap();
     let record = InodeRecord {
         data_format: fork::EXTENTS,
         data_bytes: used as u16,
@@ -2902,21 +2908,21 @@ fn digests_in_leaves_verify_against_data() {
     // A data generation change alone keeps the binding.
     let rewritten = Item {
         data_generation: 7,
-        ..item.item
+        ..*item.item()
     };
     assert_eq!(
         Binding::for_item(&c, 2, 2, &rewritten, 0),
-        Binding::for_item(&c, 2, 2, &item.item, 0)
+        Binding::for_item(&c, 2, 2, item.item(), 0)
     );
     let moved = Item {
         allocation_generation: 3,
-        ..item.item
+        ..*item.item()
     };
     assert_ne!(
         Binding::for_item(&c, 2, 2, &moved, 0),
-        Binding::for_item(&c, 2, 2, &item.item, 0)
+        Binding::for_item(&c, 2, 2, item.item(), 0)
     );
-    assert_eq!(Binding::for_item(&c, 2, 2, &item.item, 1), None);
+    assert_eq!(Binding::for_item(&c, 2, 2, item.item(), 1), None);
 }
 
 #[test]
@@ -3086,7 +3092,7 @@ fn refused_encodings_leave_nothing_behind() {
             digests: &[7; 2],
         },
     ];
-    assert!(InlineItems::encode(&over, true, &mut fork).is_err());
+    assert!(InlineItems::pack(&over, true, &mut fork).is_err());
     zero(&fork);
 
     // More records or entries than a block holds.

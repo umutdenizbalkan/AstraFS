@@ -418,8 +418,7 @@ fn group_geometry_of_the_fixture_volume() {
         ),
         (false, true, true, false)
     );
-    assert_eq!(g.floor_limit(5), Some(516));
-    assert_eq!(g.floor_limit(u64::MAX - 510), None);
+    assert_eq!(g.floor_span(), 511);
 }
 
 #[test]

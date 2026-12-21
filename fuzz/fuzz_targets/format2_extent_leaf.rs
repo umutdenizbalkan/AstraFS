@@ -14,7 +14,7 @@ use astrafs_core::{
 };
 use astrafs_properties::format2::{
     Fields, block_of, context, dynamic, envelope, items, mutate, past_checksum, refused, reseal,
-    round_trip, same_coverage, specs,
+    round_trip, same_coverage, specs, tree_rules,
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -27,7 +27,7 @@ fn decode(block: &Block, expected: &Expect, context: &Context) -> Option<Items> 
         let items: Items = (0..leaf.len())
             .map(|i| {
                 let item = leaf.item(i, context).expect("an accepted item");
-                let digests: Vec<u64> = (0..item.item.blocks)
+                let digests: Vec<u64> = (0..item.item().blocks)
                     .filter_map(|j| item.digest(j))
                     .collect();
                 for j in 0..digests.len() as u32 {
@@ -35,10 +35,10 @@ fn decode(block: &Block, expected: &Expect, context: &Context) -> Option<Items> 
                     let value = u64::from_le_bytes(block[at..at + 8].try_into().unwrap());
                     assert_eq!(item.digest(j), Some(value));
                 }
-                (item.item, digests)
+                (*item.item(), digests)
             })
             .collect();
-        (leaf.envelope, items)
+        (*leaf.envelope(), items)
     });
     round_trip(block, result, expected.address, |(header, items), out| {
         ExtentLeaf::encode(header, &specs(items), expected, context, out)
@@ -138,4 +138,6 @@ fuzz_target!(|input: &[u8]| {
         reseal(&mut block);
     }
     decode(&block, &expected, &context);
+    tree_rules(&seed, &mut f, &context);
+    tree_rules(&block, &mut f, &context);
 });

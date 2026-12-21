@@ -24,7 +24,7 @@ use astrafs_core::{
                 Successor,
             },
             image::{self, DataBlock, ImageError},
-            tail::{self, PairError, SlotState, Tail, TailSelection, Transition},
+            tail::{self, CheckedTail, PairError, SlotState, Tail, TailSelection, Transition},
         },
         layout::TailSlot,
         mapping::{ExtentLeaf, Item, ItemSpec, State},
@@ -202,11 +202,18 @@ fn epoch_and_floor_vectors() {
     }
 }
 
-fn decoded(block: &Block, slot: TailSlot) -> Tail {
+pub fn decoded(block: &Block, slot: TailSlot) -> CheckedTail {
     Tail::decode(block, slot, &ctx()).unwrap()
 }
 
-fn tail_error(address: u64, field: Field, problem: Problem) -> Error {
+/// Only the encoder and decoder together give a checked tail.
+pub fn checked(tail: &Tail) -> CheckedTail {
+    let mut out = [0; 4096];
+    tail.encode(&ctx(), &mut out).unwrap();
+    decoded(&out, tail.slot())
+}
+
+pub fn tail_error(address: u64, field: Field, problem: Problem) -> Error {
     Error {
         structure: Structure::Tail,
         address: Some(address),
@@ -216,7 +223,7 @@ fn tail_error(address: u64, field: Field, problem: Problem) -> Error {
     }
 }
 
-fn pair_error(attempted: Transition, field: Field, problem: Problem) -> PairError {
+pub fn pair_error(attempted: Transition, field: Field, problem: Problem) -> PairError {
     PairError {
         attempted,
         error: Error {
@@ -433,9 +440,15 @@ fn successor_classification_order() {
             ..
         })))
     ));
+    // A cursor outside the ring is refused before the block is judged.
     assert!(matches!(
         classify(&f.bitmap_a, &at(1027, 6)),
-        Ok(Some(End::Incomplete(_)))
+        Err(Refusal::InvalidPosition {
+            error: Error {
+                field: Field::Position,
+                ..
+            }
+        })
     ));
     // Same epoch: smaller sequence is an earlier lap, larger is lost-tail
     // evidence, equal with another chain refuses.
@@ -472,22 +485,26 @@ fn successor_classification_order() {
         classify(&f.descriptor_a, &later),
         Ok(Some(End::Retired { epoch: 0 }))
     );
-    // Provisional (D1): a descriptor whose body fails ends the scan.
+    // D1 (proposed): a sealed descriptor whose body fails refuses.
     let bad_body = {
         let mut b = f.successor;
         b[92] = 7;
         reseal(&mut b);
         b
     };
-    assert!(matches!(
+    assert_eq!(
         classify(&bad_body, &at(7, 6)),
-        Ok(Some(End::BodyInvalid(Error {
-            structure: Structure::Descriptor,
-            field: Field::Kind,
-            index: Some(0),
-            ..
-        })))
-    ));
+        Err(Refusal::InvalidBody {
+            position: 7,
+            error: Error {
+                structure: Structure::Descriptor,
+                address: Some(7),
+                index: Some(0),
+                field: Field::Kind,
+                problem: Problem::Unknown { value: 7 },
+            }
+        })
+    );
 }
 
 #[test]
@@ -820,7 +837,7 @@ fn tail_slot_states() {
     // A clean flag is a valid field.
     assert!(matches!(
         state(&patch_flags(&t.existing, 1), TailSlot::A),
-        SlotState::Valid(Tail { flags: 1, .. })
+        SlotState::Valid(t) if t.flags == 1
     ));
     // No valid slot, not both blank: replay refuses.
     assert!(matches!(
@@ -842,9 +859,9 @@ fn patch_flags(block: &Block, flags: u32) -> Block {
 #[test]
 fn pair_rules_beyond_the_vectors() {
     let t = tails();
-    let existing = decoded(&t.existing, TailSlot::A);
-    let floor = decoded(&t.floor, TailSlot::B);
-    let attempt = |stale: &Tail, newer: Tail| tail::check_pair(stale, &newer);
+    let existing = *decoded(&t.existing, TailSlot::A);
+    let floor = *decoded(&t.floor, TailSlot::B);
+    let attempt = |stale: &Tail, newer: Tail| tail::check_pair(&checked(stale), &checked(&newer));
     // Adjacency of k.
     assert_eq!(
         attempt(&existing, Tail { k: 5, ..floor }),
@@ -957,19 +974,6 @@ fn pair_rules_beyond_the_vectors() {
         .field,
         Field::NextPosition
     );
-    // Provisional (T1): the clean flag is not in the table, so it must not
-    // change between two valid slots.
-    assert_eq!(
-        attempt(&existing, Tail { flags: 1, ..floor }),
-        Err(pair_error(
-            Transition::FloorRecord,
-            Field::TailFlags,
-            Problem::Expected {
-                expected: 0,
-                actual: 1
-            }
-        ))
-    );
     // Counter limits: k and the epoch never wrap.
     let last = Tail {
         k: u64::MAX,
@@ -1016,15 +1020,6 @@ fn pair_rules_beyond_the_vectors() {
         Field::Epoch
     );
     assert_eq!(old.require_publications(2, false), Ok(()));
-    // The floor bound cannot be computed past u64.
-    let mut high = t.floor;
-    put64(&mut high, 48, u64::MAX - 100);
-    put64(&mut high, 96, u64::MAX - 50);
-    reseal(&mut high);
-    assert_eq!(
-        Tail::decode(&high, TailSlot::B, &ctx()).unwrap_err(),
-        tail_error(4, Field::InstallFloor, Problem::Overflow)
-    );
 }
 
 fn descriptor_error(index: Option<u16>, field: Field, problem: Problem) -> Error {
@@ -1037,7 +1032,7 @@ fn descriptor_error(index: Option<u16>, field: Field, problem: Problem) -> Error
     }
 }
 
-fn encode(header: &Header, entries: &[Entry]) -> Result<Block, Error> {
+pub fn encode(header: &Header, entries: &[Entry]) -> Result<Block, Error> {
     let mut out = [0; 4096];
     Descriptor::encode(header, entries, &ctx(), &mut out)?;
     Ok(out)
@@ -1052,7 +1047,7 @@ const PLAIN_HEADER: Header = Header {
     epoch: 0,
 };
 
-fn data_entry(home: u64, checksum: u32) -> Entry {
+pub fn data_entry(home: u64, checksum: u32) -> Entry {
     Entry {
         home,
         checksum,

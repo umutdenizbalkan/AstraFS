@@ -507,9 +507,15 @@ def main():
         else:
             check(f"golden {name} SHA-256", sha(blocks[name]), digest, published=False)
 
+    cases = boundary_cases(data)
+    if set(cases) & set(blocks):
+        FAILURES.append("a boundary case reuses the name of a published block or golden")
+
     if "--print" in sys.argv:
         for name in sorted(blocks):
             print(f"{name} {sha(blocks[name])}")
+        for name in sorted(cases):
+            print(f"{name} {sha(cases[name])}")
     if "--compare" in sys.argv:
         directory = Path(sys.argv[sys.argv.index("--compare") + 1])
         files = sorted(directory.glob("*.bin"))
@@ -517,11 +523,11 @@ def main():
             FAILURES.append(f"no dumped blocks in {directory}")
         for path in files:
             name = path.stem
-            if name not in blocks:
+            if name not in blocks and name not in cases:
                 FAILURES.append(f"dumped block {name} has no independent encoding")
-            elif path.read_bytes() != blocks[name]:
+            elif path.read_bytes() != blocks.get(name, cases.get(name)):
                 FAILURES.append(f"dumped block {name} differs from the independent encoding")
-        missing = set(blocks) - {p.stem for p in files}
+        missing = (set(blocks) | set(cases)) - {p.stem for p in files}
         if missing:
             FAILURES.append(f"blocks not dumped: {sorted(missing)}")
         print(f"compared {len(files)} dumped blocks")
@@ -529,7 +535,66 @@ def main():
     if FAILURES:
         print("\n".join(FAILURES))
         raise SystemExit(f"{len(FAILURES)} failures")
-    print(f"format 2 vectors: all checks passed, {len(blocks)} blocks")
+    print(f"format 2 vectors: all checks passed, {len(blocks)} blocks, {len(cases)} boundary cases")
+
+
+# Boundary and negative cases from the PR #43 review. They are kept apart
+# from the published blocks and goldens. Several are sealed blocks that the
+# codecs must refuse.
+def boundary_cases(data):
+    top = (1 << 64) - 1
+    cases = {
+        # Both floors meet a - c <= 511 alone. The pair contradicts.
+        "case_floor_max_a": tail(3, 2, top - 511, 7, 5, epoch=1, floor=top),
+        "case_floor_max_b": tail(4, 3, top - 511, 7, 5, epoch=1, floor=top),
+        # A valid floor whose bound c + 511 does not fit in 64 bits.
+        "case_floor_near_max": tail(4, 3, top - 100, 7, 5, epoch=1, floor=top - 50),
+        # A sealed floor record with the clean flag.
+        "case_floor_clean": tail(4, 3, 5, 7, 0x5C4ED587, floor=6, flags=1),
+        # A sealed descriptor one block past the ring, [5, 1026].
+        "case_descriptor_1027": descriptor(1027, 5, 0x11223344, [(1027, 0x2BC2AA2E, 1)]),
+        # Empty leaves whose zero bodies satisfy another type's body checks.
+        "case_orphan_empty": seal(envelope(b"AFS2ORPH", 1032, 0)),
+        "case_extent_empty": seal(envelope(b"AFS2EXTT", 1034, 0, owner=2, owner_gen=2)),
+        # An inode leaf at a bitmap block.
+        "case_inode_leaf_1027": inode_leaf(1027, [record(2, 2, 0o100600)]),
+    }
+    check("floor at MAX, slot A", u32(cases["case_floor_max_a"], 4092), 0x9E11E26B, published=False)
+    check("floor at MAX, slot B", u32(cases["case_floor_max_b"], 4092), 0x434FFAD8, published=False)
+    check("descriptor at 1027", u32(cases["case_descriptor_1027"], 4092), 0x794911AA, published=False)
+
+    # One transaction with a bound image at 1029 and an unbound one at 1030.
+    digest = xxh64(binding() + data)
+    check("data pattern C8", digest, 0x08D3FC8D7E6CC0EC)
+    c7 = crc32c(data)
+    for prefix, stored in [("case_kind2_bad", digest ^ 1), ("case_kind2_good", digest)]:
+        fork = le64(0) + item_payload(1029, 1, 1, 5, 7, [stored])
+        leaf = inode_leaf(1035, [record(2, 2, 0o100600, data_format=1, size=4096, blocks=1, fork=fork)], generation=7)
+        cases[f"{prefix}_leaf"] = leaf
+        first = (1035, u32(leaf, 4092), 1)
+        bound, unbound = (1029, c7, 2), (1030, c7, 2)
+        for order, rest in [("bound_first", [bound, unbound]), ("unbound_first", [unbound, bound])]:
+            cases[f"{prefix}_{order}"] = descriptor(5, 7, 0x11223344, [first] + rest, epoch=1)
+    check("kind 2 leaf C3", u32(cases["case_kind2_bad_leaf"], 4092), 0xD418FB8F, published=False)
+    check("kind 2, bound first", u32(cases["case_kind2_bad_bound_first"], 4092), 0x6BE2AD1E, published=False)
+    check("kind 2, unbound first", u32(cases["case_kind2_bad_unbound_first"], 4092), 0x0EACF9BC, published=False)
+
+    # Summary blocks: one group from block 2 with J = 1,024 and M full bitmap
+    # blocks, so the summary starts at 2 + 1 + 1,024 + M.
+    for m, counts in [
+        (1, [1]),
+        (1006, [1006]),
+        (1007, [1007]),
+        (1008, [1007, 1]),
+        (2014, [1007, 1007]),
+        (2015, [1007, 1007, 1]),
+    ]:
+        for j, count in enumerate(counts):
+            b = envelope(b"AFS2SUMM", 1027 + m + j, count)
+            for i in range(count):
+                b[64 + 4 * i:68 + 4 * i] = le16(i + 1) + le16(1)
+            cases[f"case_summary_{m}_{j}"] = seal(b)
+    return cases
 
 
 # Goldens for structures without published fixtures. Same context as the

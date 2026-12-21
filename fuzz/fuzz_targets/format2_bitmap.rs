@@ -25,7 +25,7 @@ fn bitmap(
     context: &Context,
 ) -> Option<SummaryEntry> {
     let result = Bitmap::decode(block, address, generation, context)
-        .map(|b| (b.index, b.envelope.generation, b.summary()));
+        .map(|b| (b.index(), b.envelope().generation, b.summary()));
     round_trip(block, result, address, |(index, generation, _), out| {
         let bits: &[u8; BODY] = block[64..4092].try_into().unwrap();
         Bitmap::encode(*index, bits, *generation, context, out)
@@ -40,10 +40,10 @@ fn summary(
     context: &Context,
 ) -> Option<Vec<SummaryEntry>> {
     let result = Summary::decode(block, address, generation, context).map(|s| {
-        let entries: Vec<_> = (0..usize::from(s.envelope.count))
+        let entries: Vec<_> = (0..usize::from(s.envelope().count))
             .filter_map(|i| s.entry(i))
             .collect();
-        (s.index, s.envelope.generation, entries)
+        (s.index(), s.envelope().generation, entries)
     });
     round_trip(
         block,
@@ -173,6 +173,20 @@ fuzz_target!(|input: &[u8]| {
     let decoded = Bitmap::decode(&seed, address, generation, &context).expect("the seed");
     let s = Summary::decode(&block, summary_address, generation, &context).expect("summary");
     assert_eq!(s.compare(&decoded), Ok(()));
+    // S1: the stored count is the number of bitmap blocks left to cover.
+    let covered = (0..m).filter(|k| k / 1007 == j).count();
+    assert_eq!(
+        usize::from(u16::from_le_bytes([block[38], block[39]])),
+        covered
+    );
+    // The same bitmap in another volume: index and totals agree.
+    let mut foreign = context;
+    foreign.volume_id[usize::from(f.u8() % 16)] ^= 1 << (f.u8() % 8);
+    let mut moved = [0; 4096];
+    Bitmap::encode(index, &bits, written, &foreign, &mut moved).expect("the same bits");
+    let other = Bitmap::decode(&moved, address, generation, &foreign).expect("the same bits");
+    assert_eq!(other.summary(), computed);
+    assert_eq!(s.compare(&other).unwrap_err().field, Field::VolumeId);
 
     // Mutations of both, resealed or not. A changed entry fails the
     // comparison and names the field that differs.

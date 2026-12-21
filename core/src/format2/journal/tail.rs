@@ -8,6 +8,18 @@
 //! slot existed. The sole-tail and older-tail policy (Q7) is open, so
 //! [`select_tail`] reports a sole tail as [`TailSelection::Sole`] and leaves the
 //! fallback decision to the caller.
+//!
+//! **T1, proposed for review:** the clean flag asserts that the summaries and
+//! the anchor's free count are durable and exact for the state installed
+//! through the tail's `c`. A clear flag asserts nothing. Neither value shows
+//! freshness, an empty ring or a clean shutdown, and neither lets recovery be
+//! skipped. Only a checkpoint tail that completes an installation at the same
+//! epoch may set it. A sealed floor record with the flag set contradicts
+//! itself, and [`select_tail`] refuses instead of falling back to the other
+//! slot. The codec checks only this structure: that the summaries really are
+//! durable is the writer's proof (META2b).
+
+use core::ops::Deref;
 
 use crate::{
     Block,
@@ -23,11 +35,12 @@ use crate::{
 
 const T: Structure = Structure::Tail;
 const P: Structure = Structure::TailPair;
-/// Tail flags bit 0: summaries and free count exact.
+/// Tail flags bit 0: the summaries and the anchor's free count are durable
+/// and exact for the state installed through `c`.
 pub const CLEAN: u32 = 1;
 
-/// The logical fields of a tail record. The checkpoint sequence `c` is the
-/// envelope generation.
+/// The logical fields of a tail record, to encode one. The checkpoint
+/// sequence `c` is the envelope generation. Decoding gives a [`CheckedTail`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tail {
     /// The publication count `k >= 1`. Its parity names the slot.
@@ -42,6 +55,19 @@ pub struct Tail {
     pub epoch: u64,
     /// The install floor `a`, or 0.
     pub floor: u64,
+}
+
+/// A tail that passed every check of its slot. Its fields can be read but not
+/// changed. Copy the inner [`Tail`] to build another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CheckedTail(Tail);
+
+impl Deref for CheckedTail {
+    type Target = Tail;
+
+    fn deref(&self) -> &Tail {
+        &self.0
+    }
 }
 
 impl Tail {
@@ -76,12 +102,28 @@ impl Tail {
     }
 
     /// Check the envelope and body of the block read from `slot`.
-    pub fn decode(block: &Block, slot: TailSlot, context: &Context) -> Result<Self> {
+    pub fn decode(block: &Block, slot: TailSlot, context: &Context) -> Result<CheckedTail> {
+        let tail = Self::fields(block, slot, context)?;
+        tail.check_clean()
+            .map_err(|e| e.at(context.group.tail_address(slot)))?;
+        Ok(CheckedTail(tail))
+    }
+
+    /// Every check except the clean flag of an active floor.
+    fn fields(block: &Block, slot: TailSlot, context: &Context) -> Result<Self> {
         let address = context.group.tail_address(slot);
         // The tail defines the checkpoint sequence, so only `c >= 1` applies.
         let expected = Expect::group(Magic::Tail, address, Generation::AtMost(u64::MAX));
         let envelope = envelope::check(block, &expected, context)?;
         Self::check_body(block, &envelope, slot, context).map_err(|e| e.at_opt(Some(address)))
+    }
+
+    /// T1: a floor record never carries the clean flag.
+    fn check_clean(&self) -> Result<()> {
+        if self.floor == 0 {
+            return Ok(());
+        }
+        expect(T, Field::TailFlags, 0, (self.flags & CLEAN).into())
     }
 
     fn check_body(
@@ -130,12 +172,7 @@ impl Tail {
             ));
         }
         if tail.floor != 0 {
-            let limit = group.floor_limit(tail.c).ok_or(Error::new(
-                T,
-                Field::InstallFloor,
-                Problem::Overflow,
-            ))?;
-            range(T, Field::InstallFloor, tail.c + 1, limit, tail.floor)?;
+            check_floor(tail.c, tail.floor, group.floor_span())?;
         }
         reserved(T, 104, CHECKSUM, block)?;
         Ok(tail)
@@ -155,6 +192,29 @@ impl Tail {
     }
 }
 
+/// The rule for an active floor `a`: `a > c` and `a - c <= span`. The
+/// distance is compared, never `c + span`, which can exceed `u64::MAX` while
+/// the floor itself is valid. When `c` is `u64::MAX` no floor is valid.
+fn check_floor(c: u64, floor: u64, span: u64) -> Result<()> {
+    if floor > c && floor - c <= span {
+        return Ok(());
+    }
+    Err(Error::new(
+        T,
+        Field::InstallFloor,
+        above(c, c.saturating_add(span), floor),
+    ))
+}
+
+/// Why `actual` is not in `previous + 1 ..= max`. When `previous` has no
+/// larger value, the range is empty and the problem is the order.
+fn above(previous: u64, max: u64, actual: u64) -> Problem {
+    match previous.checked_add(1) {
+        Some(min) => Problem::Range { min, max, actual },
+        None => Problem::Order { previous, actual },
+    }
+}
+
 /// The state of one slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotState {
@@ -163,16 +223,29 @@ pub enum SlotState {
     /// Not blank, and fails C2, the envelope, the parity of `k`, a reserved
     /// byte, the floor bound or another field rule. Reported.
     Invalid(Error),
-    Valid(Tail),
+    /// Sealed and otherwise valid, but an active floor with the clean flag.
+    /// Not a missing slot: ignoring it could expose an older tail.
+    CleanFloor {
+        tail: Tail,
+        error: Error,
+    },
+    Valid(CheckedTail),
 }
 
 pub fn classify_slot(block: &Block, slot: TailSlot, context: &Context) -> SlotState {
     if block.iter().all(|&b| b == 0) {
         return SlotState::Blank;
     }
-    match Tail::decode(block, slot, context) {
-        Ok(tail) => SlotState::Valid(tail),
-        Err(e) => SlotState::Invalid(e),
+    let tail = match Tail::fields(block, slot, context) {
+        Ok(tail) => tail,
+        Err(e) => return SlotState::Invalid(e),
+    };
+    match tail.check_clean() {
+        Ok(()) => SlotState::Valid(CheckedTail(tail)),
+        Err(e) => SlotState::CleanFloor {
+            tail,
+            error: e.at(context.group.tail_address(slot)),
+        },
     }
 }
 
@@ -189,13 +262,16 @@ pub enum Transition {
     RecoveryWithoutInstallation,
 }
 
-/// The adjacent-publication rule for a stale slot and the next one.
+/// The adjacent-publication rule for a stale slot and the next one, both
+/// tails of the same group.
 ///
-/// **Provisional, needs an owner decision:** the transition table says every
-/// field it does not list is equal, and it lists no flags. This codec
-/// therefore requires equal flags, so the clean bit can never change between
-/// two valid slots (`doc/format2-codecs.md`, open question T1).
-pub fn check_pair(stale: &Tail, newer: &Tail) -> core::result::Result<Transition, PairError> {
+/// **T1, proposed for review:** a floor record and every final recovery tail
+/// clear the clean flag, whatever the stale slot holds. A completion at the
+/// same epoch may carry either value. No transition changes only the flag.
+pub fn check_pair(
+    stale: &CheckedTail,
+    newer: &CheckedTail,
+) -> core::result::Result<Transition, PairError> {
     let attempted = if newer.floor != 0 {
         Transition::FloorRecord
     } else if stale.floor != 0 {
@@ -232,11 +308,7 @@ pub fn check_pair(stale: &Tail, newer: &Tail) -> core::result::Result<Transition
                     error: Error::new(
                         P,
                         Field::InstallFloor,
-                        Problem::Range {
-                            min: stale.floor + 1,
-                            max: u64::MAX,
-                            actual: newer.floor,
-                        },
+                        above(stale.floor, u64::MAX, newer.floor),
                     ),
                 });
             }
@@ -266,7 +338,13 @@ pub fn check_pair(stale: &Tail, newer: &Tail) -> core::result::Result<Transition
             }
         }
     }
-    same(Field::TailFlags, stale.flags.into(), newer.flags.into())?;
+    let may_be_clean = attempted
+        == Transition::Completion {
+            final_recovery: false,
+        };
+    if !may_be_clean {
+        same(Field::TailFlags, 0, (newer.flags & CLEAN).into())?;
+    }
     Ok(attempted)
 }
 
@@ -283,21 +361,24 @@ pub struct PairError {
 pub enum TailSelection {
     /// Two valid slots that form a permitted transition. Consistent only.
     Pair {
-        selected: Tail,
-        stale: Tail,
+        selected: CheckedTail,
+        stale: CheckedTail,
         transition: Transition,
     },
     /// One valid slot. What a sole tail proves is limited, and the Q7 policy
     /// for using it is open.
-    Sole { tail: Tail, other: SlotState },
+    Sole { tail: CheckedTail, other: SlotState },
     /// Both slots are blank: the group is not formatted.
     Unformatted,
     /// No valid slot, and not both blank. Replay refuses.
     NoValidSlot { a: SlotState, b: SlotState },
+    /// At least one slot is a sealed floor record with the clean flag. Replay
+    /// refuses, whatever the other slot holds.
+    CleanFloor { a: SlotState, b: SlotState },
     /// Two valid slots that are not adjacent publications. Replay refuses.
     Contradictory {
-        selected: Tail,
-        stale: Tail,
+        selected: CheckedTail,
+        stale: CheckedTail,
         reason: PairError,
     },
 }
@@ -308,6 +389,9 @@ pub fn select_tail(a: &Block, b: &Block, context: &Context) -> TailSelection {
     let sa = classify_slot(a, TailSlot::A, context);
     let sb = classify_slot(b, TailSlot::B, context);
     match (sa, sb) {
+        (a @ SlotState::CleanFloor { .. }, b) | (a, b @ SlotState::CleanFloor { .. }) => {
+            TailSelection::CleanFloor { a, b }
+        }
         (SlotState::Blank, SlotState::Blank) => TailSelection::Unformatted,
         (SlotState::Valid(tail), other) | (other, SlotState::Valid(tail))
             if !matches!(other, SlotState::Valid(_)) =>

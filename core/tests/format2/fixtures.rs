@@ -702,7 +702,7 @@ fn n9_wrong_predecessor_is_a_typed_chain_conflict() {
     };
     assert!(matches!(
         descriptor::classify(&f.successor, &expected, &c),
-        Ok(descriptor::Successor::Valid(d)) if d.header.sequence == 6
+        Ok(descriptor::Successor::Valid(d)) if d.header().sequence == 6
     ));
     assert_eq!(
         descriptor::classify(&n9, &expected, &c).err(),

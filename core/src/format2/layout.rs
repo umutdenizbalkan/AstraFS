@@ -35,6 +35,22 @@ pub const fn summary_blocks(bitmap_blocks: u64) -> u64 {
     bitmap_blocks.div_ceil(SUMMARY_ENTRIES_PER_BLOCK)
 }
 
+/// The bitmap blocks that summary block `index` covers in a group of `m`
+/// bitmap blocks: `min(1,007, m - 1,007 * index)`. `None` past the last
+/// summary block.
+pub const fn summary_count(m: u64, index: u64) -> Option<u16> {
+    if index >= summary_blocks(m) {
+        return None;
+    }
+    // In range, so `1,007 * index < m`.
+    let left = m - SUMMARY_ENTRIES_PER_BLOCK * index;
+    if left < SUMMARY_ENTRIES_PER_BLOCK {
+        Some(left as u16)
+    } else {
+        Some(SUMMARY_ENTRIES_PER_BLOCK as u16)
+    }
+}
+
 /// The blocks a group of `size` blocks needs: `1 + J + M + S + 64`.
 pub const fn required_group_size(size: u64, journal: u32) -> u64 {
     let m = bitmap_blocks(size);
@@ -321,9 +337,9 @@ impl GroupLayout {
         }
     }
 
-    /// The largest install floor a tail with checkpoint sequence `c` may hold:
-    /// `c + floor((J - 2) / 2)`.
-    pub fn floor_limit(&self, c: u64) -> Option<u64> {
-        c.checked_add(self.ring_len() / 2)
+    /// How far an install floor may lie above the checkpoint sequence:
+    /// `floor((J - 2) / 2)`, since a transaction takes two ring blocks.
+    pub const fn floor_span(&self) -> u64 {
+        self.ring_len() / 2
     }
 }
