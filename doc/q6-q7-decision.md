@@ -15,9 +15,10 @@ threshold in the [guardrails](format1.md#performance-guardrails) moves.
 journal history, keeps retired history from returning and avoids mixed homes
 under the agreed failures, while ordinary crashes stay recoverable?
 
-**Short answer.** Three designs meet the contract in the bounded model under
-the repair-gated rule of [section 1.1](#11-fault-model), and none meets
-every deterministic limit. They differ in what they spend:
+**Short answer.** Three designs meet the contract in the bounded model, and
+none meets every deterministic limit. A2 and P2 were checked under the
+repair-gated rule of [section 1.1](#11-fault-model). B2 was checked with one
+fault in all, and its repair-gated run was not made. They differ in what they spend:
 
 | Design | Spends | Misses |
 | --- | --- | --- |
@@ -86,7 +87,8 @@ follow this rule. The `G2` runs follow the stricter rule below.
    still present. A second fault in interval *i + 1* then hits a design
    with one surviving copy. The per-interval rule alone does not exclude
    this history, and **a design with one surviving copy can lose acknowledged
-   history on it.** The model shows it for A2 and P2
+   history on it.** The model shows it for A2. The P2 run under the same rule did not finish
+(out of memory), so for P2 the claim is reasoned
    ([two faults before repair](#46-failures-in-at-least-two-intervals)). The contract therefore
    adds: the guarantee holds for faults separated by a completed repair.
    Faults in two intervals with no completed repair between them are
@@ -576,11 +578,11 @@ after a completed repair):
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | F2 | control | 3,875,064 | 153,352 | 984 | 11,024 | 19,532 | 37,198 |
 | F2 | A2 | 8,110,751 | **3,604** | - | **864** | 488 | 450 |
-| F2 | P2 | (run pending) | (run pending) | (run pending) | (run pending) | (run pending) | (run pending) |
+| F2 | P2 | not finished: killed for memory | | | | | |
 | G2 | control | 2,227,800 | 65,444 | 984 | 152 | 9,024 | 9,778 |
 | G2 | **A2** | 4,063,292 | - | - | - | - | - |
-| G2 | B2 | (run pending) | | | | | |
-| G2 | P2 | (run pending) | | | | | |
+| G2 | B2 | not run: stopped to protect the P2 runs | | | | | |
+| G2 | **P2** | 68,084,237 | - | - | - | - | 119,962 |
 
 **The A2 failure under F2** is the inherent limit of section 1.1. The
 shortest: A2 commits 2 and checkpoints; the cut leaves witness `W0`
@@ -605,7 +607,8 @@ interval was not run and is outside the contract.
 | H5 to H7 | Predicted first, checked as categories of the exhaustive runs; no individual trace |
 | A design with one extra block of parity covering `D` too | Not evaluated |
 | Witness shared with the next transaction's payload flush | Not evaluated |
-| B2 under F2 | Not run |
+| P2 under F2 | Started, killed for memory, no result |
+| B2 under F2 and G2 | Not run |
 | More than 3 commits or 2 crashes, more than one file, groups | Not run |
 
 ### 4.8 Bounds, assumptions, exclusions and reproduction
@@ -625,8 +628,17 @@ interval was not run and is outside the contract.
   Hashes (sha256):
 
 ```text
-(run pending)
+q67.py   a89627fd9a7824afe45b6d00617a7be5fd68f36a89cc8b941df74ccf3457b68d
+drive67.py 4e52ee61cfc33e322fad4f06abdfac5435c0cd070d9c0a567bf6a62ba3d1d517
+traces67.py 74369d5cd53aa31b4e1b03f5f27ae55089cad11423638dba751ca77575033b5f
+pricing.py 381ea0e6165fd37b75c33faf415e3446e9b03562aea4e4894af96f16581555b0
+pred67.md 48c5e57e5bfc8cfc5fbdeb40f7194da696d2a2a07b633f5942fedd0748913a2a
 ```
+`q67.py` gained the `--gated` option after the F1 and F2 runs of the
+control, A1, A2, A2s, B1, B2 and P2. The default path is unchanged. The
+`F1` and `BFS` runs used the earlier file. The scratch programs are not in
+the repository, and these hashes identify them for a reviewer who is given
+the files.
 
 - **Commands.**
 
@@ -774,8 +786,9 @@ then implementation surface.
    `DATA_CHECK` order, at +8 KiB per commit. It shows no loss and no
    mixed homes under F1. It changes the ring layout, the position
    arithmetic, the floor range and the capacity of a transaction
-   (253 positions), and has the least evidence: no targeted traces,
-   and the G2 result is in section 4.6. (run pending)
+   (253 positions), and has no targeted traces. Its G2 run shows no loss, retired return or
+   mixed homes in 68,084,237 states ([section 4.6](#46-failures-in-at-least-two-intervals)).
+   Its F2 run did not finish.
 3. **B2.** It has the largest byte cost, halves the ring and fails the
    two-maximal-transaction rule at `J = 512`. It is the simplest to reason
    about.
@@ -818,7 +831,7 @@ column where they differ.
 - The newest acknowledged `DATA_CHECK` transaction after damage to external
   data stays the documented window for the control, B2 and P2.
 - Hybrid: nothing here makes hybrid safe.
-- Not run: B2 under F2, more than three commits, grouped transactions,
+- Not run: B2 under F2 and G2, P2 under F2, more than three commits, grouped transactions,
   wrap with variable-length transactions, `J = 512`.
 
 ### Owner decisions
@@ -836,7 +849,7 @@ column where they differ.
 6. **Capacity.** A2 and P2: `J` counts the new blocks, `R = J - 4`. B2:
    raise the minimum `J` to 1,008 or cut the largest transaction.
 7. **Evidence still wanted before approval.** Targeted P2 traces, B2 under
-   F2, and larger bounds.
+   G2, P2 and B2 under F2, and larger bounds.
 8. **Hybrid.** Stays disabled; its requirements are unchanged.
 
 ### Layout fields affected
