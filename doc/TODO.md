@@ -42,8 +42,9 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
 
 The [production roadmap](roadmap.md#production-roadmap) gives the order
 and evidence for each milestone. [READ1](read1.md#decision) has hosted
-results and [LINUX2](linux2.md) is complete. Continue with the
-[mainline track](#mainline-track), starting with FSTESTS1. Dedicated read
+results and [LINUX2](linux2.md) is complete. [FSTESTS1](fstests1.md)
+set the fstests baseline. Continue with the [mainline track](#mainline-track)
+at the FORMAT1 implementation stages, starting with META2a. Dedicated read
 qualification, dispatcher tuning, MEDIA1 and MEDIA2 are
 [deferred](roadmap.md#deferred-work).
 
@@ -51,11 +52,19 @@ qualification, dispatcher tuning, MEDIA1 and MEDIA2 are
 
 The [roadmap](roadmap.md#mainline-track) gives the order and context.
 
-- [ ] **AFS-FSTESTS1** — Run fstests on the current FUSE mount. Publish
+- [x] **AFS-FSTESTS1** — Run fstests on the current FUSE mount. Publish
   each test as pass, fail or not applicable with the kernel, fstests
-  revision and configuration. Verifies a reproducible baseline and the
-  reason for each exclusion. Excludes fixes and new features. FORMAT1
-  implementation waits for this baseline.
+  revision and configuration. The [baseline](fstests1.md) covers the 801
+  generic tests in the `auto` group: 80 pass, 57 fail, 660 not run and
+  4 timeouts. [Each row](fstests1.csv) gives the likely cause, its
+  milestone and the ext4 control result. The [harness](../platform/linux/fstests/run.sh)
+  formats fresh images per test and checks both with `fsck.astrafs -n`
+  afterwards. Verifies a reproducible baseline, the reason for each
+  exclusion, the daemon's exit after every test and offline checks of
+  every image. No daemon crashed and no image was damaged, so no bug from
+  this run blocks the FORMAT1 implementation. Excludes fixes and new
+  features, fstests' other groups, writeback mode, grouped layouts,
+  a kernel driver and real hardware.
 - [x] **AFS-FORMAT1 specification** — Specify [format 2](format1.md) and
   record the owner's [decisions](format1.md#decisions) of 2026-12-18. The
   specification covers layouts, limits, transactions, both commit orders
@@ -313,6 +322,18 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   and crash-safe deallocation. Retain the unsupported-operation tests.
   Require dirty-range reconciliation and sparse-copy regressions before
   enabling precise mounted sparse seeks in either cache mode.
+- [ ] Report the image path as the mount's source, so `findmnt` and
+  fstests find a mount by its image. [FSTESTS1](fstests1.md#harness-design)
+  substitutes it with a test-only preload today.
+- [ ] Decide whether file handles must open after the kernel drops an
+  inode or after a remount, and whether one image may be mounted twice.
+  Both fail today: generic/467, 477 and 777 get `ESTALE`, and generic/732
+  cannot mount its image a second time ([fstests1.csv](fstests1.csv)).
+- [ ] Finish fstests' write-heavy tests within their time limit.
+  generic/069, generic/551, generic/694 and generic/701 [timed out](fstests1.md#timeouts)
+  at 900 seconds in write-through mode.
+- [ ] Rerun the [fstests baseline](fstests1.md) in writeback mode, and
+  after META2 and POSIX1 land. Report changes against FSTESTS1 per test.
 - [ ] **AFS-POSIX1** — Persist owners, modes and timestamps. Verify access
   decisions and failed updates across restart. Follow the
   [FORMAT1 inode layout](format1.md#inodes).
@@ -457,6 +478,15 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
 - [ ] Measure asymmetric rates and repeated service stalls on dedicated
   hardware. Recheck head-of-line delays, scheduler slip and CPU per write
   before any mounted experiment.
+- [x] **AFS-PERF6** — Measure [`fdatasync` next to `fsync`](perf6.md) for
+  4 KiB random and 128 KiB sequential overwrites on the FUSE mount and on
+  ext4 and XFS over loop devices, in six rotated trials ([rows](perf6.csv)).
+  Verifies that the mount's `fdatasync` does the same image work as
+  `fsync` at about the same rate, which [CI](../.github/workflows/linux.yml)
+  now checks for the work, and records the XFS `fdatasync`
+  baseline for the [FORMAT1 guardrails](format1.md#timed-limits). Excludes
+  ratios comparable with PERF1, flushes that reach a device cache,
+  writeback mode and format 2.
 - [ ] **AFS-PERF5** — Rerun the matched POSIX lane against XFS on dedicated NVMe after
   device qualification. Report separate API, backing and transport controls.
 - [ ] Before merging general [write intentions](crash-contract.md#applying-the-research),

@@ -215,6 +215,11 @@ combined sparse mapping schedule with offline recovery checks.
 The [overlap test](conc1.md#verification) requires two backing reads to
 arrive before either is answered, with independent files and reversed replies.
 
+[FSTESTS1](fstests1.md) runs fstests' generic `auto` group against this
+mount as root, through a test-only mount helper that is not shipped. It
+records a baseline per test with an offline check of both images. It is
+not part of CI.
+
 The mounted tests were also exercised as UID 1000 in a disposable Debian
 Linux 6.12 x86-64 guest with ext4-backed image files. Process exit and
 daemon termination leave the host kernel and its cache running. They do

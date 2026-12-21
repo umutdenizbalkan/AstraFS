@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 // Copyright 2026 Umut Deniz Balkan
 
-//! Disposable, buffered experiments. See doc/perf1.md through doc/perf4.md.
+//! Disposable, buffered experiments. See doc/perf1.md through doc/perf4.md
+//! and doc/perf6.md.
 #![forbid(unsafe_code)]
 mod cache;
 mod plan;
@@ -172,7 +173,7 @@ mod tests {
         fs::write(&neighbor, b"keep").unwrap();
         for mode in ["compact", "api", "native"] {
             let (_, rows) = run(mode, dir.path(), 1).unwrap();
-            assert_eq!(rows.len(), 7);
+            assert_eq!(rows.len(), 9);
             for row in rows {
                 let _csv = row.csv(mode, 1);
                 let c = row.counts;

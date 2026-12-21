@@ -13,6 +13,8 @@ pub const SIZE: usize = B * BLOCKS;
 pub const CHUNK: usize = 128 * 1024;
 pub(super) const RANDOM_WRITES: usize = 128;
 const RENAMES: usize = 64;
+/// Pattern epoch of the stream after a complete run.
+pub const FINAL: u64 = 4;
 
 // Fisher-Yates with a fixed seed per trial, shared by every path.
 pub(super) fn shuffle(trial: u32) -> Vec<usize> {
@@ -142,25 +144,41 @@ pub(super) fn run_with_sync(
     let random = shuffle(trial);
     let mut rows = setup(t, &expected, &random)?;
     let sequential: Vec<_> = (0..SIZE).step_by(CHUNK).collect();
-    let changes = pattern(1);
-    for (name, size, plan, source) in [
-        ("overwrite4k", B, &random[..RANDOM_WRITES], changes),
-        ("overwrite128k", CHUNK, &sequential[..], pattern(2)),
-    ] {
-        rows.push(mutations(name, plan.len(), size, |i| {
+    let random = &random[..RANDOM_WRITES];
+    // PERF6 repeats both overwrites with fdatasync after the PERF1 rows, so
+    // those rows keep their order, offsets and preceding state.
+    let fsync = [
+        ("overwrite4k", B, random, 1),
+        ("overwrite128k", CHUNK, &sequential, 2),
+    ];
+    let fdatasync = [
+        ("overwrite4k_fdatasync", B, random, 3),
+        ("overwrite128k_fdatasync", CHUNK, &sequential, FINAL),
+    ];
+    let mut overwrite = |t: &mut _, (name, size, plan, epoch): (_, _, &[_], _), data| {
+        let source = pattern(epoch);
+        let row = mutations(name, plan.len(), size, |i| {
             let at = plan[i];
-            t.write(at, &source[at..at + size])?;
+            Target::write(t, at, &source[at..at + size])?;
             if !explicit_sync {
                 return Ok(0);
             }
             let sync = Instant::now();
-            t.sync_file()?;
+            if data {
+                Target::sync_data(t)?;
+            } else {
+                Target::sync_file(t)?;
+            }
             Ok(ns(sync))
-        })?);
+        })?;
         for &at in plan {
             expected[at..at + size].copy_from_slice(&source[at..at + size]);
         }
         verify(t, &expected)?;
+        Ok::<_, io::Error>(row)
+    };
+    for case in fsync {
+        rows.push(overwrite(t, case, false)?);
     }
     rows.push(mutations("rename", RENAMES, 0, |i| {
         t.rename(i % 2 == 0)?;
@@ -171,6 +189,9 @@ pub(super) fn run_with_sync(
         t.sync_dir()?;
         Ok(ns(sync))
     })?);
+    for case in fdatasync {
+        rows.push(overwrite(t, case, true)?);
+    }
     Ok(rows)
 }
 

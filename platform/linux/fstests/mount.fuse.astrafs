@@ -1,0 +1,140 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+# Copyright 2026 Umut Deniz Balkan
+
+# Test-only mount(8) helper for the fstests harness. Never ship or install
+# it outside a disposable test environment: TOOLS1 keeps helper installation
+# out of the image CLI. The harness copies it to /sbin/mount.fuse.astrafs.
+#
+# mount(8) runs: mount.fuse.astrafs IMAGE DIR [-sfnv] [-o OPTIONS] [-t TYPE]
+# The helper starts `astrafs mount IMAGE DIR` in its own session with the
+# mount-source shim preloaded, so the mount reports IMAGE as its source.
+# It waits until DIR is mounted and returns 0, or 32 when the mount fails.
+#
+# Environment, set by run.sh (or read from $ASTRAFS_FSTESTS_ENV):
+#   ASTRAFS_BIN            astrafs binary
+#   ASTRAFS_FSTESTS_SHIM   mount-source.so built from mount-source.c
+#   ASTRAFS_FSTESTS_LOGS   directory for daemon logs and event files
+
+set -u
+prog=mount.fuse.astrafs
+env_file=${ASTRAFS_FSTESTS_ENV:-/run/astrafs-fstests/env}
+if [ -z "${ASTRAFS_BIN:-}" ] && [ -r "$env_file" ]; then
+	. "$env_file"
+fi
+
+fail() {
+	echo "$prog: $*" >&2
+	exit 32
+}
+
+usage() {
+	echo "usage: $prog IMAGE DIR [-sfnv] [-o OPTIONS] [-t TYPE]" >&2
+	exit 1
+}
+
+[ $# -ge 2 ] || usage
+spec=$1
+dir=$2
+shift 2
+opts=
+fake=0
+while [ $# -gt 0 ]; do
+	case $1 in
+	-o) [ $# -ge 2 ] || usage; opts=${opts:+$opts,}$2; shift 2 ;;
+	-o*) opts=${opts:+$opts,}${1#-o}; shift ;;
+	-t) [ $# -ge 2 ] || usage; shift 2 ;;
+	-t*) shift ;;
+	-f) fake=1; shift ;;
+	-[snvi]) shift ;;
+	*) echo "$prog: unexpected argument $1" >&2; usage ;;
+	esac
+done
+
+for var in ASTRAFS_BIN ASTRAFS_FSTESTS_SHIM ASTRAFS_FSTESTS_LOGS; do
+	[ -n "${!var:-}" ] || fail "$var is not set"
+done
+[ -x "$ASTRAFS_BIN" ] || fail "cannot execute $ASTRAFS_BIN"
+[ -r "$ASTRAFS_FSTESTS_SHIM" ] || fail "cannot read $ASTRAFS_FSTESTS_SHIM"
+[ -f "$spec" ] || fail "$spec is not an image file"
+[ -d "$dir" ] || fail "$dir is not a directory"
+
+# Map the options the mount supports and refuse the rest by name.
+# The mount always applies nosuid, nodev, noexec and noatime, and is
+# always read-write, so those options are accepted as already in force.
+flags=()
+IFS=, read -r -a list <<< "$opts"
+for opt in "${list[@]}"; do
+	case $opt in
+	''|rw|defaults|nosuid|nodev|noexec|noatime) ;;
+	writeback) flags+=(--writeback) ;;
+	group=*)
+		id=${opt#group=}
+		[[ $id =~ ^[0-9]+$ ]] || fail "invalid option $opt"
+		flags+=(--group "$id")
+		;;
+	*) fail "unsupported option $opt" ;;
+	esac
+done
+[ $fake -eq 1 ] && exit 0
+
+mkdir -p "$ASTRAFS_FSTESTS_LOGS" || fail "cannot create $ASTRAFS_FSTESTS_LOGS"
+name=$(basename "$spec")
+log=$ASTRAFS_FSTESTS_LOGS/$name.daemon.log
+events=$ASTRAFS_FSTESTS_LOGS/$name.events
+pidfile=$ASTRAFS_FSTESTS_LOGS/$name.pid
+
+source_of() {
+	findmnt -rn --mountpoint "$1" -o SOURCE 2>/dev/null | tail -n 1
+}
+
+# The daemon locks the whole image until it exits. One image has one mount.
+if [ -n "$(findmnt -rn -S "$spec" -o TARGET 2>/dev/null)" ]; then
+	fail "$spec is already mounted"
+fi
+# A previous daemon may still be closing after an unmount. Wait for it.
+if [ -s "$pidfile" ]; then
+	old=$(cat "$pidfile")
+	for _ in $(seq 300); do
+		kill -0 "$old" 2>/dev/null || break
+		sleep 0.1
+	done
+	kill -0 "$old" 2>/dev/null && fail "previous daemon $old for $spec has not exited"
+fi
+
+run=$(date +%s.%N)
+echo "$run start ${flags[*]}" >> "$events"
+echo "=== $run $prog $spec $dir -o $opts" >> "$log"
+
+# The wrapper records the daemon's exit status, including death by signal
+# (128 + signal), and allows core dumps. It closes inherited descriptors so
+# a caller that reads the helper's output never waits on the daemon.
+PIDFILE=$pidfile SPEC=$spec SHIM=$ASTRAFS_FSTESTS_SHIM BIN=$ASTRAFS_BIN \
+DIR=$dir RUN=$run EVENTS=$events setsid -f bash -c '
+	for fd in /proc/$BASHPID/fd/*; do
+		n=${fd##*/}
+		[ "$n" -gt 2 ] 2>/dev/null && eval "exec $n>&-" 2>/dev/null
+	done
+	ulimit -c unlimited
+	echo $BASHPID > "$PIDFILE"
+	ASTRAFS_FSTESTS_SOURCE=$SPEC LD_PRELOAD=$SHIM "$BIN" mount "$SPEC" "$DIR" "$@" &
+	daemon=$!
+	echo "$RUN daemon $daemon" >> "$EVENTS"
+	wait $daemon
+	echo "$RUN exit $?" >> "$EVENTS"
+' wrapper "${flags[@]}" < /dev/null >> "$log" 2>&1
+
+# Wait for the mount, or for the daemon to give up.
+for _ in $(seq 300); do
+	if [ "$(source_of "$dir")" = "$spec" ]; then
+		echo "$run ready" >> "$events"
+		exit 0
+	fi
+	if grep -q "^$run exit " "$events" 2>/dev/null; then
+		break
+	fi
+	sleep 0.1
+done
+echo "$run failed" >> "$events"
+tail -n 5 "$log" | sed "s|^|$prog: |" >&2
+fail "mounting $spec on $dir failed"

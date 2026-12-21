@@ -82,8 +82,10 @@ track](roadmap.md#mainline-track) adds the [kernel entry gates](#mainline-entry)
   implements it.
 - [ ] Publish an fstests summary for each supported mount path with pass,
   fail and not-applicable results, the kernel, fstests revision and
-  configuration. FSTESTS1 sets the FUSE baseline. Explain every
-  not-applicable result.
+  configuration. [FSTESTS1](fstests1.md) sets the FUSE baseline, with
+  the likely cause of every result that did not pass. This gate stays
+  open until each supported mount path has a current summary. Explain
+  every not-applicable result.
 - [ ] Validate the supported operation and permission model, including
   partial writes across commits, namespace persistence, error delivery,
   mount lifecycle and resource exhaustion. [LINUX2](linux2.md#durability-calls)

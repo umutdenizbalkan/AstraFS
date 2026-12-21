@@ -103,6 +103,17 @@ or image. The owner recorded its [decisions](format1.md#decisions) on
 2026-12-18. The format freezes once the first codecs and golden vectors
 confirm the layout.
 
+[AFS-FSTESTS1](fstests1.md) runs the 801 generic tests in fstests' `auto`
+group against the FUSE mount, with an ext4 control on loop devices. 80
+passed, 57 failed, 660 did not run and 4 timed out. No daemon crashed, and
+both images checked clean after every test. See the [per-test
+results](fstests1.csv) and the test-only [harness](../platform/linux/fstests/run.sh).
+No filesystem behavior changed.
+
+[AFS-PERF6](perf6.md) adds overwrites followed by `fdatasync` to the
+perf example. On the FUSE mount `fdatasync` does the same image work as
+`fsync` and runs at about the same rate. See the [trial rows](perf6.csv).
+
 [AFS-FSCK1](fsck.md) powers `astrafs check IMAGE` for unmounted images.
 It checks every group's restart view, counts reachable names and verifies
 the data partition without writing, flushing or replaying.
@@ -129,8 +140,8 @@ mappings. Both cache modes report all bytes below EOF as data. A failed
 shutdown identifies the journal phase and warns about ambiguous commits.
 [HARDEN1](hardening.md) covers image admission and partial persistence.
 
-The [mainline track](roadmap.md#mainline-track) starts with an fstests
-baseline and then the FORMAT1 implementation stages. The [production roadmap](roadmap.md#production-roadmap)
+The [mainline track](roadmap.md#mainline-track) has its [fstests
+baseline](fstests1.md). The FORMAT1 implementation stages come next. The [production roadmap](roadmap.md#production-roadmap)
 separates the disposable USB trial from long-duration and physical
 power-loss qualification.
 See the [work checklist](TODO.md) for milestone scopes and the
@@ -191,7 +202,8 @@ license declared by each workspace package. It also checks the
 [unsafe policy and Linux dependencies](harden4.md#enforcement-and-evidence).
 It tests allocator, tree, metadata, journal, recovery, file and Linux group examples,
 including three expected compile failures that exercise borrowing rules.
-It checks PERF1 traffic and the mounted workload without speed thresholds.
+It checks PERF1 traffic and the mounted workload without speed thresholds,
+and that mounted `fdatasync` does the same image work as `fsync` ([PERF6](perf6.md)).
 The PERF2 job tests experimental group publication and every write prefix
 in the measured crash traces. The PERF3 job checks cache state, read
 accounting, queue comparisons and reopened file contents. The PERF4
@@ -202,6 +214,8 @@ The READ1 job builds the example with counters absent and enabled, each
 with and without the deferred-admission candidate. It checks all four
 identities and runs the library and mounted suites with the candidate.
 Then it runs two balanced smoke pairs and checks their pair coverage.
+It checks the syntax and source headers of the [fstests harness](fstests1.md#harness-design),
+which needs root and does not run in CI.
 These checks run on pull requests and pushes to main.
 
 ```sh

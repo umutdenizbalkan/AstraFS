@@ -7,7 +7,7 @@ pub(super) mod read_profile;
 
 use super::{
     stats::Row,
-    workload::{self, CHUNK, SIZE, pattern},
+    workload::{self, CHUNK, FINAL, SIZE, pattern},
 };
 use astrafs_core::{
     BLOCK_SIZE, Block, InodeId,
@@ -26,6 +26,10 @@ pub trait Target: Sync {
     fn read(&self, at: usize, out: &mut [u8], scratch: &mut Block) -> io::Result<()>;
     fn write(&mut self, at: usize, data: &[u8]) -> io::Result<()>;
     fn sync_file(&mut self) -> io::Result<()>;
+    /// fdatasync. The core has no data-only sync, so the default is fsync.
+    fn sync_data(&mut self) -> io::Result<()> {
+        self.sync_file()
+    }
     fn rename(&mut self, forward: bool) -> io::Result<()>;
     fn sync_dir(&mut self) -> io::Result<()>;
 }
@@ -60,6 +64,9 @@ impl Target for Posix {
     }
     fn sync_file(&mut self) -> io::Result<()> {
         self.stream.sync_all()
+    }
+    fn sync_data(&mut self) -> io::Result<()> {
+        self.stream.sync_data()
     }
     fn rename(&mut self, forward: bool) -> io::Result<()> {
         if forward {
@@ -96,7 +103,7 @@ pub fn posix(dir: &Path, trial: u32, create: bool) -> io::Result<Vec<Row>> {
     {
         return Err(io::Error::other("unexpected final namespace or length"));
     }
-    workload::verify(&reopened, &pattern(2))?;
+    workload::verify(&reopened, &pattern(FINAL))?;
     Ok(rows)
 }
 
@@ -184,7 +191,7 @@ pub fn api(path: &Path, trial: u32) -> io::Result<Vec<Row>> {
 }
 
 pub fn check(path: &Path) -> io::Result<()> {
-    check_with(path, &pattern(2))
+    check_with(path, &pattern(FINAL))
 }
 
 fn check_with(path: &Path, expected: &[u8]) -> io::Result<()> {

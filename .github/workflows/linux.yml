@@ -114,6 +114,35 @@ jobs:
                   ]:
                       raise SystemExit(f"Review Linux boundary changes in doc/harden4.md: {reviewed}")
           PY
+      - name: Check fstests harness syntax and headers
+        run: |
+          set -eu
+          dir=platform/linux/fstests
+          for f in "$dir/run.sh" "$dir/mount.fuse.astrafs" "$dir/local.config"; do
+            bash -n "$f"
+          done
+          gcc -Wall -Wextra -Werror -fsyntax-only "$dir/mount-source.c"
+          python3 -I - "$dir" <<'PY'
+          import ast
+          import sys
+          from pathlib import Path
+
+          header = [
+              "SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0",
+              "Copyright 2026 Umut Deniz Balkan",
+          ]
+          for path in sorted(p for p in Path(sys.argv[1]).iterdir() if p.is_file()):
+              text = path.read_text(encoding="utf-8")
+              if path.suffix == ".py":
+                  ast.parse(text)
+              lines = text.splitlines()
+              # mount(8) executes the helper, so it keeps its shebang first.
+              if lines and lines[0].startswith("#!"):
+                  lines = lines[1:]
+              mark = "//" if path.suffix == ".c" else "#"
+              if lines[:2] != [f"{mark} {line}" for line in header]:
+                  raise SystemExit(f"{path}: expected the canonical header")
+          PY
       - run: cargo fmt --all -- --check
       - run: cargo check -p astrafs-core --no-default-features
       - run: cargo clippy --workspace --all-targets -- -D warnings
@@ -453,7 +482,7 @@ jobs:
           for round in 1 2 3; do
             cargo +stable test --locked -p astrafs-linux --test mounted -- --ignored --test-threads=1 delivery:: sparse::schedule
           done
-      - name: Exercise the mounted PERF1 workload without timing thresholds
+      - name: Exercise the mounted PERF1 and PERF6 workloads without timing thresholds
         run: |
           cargo +stable run --quiet --locked --release -p astrafs-linux --features perf-counters --example perf -- fuse "$RUNNER_TEMP" 1 > "$RUNNER_TEMP/perf.csv"
           python3 - "$RUNNER_TEMP/perf.csv" <<'PY'
@@ -462,12 +491,21 @@ jobs:
 
           with open(sys.argv[1]) as stream:
               rows = list(csv.DictReader(stream))
-          assert len(rows) == 7 and all(r["path"] == "fuse" for r in rows)
+          assert len(rows) == 9 and all(r["path"] == "fuse" for r in rows)
+          by = {r["workload"]: r for r in rows if r["clients"] == "1"}
           writes = [r for r in rows if r["workload"].startswith("overwrite")]
-          assert len(writes) == 2
+          assert len(writes) == 4
           for r in writes:
               assert int(r["copied_bytes"]) == int(r["n"]) * int(r["bytes"])
-          for r in writes + [rows[-1]]:
+          # The mount ignores the datasync flag, so fdatasync must do
+          # exactly the image work of fsync (PERF6).
+          work = ["n", "bytes", "read_blocks", "payload_blocks", "commit_blocks",
+                  "checkpoint_blocks", "catalog_home_blocks", "data_home_blocks",
+                  "other_blocks", "flushes", "commands", "copied_bytes"]
+          for name in ["overwrite4k", "overwrite128k"]:
+              sync, data = by[name], by[name + "_fdatasync"]
+              assert [sync[k] for k in work] == [data[k] for k in work], name
+          for r in writes + [by["rename"]]:
               phases = ["log", "publish", "install", "checkpoint", "caller"]
               counts = [int(r[p + "_count"]) for p in phases]
               assert counts[:4] == [int(r["commit_blocks"])] * 4
