@@ -1,7 +1,7 @@
 # AFS-FORMAT1 · Q6 and Q7 decision paper
 
-**Evaluation and recommendation, 2026-12-21. Nothing here is approved.**
-This paper answers the evaluation that the [work checklist](TODO.md)
+**Evaluation, 2026-12-21, revised after the review of PR #41. Nothing here is
+approved.** This paper answers the evaluation that the [work checklist](TODO.md)
 registers for [Q6](format1.md#open-review-items) (journal damage after
 acknowledgement) and [Q7](format1.md#open-review-items) (tail fallback). The
 owner chooses the mechanism and the fallback policy. Q6 mechanism approval,
@@ -9,27 +9,63 @@ Q7 approval, hybrid eligibility, META1, META2a and the format freeze stay
 open. No encoder, decoder, mount path, test or CI job implements anything
 below. Every program ran in a scratch directory outside the checkout, and
 the repository gains no code, dependency or legacy-format change. No
-threshold in the [guardrails](format1.md#performance-guardrails) moves.
+threshold in the [guardrails](format1.md#performance-guardrails), no Q8
+decision and no part of the accepted failure policy moves.
 
 **Question.** What is the least costly design that preserves acknowledged
 journal history, keeps retired history from returning and avoids mixed homes
 under the agreed failures, while ordinary crashes stay recoverable?
 
-**Short answer.** Three designs meet the contract in the bounded model, and
-none meets every deterministic limit. A2 and P2 were checked under the
-repair-gated rule of [section 1.1](#11-fault-model). B2 was checked with one
-fault in all, and its repair-gated run was not made. They differ in what they spend:
+## Result under the accepted policy
+
+**The accepted policy** ([journal damage after acknowledgement](format1.md#journal-damage-after-acknowledgement))
+allows one added fault per restart interval: one ring block or one tail slot,
+garbage or reverted to its previous durable content. An interval ends at the
+next crash, including a crash during recovery, so a previous fault can still
+be visible in the next interval. An ordinary cut with adequate resources must
+still leave a usable state. With an added fault, recovery must either
+preserve acknowledged history or refuse with a typed, evidence-preserving
+refusal before that group writes or flushes anything. The separate external
+`DATA_CHECK` window stays as documented.
+
+**Result: no tested candidate meets this policy.** Each candidate keeps
+acknowledged history against one fault in the whole history. Each loses it
+when a fault in one interval is followed by a recovery that is cut before it
+writes anything, and then a second fault in the next interval.
+
+| Design | One fault in the history (F1) | Faults in two intervals (F2) | Repair-gated two faults (G2, conditional) |
+| --- | --- | --- | --- |
+| Control (PR #40 rules) | fails: 15,716 losses, 168 mixed homes, 50 retired returns [E] | fails [E] | fails [E] |
+| A1, witness without epoch | fails: retired history returns [E, D] | not run | not run |
+| A2s, witness in the payload flush | fails: 3,906 false refusals on ordinary crashes [E, D] | not run | not run |
+| B1, mirrored ring and plain tails | fails: loss, mixed homes, retired returns [E, D] | not run | not run |
+| **A2**, witness with epoch rule | no violation in 1,022,767 states [E] | **fails**: 3,604 losses, 864 mixed homes in 8,110,751 states [E] | no violation in 4,063,292 states [E] |
+| **B2**, everything written twice | no violation in 23,737,055 states [E] | not run. **Fails by a direct paired trace** [D] | not run |
+| **P2**, second descriptor and parity | no violation in 10,000,428 states [E] | run killed for memory, no result. **Fails by a direct paired trace** [D] | no violation in 68,084,237 states [E] |
+
+[E] is an exhaustive result in the bounded model. [D] is a direct trace, a
+short history executed in the model or described step by step
+([section 2.3](#23-the-same-bytes-under-two-faults)). [R] marks reasoning
+without a run. A trace shows that a layout and an action fail. It is not a
+claim about every possible design. "No violation" means none of the checks
+of [section 4.1](#41-method) fired. The F1 columns for B2 and P2 still show
+the documented `DATA_CHECK` window loss ([section 4.3](#43-results)).
+
+**Conditional guarantee.** G2 allows a second fault only after a recovery has
+completed. It is weaker than the accepted policy, which this paper does not
+change. A2 and P2 meet G2 in the bounded model. B2 has no G2 run. Whether to
+accept G2, to look for a design that survives F2, or to leave Q6 open is the
+owner's decision ([owner decisions](#owner-decisions)). Designs that survive
+F2, for example one with a third copy, were not evaluated.
+
+**Cost, for the record.** The three candidates spend differently and none
+meets every deterministic limit ([pricing](#5-pricing)).
 
 | Design | Spends | Misses |
 | --- | --- | --- |
-| A2, a commit witness with an epoch rule | one serial flush and 4 KiB per commit, two blocks per group | every flush row, and the byte rows by 4 KiB |
-| P2, a second descriptor and an XOR parity block per transaction, with a mirrored tail | 8 KiB per commit, a larger ring layout | the byte rows by 8 KiB; keeps every flush row |
-| B2, every ring block and tail written twice | 12 to 16 KiB per commit and half the ring | the byte rows by 12 to 16 KiB, and the two-maximal-transaction rule at `J = 512` |
-
-Designs that look cheaper fail in the model with a shortest counterexample
-([rejected designs](#45-rejected-designs)). So the result is a tradeoff for the
-owner ([recommendation](#recommendation)), not a design that satisfies both
-the contract and the deterministic limits.
+| A2 | one serial flush and 4 KiB per commit, two blocks per group | every flush row and every byte row |
+| P2 (`R = 10` in the model) | 8 KiB per commit, a larger ring layout | every byte row, and keeps every flush row |
+| B2 | 12 to 16 KiB per commit, half the ring | every byte row and the two-maximal-transaction rule at `J = 512` |
 
 ## Contents
 
@@ -47,11 +83,12 @@ the contract and the deterministic limits.
 The ordinary model stays as the [restart contract](crash-contract.md) and
 the [restart model](format1-model.md) have it:
 
-- any number of ordinary power cuts and torn persistence: of the writes
-  pending at a cut, any subset persists, and a 4 KiB tail or witness block
-  may tear to an invalid block;
+- ordinary power cuts and torn persistence. At a cut, **any subset of the
+  writes of the interrupted flush may persist**, and a 4 KiB tail or witness
+  block may tear to an invalid block;
 - kernel crashes with cache-visible writes, where the cache survives;
-- honest flushes: a flush that returns made every earlier write durable;
+- honest flushes: a flush that returned made every earlier write durable. A
+  flush that did not return, because of a cut or a failure, says nothing;
 - lost replies after durability: the write finished, the caller never knew;
 - failed flushes with uncertain persistence: recovery sees any subset;
 - repeated interrupted recovery, with a crash at any flush boundary of
@@ -61,50 +98,65 @@ the [restart model](format1-model.md) have it:
 to its previous durable content (a lost write), **per restart interval**.
 Evidence blocks and copies, meaning the witness blocks, mirror ring blocks,
 parity blocks and mirror tail slots a candidate adds, are under the same
-fault. They count as ring blocks or tail slots. Damage to homes is detected
-by C1 to C3 and FSCK, and damage to file data is the data-check window or
-`EIO`. Neither is part of Q6 ([journal damage after acknowledgement](format1.md#journal-damage-after-acknowledgement)).
+fault and count as ring blocks or tail slots. Damage to homes is detected by
+C1 to C3 and FSCK, and damage to file data is the data-check window or `EIO`.
+Neither is part of Q6.
 
 **When an interval begins and ends.** An interval begins at a crash, power
-cut or kernel crash, and the fault may strike any block while the device is
-down. It ends at the next crash. The fault lands after the last flush of
-the interval returned and before recovery reads the first block. A crash
-during recovery, at any flush boundary, ends the interval and begins the
-next, so a history with `m` crashes has at most `m` faults. The `F2` runs
-follow this rule. The `G2` runs follow the stricter rule below.
+cut or kernel crash. The fault, if any, strikes one block while the device is
+down, after the last flush of the previous interval and before recovery
+reads its first block. The interval ends at the next crash. A crash during
+recovery, at any flush boundary, ends the interval and begins the next, so a
+history with `m` crashes has at most `m` faults.
 
-**Failure independence required.**
+**Failure independence.**
 
-1. The fault damages one 4 KiB block. A candidate must place a block and its
-   copy, or evidence and the item it covers, in different blocks that no
-   single fault shares. A fault never damages a block and its copy
-   together.
-2. A fault is independent of an earlier fault once the repair that earlier
-   fault required is durable. This is *protection restored*.
-3. **An old fault can still be visible at the next restart.** A fault of
-   interval *i* remains in the bytes. If recovery of interval *i* crashes
-   before its repair is durable, interval *i + 1* starts with the old fault
-   still present. A second fault in interval *i + 1* then hits a design
-   with one surviving copy. The per-interval rule alone does not exclude
-   this history, and **a design with one surviving copy can lose acknowledged
-   history on it.** The model shows it for A2. The P2 run under the same rule did not finish
-(out of memory), so for P2 the claim is reasoned
-   ([two faults before repair](#46-failures-in-at-least-two-intervals)). The contract therefore
-   adds: the guarantee holds for faults separated by a completed repair.
-   Faults in two intervals with no completed repair between them are
-   outside the guarantee. A refused group stays unprotected, because a
-   refusal writes nothing, so faults can accumulate on it across restarts.
-   The owner decides whether to accept this limit ([owner decisions](#owner-decisions)).
+1. A fault damages one 4 KiB block. A candidate places a block and its copy,
+   or evidence and the item it covers, in different blocks, and no single
+   fault damages both.
+2. A fault in interval *i + 1* is independent of the fault in interval *i*.
+   That is the accepted policy. It is the assumption that makes F2 the
+   relevant test.
+3. **A fault does not announce itself.** Nothing outside the bytes tells
+   recovery that a fault occurred, in which block, or that a second one will
+   follow. Recovery learns about damage only from the bytes: a block that is
+   blank, fails its checks or contradicts another block. **A reverted block
+   that is still valid is invisible by itself**: a stale tail, witness,
+   mirror or image passes its own checks.
+4. External assumptions, outside what recovery can detect: honest flushes
+   except as stated, whole-block faults, no fault while the group is
+   running, and no second fault within one interval.
 
-**Protection restored, and when reuse or writer admission is safe.**
+### 1.2 Boundaries, and what is durable at each
 
-| Candidate | Protection restored when | Ring reuse and writer admission |
+A2's witness bump, a completed recovery and restored protection are three
+different boundaries. This paper uses these names.
+
+| Boundary | Durable after it | Protection |
 | --- | --- | --- |
-| Control (PR #40 rules) | never; no redundancy | After the final recovery tail's flush returns, as today |
-| A2 | the witness-bump flush of recovery returns, or, in normal operation, the witness flush of the next commit | After the final recovery tail's flush returns. The witness bump precedes it |
-| B2, P2 | the final recovery tail and its mirror are durable. Items of installed transactions need no protection, because nothing uncovered remains in the ring | After the final recovery tail's flush returns |
+| Recovery phase 1 and any refusal | Nothing written by this recovery. Every earlier byte, including earlier faults, is unchanged | none restored. A refused group stays as damaged as it was |
+| Fence flush returned | The cache is durable. No recovery write exists yet | none restored |
+| A2 bump written, flush not returned | The witness `(last, e + 1)` may be absent, torn or present. Any subset | none relied on |
+| **A2 bump flush returned** | A valid witness at epoch `e + 1` and sequence `last` | **A2's evidence for the accepted prefix is restored** |
+| Floor record or homes written, flush not returned | Any subset, within the [classification](format1.md#crash-classification) | unchanged |
+| Final recovery tail flush returned | The final tail, epoch `e + 1`, floor 0. Installed history needs no ring protection | **completed recovery**. B2 and P2 protection (the mirror tail is written in the same flush) is restored here |
+| Failed flush | Any subset of the writes since the last flush that returned | as at the previous boundary |
+| Interrupted repair | As the row of the interrupted step | as at the previous boundary |
 
-### 1.2 Outcome requirements
+**The G2 predicate, as the model implements it.** Faults are injected only
+while the device is down. The model keeps one counter, `fint`. A fault is
+allowed if fewer than `fmax` faults have occurred and `fint` is below its
+limit of one. The fault increments `fint`. In F1 and F2 a crash resets `fint`
+to zero, so every interval may take a fault. In G2 a crash does not reset it,
+and `fint` returns to zero only when a recovery completes, which means its
+final tail flush has returned and the group reached the running state. A
+refusal completes nothing. The model ends the history at a refusal, so
+repeated restarts of a refused group, and faults that accumulate on one,
+are **not modelled**. G2 is stricter than A2's own bump boundary: it gates on
+the completed recovery, and the model does not test the interval between the
+bump flush and the final tail separately.
+
+### 1.3 Outcome requirements
 
 1. **Ordinary crash.** With adequate resources and honest flushes, an
    ordinary crash yields a usable state: install, discard of an
@@ -112,16 +164,17 @@ follow this rule. The `G2` runs follow the stricter rule below.
    refusal is counted**, and the target is zero.
 2. **Added fault.** Either a valid recovery that preserves every
    acknowledged transaction, or a specific, evidence-preserving refusal
-   before any write.
+   before that group writes or flushes anything.
 3. **Never:** a silent rollback of acknowledged history, a retired
    transaction returning, mixed homes (homes of two different states), or
    replay across an unverified gap. A search past a gap may supply evidence
    for a refusal and never authority to replay across it.
-4. **Two kinds of failure stay apart.** A typed *preflight* refusal, with
+4. **Three kinds of failure stay apart.** A typed *preflight* refusal, with
    zero writes and flushes, differs from an I/O failure after the first
-   mutation.
+   mutation, and from a resource refusal and a counter exhaustion
+   ([section 3.4](#34-q7-the-tail-fallback-policy-for-each-candidate)).
 
-### 1.3 What the candidates preserve
+### 1.4 What the candidates preserve
 
 Two-flush control, the experimental `DATA_CHECK` order and its documented
 window for the newest uncovered external data, R2, F1, the pre-write fence,
@@ -136,112 +189,161 @@ tables are not edited. The [pricing](#5-pricing) states each miss.
 
 Recovery reads bytes. It does not know whether a transaction was
 acknowledged. The *model's* knowledge of acknowledgement is a label on the
-history, and no recovery rule may use it. The table separates what recovery
-can read from what it must decide.
+history, and no recovery rule may use it. In every paired row below, the
+**shared outcome** is the intersection of three sets: what the contract allows
+for history X, what it allows for history Y, and what recovery can actually
+do with the stated bytes. An action that the bytes make impossible, for
+example installing a transaction whose descriptor is blank, is not feasible
+and is not in the intersection.
 
 ### 2.1 Paired histories
 
-`t` is the newest transaction. "Allowed" is what the contract allows for
-that history.
+`t` is the newest transaction. X and Y are two histories that leave the
+**same bytes**. Rows marked *single* have one history and no partner.
 
-| Case | History X: ordinary cut | History Y: acknowledged, then a fault | Bytes recovery reads | Allowed for X | Allowed for Y | Shared |
-| --- | --- | --- | --- | --- | --- | --- |
-| **H1** missing newest descriptor | Cut during the commit flush, before the acknowledgement. Images and data persisted, the descriptor did not | Acknowledged, then a lost write removed the descriptor | Identical: images and data present, descriptor position empty | install, discard or end | install or refuse | **None.** `end` is allowed for X and forbidden for Y |
-| H1c | Complete commit, the reply lost | | descriptor, images, data | install | install | install |
-| **H2** missing newest image | Cut before the acknowledgement, one image missing | Acknowledged, one image lost | Identical | install, discard or end | install or refuse | **None** |
-| **H3** missing middle descriptor | Not producible: the writer issues `t + 2` only after `t + 1`'s flush returns | `t + 1` lost, valid `t + 2` present | Descriptor `t + 2` valid at its expected position, `t + 1` absent | none | refuse | refuse. Evidence beyond the gap may justify the refusal and never authorizes replay across it |
-| **H4** T3 | Recovery discarded `t`, retired by epoch `e + 1`. New `t'` reuses the position. Cut before `t'`'s descriptor. The newest tail slot reverts | | older tail (epoch `e`) selected, `t` at its expected position with epoch `e`, data check passes | end before `t` | not applicable | **end** |
-| **H4** T3b | | Acknowledged `t`, power cut, newest tail slot never published | The same bytes as T3 under the older tail | not applicable | install | **None**, so the control cannot pass both |
-| H5 | Ordinary tear of the newer slot during a publication | A lost write reverts the sole older slot | Older tail two publications old, a larger current-epoch sequence at its next position | the older tail and the scan | refuse | refuse |
-| H6 | not applicable | A lost write reverts the stale slot, latest intact | Latest valid `k`, stale slot holds `k - 3` | not applicable | use the latest, which is authentic, or refuse typed | use the latest, or refuse typed |
-| H7a | | Latest tail lost after reuse, later epoch visible | A later-epoch descriptor at a reused position | | refuse | refuse: future epoch |
-| H7b | | Latest tail lost after reuse, nothing later visible | Older tail, valid history from it, no sign of the loss | the older tail | refuse or install the true state | **None** without extra evidence |
+| Case | History X | History Y | Bytes recovery reads | Allowed for X | Allowed for Y | Feasible for the bytes | Shared outcome |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **H1** missing newest descriptor | An ordinary cut in the commit flush, which did not return. Images and data persisted, the descriptor did not | Acknowledged, then a lost write removed the descriptor (fault) | Identical in the control: images and data present, descriptor position empty | discard, end | install, refuse | end (no descriptor to install) or refuse | **empty**. `end` is a silent rollback for Y, and `refuse` is a false refusal for X |
+| H1c | Complete commit, reply lost (ordinary) | none | descriptor, images, data | install, discard, end | | install | single: install |
+| **H2** missing newest image | An ordinary cut, one image missing | Acknowledged, then one image lost | Identical in the control: descriptor and other images present | discard, end | install, refuse | discard, refuse (the image cannot be installed) | **empty** |
+| H2a | The ordinary cut of H2 | none | as H2 | discard, end | | discard | single: discard |
+| **H3** missing middle descriptor | not producible with honest flushes: the writer issues `t + 2` only after `t + 1`'s flush returns | `t + 1` lost, valid `t + 2` present | `t + 2` valid at its expected position, `t + 1` absent | none | refuse | end, refuse | single: refuse. Evidence beyond the gap justifies the refusal and never authorizes replay across it |
+| H3b | | the same history, judged for the outcome at `t + 1` | as H3 | none | refuse | end, refuse | single: refuse |
+| **T3** | Discarded `t` at epoch `e`, retired by the final recovery tail (epoch `e + 1`). A new `t'` reuses the position. **One lost write reverts the newest tail slot** (fault) | none: a single history with one fault | The older tail at epoch `e`, retired `t` at its expected position, its images and data intact | end | | install, end, refuse | single: end. The retired `t` stays retired |
+| **T3b** | An ordinary history: acknowledged `t`, power cut, **no fault**, the newest tail never written | none | The same bytes as T3 in the control and in B1 | install | | install, end, refuse | single: install. The acknowledged `t` returns |
+| T3 against T3b | T3b (an acknowledged install is required) | T3 (end is required) | identical bytes | install | end | install, end, refuse | **empty**. No rule over these bytes passes both |
+| **H5** | **One history:** an ordinary tear of the newer slot during a publication, and one lost write reverting the sole older slot | none | A tail two publications old, a larger current-epoch sequence at its next position | | | install, end, refuse | single: refuse, since a larger sequence at the expected position is evidence of a lost tail |
+| H6 | none | A lost write reverts the stale slot, latest intact | Latest valid `k`, stale slot holds `k - 3` | | use the latest, or refuse typed | use, refuse | single |
+| H7a | none | Latest tail lost after reuse, later epoch visible | A later-epoch descriptor at a reused position | | refuse | refuse | single: refuse, future epoch |
+| H7b | none | Latest tail lost after reuse, nothing later visible | The older tail, valid history from it, no sign of the loss | | refuse, or the true state | install, end | single: **no rule over the bytes can tell** |
 
-H1 and H2 share their bytes in the control: the scratch run
-`traces67.py` confirms that the media of the cut and of the acknowledged
-loss are identical, block for block, once the cut left the data block that
-the acknowledged history had. The checksum of the descriptor, the pair
-check and the chain all say "valid or absent". The loss and the cut are
-only separated by something recovery can read that an ordinary cut cannot
-produce.
+The scratch run `traces67.py` confirms that, in the control, the media of the
+H1 cut and of the acknowledged loss are identical block for block, once the
+cut left the new data block. In A1, A2, A2s, B1 and B2 the media differ (the
+witness or the copies), which is the evidence those designs add. The two
+histories of H2 were driven as traces and not byte-compared. The H5 to H7
+rows are single histories checked as categories of the exhaustive runs
+(section 4.9), and not as individual traces.
 
 ### 2.2 Why the obvious fixes leave gaps
 
 | Fix | What it leaves |
 | --- | --- |
 | Checksums on each block | A missing block has no checksum. Absence is the ambiguity |
-| Stricter pair checks on the tails | They check slots against each other. H4 has two valid slots and a consistent pair |
-| A second descriptor alone, with no copy of the images | An image lost. "A second copy of each descriptor alone does not protect a missing image" ([Q6](format1.md#journal-damage-after-acknowledgement)) |
+| Stricter pair checks on the tails | They check slots against each other. T3 has two valid slots and a consistent pair |
+| A second descriptor alone, with no copy of the images | A missing image stays missing ([Q6](format1.md#journal-damage-after-acknowledgement)) |
 | Scanning farther | The scan can only find a descriptor *beyond* the gap, as evidence. It refuses H3 but cannot tell H1: nothing lies beyond the newest transaction. A scan reads file bytes in hybrid rings |
-| Mirroring the ring but not the tails (B1) | Every ring item is covered, and the tail loss of H4, H5 and H7b is not |
+| Mirroring the ring but not the tails (B1) | Every ring item is covered. The tail loss of T3, H5 and H7b is not |
 
-**What separates indistinguishable histories.** Two routes, and only two
-were found:
+**What separates indistinguishable histories.** Two routes were found:
 
 1. **An ordering barrier.** Evidence written after the payload flush and
-   before the acknowledgement, which an ordinary cut cannot produce while
-   the payload is incomplete. This costs one more serial durability step.
-2. **Redundancy.** Any single missing item is reconstructible, so history
-   Y recovers to *install* and the ambiguity is gone. A cut leaves at most
-   one missing item too, and recovery installs or discards by the same
-   rules as before. This costs bytes and no flush, and the tail needs it
-   too.
+   before the acknowledgement. An ordinary cut cannot leave it while the
+   payload is incomplete, since the barrier orders the two. This costs one
+   more serial durability step.
+2. **Redundancy.** After an acknowledged commit every item was durable, so
+   one fault leaves all but one of them, and the candidate rebuilds or reads
+   the survivor. An ordinary cut before the acknowledgement may leave
+   **any subset** of the transaction. The candidate cannot rebuild an
+   arbitrary subset and must classify the loss as an incomplete newest,
+   unfollowed, uncovered transaction and discard it. Redundancy therefore
+   separates the histories only while the redundancy itself is intact: after
+   an earlier unrepaired fault, an ordinary cut and an acknowledged commit
+   with a fault can leave the same bytes
+   ([section 2.3](#23-the-same-bytes-under-two-faults)). This route costs
+   bytes and no flush, and the tails need it too.
 
-Evidence in the *same* flush as the payload does not separate them: any
-subset of one flush may persist, so the evidence alone can be durable while
-the payload is not. That is a false refusal on an ordinary crash
-([A2s](#45-rejected-designs)).
+Evidence in the *same* flush as the payload does not separate them. While
+that flush has not returned, any subset may persist, so the evidence alone
+can be durable while the payload is not. After a cut or a failed flush that
+is a false refusal on an ordinary crash ([A2s](#45-rejected-designs)). The
+persistence occurs during a flush that did not return, or on an uncertain
+failure. A successful honest flush cannot omit the descriptor.
+
+### 2.3 The same bytes under two faults
+
+These short histories use an empty live ring with previously blank target
+positions, unchanged tails and homes, no active floor, no successor, one
+indispensable metadata image `I`, and no external-data fault. The outcomes
+were predicted before they were run (`pred_pair.md`). Y's two faults fall in
+two different intervals, so each is allowed by the accepted policy. Between
+them the first recovery is cut at its **fence**, before it has written
+anything, so it repairs nothing. The comparison is of the full durable
+observations (every block that recovery reads), and not of the history
+labels.
+
+| Candidate | X: ordinary cut | Y: acknowledged, fault, cut at the fence, fault | Durable bytes (both) | Action | Fails |
+| --- | --- | --- | --- | --- | --- |
+| P2, one image, `PAR = I` | An ordinary cut in the payload flush with only `D` and `D'` persisted | The flush returns and the commit is acknowledged. Interval 1: `PAR` reverts to blank. Recovery starts and is cut at the fence. Interval 2: `I` reverts to blank | `D`, `D'`, blank, blank | no image can be obtained: `PAR` and `I` are blank. X must discard, so recovery discards | Y loses an acknowledged transaction: **silent rollback** [R: the model's transactions have two images] |
+| P2, two images (the model) | `D`, `D'` and `I2` durable, `I1` and `PAR` missing | Interval 1: `PAR` reverts to blank. Cut at the fence. Interval 2: `I1` reverts | `D`, `D'`, blank `I1`, `I2`, blank `PAR` | The XOR rebuild takes blank `PAR` and `I2`, which yields `I2`, and that fails `I1`'s entry check. The transaction is discarded | the same [D] |
+| B2 | Both descriptor copies and both copies of `I2` present, both copies of `I1` missing | Interval 1: the mirror of `I1` reverts. Cut at the fence. Interval 2: the primary `I1` reverts | both descriptors, both copies of `I2`, no copy of `I1` | discard | the same [D] |
+| A2 | A valid `D`, no `I`, no new witness | Acknowledged, with the witness written and flushed. Interval 1: the newest witness reverts. Cut at the fence. Interval 2: `I` reverts | `D`, no `I`, no witness for `t` | discard. This agrees with the F2 failure of the exhaustive run, which reached the same shape by a cut after the fence | the same [D, E] |
+
+The model run executed the three two-image histories and compared the durable
+blocks. They were identical in all three, and the action in X and Y was
+`discard` ([section 4.7](#47-the-paired-histories-under-f2)). X must stay
+usable, so recovery drops the incomplete newest transaction. Y cannot
+silently drop it, and with no reconstructible image Y requires a refusal.
+**The candidate's rules cannot take a refusal here**, because the same bytes
+must discard for X. The requirement that fails is the one against silent
+rollback. This is an indistinguishability result for these layouts and these
+actions. It is not a universal impossibility theorem. A design with a third
+copy, or one that writes repair evidence before the fence, was not
+evaluated. The fence is a decided guardrail and this paper does not move it.
 
 ## 3. Candidates
 
-All candidates keep the tail slots A and B, the descriptor and image
-formats, the chain, R2 and F1, and the recovery phases. Write order is
-"data, then journal, as in the control" unless stated. The control is the
-rules of [PR #40](https://github.com/umutdenizbalkan/AstraFS/pull/40)
-(`C0` in the scratch runs).
+All candidates keep the tail slots A and B, the image formats, the chain,
+R2 and F1, and the recovery phases. Write order is "data, then journal, as
+in the control" unless stated. The control is the rules of
+[PR #40](https://github.com/umutdenizbalkan/AstraFS/pull/40) (`C0` in the
+scratch runs).
 
 ### 3.1 A: independent durable commit evidence
 
-**A2, recommended form of A.**
+**A2.**
 
 - **Placement.** Two witness blocks `W0` and `W1`, in the journal region
   outside the ring and outside the tail slots. The ring shrinks to
   `R = J - 4`.
-- **Content.** Envelope, then witness sequence `w`, epoch `e`, and the C2
-  checksum of descriptor `w` (its identity). The envelope's C1 and C2
-  cover it.
-- **Covered range.** Every transaction with sequence `<= w`, at epoch `e`,
-  is *mandatory*. Recovery refuses if one of them is missing, or fails
-  its images. The floor `a` of the tail keeps its meaning.
-- **Binding.** The witness names descriptor `w` by checksum and carries the
-  epoch. A witness never authorizes a transaction that fails its own checks.
-  The model checks only the sequence and the epoch. The identity field is a
-  proposal, and no model result depends on it.
+- **Content and checksum.** An envelope with its own magic, the block's
+  address and the witness sequence `w` as its generation, then the epoch `e`
+  and an identity field. **C2** covers `[0, 4092)` and checks the block. C1
+  covers the volume header and is not the witness's checksum. The identity
+  field is the C5-style checksum of descriptor `w`. The model checks only the
+  sequence and the epoch, so the identity field is a proposal and no model
+  result depends on it.
+- **Selection.** Read both blocks. A blank or invalid block is absent and
+  reported. Of two valid witnesses select the larger `(epoch, w)`. **A tie**
+  on `(epoch, w)` requires equal identities, and either block is then used. A
+  tie with different identities refuses. A missing, torn or stale witness
+  covers nothing. A witness with an epoch below the tail's is stale and
+  ignored.
+- **Covered range.** At epoch `e`, every transaction with sequence in
+  `(c, w]`, **above the tail's `c`**, is mandatory. A scan that ends below
+  `w`, or a mandatory transaction whose image fails, refuses. A witness at
+  or below `c` covers nothing, since those transactions are installed. A
+  witness above `c + floor(R / 2)` is out of range and refuses, as the floor
+  bound does. The mandatory coverage is the larger of the floor `a` and `w`.
 - **Ordering.** Commit: payload flush, then write the witness to the slot
-  that does **not** hold the newest valid witness, flush, then acknowledge.
-  The slot choice leaves the previous valid witness durable until the new
-  one is. With `DATA_CHECK` the payload flush is one flush, so the commit
-  takes two. With two-flush order the commit takes three.
-- **Expiry.** A witness at epoch `e` expires when the tail epoch passes it.
-  A witness with epoch below the tail's is ignored.
-- **Overwrite.** Alternating slots overwrite the older witness only.
-- **Recovery epoch rule.** After the fence, a writable recovery writes the
-  witness `(last accepted, e + 1)` to the lower slot and flushes it, before
-  the floor record and the final tail. Then:
-  - witness epoch `= e + 1`: recovery was in progress. Accept only
-    sequences `<= w`. History beyond `w` is retired;
-  - witness epoch `> e + 1`: refuse, "witness epoch jump";
-  - witness epoch `< e`: ignored.
-- **Missing, torn, stale, reverted witness.** A missing or torn witness
-  covers nothing. Protection returns at the next witness write. A reverted
-  witness is a stale witness: it covers less than the truth. In both cases
-  the ring rules of the control still hold, and a second fault is needed
-  to lose history ([two faults before repair](#46-failures-in-at-least-two-intervals)).
-- **Witness sharing the payload flush, arbitrary subsets.** Rejected
-  ([A2s](#45-rejected-designs)): the witness may persist without the payload.
+  that does not hold the newest valid witness, flush, then acknowledge. The
+  previous valid witness stays durable until the new one is.
+- **Recovery bump.** After the fence, a recovery that will publish a final
+  tail writes the witness `(last, e + 1)` to the slot that does not hold
+  the newest witness, and flushes. `last` is the newest accepted sequence,
+  or `c` if it accepted none. The identity is the C5 checksum of the newest
+  accepted descriptor, which has the **old** epoch `e`. For an **empty
+  prefix** it is the tail's own chain value, the checksum of descriptor `c`.
+  Descriptor `c` may already be gone from the ring, and recovery never
+  reads it: the tail carries the value.
+- **Epoch rule.** Witness epoch `e + 1` with tail epoch `e`: recovery was
+  in progress, accept only sequences `<= w`, and history beyond is retired.
+  Witness epoch above `e + 1`: refuse, "witness epoch jump". Witness epoch
+  below `e`: ignored. Witness epoch equal to `e`: normal coverage.
+- **Witness sharing the payload flush.** Rejected ([A2s](#45-rejected-designs)).
 
-**A1** is A2 without the epoch rule: the witness holds a sequence only.
-It fails on retired history ([rejected designs](#45-rejected-designs)).
+**A1** is A2 without the epoch rule: the witness holds a sequence only. It
+fails on retired history ([rejected designs](#45-rejected-designs)).
 
 **The data-check window.** In the model A2 shows no loss in the documented
 window: the witness makes the newest acknowledged `DATA_CHECK` transaction
@@ -253,158 +355,246 @@ discard. The owner's window decision is not changed here.
 **B2 (two copies of everything).**
 
 - **Replicated.** Every descriptor and image, written to the ring and to a
-  mirror ring at a fixed offset; every tail publication, written to the
+  mirror ring at a fixed offset. Every tail publication, written to the
   tail slot and to a mirror tail slot of the same parity (`TM` for even
   `k`, `TM2` for odd `k`).
-- **Placement.** Ring `R_copy = (J - 4) / 2` per copy, tails and mirror
-  tails at the front. Copies are in different blocks that one fault never
-  shares.
+- **Placement.** Ring copy `R_copy = floor((J - 4) / 2)`. Tails and mirror
+  tails at the front. **An odd `J`** leaves one block unused, so usable
+  space is `J - 5` blocks. `J = 512` is even. A copy and its original are
+  different blocks. The model ring is even and does not exercise odd `J`.
 - **Ordering.** Both copies in the **same flush** as the original. No extra
-  serial step. Any subset of the pair may persist.
+  serial step. Any subset may persist while the flush has not returned.
 - **Conflict detection.** Tail copies of the same `k` must be identical,
   else refuse "tail copies differ". A copy of `k - 1` must satisfy the pair
   predicate. Older stale copies are ordinary partial persistence and are
-  ignored. For ring items, a block valid in one copy and absent or invalid
+  ignored. For ring items a block valid in one copy and absent or invalid
   in the other is not repaired: the valid copy is used, and the damaged
-  one stays until its position is reused.
+  one stays until its position is reused. The identity of the copies is
+  [section 3.6](#36-identity-of-copies).
 - **Authoritative choice.** The copy that passes the checks. Two valid,
-  different copies of one tail refuse.
-- **Repair.** During a writable recovery the accepted transactions are
-  installed from the valid copy. The final recovery tail and its mirror are
-  written together. A repeated recovery repeats the decision.
+  different copies of one item refuse.
+- **Repair.** A writable recovery installs from the valid copy and writes
+  the final recovery tail with its mirror together.
 - **Capacity.** The ring halves. At `J = 512`, `R_copy = 254`, so two
-  maximal transactions (502 blocks) do **not** fit, which breaks
-  [the rule](format1.md#budgets) that the ring holds two maximal
-  transactions because `J >= 512`.
+  maximal transactions (502 blocks) do **not** fit, which breaks the rule
+  that the ring holds two maximal transactions. Two of them need
+  `R_copy >= 502`, so `J >= 1,008`.
 
 The first attempt, **B1**, mirrored the ring and left the tails alone. It
-fails on tail loss ([rejected designs](#45-rejected-designs)). B2's first form
-had one mirror tail block. It refused after an ordinary tear of the newest
-publication, because the tear destroyed the previous copy. Two mirror
-blocks, one per parity, fixed it.
+fails on tail loss. B2's first form had one mirror tail block. It refused
+after an ordinary tear of the newest publication, because the tear destroyed
+the previous copy. Two mirror blocks, one per parity, fixed it.
 
 ### 3.3 A combined candidate: P2
 
-**P2** is cheaper than B2 and needs no extra flush.
+**P2** is cheaper than B2 and needs no extra flush. Its model run uses a ring
+of ten positions, `R = 10`, for transactions with two images, five positions
+each.
 
 - **Ring layout per transaction** with `n` images: `[D, D', I1 … In, PAR]`.
   `D'` is a second copy of the descriptor at the next position, and `PAR` is
-  the XOR of the images, closing a transaction with `n + 3` positions.
-  Position arithmetic: the next descriptor is at `pos + n + 3`.
-- **Rebuild.** One missing or failed image is rebuilt from `PAR` only when
-  every other image of the transaction passes and the rebuilt image matches
-  its descriptor entry's checksum. Two bad blocks of one transaction
-  refuse, exactly as in the control.
-- **Descriptor.** Either copy that passes the checks is used. A valid
-  `D` and `D'` that differ refuse.
+  the XOR of the images. The transaction takes `n + 3` positions, and the
+  next descriptor is at `pos + n + 3`.
+- **Descriptor.** Either copy that passes the checks is used. Two valid
+  copies that differ refuse ([section 3.6](#36-identity-of-copies)).
 - **Tails.** Mirrored as in B2: `TM` and `TM2`, same flush.
 - **Ordering.** One payload flush, as in the control. No extra step.
-- **Capacity.** `R = J - 4`. The largest transaction takes
-  `250 + 3 = 253` positions, so two maximal transactions (506) fit in 508
-  at `J = 512`.
+- **Capacity.** `R = J - 4`. The largest transaction takes `250 + 3 = 253`
+  positions, so two of them (506) fit in 508 at `J = 512`.
 - **Cost.** `D'` and `PAR` add 8 KiB to every commit.
+
+**Classification of a transaction under P2.** A cut may leave any subset of
+the transaction, so the rule is not "two bad blocks refuse". An ordinary
+crash must stay usable.
+
+| Situation | Bytes | Action |
+| --- | --- | --- |
+| Loss of redundancy alone | `D` or `D'` missing or invalid, or `PAR` missing or invalid, every image valid | Use what passes. Accept the transaction. Report the damage |
+| Recoverable damage | exactly one image missing or invalid, every other image and `PAR` valid, and at least one descriptor valid | Rebuild the image. **It must then pass every check an image read from the ring passes**: its envelope, body, chain, binding and the applicable C6, C7 and C8 checks, and the descriptor entry's checksum. Accept |
+| Incomplete newest, unfollowed, uncovered transaction | two or more images missing, or one image and `PAR` missing, and no valid successor, no floor and no witness covers it | Discard under the [decision table](format1.md#decision-for-a-transaction). **This is not a refusal.** An ordinary cut produces it |
+| Missing or invalid mandatory history | the same damage, but a valid successor follows, or a floor covers it | Refuse, "image failure" |
+
+The model predicate is narrower. It rebuilds only when exactly one image is
+missing, `PAR` is valid and carries the transaction's sequence, and the
+rebuilt image has the identity the descriptor entry names. Otherwise the image
+check fails and the decision table applies: refuse when followed or
+mandatory, discard when not. The model abstracts the full image checks to that
+identity test. The reported zero false refusals on ordinary crashes follow
+from this: an ordinary cut never leaves a followed or mandatory transaction
+incomplete, so it takes the discard row. A blanket two-bad-block refusal would
+reject an ordinary crash. A model run confirms two cases: `D`, `D'` and `PAR`
+with both images missing is discarded, and `D`, `D'`, `I2`, `PAR` with `I1`
+missing is installed ([section 4.7](#47-the-paired-histories-under-f2)).
 
 ### 3.4 Q7: the tail fallback policy for each candidate
 
-The mirror-tail candidates use *top `k` across four slots*. "Pair" means the
-strict [transition table](format1.md#adjacent-publications) predicate.
+One table covers every candidate. The mirror-tail candidates use *top `k`
+across four slots*. "Pair" means the strict
+[adjacent publication](format1.md#adjacent-publications) predicate.
 
 | State | Control | A2 | B2 and P2 |
 | --- | --- | --- | --- |
-| Initial format (`k = 1` in slot B, A zero) | Accept | Accept. No witness yet means no coverage | Accept. Format also writes `TM2` with the same bytes |
-| One valid slot | Accept as the sole tail. **It cannot prove that no newer tail existed** | Accept. The witness and the ring must agree: witness epoch above the tail's means "recovery in progress", accept only `<= w`; a mandatory transaction missing refuses | The newest copy among four slots. A torn or reverted slot leaves its mirror |
+| Initial format (`k = 1` in slot B, A blank) | Accept | Accept. No witness yet means no coverage | Accept. Format also writes the mirror with the same content |
+| One valid slot | Accept as the sole tail. **It cannot prove that no newer tail existed** | Accept, and judge it by the witness: epoch equal, normal coverage `(c, w]`; epoch `e + 1`, recovery in progress, accept `<= w`; a mandatory transaction missing refuses | The newest copy among four slots. A torn or reverted slot leaves its mirror |
 | Both slots unusable | Refuse, "no valid tail" | Refuse | Refuse when all four are unusable |
 | Adjacent pair | Accept the newer slot | Same | Same |
-| Contradictory pair | Refuse, "tail pair" | Same | Refuse "tail pair" or "tail copies differ" |
-| Reverted or missing newest publication | Not detectable. Silent rollback or loss (H4, H5, H7b) | Detectable when it matters: witness epoch above the tail's accepts only `<= w`, so the retired `t` stays out; a reused position with a larger sequence refuses "accepted transaction missing" | The mirror holds the newest. No resurrection in the model |
-| Reverted stale slot, latest intact | Refuse, "tail pair" (an evidence-preserving refusal, with an intact selected slot) | Same refusal | The stale copy is ignored if it is older than `k - 1`: recovers |
-| Active floor | `c < a <= c + floor(R / 2)`, else refuse | Same, with the smaller ring. `max(a, w)` is the mandatory coverage | `c < a <= c + floor(R / L)`, where `L` is the smallest transaction (2 for B2, 4 for P2) |
+| Contradictory pair | Refuse, "tail pair" | Same | Refuse "tail pair". Two valid, different copies of the same `k` refuse "tail copies differ" |
+| Witness epoch more than one above the tail's | not applicable | Refuse, "witness epoch jump" | not applicable |
+| Reverted or missing newest publication | Not detectable. Silent rollback or loss (T3, H5, H7b) | Detectable when it matters: a witness epoch above the tail's accepts only `<= w`, so the retired `t` stays out. A reused position with a larger sequence refuses "accepted transaction missing" | The mirror holds the newest. No resurrection in the model |
+| Reverted stale slot, latest intact | Refuse, "tail pair" | Same refusal | The stale copy is ignored if older than `k - 1`: recovers |
+| Active floor `a` | `c < a <= c + floor(R / 2)`, else refuse. Every transaction through `a` must be present | Same with `R = J - 4`. The mandatory coverage is `max(a, w)` | `c < a <= c + floor(R / L)`, `L` the smallest transaction length: 2 for B2, 4 for P2 (three positions plus an image) |
 
-**Ordering from classification to writer admission, for A2.**
+**Order from classification to writer admission.**
 
-1. *Phase 1, read only.* Read the tails and the witnesses, then the ring.
-   Classify. A refusal writes and flushes nothing.
+1. *Phase 1, read only.* Read the tails (and the witnesses for A2), then the
+   ring. Classify. A refusal writes and flushes nothing. Reserve before the
+   fence every resource and every counter increment this recovery needs.
 2. *Fence.* One flush, before the first write.
-3. *Witness bump.* Write `(last, e + 1)` to the lower slot, flush. The older
-   valid witness stays durable until this flush returns.
-4. *Floor record*, if installing, then flush.
-5. *Homes*, then flush.
-6. *Final recovery tail*, epoch `e + 1`, then flush.
-7. *Reuse and writer admission* after step 6 returns.
+3. *Witness bump* (A2 only): write `(last, e + 1)`, flush.
+4. *Floor record, only if needed.* **Publish a floor only when installing
+   through `t` and the tail's current floor does not already cover `t`.**
+   Example: `c = 1`, `k = 2`, floor 2, accepted `t = 2`, no successor. A
+   floor record with floor 2 and `k = 3` would repeat the same floor with an
+   unchanged `c`, which the
+   [adjacent publication](format1.md#adjacent-publications) table does not
+   admit. Reuse the covering floor. If a later accepted transaction exceeds
+   the current floor, publish a higher floor, as the table's first row allows.
+   Flush after a published floor record only.
+5. *Homes*, then flush. A repeated home keeps the **distinct versions** of
+   the logged image in transaction order ([Q8](format1.md#recovery-bounds)).
+6. *Final recovery tail*, epoch `e + 1`, floor 0, then flush. When the floor
+   record was reused, the previous slot is that existing record and the final
+   tail follows the table's completion row.
+7. *Writer admission* after step 6 returns. On reopen every decision is made
+   again from the bytes.
 
-B2 and P2 are the same without step 3, and every tail write in steps 4 and
-6 also writes its mirror in the same flush.
+**Counter reservations and refusals.** Phase 1 knows how many publications
+recovery needs: one with a covering floor or with nothing to install, two
+with a new floor record. It reserves only those increments of `k` before the
+fence. **Counter exhaustion** is a typed refusal after phase 1 and before the
+fence, naming the field, with zero writes. A **resource refusal** is the
+Q8 typed resource error, also before the fence. A **failed I/O** after the
+first write is neither: it is an I/O failure after mutation, and the next
+recovery repeats the decision. The scratch search implemented the floor reuse
+and nothing else of this paragraph. It has no counters and no resource
+budget.
 
-**Failure kinds.** Phase 1 and the resource reservation come before the
-fence, so a refusal there is a typed preflight refusal with zero writes and
-zero flushes. The first write is the witness bump (A2) or the floor
-record (B2, P2). An I/O failure after that write is an I/O failure after
-mutation, and a repeated recovery repeats the decision from the bytes.
-
-**Cases the owner asked for, A2 (B2 and P2 in parentheses).**
+**Cases.**
 
 | Case | Behaviour |
 | --- | --- |
-| No-install recovery | Fence, bump, final tail. Three flushes (two) |
-| Repeated home | The next recovery sees witness epoch `e + 1` and accepts `<= w` again. It installs the same retained images ([Q8](format1.md#recovery-bounds)) |
-| Raised floor | A floor record above the first, within the range check, covers more. A stale lower floor loses to the higher `k` |
+| No-install recovery | Fence, bump (A2 only), final tail |
+| Repeated home | The next recovery sees the same bytes and repeats the install from the retained images |
+| Existing floor reused | One floor record fewer: one fewer flush and one fewer 4 KiB tail write |
+| Raised floor | A floor record above the first, within the range check. The model cannot reach it: its checkpoint and commit do not overlap, so this case is **reasoned and not executed** |
 | Crash after repair | Epoch `e + 1` is in the tail and the witness: normal |
-| Exhaustion before the fence | Typed resource error. Zero writes and flushes: the bump is after the fence |
-| Preserving the old recovery path | The newest witness is never overwritten (alternating slots). The older tail slot is overwritten only by the next publication. Recovery of a half-finished sequence therefore still finds either the old or the new evidence, and never neither (B2, P2: the mirror) |
+| Exhaustion before the fence | Typed error, zero writes and flushes |
+| Preserving the old recovery path | The newest witness is never overwritten, since the slots alternate. The older tail slot is overwritten only by the next publication. B2 and P2 keep the mirror |
 
 ### 3.5 Hybrid stays disabled
 
 Hybrid remains off ([raw hybrid images](format1.md#raw-hybrid-images-at-the-expected-cursor)).
 This paper approves nothing about it. What each design assumes:
 
-- **R = 510 wrap.** A variable-length hybrid ring can bring the expected
-  cursor to a position that holds a raw kind-2 image. That is a read at the
-  *expected cursor*, at the one position the tail names. It is **not** a
-  scan beyond a gap, which reads positions the tail does not name. The
-  control already reads the cursor position and must treat file bytes as
-  untrusted.
-- **A2** adds two reads at fixed addresses that file content never
-  reaches. It adds no ring position that file content can occupy.
+- **A wrap in a variable-length hybrid ring** can bring the expected cursor to
+  a position that holds a raw kind-2 image. That is a read at the *expected
+  cursor*, the one position the tail names. It is **not** a scan beyond a gap,
+  which reads positions the tail does not name. The control already reads the
+  cursor position and must treat file bytes as untrusted.
+- **A2** adds two reads at fixed addresses that file content never reaches.
 - **B2** reads the mirror ring at a fixed offset from the cursor, so a raw
   image can sit at the mirrored cursor as well. It doubles the exposed
   positions and halves the ring, so wraps come twice as often.
 - **P2** reads `D'` at the next position and `PAR` at the end of a
   transaction whose length comes from `D`. Both are positions that file
   content can occupy in a hybrid ring. Parity over raw file images mixes
-  untrusted bytes into a rebuild. It works only if the rebuilt block
-  matches a checksum the descriptor holds.
-- **Descriptor positions.** The control, A2 and B2 assume fixed descriptor
-  positions given by the chain. P2 also fixes `D'` at `pos + 1`.
+  untrusted bytes into a rebuild, which is safe only if the rebuilt block
+  passes the checks a read block passes.
 - **Rule for all.** Arbitrary file bytes are never authority. A cursor read
   accepts a block only when it passes C2, the envelope, the epoch and the
   chain, as for a descriptor. A block that fails ends the scan. The
-  diagnostic state for hybrid binding remains the open item named in
-  [diagnostics](format1.md#recovery-bounds): a diagnostic that cannot bound
-  the mapping-image state must retain the mapping images or refuse hybrid
-  transactions. None of A2, B2 or P2 bounds it. A2 adds none to it.
+  diagnostic state for hybrid binding stays the open item named in
+  [recovery bounds](format1.md#recovery-bounds). None of A2, B2 or P2 bounds
+  it. A2 adds none to it. B2 reads a copy only when the first fails, so it
+  retains no more. P2's rebuild needs one parity accumulator and one scratch
+  page.
+
+### 3.6 Identity of copies
+
+The existing [block envelope](format1.md#block-envelope) stores the block's
+address at byte 8, and C2 covers it. A copy at another address cannot keep
+identical bytes and also satisfy the unchanged physical-address check. As
+isolated arithmetic, the generation-2 valid first descriptor fixture with
+only its address changed and the block resealed has C2 `0x3654d645` at
+address 5 (the model note's value), `0x2c2b69f2` at address 7 and
+`0xe49cb354` at address 8 (scratch `addr_check.py`). These values illustrate
+the identity issue and say nothing about a valid replay pair.
+
+Two proposals. The owner has not chosen either, and the model abstracts
+both.
+
+1. **Logical copy convention.** A copy carries the primary's address in its
+   envelope, so the two blocks of one publication are byte-identical. The
+   decoder is told which physical block it reads and checks that the
+   address field equals the **primary's** address and that the block sits at
+   a copy position. Equality of copies is then byte equality, and C5 uses
+   the one C2 value. A block of another logical address fails. A misdirected
+   write of identical content into the copy position validates, which does no
+   harm because the content is identical.
+2. **Physical resealing.** Each copy carries its own address and its own C2.
+   A **canonical descriptor identity** for C5 and for comparison is the C2
+   of the block with the address field set to the primary's address,
+   recomputed from either copy. Comparison costs a CRC over 4 KiB per copy.
+
+**Recovery with copies.**
+
+- *Sole replica.* One valid copy, the other missing, invalid or blank:
+  use it and report the other.
+- *Stale valid copy.* A copy that passes its checks but holds an older lap,
+  epoch or sequence is classified like any block at that position: older lap,
+  end of the ring. A current copy beside a stale one wins by the existing
+  classification, since a valid successor outranks an end.
+- *Same-publication conflict.* Two valid copies of one item, with the same
+  sequence, epoch and position but different canonical identities, refuse
+  with a typed error and write nothing. Two valid tail copies with the same
+  `k` and different bytes refuse "tail copies differ".
+
+The model abstracts the envelope address, volume, group, level and CRC
+checks. It represents a copy by the identity of its descriptor and compares
+identities. It tested a healthy pair, either copy missing and a stale plus a
+current copy ([section 4.8](#48-copy-checks)). It did not model the address
+field, so it does not choose between the two proposals.
 
 ## 4. Evidence
 
 ### 4.1 Method
 
-An exhaustive search over a bounded state machine in Python 3.13.18,
-written in scratch and not committed. The state is the media (durable,
-cache, previous durable content), the writer's memory, the acknowledged
-history and the set of retired descriptor identities. A power cut keeps any
-subset of the pending writes, and tail, witness and home blocks may tear to
-an invalid block. Ring, mirror and data blocks are not torn in the model:
-a tear there is the same as a lost write. A kernel crash keeps the cache.
-A fault is allowed only while the device is down.
+An exhaustive search over a bounded state machine in Python 3.13.18, written
+in scratch and not committed. The state is the media (durable, cache,
+previous durable content), the writer's memory, the acknowledged history and
+the set of retired descriptor identities. A power cut keeps any subset of
+the pending writes, and tail, witness and home blocks may tear to an invalid
+block. **Ring, mirror, parity and data blocks are not torn in the model.** A
+torn invalid block and a reversion to a valid previous block can classify
+differently: a block from an earlier lap that is valid reads as "end of the
+ring" or as a failed identity check, and a torn block reads as "fails C2,
+end of the ring". For descriptors and images the two take the same rows of
+the decision table, so the abstraction does not change a decision there. The
+claim is limited to that argument. No run injected a torn ring block. A
+kernel crash keeps the cache. A fault is allowed only while the device is
+down.
 
 - **Volume.** One group, a ring of six positions (ten for P2, which takes
-  five positions per transaction), three data blocks, one file, modes
-  two-flush and `DATA_CHECK`.
-- **Bounds.** At most 3 commits, 2 crashes (`cmax = 3`, `kmax = 2`), and
-  `fmax` faults in all, with `fint = 1` fault per interval.
-  - `F1`: `fmax = 1`.
-  - `F2`: `fmax = 2`, one per interval, an interval ending at every crash.
-  - `G2`: `fmax = 2`, repair gated: a second fault is allowed only after a
-    completed recovery.
+  five positions per two-image transaction), three data blocks, one file,
+  modes two-flush and `DATA_CHECK`.
+- **Bounds.** At most 3 commits and 2 crashes (`cmax = 3`, `kmax = 2`), and
+  `fmax` faults in all, at most one per interval (`fint = 1`).
+  - `F1`: `fmax = 1`, one fault in the whole history.
+  - `F2`: `fmax = 2`. A crash resets `fint`, so each interval may take a
+    fault. This is the accepted policy.
+  - `G2`: `fmax = 2`. A crash does not reset `fint`. It returns to zero
+    only when a recovery completes ([G2 predicate](#12-boundaries-and-what-is-durable-at-each)).
+    This is a weaker, conditional rule.
 - **Faults.** Garbage or a lost write on a descriptor, image, tail slot,
   witness, parity, mirror block or data block, including a slot that the
   same crash tore.
@@ -418,17 +608,16 @@ A fault is allowed only while the device is down.
   - *Loss in the documented window*: an acknowledged `DATA_CHECK` commit
     lost to damaged external data.
 - Each reachable state is checked once. Counts of states do not establish
-  equivalence between designs, and no row of the tables below claims it.
+  equivalence between designs, and no row below claims it.
 
-**Coverage of the requested cases.** Both commit orders (modes `2F` and
-`DC`); a crash before every flush of a commit, checkpoint and recovery,
-which covers partial home installation and every new publication; power
-cuts keeping any subset of the pending writes, and an OS crash that keeps
-the cache, either of which can follow the other within `kmax = 2`; losing
-the protection itself (witness, mirror, parity and mirror tail faults);
-ring wrap and reuse (a ring of six positions holds two transactions, so
-three commits reuse a position); two intervals, and an interruption before
-the repair is restored, in `F2` against `G2`.
+**Coverage.** Both commit orders (modes `2F` and `DC`). A crash before every
+flush of a commit, checkpoint and recovery, which covers partial home
+installation and every new publication. Power cuts keeping any subset of the
+pending writes, and an OS crash that keeps the cache. Faults on the
+protection itself (witness, mirror, parity and mirror tail faults). Ring wrap
+and reuse (a ring of six positions holds two transactions, so three commits
+reuse a position). Two intervals, and an interruption before the repair is
+restored, in `F2` against `G2`.
 
 Transition pseudocode, shared by all candidates:
 
@@ -448,10 +637,18 @@ checkpoint: write floor record [+ mirror]; flush
 recover:    classify (read only)            -> refuse: zero writes
             flush                           ; fence
             [A2: write W(last, e+1); flush]
-            if installing: floor record; flush
-                           homes; flush
+            if installing and the floor does not already cover t:
+                           floor record [+ mirror]; flush
+            homes; flush            ; only when installing
             final tail, epoch e + 1 [+ mirror]; flush
 ```
+
+What the search implemented of the rules in [section 3.4](#34-q7-the-tail-fallback-policy-for-each-candidate):
+the floor reuse, the witness epoch rule, mirrored tails with the top-`k`
+selection, and the pair check. It did not implement counter reservations, a
+resource budget, distinct versions of a repeated home (a home takes the
+newest accepted image), the witness identity field, or the envelope and chain
+checksums.
 
 ### 4.2 The control reproduces the known failures
 
@@ -465,9 +662,10 @@ recover:    classify (read only)            -> refuse: zero writes
 | Gap evidence | 2,288 |
 | Loss in the documented window | 2,324 |
 
-The shortest losses: `desc` or `img` garbage or lost after one acknowledged
-commit and one crash; a lost newest tail slot after three commits and a
-checkpoint. The control had no false refusal without a fault in any run.
+The shortest losses: garbage or a lost write on a descriptor or image after
+one acknowledged commit and one crash; a lost newest tail slot after three
+commits and a checkpoint. The control had no false refusal without a fault in
+any run.
 
 ### 4.3 Results
 
@@ -475,180 +673,246 @@ All runs: `cmax = 3`, `kmax = 2`, one file, modes `2F` and `DC`, tail faults
 on. A dash means zero. The first group has no fault and counts false
 refusals.
 
-| Run | Design | States | False refusals | Loss of ack. | Retired returns | Mixed homes | Resurrection | Window loss |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| no fault | control | 21,500 | - | n/a | n/a | n/a | n/a | n/a |
-| no fault | A1 | 28,864 | - | n/a | n/a | n/a | n/a | n/a |
-| no fault | A2 | 32,184 | - | n/a | n/a | n/a | n/a | n/a |
-| no fault | **A2s** | 49,285 | **3,906** | n/a | n/a | n/a | n/a | n/a |
-| no fault | B1 | 291,558 | - | n/a | n/a | n/a | n/a | n/a |
-| no fault | B2 | 467,464 | - | n/a | n/a | n/a | n/a | n/a |
-| no fault | P2 | 213,067 | - | n/a | n/a | n/a | n/a | n/a |
-| F1 | control | 579,156 | - | **15,716** | **50** | **168** | - | 2,324 |
-| F1 | A1 | 888,228 | - | - | **50** | - | - | - |
-| F1 | **A2** | 1,022,767 | - | - | - | - | - | - |
-| F1 | A2s | 1,579,235 | **3,906** | - | **100** | - | - | - |
-| F1 | B1 | 12,214,399 | - | **384** | **2,790** | **384** | - | 12,892 |
-| F1 | B2 | 23,737,055 | - | - | - | - | - | 22,304 |
-| F1 | **P2** | 10,000,428 | - | - | - | - | - | 11,624 |
+| Run | Design | States | False refusals | Loss of ack. | Retired returns | Mixed homes | Window loss |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| no fault | control | 21,500 | - | n/a | n/a | n/a | n/a |
+| no fault | A1 | 28,864 | - | n/a | n/a | n/a | n/a |
+| no fault | A2 | 32,184 | - | n/a | n/a | n/a | n/a |
+| no fault | **A2s** | 49,285 | **3,906** | n/a | n/a | n/a | n/a |
+| no fault | B1 | 291,558 | - | n/a | n/a | n/a | n/a |
+| no fault | B2 | 467,464 | - | n/a | n/a | n/a | n/a |
+| no fault | P2 | 213,067 | - | n/a | n/a | n/a | n/a |
+| F1 | control | 579,156 | - | **15,716** | **50** | **168** | 2,324 |
+| F1 | A1 | 888,228 | - | - | **50** | - | - |
+| F1 | **A2** | 1,022,767 | - | - | - | - | - |
+| F1 | A2s | 1,579,235 | **3,906** | - | **100** | - | - |
+| F1 | B1 | 12,214,399 | - | **384** | **2,790** | **384** | 12,892 |
+| F1 | B2 | 23,737,055 | - | - | - | - | 22,304 |
+| F1 | **P2** (`R = 10`) | 10,000,428 | - | - | - | - | 11,624 |
 
-The *loss in the documented window* column is the
-[DATA_CHECK window](format1.md#data-check-commits) of data damaged after
-the acknowledgement. It is a documented outcome and unchanged by the
-candidates that do not close it (the control, B1, B2, P2). A2 shows none
-because its witness makes the newest acknowledged transaction mandatory,
-and `DATA_CHECK` costs it a second flush.
+The *window loss* column is the [DATA_CHECK window](format1.md#data-check-commits)
+of data damaged after the acknowledgement. It is a documented outcome,
+unchanged by the candidates that do not close it. A2 shows none because its
+witness makes the newest acknowledged transaction mandatory, and it costs a
+second flush.
 
-The F1 runs also count refusals, the allowed evidence-preserving outcome
-under a fault. For A2 that is 124,018 refusing recoveries of 1,022,767
-states, for P2 32,092 of 10,000,428 and for B2 66,364 of 23,737,055.
+The F1 runs also count refusals, the allowed outcome under a fault: A2
+124,018, P2 32,092, B2 66,364. **Reconciling the classification.** The runs
+report zero false refusals because an ordinary cut never leaves a followed,
+covered or mandatory transaction incomplete: it takes the discard row. The
+refusals counted here all follow a fault.
 
 ### 4.4 Targeted paired traces
 
 `traces67.py` drives a single history to each cell of the
 [paired table](#21-paired-histories). **Predictions were written first**
-(`pred67.md`) and the program was run afterwards. Cases H1 to H4 were
-driven. H5 to H7 were checked as categories of the exhaustive runs, and
-not as individual traces. P2 was run exhaustively and not in the traces.
+(`pred67.md`) and the program was run afterwards. Cases H1 to H4 were driven.
+P2 was run exhaustively and not in these traces.
 
 | Case | Control | A1 | A2 | A2s | B1 | B2 |
 | --- | --- | --- | --- | --- | --- | --- |
 | H1a, cut | end, ok | end, ok | end, ok | end, ok | end, ok | end, ok |
 | H1b, acknowledged and lost | **end, violates** | refuse | refuse | refuse | install | install |
 | H1c, reply lost | install | install | install | install | install | install |
+| H2a, cut | discard, ok | discard | discard | discard | discard | discard |
 | H2b, image lost | **discard, violates** | refuse | refuse | refuse | install | install |
-| H3, middle lost | **end, violates** | refuse | refuse | refuse | install | install |
-| H1a with witness persisted by the payload flush | | | | **refuse, violates** | | |
-| H4 T3, newest tail slot reverted (slot A / slot B) | **install, violates** / refuse, tail pair | **install, violates** / refuse, tail pair | end / refuse, tail pair | end / refuse, tail pair | **install, violates** / refuse, tail pair | end for each of the four slots |
-| H4 T3b, acknowledged `t`, cut | install | install | install | install | install | install |
+| H3, middle lost, outcome at seq 3 | **end, violates** | refuse | refuse | refuse | install | install |
+| H3b, the same history, outcome at seq 4 | **end, violates** | refuse | refuse | refuse | install | install |
+| H1a* , witness persisted by a flush that did not return | | | | **refuse, violates** | | |
+| T3, newest tail slot reverted (slot A / slot B) | **install, violates** / refuse, tail pair | **install, violates** / refuse, tail pair | end / refuse, tail pair | end / refuse, tail pair | **install, violates** / refuse, tail pair | end for each of the four slots |
+| T3b, acknowledged `t`, cut, no fault | install | install | install | install | install | install |
 
-- The control's H1a and H1b media are identical, block for block, when the
-  cut leaves the new data block.
+- The control's H1a and H1b media are identical, block for block, once the
+  cut left the new data block. In every other design they differ.
 - The control's and B1's T3 media equal T3b's (checked block for block), so
-  no rule over those bytes can pass both. A1's differ in the witness
-  blocks, which is the evidence it adds.
-- Violations in the run: eight. Control five (H1b, H2b, H3, H3b, H4), A1
-  one (H4), B1 one (H4), A2s one (H1a with the witness persisted).
+  no rule over those bytes passes both. A1's differ, in the witness blocks.
+- Violations in the run: eight. Control five (H1b, H2b, H3, H3b, T3), A1
+  one (T3), B1 one (T3), A2s one (H1a*).
 
 **Prediction misses.** The B2 T3 prediction was wrong. I predicted a
 resurrection, because the mirror does not carry the epoch. The mirror holds
 the *newest* tail, which is enough. Four predicates were also wrong in the
 program, not in the design: H1a for A2s needed a witness-present variant;
 H1c needed the first data block present; H3's report read the wrong
-outcome; and the byte-identity check needed the data block present on
-both sides, which is what an ordinary cut before the acknowledgement may
-leave. Each was fixed and rerun. Nothing was fitted to the result.
+outcome; and the byte-identity check needed the data block present on both
+sides, which is what an ordinary cut before the acknowledgement may leave.
+Each was fixed and rerun, and no earlier count changed.
 
 ### 4.5 Rejected designs
 
 Each rejected design with its shortest counterexample. Traces are from the
-`F1`, `BFS`, and `BFS2` runs. `BFS` is breadth first, so these are shortest
-at the bound; the `F1` runs keep the shortest per fault class.
+`F1`, `BFS` and `BFS2` runs. `BFS` is breadth first, so these are shortest at
+the bound.
 
 - **Control.** Acknowledged transaction 2, idle, OS crash, garbage on the
-  descriptor `r0`: recovery stops at 1, acknowledged 2. One commit, one
-  crash, one fault. Breadth-first at `cmax = 2`, `kmax = 1`: 360 losses.
+  descriptor: recovery stops at 1, acknowledged 2. Breadth first at
+  `cmax = 2`, `kmax = 1`: 360 losses.
 - **A1** (witness without epoch). Commit 2 and cut with its descriptor
-  persisted and an image missing; recovery discards 2 and advances to epoch
+  persisted and an image missing. Recovery discards 2 and advances to epoch
   1. Commit 2 again to the same position and cut with its images persisted
   and its descriptor not, which leaves the retired descriptor at the
   position. The newest tail slot becomes garbage or loses its write.
   Recovery reads the older tail, epoch 0, finds descriptor 2 whose images
-  now match, and **accepts the retired descriptor**. The witness holds a sequence and no epoch, so it
-  cannot say 2 was retired. Breadth first at `cmax = 2`, `kmax = 2`: 10
-  recoveries.
-- **A2s** (witness in the payload flush). Commit 2, cut after the flush with
-  the witness persisted and the descriptor not: `refuse: accepted
-  transaction missing 2`, **with no fault**. 3,906 false refusals in
-  49,285 states; 105 at the breadth-first bound. An ordinary cut becomes
-  a refusal.
+  now match, and **accepts the retired descriptor**. Breadth first at
+  `cmax = 2`, `kmax = 2`: 10 recoveries.
+- **A2s** (witness in the payload flush). Commit 2 and a cut during the flush
+  that did not return, with the witness persisted and the descriptor not:
+  `refuse: accepted transaction missing 2`, **with no fault**. 3,906 false
+  refusals in 49,285 states; 105 at the breadth-first bound. An ordinary cut
+  becomes a refusal. A flush that returned cannot leave this state.
 - **B1** (ring mirrored, tails not). Commits 2, 3 and 4, a checkpoint through
   4 with only its floor flush done, a cut, and a lost write on the newest
-  tail slot: **loss of acknowledged 4, mixed homes** (homes at 2, tail at 1).
-  Shortest overall, breadth first at `cmax = 2`, `kmax = 2`: the A1
-  sequence above, which accepts retired 2 (558 recoveries).
+  tail slot: **loss of acknowledged 4, mixed homes**. Breadth first at
+  `cmax = 2`, `kmax = 2`: the A1 sequence above, which accepts retired 2
+  (558 recoveries).
 
 ### 4.6 Failures in at least two intervals
 
-One history with a fault in each of two intervals. Runs `F2` (one fault per
-interval, an interval ends at every crash) and `G2` (a second fault only
-after a completed repair):
+One history with a fault in each of two intervals. Runs `F2` (the accepted
+policy) and `G2` (conditional):
 
 | Run | Design | States | Loss of ack. | Retired | Mixed homes | Gap evidence | Window loss |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | F2 | control | 3,875,064 | 153,352 | 984 | 11,024 | 19,532 | 37,198 |
 | F2 | A2 | 8,110,751 | **3,604** | - | **864** | 488 | 450 |
-| F2 | P2 | not finished: killed for memory | | | | | |
+| F2 | B2 | not run | | | | | |
+| F2 | P2 | killed for memory (exit 137), no result | | | | | |
 | G2 | control | 2,227,800 | 65,444 | 984 | 152 | 9,024 | 9,778 |
 | G2 | **A2** | 4,063,292 | - | - | - | - | - |
-| G2 | B2 | not run: stopped to protect the P2 runs | | | | | |
+| G2 | B2 | not run | | | | | |
 | G2 | **P2** | 68,084,237 | - | - | - | - | 119,962 |
 
-**The A2 failure under F2** is the inherent limit of section 1.1. The
-shortest: A2 commits 2 and checkpoints; the cut leaves witness `W0`
-lost (interval 1). Recovery installs and crashes at flush 2, after the
-fence and before the witness bump is durable. The next interval, a lost
-write on the image of 2: the witness is gone and the ring has one bad image,
-so recovery stops at 1 with 2 acknowledged. The same happens for two
-tail faults with a crash between them (`lost:tail | lost:tail`, mixed
-homes). **Each fault hit the only surviving copy before the repair of the
-first returned.** G2 removes exactly those histories and shows zero.
+**The A2 failure under F2.** The shortest exhaustive trace: A2 commits 2 and
+checkpoints; a cut leaves the witness `W0` reverted (interval 1). Recovery
+installs and is cut before the witness-bump flush returns. In the next
+interval, a lost write on the image of 2: the witness is gone and the ring
+has one bad image, so recovery stops at 1 with 2 acknowledged. A second
+shape is two tail faults with a crash between them (mixed homes). **Each
+fault hit the only surviving copy before the repair of the first returned.**
+G2 removes exactly those histories, and shows zero for A2 and for P2.
 
-The G2 runs hold across `fint = 1`. A history with two faults in one
-interval was not run and is outside the contract.
+A history with two faults in one interval was not run and is outside the
+policy. **A refused group is not modelled across restarts**: the search ends
+the history at a refusal.
 
-### 4.7 What was executed and what was reasoned
+### 4.7 The paired histories under F2
+
+`pair67.py` builds the histories of [section 2.3](#23-the-same-bytes-under-two-faults)
+in the model, with the predictions of `pred_pair.md` written first. The three
+two-image histories (A2, B2, P2) give identical durable bytes in X and Y
+and the action `discard` in both: **predictions matched**. The one-image P2
+history cannot be built in the model, whose transactions have two images, so
+it is reasoned from the rules.
+
+| Check | Result |
+| --- | --- |
+| A2: X and Y durable blocks identical | yes. Action `discard` in both |
+| B2: X and Y durable blocks identical | yes. Action `discard` in both |
+| P2, two images: X and Y durable blocks identical | yes. Action `discard` in both |
+| P2 ordinary cut, `D`, `D'`, `PAR`, both images missing | `discard` (predicted `discard`) |
+| P2 ordinary cut, `D`, `D'`, `I2`, `PAR`, `I1` missing | `install` by rebuild |
+
+**Floor reuse.** For the control rules, a recovery with no floor durable has
+crash points at the flush steps 0, 2, 5 and 7: four flushes (fence, floor
+record, homes, final tail). With a floor-2 record durable (`c = 1`, `k = 2`)
+it has steps 0, 3 and 5: three flushes (fence, homes, final tail), and no new
+floor record. That matches the prediction. A raised floor for a later
+accepted transaction cannot be reached in the model.
+
+### 4.8 Copy checks
+
+`copy67.py` tests B2 and P2 copies with the predictions of `pred_pair.md`.
+
+| Case | Outcome |
+| --- | --- |
+| B2 healthy pair | install |
+| B2 primary descriptor lost | install |
+| B2 mirror descriptor lost | install |
+| B2 reused position, healthy | install |
+| B2 current primary, stale mirror (lost write) | install |
+| B2 stale primary, current mirror | install |
+| P2 `D` lost, `D'` present | install |
+| P2 `D'` lost, `D` present | install |
+| B2 both copies stale | not run |
+
+### 4.9 What was executed and what was reasoned
 
 | Item | Status |
 | --- | --- |
-| F1, no-fault, F2, G2 on the listed designs | Executed, bounded as above |
-| H1 to H4 traces, control, A1, A2, A2s, B1, B2 | Executed, predictions first |
-| H1 to H4 traces for P2 | **Reasoned only** |
-| H5 to H7 | Predicted first, checked as categories of the exhaustive runs; no individual trace |
-| A design with one extra block of parity covering `D` too | Not evaluated |
-| Witness shared with the next transaction's payload flush | Not evaluated |
+| F1, no-fault, F2, G2 on the listed designs | Executed [E], bounded as above |
+| H1 to H4 traces, control, A1, A2, A2s, B1, B2 | Executed [D], predictions first |
+| Paired histories under F2 for A2, B2, P2 with two images | Executed [D] |
+| Paired history, P2 with one image | Reasoned [R] |
+| P2 targeted traces H1 to H4 | Not run. P2 is covered by the exhaustive F1 and G2 runs |
+| H5 to H7 | Reasoned from the rules and the exhaustive categories, no individual trace |
+| Raised floor for a later accepted transaction | Reasoned [R]. The model cannot reach it |
+| Counter reservations, resource budgets, distinct repeated-home versions | Not modelled |
+| Torn ring, mirror or parity blocks | Not modelled; limit of the claim in section 4.1 |
 | P2 under F2 | Started, killed for memory, no result |
 | B2 under F2 and G2 | Not run |
+| Designs with a third copy, or evidence written before the fence | Not evaluated |
 | More than 3 commits or 2 crashes, more than one file, groups | Not run |
 
-### 4.8 Bounds, assumptions, exclusions and reproduction
+### 4.10 Bounds, assumptions, exclusions and reproduction
 
-- **Exact bounds.** `R = 6` (`R = 10` for P2), three data blocks, one file,
-  `cmax = 3`, `kmax = 2`. A ring of six holds two transactions of three
-  positions. It does not exercise a wrap with variable-length
-  transactions, a transaction of 250 images, or `J = 512`.
+- **Exact bounds.** `R = 6` (`R = 10` for P2, as stated in the PR
+  description), three data blocks, one file, `cmax = 3`, `kmax = 2`. It does
+  not exercise a wrap with variable-length transactions, a transaction of 250
+  images, or `J = 512`.
 - **Assumptions.** Single group. Honest flushes except where stated. A
-  fault is whole-block. Ring, mirror and data blocks are not torn.
+  fault is whole-block. Ring, mirror, parity and data blocks are not torn.
 - **Exclusions.** Hybrid images. Homes. Other groups. The Q8 retention
-  budget (the model retains every image). `fint > 1`. Faults while running.
-- **Tools.** Python 3.13.18, standard library only. No random seed:
-  the search is exhaustive and deterministic, and Python's hash
-  randomization changes only which equal-length trace is kept.
-- **Inputs.** `q67.py`, `drive67.py`, `traces67.py`, `pricing.py`, `pred67.md`.
-  Hashes (sha256):
+  budget (the model retains every image). Two faults in one interval.
+  Faults while running.
+- **Tools.** Python 3.13.18, standard library only. No random seed: the
+  search is exhaustive and deterministic. Python's hash randomization changes
+  only which of several equal traces is printed.
+- **Inputs.** Scratch files, sha256:
 
 ```text
-q67.py   a89627fd9a7824afe45b6d00617a7be5fd68f36a89cc8b941df74ccf3457b68d
-drive67.py 4e52ee61cfc33e322fad4f06abdfac5435c0cd070d9c0a567bf6a62ba3d1d517
-traces67.py 74369d5cd53aa31b4e1b03f5f27ae55089cad11423638dba751ca77575033b5f
-pricing.py 381ea0e6165fd37b75c33faf415e3446e9b03562aea4e4894af96f16581555b0
-pred67.md 48c5e57e5bfc8cfc5fbdeb40f7194da696d2a2a07b633f5942fedd0748913a2a
+a89627fd9a7824afe45b6d00617a7be5fd68f36a89cc8b941df74ccf3457b68d  q67.py
+4e52ee61cfc33e322fad4f06abdfac5435c0cd070d9c0a567bf6a62ba3d1d517  drive67.py
+74369d5cd53aa31b4e1b03f5f27ae55089cad11423638dba751ca77575033b5f  traces67.py
+a7aa7102def86fcda7476219b4813c7da9289583fcea2073d3cadafcc6c42e8b  pair67.py
+85320ec5d78d2b0d5bc4a5ba1da82872de9bae106442eef16aa53b8d01c4991b  copy67.py
+487d2e2b2354a769d84e56cc8864df7a4154428fc56b457bf5bdf23b506ae5d7  addr_check.py
+381ea0e6165fd37b75c33faf415e3446e9b03562aea4e4894af96f16581555b0  pricing.py
+48c5e57e5bfc8cfc5fbdeb40f7194da696d2a2a07b633f5942fedd0748913a2a  pred67.md
+0b610b4b6d5d9eaac1b8c61f1196fc6ca0f2c3f541abc7c262c2ec3c083b0bcb  pred_pair.md
 ```
-`q67.py` gained the `--gated` option after the F1 and F2 runs of the
-control, A1, A2, A2s, B1, B2 and P2. The default path is unchanged. The
-`F1` and `BFS` runs used the earlier file. The scratch programs are not in
-the repository, and these hashes identify them for a reviewer who is given
-the files.
 
-- **Commands.**
+**Changes to predicates and scripts, and what they invalidate.**
+
+- `traces67.py`: the H1 and H2 cut predicates gained "new data block
+  present", after the first run showed unequal media. The first output is
+  not reported.
+- `q67.py`: the `--gated` option (G2) was added after the F1 and F2 runs of
+  the control and A2. **No copy of the pre-gating file was kept.** A rerun of
+  the control and A2 `F1` with the current file reproduced every reported
+  finding count and every refusal count, and the same set of categories, but
+  **not the state totals**: 537,862 against 579,156 for the control, and
+  952,743 against 1,022,767 for A2. The cause is not established. The likely
+  one is a change in what the visited set keys on when `fint` became part of
+  the carried state. The totals in the tables above are therefore those of the
+  original runs, **and totals are not comparable between the original runs and
+  any rerun**. The G2 totals come from the current file. The finding counts
+  were the same in both, so no conclusion changes, but the original search
+  space is not reproducible from the current file. Only the representative
+  trace printed for a class differs.
+- `drive67.py`: `R = 10` for P2. Every other design uses `R = 6`.
+
+**Commands.**
 
 ```text
 python3 q67.py C0 --cmax 3 --kmax 2 --fmax 1 --label F1 --traces
 python3 q67.py P2 --R 10 --cmax 3 --kmax 2 --fmax 1 --label F1 --traces
 python3 q67.py A2 --cmax 3 --kmax 2 --fmax 2 --fint 1 --label F2 --traces
 python3 q67.py A2 --cmax 3 --kmax 2 --fmax 2 --fint 1 --gated --label G2 --traces
-python3 q67.py A1 --cmax 2 --kmax 2 --fmax 1 --label BFS2 --bfs --traces
+python3 q67.py P2 --R 10 --cmax 3 --kmax 2 --fmax 2 --fint 1 --gated --label G2 --traces
 python3 traces67.py
+python3 pair67.py
+python3 copy67.py
+python3 addr_check.py
 python3 pricing.py
 ```
 
@@ -659,74 +923,94 @@ and makes no claim about physical power loss or performance.
 
 Every figure below is derived from the guardrail rows. The deltas are
 estimates until an implementation measures them, and none is a performance
-claim. All counts are 4 KiB blocks. Flushes are listed as *two-flush
-order / `DATA_CHECK`*. A *serial durability step* is one flush the caller
-waits for in sequence; in these designs each flush is one step.
+claim. Counts are 4 KiB blocks. Flushes are *two-flush order / `DATA_CHECK`*.
 
-### 5.1 Per operation, against the control
+### 5.1 Acknowledgement, per operation
 
-| Operation (sync time) | Control | A2 | B2 | P2 |
+| Operation | Control | A2 | B2 | P2 |
 | --- | --- | --- | --- | --- |
 | 4 KiB COW overwrite, `fsync` | 2/1, 20 KiB | 3/2, 24 KiB (+4) | 2/1, 36 KiB (+16) | 2/1, 28 KiB (+8) |
 | 4 KiB COW overwrite, `fdatasync` | 2/1, 16 KiB | 3/2, 20 KiB (+4) | 2/1, 28 KiB (+12) | 2/1, 24 KiB (+8) |
 | 128 KiB overwrite, sync | 2/1, 144 KiB | 3/2, 148 KiB (+4) | 2/1, 160 KiB (+16) | 2/1, 152 KiB (+8) |
 | Rename, metadata only | 1/1, 16 KiB | 2/2, 20 KiB (+4) | 1/1, 32 KiB (+16) | 1/1, 24 KiB (+8) |
 
-**Against the deterministic limits.** The limits are 2/1 flushes and
-20, 16, 144 and 16 KiB.
+**Against the deterministic limits** (2/1 flushes and 20, 16, 144, 16 KiB):
 
-- **A2 misses**: the flush limit of every row, the byte limit of every
-  row, and removes the one-flush advantage of `DATA_CHECK`, which then
-  equals the control's two-flush order.
-- **P2 misses** the byte limit of every row (28, 24, 152 and 24 KiB), by 8
-  KiB; it meets every flush limit.
-- **B2 misses** the byte limit of every row, by 16, 12, 16 and 16 KiB; it
+- **A2 misses** the flush limit of every row and the byte limit of every row
+  by 4 KiB.
+- **P2 misses** the byte limit of every row, by 8 KiB, and meets every flush
+  limit.
+- **B2 misses** the byte limit of every row, by 16, 12, 16 and 16 KiB, and
   meets every flush limit.
-- `pricing.py` checks each row against its limit by arithmetic. It counts
-  the control's blocks as the table's *Basis* column lists them, and adds
-  each candidate's blocks in the category where that candidate writes
-  them: witness, copies and parity belong to the commit, mirror tail
-  writes to the checkpoint or recovery. No block moved between categories.
 
-**Timed limits.** The flush-share estimate, using the registered
-formulas, with the flush count only. It ignores the bytes added.
+**Timed limits, as estimates.** With the registered formulas
+`1 / (0.171 + 0.829 * f / 5)` and `1 / (0.308 + 0.692 * f / 5)`, `f` the
+flush count. They ignore the added bytes, which are not estimated.
 
-| Workload | Control estimate | A2 | P2, B2 |
-| --- | --- | --- | --- |
-| 4 KiB overwrite, two flushes | about 1.99× v3 | 3 flushes: about 1.50× | about 1.99× |
-| 4 KiB overwrite, `DATA_CHECK` | about 2.97× | 2 flushes: about 1.99× | about 2.97× |
-| Rename | about 2.24× | 2 flushes: about 1.71× | about 2.24× |
+### 5.2 Grouped commits
 
-These are the registered formulas `1 / (0.171 + 0.829 * f / 5)` and
-`1 / (0.308 + 0.692 * f / 5)`, with `f` the flush count. They are
-estimates, ignore the added bytes, and every row stays above the
-1.0× floor. The bytes' effect is not estimated.
+A group commit shares one transaction among `N` operations. The cost of the
+transaction does not scale with `N`, so the per-operation cost falls. Example,
+`N = 8` overwrites of different blocks of one file in one transaction, three
+logged images shared. Data 8 blocks plus descriptor and three images is 12
+blocks, 48 KiB.
 
-### 5.2 Amortized, and by phase
-
-| Phase | Control | A2 | B2 | P2 |
+| Design | Flushes, 2F / `DC` | Bytes | Per operation: flushes | Per operation: bytes |
 | --- | --- | --- | --- | --- |
-| Acknowledgement | as 5.1 | +1 flush, +4 KiB per commit | +1 copy of every log block | +2 blocks per commit |
-| Grouped commits | one commit per group, split over its operations | The witness is per commit, so per operation it falls with the group | the copies fall the same way | the same |
-| Checkpoint (installing) | 3 flushes, 2 tail writes, homes | same | same flushes, +2 mirror tail writes (+8 KiB) | same as B2 |
-| `syncfs` and unmount | one more flush and one more 4 KiB write than before F1 | same | +1 mirror write per publication | same |
-| Recovery, installing | 4 flushes (fence, floor, homes, final tail) | **5** (+witness bump) | 4, +2 mirror writes | 4, +2 mirror writes |
-| Recovery, nothing to install | 2 flushes | **3** | 2, +1 mirror write | 2, +1 mirror write |
+| Control, `N = 1` | 2 / 1 | 20 KiB | 2 / 1 | 20 KiB |
+| Control, `N = 8` | 2 / 1 | 48 KiB | 0.25 / 0.125 | 6 KiB |
+| A2, `N = 8` | 3 / 2 | 52 KiB | 0.375 / 0.25 | 6.5 KiB |
+| B2, `N = 8` | 2 / 1 | 64 KiB | 0.25 / 0.125 | 8 KiB |
+| P2, `N = 8` | 2 / 1 | 56 KiB | 0.25 / 0.125 | 7 KiB |
 
-For a pipeline of back-to-back commits, writing the witness of `t` in the
-same flush as `t + 1`'s payload would hide most of A2's flush. That was not
-modelled or priced, and it needs its own evaluation, because the witness of
-`t` would then wait for a flush it does not control.
+A2's witness, and B2's and P2's copies and parity, are per transaction and
+not per operation.
 
-### 5.3 Capacity, reads and memory
+### 5.3 Checkpoint, `syncfs`, unmount and recovery
 
-`J * N <= 65,536` holds for every candidate, because `J` keeps its meaning
-as the total number of blocks of the journal region. Each candidate
-subtracts its own blocks from the ring. Memory is the
-[combined bound](format1.md#recovery-bounds) `4112 I + 64 T + 24 R + 24,576`
-recomputed for each ring, with `K` the smallest number of transactions.
+Tail writes and flushes, excluding the home blocks, which are the same for
+every design. "Existing floor" means a durable floor already covers `t`.
 
-| `J` | Design | Ring `R` | Two maximal fit | Most images `I` | Working memory at most | Tail and evidence reads | Ring reads at most |
+| Phase | Control | A2 | B2 and P2 |
+| --- | --- | --- | --- |
+| Checkpoint, installing | 3 flushes, 2 tail writes | same | 3 flushes, 4 tail writes (+8 KiB) |
+| `syncfs` and unmount | one checkpoint | same | the checkpoint above |
+| Recovery installing, no floor durable | 4 flushes, 2 tail writes | **5** flushes, 3 writes | 4 flushes, 4 tail writes |
+| Recovery installing, **existing floor** | **3** flushes, 1 tail write | **4** flushes, 2 writes | 3 flushes, 2 tail writes |
+| Recovery with nothing to install | 2 flushes, 1 tail write | **3** flushes, 2 writes | 2 flushes, 2 tail writes |
+
+The control's recovery counts are the model's crash points
+([section 4.7](#47-the-paired-histories-under-f2)). The A2 and mirror rows
+follow by adding the bump and the mirror writes.
+
+### 5.4 Capacity, reads and memory
+
+`J * N <= 65,536` holds for every candidate, because `J` keeps its meaning as
+the number of blocks of the journal region. Each candidate subtracts its own
+blocks from the ring.
+
+**The bound** is `4112 I + 64 T + 24 R + P` bytes, `P` the fixed pages times
+4,096. The control's `P` is 24,576 (6 pages, as
+[specified](format1.md#recovery-bounds)). The page counts of the candidates
+are estimates, and each is an **upper bound that assumes no buffer reuse**:
+
+| Design | Pages | Added over the control |
+| --- | ---: | --- |
+| Control | 6 | none |
+| A2 | 8 | two witness pages. They could reuse the tail pages, since only decoded fields are kept |
+| B2 | 9 | two mirror tail pages and one page to compare copies |
+| P2 | 10 | two mirror tail pages, a parity accumulator and a scratch page for the rebuilt image |
+
+**Arithmetic at `J = 512`:**
+
+| Design | `R`, `I`, `T` | `4112 I` | `64 T` | `24 R` | `P` | Total |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Control | 510, 507, 3 | 2,084,784 | 192 | 12,240 | 24,576 | 2,121,792 |
+| A2 | 508, 505, 3 | 2,076,560 | 192 | 12,192 | 32,768 | 2,121,712 |
+| B2, per copy | 254, 252, 2 | 1,036,224 | 128 | 6,096 | 36,864 | 1,079,312 |
+| P2 | 508, 500, 2 | 2,056,000 | 128 | 12,192 | 40,960 | 2,109,280 |
+
+| `J` | Design | Ring `R` | Two maximal fit | Most images `I` | Working memory at most | Tail and evidence blocks | Ring reads at most |
 | ---: | --- | ---: | --- | ---: | ---: | ---: | ---: |
 | 512 | control | 510 | yes | 507 | 2.02 MiB | 2 | 510 |
 | 512 | A2 | 508 | yes | 505 | 2.02 MiB | 4 | 508 |
@@ -741,116 +1025,123 @@ recomputed for each ring, with `K` the smallest number of transactions.
 | 65,536 | B2 | 32,766 per copy | yes | 32,635 | 128.77 MiB | 4 | 65,532 |
 | 65,536 | P2 | 65,532 | yes | 64,752 | 255.48 MiB | 4 | 65,532 |
 
-- **Headers, tails, witnesses, end probes.** The "tail and evidence reads"
-  column counts two tail slots and two witness blocks (A2), or two tails and
-  two mirror tails (B2, P2). It is a count of blocks, and the byte figure is
-  4 KiB each. The end probe at the tail of the ring is a read in the ring
-  total.
-- **Redundant reads.** B2 reads at most both copies, so the ring-read
-  maximum equals twice `R_copy`, which is `J - 4`, no more than the
-  control's `J - 2`. P2 reads `D'` and `PAR` inside the same positions.
-  The page counts behind the memory column are estimates, labelled so. Summary home I/O is separate and
-  unchanged.
-- **Repair traffic.** In a writable recovery, repair writes are the
-  witness bump (A2), or the mirror writes (B2, P2): one 4 KiB write per
-  publication.
-- **Newly reserved space.** A2: two blocks per group. B2: two mirror tail
-  blocks and the whole second ring. P2: two mirror tail blocks, and `D'`
-  and `PAR` inside the ring.
-- **Ceilings.** Every candidate's ring read is at most `J - 4`, below the
-  control's `J - 2`, so with `J * N <= 65,536` the combined journal and
-  `DATA_CHECK` read ceiling of 512 MiB holds with no delta. The 256 MiB pin
-  ceiling applies to image pages. Their most at `J = 65,536` are 254.97 MiB
-  (control), 254.96 (A2), 127.48 (B2) and 252.94 (P2). The memory column
-  adds the diagnostic allowance, which is why the control's total stays at
-  the 257.50 MiB the [combined bound](format1.md#recovery-bounds) already
-  gives. No candidate misses either ceiling.
-- **Diagnostic state.** A2 adds two 64-byte records. B2 and P2 add none. The
-  [48-byte records](format1.md#recovery-bounds) per external data block and
-  the `24 R` damage reports are unchanged. P2's rebuild needs one more
-  image page, 4 KiB.
+- **Tail and evidence blocks** counts two tails and two witnesses (A2) or two
+  tails and two mirror tails (B2, P2). **Header reads** (the volume header and
+  anchor) are the same for every design and are not in these columns.
+- **Redundant reads.** B2 reads at most both copies, so its ring reads equal
+  twice `R_copy`, which is `J - 4`. P2 reads `D'` and `PAR` inside the same
+  positions.
+- **Repair traffic.** One 4 KiB write per publication for the A2 bump or the
+  mirror tail writes of B2 and P2.
+- **Diagnostic state.** A2 adds two 64-byte witness records. B2 and P2 add
+  none. The 48-byte records per external data block and the `24 R` damage
+  reports are unchanged.
+
+### 5.5 The external data count cap
+
+The recovery rule that refuses when "the data counts of the transactions read
+so far exceed `J - 2`" bounds the external `DATA_CHECK` data blocks that
+recovery may verify. It is separate from the logical ring capacity `R` and
+from the physical blocks of the ring. **This paper keeps the cap at `J - 2`
+for every candidate.** The reason: the 512 MiB ceiling counts the journal
+reads and the data reads under `J * N <= 65,536`, and both limits are stated
+in `J`, the size of the journal region. For B2 the logical ring is shorter,
+so the cap is reached less often than a limit stated on `R_copy`, and
+lowering it would reduce the data a transaction may name with no gain under
+the ceiling. A candidate's ring reads are at most `J - 4`, so the sum stays
+within `(J - 4) + (J - 2)` blocks per group. This is a proposal for the
+owner. It is not a threshold change.
+
+### 5.6 Ceilings
+
+- **512 MiB read ceiling.** Ring reads at most `J - 4` plus up to `J - 2` data
+  reads, summed over groups under `J * N <= 65,536`: at most 131,068 blocks
+  per volume, which is 511.98 MiB. It holds with no delta.
+- **256 MiB pin ceiling.** It applies to image pages. The most at
+  `J = 65,536` are 254.97 MiB (control), 254.96 (A2), 127.48 (B2) and 252.94
+  (P2). The memory column above adds the diagnostic allowance, which is why
+  the control's total is 257.50 MiB, as the
+  [combined bound](format1.md#recovery-bounds) already states. No candidate
+  misses either ceiling.
 
 ## Recommendation
 
-### Ranking
+### Under the accepted policy
 
-Criteria, in order: the model result, then cost against the guardrails,
-then implementation surface.
+No tested candidate meets the accepted policy. The negative result is the
+finding, and it does not depend on the ranking below. **No candidate is
+recommended for approval under the accepted policy.** The owner may:
 
-1. **A2** on evidence. Zero violations in 1,022,767 states under F1 and
-   4,063,292 under G2, no false refusal, the smallest layout change (two
-   blocks and a witness rule), no change to descriptors, images, ring order
-   or tails, and it adds no position that file content can occupy. It
-   costs one flush per commit and misses every deterministic flush row.
-2. **P2** on cost. It keeps every flush row and the one-flush
-   `DATA_CHECK` order, at +8 KiB per commit. It shows no loss and no
-   mixed homes under F1. It changes the ring layout, the position
-   arithmetic, the floor range and the capacity of a transaction
-   (253 positions), and has no targeted traces. Its G2 run shows no loss, retired return or
-   mixed homes in 68,084,237 states ([section 4.6](#46-failures-in-at-least-two-intervals)).
-   Its F2 run did not finish.
-3. **B2.** It has the largest byte cost, halves the ring and fails the
-   two-maximal-transaction rule at `J = 512`. It is the simplest to reason
-   about.
+1. accept a conditional guarantee such as G2, with the limit that two faults
+   with no completed recovery between them are outside it;
+2. ask for a design that survives F2, with a third copy or evidence that
+   needs no repair, which was not evaluated;
+3. leave Q6 open.
+
+The tested designs do not meet at once: the control's flush count, the
+control's bytes, survival of one fault, and survival of a second fault in the
+next interval after a recovery cut before it wrote. This is a tested result,
+not a proof of a lower bound.
+
+### Conditional ranking, only if the owner adopts G2
+
+This ranking is conditional and uses G2 results. It is not a ranking under
+the accepted policy.
+
+1. **A2**, on evidence: no violation in 1,022,767 states (F1) and 4,063,292
+   (G2), the smallest layout change, and no ring position that file content
+   can occupy. It costs one flush per commit and misses every deterministic
+   flush row.
+2. **P2**, on cost: it keeps every flush row and the one-flush `DATA_CHECK`
+   order, at +8 KiB per commit. Its G2 run shows no loss, retired return or
+   mixed homes in 68,084,237 states. It changes the ring layout, the
+   position arithmetic, the floor range and the capacity of a transaction,
+   and it has no targeted H traces. Its F2 run did not finish.
+3. **B2**: the largest byte cost, half the ring, and it fails the
+   two-maximal-transaction rule at `J = 512`. It has no G2 run.
 
 Rejected: A1, A2s, B1 ([rejected designs](#45-rejected-designs)).
 
-**Smallest conflicting requirements.** No tested design meets all of: an
-acknowledged commit at the control's flush count, at the control's bytes,
-and survival of one lost ring block. A design with one fewer flush needs
-redundancy, which costs at least two blocks in the tested layouts. A design
-with fewer bytes needs an ordering barrier, which costs one flush. This is
-a tested result, not a proof of a lower bound. The tradeoff is
-**flushes against bytes**, and PERF2 puts the cost of a flush far above
-the cost of a few kilobytes on that guest. That is an estimate from one
-guest, and this paper does not rely on it.
+### The fallback table
 
-### Proposed fallback table
-
-For the owner's approval. It applies to A2, with B2 and P2 in the last
-column where they differ.
-
-| Condition at restart | Outcome | Writes |
-| --- | --- | --- |
-| Two valid slots, adjacent pair | Select the newer | per recovery |
-| One valid slot, witness epoch not above its epoch | Select it; witness and ring decide | per recovery |
-| One valid slot, witness epoch exactly one above | Select it; accept only `<= w`; history beyond is retired | per recovery |
-| Witness epoch more than one above | Refuse, "witness epoch jump" | none |
-| Both slots unusable | Refuse, "no valid tail" | none |
-| Contradictory pair or copies | Refuse, "tail pair" or "tail copies differ" | none |
-| Mandatory transaction missing or its image failing | Refuse, "accepted transaction missing" or "image failure" | none |
-| Valid descriptor beyond a gap | Refuse. No replay across the gap | none |
-| Later-epoch descriptor at a reused position | Refuse, "future epoch" | none |
-| Reverted stale slot, latest intact | A2: refuse "tail pair". B2, P2: select the latest | none (A2) |
+There is one fallback table: the [Q7 table](#34-q7-the-tail-fallback-policy-for-each-candidate)
+in section 3.4. It covers the control, A2 and the mirrored-tail candidates,
+including the witness epoch jump, the active floor and the mirrored tails.
+The owner has not approved it.
 
 ### Remaining counterexamples
 
-- Two faults in two intervals with no completed repair between them: loss
-  of acknowledged history for every tested design (A2, F2).
+- Two faults in two intervals with the first recovery cut before it wrote:
+  loss of acknowledged history for A2 (exhaustive), and for B2 and P2 by the
+  direct paired trace.
 - A refused group stays unprotected, and faults accumulate across restarts.
+  The model does not cover it.
 - The newest acknowledged `DATA_CHECK` transaction after damage to external
   data stays the documented window for the control, B2 and P2.
 - Hybrid: nothing here makes hybrid safe.
-- Not run: B2 under F2 and G2, P2 under F2, more than three commits, grouped transactions,
-  wrap with variable-length transactions, `J = 512`.
+- Not run: B2 under F2 and G2, P2 under F2, more than three commits, grouped
+  transactions, wrap with variable-length transactions, `J = 512`, torn
+  ring blocks.
 
 ### Owner decisions
 
-1. **Mechanism for Q6.** A2, P2, B2, or none yet. This paper recommends
-   neither as approved.
-2. **Guardrail amendment.** A2 needs the flush rows relaxed (3/2, 2/2
-   for rename) and the byte rows raised by 4 KiB. P2 needs the byte rows
-   raised by 8 KiB. B2 needs 12 to 16 KiB. This paper edits no threshold.
-3. **Independence rule.** Accept "faults separated by a completed repair"
-   as the guarantee, and the outside-guarantee window of section 1.1.
-4. **Q7 policy.** Accept or amend the fallback table above.
+1. **The policy gap.** Accept G2 as the guarantee, ask for a design that
+   survives F2, or leave Q6 open. This paper changes no policy.
+2. **Mechanism for Q6**, if G2 is accepted: A2, P2, B2 or none yet.
+3. **Guardrail amendment.** A2 needs the flush rows relaxed and the byte rows
+   raised by 4 KiB. P2 needs the byte rows raised by 8 KiB. B2 needs 12 to 16
+   KiB. This paper edits no threshold.
+4. **Q7 policy.** Accept or amend the table in section 3.4.
 5. **`DATA_CHECK` window.** Keep the documented window, or accept that A2
    closes it for acknowledged transactions.
-6. **Capacity.** A2 and P2: `J` counts the new blocks, `R = J - 4`. B2:
-   raise the minimum `J` to 1,008 or cut the largest transaction.
-7. **Evidence still wanted before approval.** Targeted P2 traces, B2 under
-   G2, P2 and B2 under F2, and larger bounds.
-8. **Hybrid.** Stays disabled; its requirements are unchanged.
+6. **Capacity and the data cap.** A2 and P2: `J` counts the new blocks,
+   `R = J - 4`. B2: raise the minimum `J` to 1,008 or cut the largest
+   transaction. Keep the external data cap at `J - 2`, or change it.
+7. **Copy identity**, if redundancy is chosen: the logical copy convention
+   or physical resealing with a canonical identity ([section 3.6](#36-identity-of-copies)).
+8. **Evidence still wanted before approval.** Targeted P2 traces, B2 under
+   F2 and G2, P2 under F2, torn ring blocks and larger bounds.
+9. **Hybrid.** Stays disabled; its requirements are unchanged.
 
 ### Layout fields affected
 
@@ -858,11 +1149,12 @@ All of them provisional until the freeze. None is encoded anywhere.
 
 | Field | A2 | B2 | P2 |
 | --- | --- | --- | --- |
-| Journal region size and `R` | `R = J - 4` | `R = (J - 4) / 2` per copy | `R = J - 4` |
+| Journal region size and `R` | `R = J - 4` | `R = floor((J - 4) / 2)` per copy | `R = J - 4` |
 | Tail slots | unchanged | two mirror slots `TM`, `TM2` | the same |
-| Witness blocks `W0`, `W1`, record, epoch rule | new | none | none |
+| Witness blocks `W0`, `W1`, record, checksum, epoch rule | new | none | none |
 | Descriptor position arithmetic | unchanged | mirror offset | `n + 3` positions, `D'` at `pos + 1` |
-| Parity block and descriptor entry checksum use | none | none | new |
+| Parity block and entry-checksum use | none | none | new |
+| Envelope address rule for copies | none | logical convention or resealing | the same |
 | Install floor range `c < a <= c + floor(R / L)` | `L = 2` | `L = 2` | `L = 4` |
 | Header probe | counts witness blocks | counts mirrors | counts mirrors |
 | Codec vectors | witness vectors | mirror vectors | parity and mirror vectors |

@@ -165,13 +165,15 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   [Q6 and Q7 decision paper](q6-q7-decision.md), 2026-12-21. It states the
   [contract](q6-q7-decision.md#1-contract), the
   [paired histories](q6-q7-decision.md#2-ambiguity) that no rule over the
-  surviving bytes can tell apart, three candidates and the rejected ones
+  surviving bytes can tell apart, the candidates and the rejected ones
   ([candidates](q6-q7-decision.md#3-candidates)), a Q7 policy for each,
   bounded-model [evidence](q6-q7-decision.md#4-evidence), the
   [pricing](q6-q7-decision.md#5-pricing) against the deterministic limits,
-  and a [ranked recommendation](q6-q7-decision.md#recommendation). No
-  candidate meets every deterministic limit, so the result is a tradeoff for
-  the owner. Verifies a bounded abstract model and arithmetic only. Excludes
+  and the [result](q6-q7-decision.md#recommendation). **No tested
+  candidate meets the accepted policy** when faults fall in two restart
+  intervals with the first recovery cut before it writes. A ranking exists
+  only under a weaker, conditional guarantee the owner has not adopted, and
+  no candidate meets every deterministic limit. Verifies a bounded abstract model and arithmetic only. Excludes
   the owner's choice, codecs, replay, FSCK, crash tests, measurements and
   any code, CI, dependency or threshold change.
 - [ ] **AFS-FORMAT1 Q6 mechanism and tail fallback (owner decision)** —

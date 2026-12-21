@@ -54,8 +54,9 @@ accepted the [checksum coverage correction](format1.md#checksum-coverage)
 and [amendment A1](format1.md#a1-review-follow-up) on 2026-12-21 and chose
 R2 and F1 ([A1 decisions](format1.md#a1-decisions)). The Q6 mechanism and
 the tail-fallback policy, Q7, are open and gate the freeze. The
-[decision paper](q6-q7-decision.md) evaluates the candidates and recommends
-a ranking, and the owner has not decided. Q8, retaining
+[decision paper](q6-q7-decision.md) evaluates the candidates, finds none that meets
+the accepted policy under faults in two restart intervals, and ranks them only
+under a conditional guarantee. The owner has not decided. Q8, retaining
 or rereading images in recovery, was decided on 2026-12-21: retention,
 which changes no layout.** The
 [mainline track](#mainline-track) sets the current order. The tables below

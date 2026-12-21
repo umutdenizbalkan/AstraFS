@@ -56,8 +56,9 @@ track](roadmap.md#mainline-track) adds the [kernel entry gates](#mainline-entry)
   restore retired history or mix homes. The
   [Q6 policy](format1.md#journal-damage-after-acknowledgement) forbids that
   loss but no mechanism is approved yet. The
-  [decision paper](q6-q7-decision.md) evaluates three candidates, and none
-  meets every deterministic limit. The
+  [decision paper](q6-q7-decision.md) evaluates three candidates. None meets the
+  accepted policy when faults fall in two restart intervals, and none meets
+  every deterministic limit. The
   [tail-fallback](format1.md#tail-fallback) policy is open. Both gate the
   format freeze. Recovery memory against reads (Q8) is decided: retention, with a typed
   resource error and no fallback to rereading. Raw hybrid

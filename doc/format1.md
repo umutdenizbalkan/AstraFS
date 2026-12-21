@@ -3092,8 +3092,9 @@ the dated notes, until the owner decides otherwise.
   are in [journal damage after acknowledgement](#journal-damage-after-acknowledgement).
   A separate evaluation in the [work checklist](TODO.md) compares
   independent durable commit evidence with redundancy. The
-  [Q6 and Q7 decision paper](q6-q7-decision.md) delivers it, with a ranked
-  recommendation. The mechanism choice stays with the owner.
+  [Q6 and Q7 decision paper](q6-q7-decision.md) delivers it. No tested
+  candidate meets the accepted policy under faults in two restart intervals.
+  The mechanism choice stays with the owner.
 - **Q7 Tail fallback.** Selecting the older tail is right after a torn
   publication and can be wrong after a lost write. Under R2, a lost write
   that reverts the newest tail can bring retired history back, with bytes
