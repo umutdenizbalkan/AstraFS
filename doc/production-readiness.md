@@ -25,8 +25,9 @@ track](roadmap.md#mainline-track) adds the [kernel entry gates](#mainline-entry)
   format is accepted from untrusted media. Corrupt input must return an
   error without a panic, a hang, unbounded allocation or out-of-bounds
   access. Probe must refuse `J * N` above 65,536 before replay
-  ([recovery bounds](format1.md#recovery-bounds)). No format-2 decoder
-  exists yet.
+  ([recovery bounds](format1.md#recovery-bounds)), and unsupported feature
+  and digest algorithm combinations ([feature flags](format1.md#feature-flags)).
+  No format-2 decoder exists yet.
 - [ ] Demonstrate atomic publication, restart and safe block reuse for
   multi-page metadata and incremental transactions. [CORE8](core8.md#verification)
   covers bounded full snapshots in the simulator and Linux image tests.
@@ -40,6 +41,13 @@ track](roadmap.md#mainline-track) adds the [kernel entry gates](#mainline-entry)
   surviving bytes in a test filesystem. [LINUX2](linux2.md#failure-matrix)
   adds one-shot faults at each phase, caller and shutdown sync failures and
   recovery predicted from the surviving bytes. No device has been tested.
+  For format 2, a [restart model](format1-model.md) found three restart
+  defects in the design before any code: a discarded transaction that can
+  return, replay acting on blocks still in the device cache after a kernel
+  crash, and mixed homes after a partial installation or an interrupted
+  replay. [A1](format1.md#a1-review-follow-up) proposes rules for all
+  three. Two of its mechanisms are open, and the model is not evidence for
+  any implementation.
 - [x] Ship [read-only consistency diagnosis](fsck.md#verification) for
   single-group v1–v3 images.
 - [x] Check [v4 group ownership](group1.md#verification) in read-only
@@ -57,9 +65,11 @@ track](roadmap.md#mainline-track) adds the [kernel entry gates](#mainline-entry)
   INTEGRITY1 passes, with an option to turn them off. This gate stays open
   until the format freezes after META2a. A proposed
   [checksum coverage](format1.md#checksum-coverage) correction awaits owner
-  review. It leaves open whether file blocks that end with their own CRC32C,
-  which share one digest per binding, need a different digest
-  ([Q2](format1.md#open-review-items)).
+  review. Under it, file blocks that end with their own CRC32C share one
+  digest per binding ([Q2](format1.md#open-review-items)). Proposed
+  [amendment A1](format1.md#a1-review-follow-up), on the owner's direction
+  and awaiting acceptance, replaces the data digest with XXH64 and keeps
+  CRC32C for metadata. No digest is implemented or measured.
 - [ ] Ship file-data checksums. Verify detection on read, atomic
   publication with data and ownership, scrub, offline checks, CPU cost
   and space accounting against the [FORMAT1 guardrails](format1.md#performance-guardrails).
