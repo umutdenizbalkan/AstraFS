@@ -3,14 +3,18 @@
 **This is a design only.** No encoder, decoder, mount path or test
 implements it. Existing images keep their current formats and behavior.
 The owner recorded the [decisions](#decisions) on 2026-12-18, so this
-specification is the freeze candidate. The format is frozen only after
-META2a's codecs and golden vectors confirm the layout. The
-[FSTESTS1 baseline](fstests1.md) is recorded. A proposed correction of
-the [checksum coverage](#checksum-coverage), dated 2026-12-21, awaits owner
-review. The [review follow-up](#a1-review-follow-up), amendment A1 of the
-same date, applies the owner's direction on the open items Q1 to Q3 and
-awaits acceptance. It leaves two choices open, Q4 and Q5. META2a starts
-after that review.
+specification is the freeze candidate. The [FSTESTS1 baseline](fstests1.md)
+is recorded. On 2026-12-21 the owner accepted the
+[checksum coverage](#checksum-coverage) correction and the
+[review follow-up](#a1-review-follow-up), amendment A1, with
+clarifications. The owner also chose an epoch to retire discarded history
+and an install floor to cover installation, and set the policy for journal
+damage after acknowledgement ([A1 decisions](#a1-decisions)). META2a's
+provisional codecs may now be written and reviewed. The format is frozen
+only after codecs and golden vectors confirm the layout, a reviewed
+mechanism meets the damage policy (Q6), and a tail-fallback policy is
+documented with restart evidence (Q7). Until then a review may still
+change the layout ([implementation plan](#implementation-plan)).
 
 Format 2 stores metadata in on-disk trees that are loaded on demand. It
 writes file data outside the journal and adds a 64-bit digest for every
@@ -168,19 +172,25 @@ KCORE1:
 
 ## Checksum coverage
 
-**Proposed correction, 2026-12-21, awaiting owner review.** This section
+**Accepted 2026-12-21** ([A1 decisions](#a1-decisions)). This section
 replaces the earlier wording, under which a journal entry stored the
 CRC32C of a whole 4,096-byte image and a chain held the CRC32C of the
-previous descriptor without naming the bytes. It is not an owner decision
-and does not freeze the layout. Field sizes and offsets are unchanged.
-[D13](#d13-checksum-coverage) gives the rationale. The
+previous descriptor without naming the bytes. The owner accepted
+[D13](#d13-checksum-coverage) with both corrections in
+[A1](#a1-review-follow-up): rows C1 to C7 stay CRC32C with the masking and
+independent checks below, and C8 becomes XXH64, which changes the size and
+offsets of the data digests. Acceptance does not freeze the layout
+([implementation plan](#implementation-plan)). The
 [coverage vectors](format1-crc.md) give reference values and negative
-cases. The [review follow-up](#a1-review-follow-up) keeps rows C1 to C7 and
-changes C8 to XXH64. That changes the size and offsets of the data digests.
+cases.
 
 This table is the only definition of what each checksum covers. Other
-sections refer to its rows. Offsets in C4 are relative to the record and
-all others to the block.
+sections refer to its rows. Offsets in C4 are relative to the inode record.
+Offsets in C8 are relative to the start of the mapping item's payload: the
+offset its slot names in a slotted leaf, or the byte after its 8-byte key
+in a data fork. All other offsets are relative to the block. C2 of a tail
+record covers its epoch and install floor, and C2 of a descriptor covers
+its epoch ([journal version 5](#journal-version-5)).
 
 | Row | Check | Stored at | Value |
 | --- | --- | --- | --- |
@@ -191,7 +201,7 @@ all others to the block.
 | C5 | Chain: descriptor `[64, 68)`, tail record `[80, 84)` | as listed | `LE32(CRC32C(P[0, 4092)))` for the predecessor descriptor `P`: the value its C2 check verified. 0 when the predecessor is checkpoint sequence 1 |
 | C6 | Descriptor entry `i`, kind 1 | `[88 + 16i, 92 + 16i)` | the image's canonical checksum: C3 for an inode leaf, C2 otherwise. It equals the image's own `[4092, 4096)` |
 | C7 | Descriptor entry `i`, kind 2 | `[88 + 16i, 92 + 16i)` | `LE32(CRC32C(image[0, 4096)))`. Kind 2 needs `INTEGRITY` and a verified C8 digest in the same transaction ([A1](#a1-review-follow-up)) |
-| C8 | Data digest `j` of a written item | item `[32 + 8j, 40 + 8j)` | `LE64(XXH64(binding \|\| block[0, 4096)))`, seed 0, one 4,160-byte message ([digest and binding](#digest-and-binding)). The first correction kept `LE32(CRC32C(...))` at `[32 + 4j, 36 + 4j)`; A1 replaces it |
+| C8 | Data digest `j` of a written item | item payload `[32 + 8j, 40 + 8j)` | `LE64(XXH64(binding \|\| block[0, 4096)))`, seed 0, one 4,160-byte message ([digest and binding](#digest-and-binding)). The first correction kept `LE32(CRC32C(...))` at `[32 + 4j, 36 + 4j)`; A1 replaces it |
 
 A block's canonical checksum is its C1, C2 or C3 value. Slot `i` of an
 inode leaf occupies `[64 + 256i, 320 + 256i)`, so its record CRC lies at
@@ -380,7 +390,7 @@ fields are 64-bit because `M` exceeds 2^32 in groups above about 500 PiB.
 | incompat | 2 | `NOCOW` | Inode flag `NOCOW` is allowed. Reserved, undefined until the owner enables it ([O1](#o1-overwrite-guarantee)) |
 | incompat | 3 | `DELTA_LOG` | Byte-range journal items. Reserved, undefined ([D6](#d6-metadata-updates)) |
 | incompat | 4 | `DATA_CHECK` | Transactions may commit with their new data in one flush. Replay verifies that data ([data-check commits](#data-check-commits)). Requires `INTEGRITY` |
-| incompat | 5 | `DATA_XXH64` | Data digests are XXH64, algorithm 2 at header offset 105. Set exactly when `INTEGRITY` is set. Proposed in [A1](#a1-review-follow-up) |
+| incompat | 5 | `DATA_XXH64` | Data digests are XXH64, algorithm 2 at header offset 105. Set exactly when `INTEGRITY` is set. Accepted with [A1](#a1-review-follow-up) on 2026-12-21 |
 | ro_compat | 0 | `QUOTA` | Quota tree and nonzero project IDs. Reserved for POSIX2 |
 
 Format 2 defines no compat bits. Compat bits are for hints that older
@@ -744,8 +754,14 @@ and 8. A data fork shortened to `8a` bytes by an attribute fork at offset
 `a` holds one item of up to `a - 5` blocks, or two items of up to `a - 10`
 blocks together. A file that needs more moves to a tree. In a slotted leaf
 a 64-block item takes 556 bytes with its 12-byte slot, so seven fit in the
-4,028-byte body instead of 13. Splitting an item adds 44 bytes, a payload
-header and a slot, whatever the digest size. These are calculations.
+4,028-byte body instead of 13. They use 3,892 bytes. The remaining 136
+bytes hold one more item of up to 11 blocks, 132 bytes, so the densest leaf
+of written items uses 4,024 of the 4,028 body bytes and maps 459 blocks.
+Splitting an item adds 44 bytes, a payload header and a slot, whatever the
+digest size. An item's logical cost is its payload and slot, `44 + 8n`
+bytes. The space a leaf allocates is the whole 4 KiB block, shared by the
+blocks its items map ([space accounting](#space-accounting)). These are
+calculations.
 
 The allocation generation is the sequence of the transaction that
 allocated the blocks. The data generation is the sequence of the
@@ -780,11 +796,13 @@ so the 64-block limit on items with digests does not cap a mapping at
 256 KiB. Digests stay per item, and the read path checks each block against
 its own item. To bound the work done under the mapping lock, a query
 visits at most 16 leaves after the first. It then returns what it has, and
-the caller asks again from there. With full leaves of 64-block items one
-answer can reach 29.75 MiB. This is a calculation: 17 leaves of 7 items,
-each item 556 bytes with its slot. With 4-byte digests it was about
-55 MiB, from 13 items of 300 bytes. A caller may trim the answer to its own
-range.
+the caller asks again from there. The limit counts leaves, 17 in all. It is
+not a byte cap. Seventeen leaves of seven 64-block items map 7,616 blocks,
+so such an answer can reach 29.75 MiB. Seventeen of the densest leaves map
+7,803 blocks, about 30.48 MiB. Leaves with fewer or smaller items reach
+less. With 4-byte digests the first example was 55.25 MiB, from 13 items of
+300 bytes per leaf. These are calculations. A caller may trim the answer to
+its own range.
 
 Under FUSEIOMAP1, each new mapping is a round trip from the kernel to the
 server. A query that stopped at item boundaries would cost one round trip
@@ -855,22 +873,79 @@ s+J`, and positions wrap. A transaction is one descriptor followed by
 ### Tail record
 
 ```text
-Offset  Size  Field             Rule
-0       64    envelope          AFS2JTAL; address s+1 for A, s+2 for B;
-                                generation = checkpoint sequence c
-64      8     checkpoint count  k >= 1; A holds even k, B holds odd k
-72      8     next position     ring position of descriptor c + 1
-80      4     chain             C5: checksum of descriptor c; 0 when c = 1
-84      4     flags             bit 0 clean: summaries and free count exact
-88      4004  reserved          zero
-4092    4     CRC32C            C2
+Offset  Size  Field              Rule
+0       64    envelope           AFS2JTAL; address s+1 for A, s+2 for B;
+                                 generation = checkpoint sequence c
+64      8     publication count  k >= 1; A holds even k, B holds odd k
+72      8     next position      ring position of descriptor c + 1
+80      4     chain              C5: checksum of descriptor c; 0 when c = 1
+84      4     flags              bit 0 clean: summaries and free count exact
+88      8     epoch e            0 at format; only a final recovery tail
+                                 advances it, by exactly 1
+96      8     install floor a    0: no installation pending; otherwise
+                                 c < a <= c + floor((J - 2) / 2)
+104     3988  reserved           zero
+4092    4     CRC32C             C2
 ```
 
-Format writes B with `k = 1` and `c = 1` and zeroes A. All transactions
-up to `c` are installed at their homes. Each checkpoint increments `k`,
-so it always overwrites the older copy. The parity of the sequence `c`
-cannot select the slot: two checkpoints in a row may both end on an even
-sequence, and the second would overwrite the only recent tail.
+The epoch and the install floor are `LE64` values in bytes that were
+reserved before the [decisions of 2026-12-21](#a1-decisions). A tail with
+both at zero has the same bytes as before, so the
+[existing fixtures](format1-crc.md#fixtures) keep their values. C2 covers
+both fields, as it covers every byte before the checksum. A floor above the
+bound cannot be valid: every transaction takes at least two ring blocks.
+
+**Publications.** Every tail write is a publication. It takes `k + 1`,
+where `k` is the selected tail's count, and goes to the slot whose parity
+`k + 1` names. That slot never holds the selected tail. Each publication is
+flushed before the next one starts. There are three kinds:
+
+| Kind | Written by | `c`, next position, chain | Epoch | Floor |
+| --- | --- | --- | --- | --- |
+| Floor record | A checkpoint or recovery, before its first home write | Unchanged from the selected tail | Unchanged | The newest sequence it will install |
+| Checkpoint tail | A checkpoint, after its homes are durable | The newest installed transaction | Unchanged | 0 |
+| Final recovery tail | Every writable recovery, last | The newest accepted transaction, or unchanged | `e + 1` | 0 |
+
+Format writes B with `k = 1`, `c = 1`, next position `s + 3`, chain 0,
+epoch 0 and floor 0, and zeroes A. All transactions up to `c` are installed
+at their homes. The parity of the sequence `c` cannot select the slot: a
+floor record keeps `c`, and two checkpoints in a row may both end on an
+even sequence. Only `k` selects.
+
+#### Selecting a tail
+
+Each slot is in one of three states:
+
+| State | Test | Treatment |
+| --- | --- | --- |
+| Blank | All 4,096 bytes are zero | Absent |
+| Invalid | Not blank, and fails C2, the envelope, the parity of `k`, a reserved byte or the floor bound | Absent and reported |
+| Valid | Passes every check | Candidate |
+
+- **No valid slot.** If both slots are blank the group is not formatted.
+  Otherwise replay refuses.
+- **One valid slot.** Replay uses it. This is the state after format, with
+  A blank, and after a torn publication. What a sole tail can prove is
+  limited ([tail fallback](#tail-fallback)).
+- **Two valid slots.** The one with the larger `k` is selected and the other
+  is stale. The pair is contradictory, and replay refuses, unless:
+  - the stale slot holds `k - 1`;
+  - the selected `c` is at least the stale `c`;
+  - the selected epoch equals the stale epoch, or exceeds it by 1 with
+    floor 0;
+  - a selected floor record keeps the stale slot's `c`, next position,
+    chain and epoch, and its floor is at least the stale floor when that is
+    nonzero;
+  - a selected tail with floor 0 after a stale floor record has `c` at
+    least that floor.
+- **Exhausted.** Neither `k` nor the epoch wraps. A writable recovery
+  whose floor record or final recovery tail would need a value above
+  `2^64 - 1` refuses before any write and names the field. A read-only
+  check proceeds and reports it. A writer that reaches the limit stops
+  publishing and reports it.
+
+A refusal here writes nothing. The [vectors](format1-crc.md#epoch-and-install-floor-vectors)
+give valid and contradictory pairs.
 
 ### Descriptor
 
@@ -882,7 +957,7 @@ Offset    Size  Field       Rule
                             descriptor after the tail, the tail's chain
 68        2     flags       bit 0 data check, only with DATA_CHECK; other bits zero
 70        2     data count  with bit 0: 1 ..= 256 data blocks to verify; else 0
-72        8     reserved    zero
+72        8     epoch       the epoch of the tail that admitted the writer
 80 + 16i  8     home i      anchor, bitmap or dynamic area; unique in the transaction
 88 + 16i  4     image CRC   kind 1: the image's canonical checksum (C6);
                             kind 2: CRC32C of image [0, 4096) (C7)
@@ -890,6 +965,13 @@ Offset    Size  Field       Rule
 93 + 16i  3     reserved    zero
 4092      4     CRC32C      C2
 ```
+
+The epoch takes bytes that were reserved, so a descriptor with epoch 0 has
+the same bytes as before, and C2 covers it. The writer stamps every
+descriptor with the epoch of the final recovery tail that admitted it.
+Checkpoints keep the epoch, so the writer's descriptors share one epoch
+until the next writable recovery
+([discarded history](#discarded-history)).
 
 A metadata image passes the [image check](#journal-checksums) first: its
 recomputed canonical checksum equals both its stored checksum and the
@@ -934,16 +1016,17 @@ abandoned history.
 - **Valid successor.** A block is a valid successor of descriptor `t` when
   it passes C2 and the descriptor's envelope and body checks, was read at
   the expected position after `t` and holds that address, names this volume
-  and group, carries sequence `t + 1` and stores `t`'s verified checksum as
-  its chain. For the first descriptor after the tail, the tail supplies the
-  expected position, the sequence `c + 1` and the chain. The test does not
-  include the successor's images.
+  and group, carries the selected tail's epoch and sequence `t + 1`, and
+  stores `t`'s verified checksum as its chain. For the first descriptor
+  after the tail, the tail supplies the expected position, the sequence `c
+  + 1` and the chain. The test does not include the successor's images.
 - **Ring reuse.** Positions before the tail's next position may hold blocks
   from earlier laps. Replay reads forward from the tail. It takes each
   expected chain from the tail or from the descriptor it verified just
-  before. A descriptor from an earlier lap carries a smaller sequence and
-  ends the scan. A descriptor from an abandoned history, left behind when
-  an earlier replay stopped before it, needs the rules below.
+  before. A descriptor from an earlier lap carries a smaller sequence or an
+  earlier epoch and ends the scan. So does a descriptor from an abandoned
+  history, left behind when an earlier replay stopped before it: the final
+  recovery tail of that replay advanced the epoch.
 - **Writer.** The writer keeps the checksum of its newest descriptor in
   memory for the next chain. A checkpoint through sequence `c` writes
   descriptor `c`'s checksum into the tail. The tail that replay writes
@@ -952,16 +1035,21 @@ abandoned history.
 
 **Chain conflict.** The first correction treated a descriptor at the
 expected position with sequence `t + 1` but another chain like any failing
-descriptor: replay stopped there and counted `t` as the newest. Under the
-Q3 direction in [A1](#a1-review-follow-up), such a block is a chain
-conflict. It passes C2 and the descriptor's envelope and body checks, names
-this volume and group, holds the expected address and carries the expected
+descriptor: replay stopped there and counted `t` as the newest. Decided
+2026-12-21 ([A1 decisions](#a1-decisions)): such a block is a chain
+conflict when it carries the current epoch. It passes C2 and the
+descriptor's envelope and body checks, names this volume and group, holds
+the expected address and carries the selected tail's epoch and the expected
 sequence, but stores another chain. Replay then returns a typed chain
 conflict and refuses the group. The report names the position, the
-sequence, the expected chain and the stored chain.
+sequence, the expected chain and the stored chain. A block with an earlier
+epoch is retired history, and one with a later epoch refuses as a future
+epoch.
 
 - Replay checks the position after each descriptor before it decides that
-  the descriptor is the newest, and before it installs anything. The same
+  the descriptor is the newest, and before it installs anything. The whole
+  classification ends before recovery's first write
+  ([commit and selection](#commit-and-selection)). The same
   rule applies to the first descriptor after the tail, whose expected chain
   is the tail's, and across a ring wrap.
 - The conflicting descriptor proves neither that its predecessor was
@@ -979,19 +1067,21 @@ Other blocks at the expected position keep their own rules:
 | --- | --- |
 | Zero, an empty slot | End of the ring. The previous descriptor is the newest |
 | Fails C2 or the envelope check, a recognizable incomplete end | End of the ring |
-| Valid descriptor with a smaller sequence, an earlier lap | End of the ring |
-| Valid descriptor from an earlier epoch, only if R2 is chosen ([Q4](#open-review-items)) | End of the ring: retired history |
+| Valid descriptor from an earlier epoch | End of the ring: retired history or an earlier lap |
+| Valid descriptor from a later epoch | Refuse: future epoch. A newer tail existed and is gone, or the ring was altered |
+| Valid current-epoch descriptor with a smaller sequence, an earlier lap | End of the ring |
+| Valid current-epoch descriptor with a larger sequence | End of the ring under the current rules. It never occurs without a fault and is evidence of a lost tail ([tail fallback](#tail-fallback)) |
 | Read I/O error | Recovery stops with a typed I/O error, writes nothing and may be retried. It is neither an end of the ring nor a failed check |
 | Valid successor whose own images or data later fail | It still proves that its predecessor was followed. It is then judged as a transaction: discarded if it is the newest, refused if it is itself followed |
-| Chain conflict | Refuse |
+| Current-epoch chain conflict | Refuse |
 
 **Abandoned history.** With honest flushes, abandoned history is at most
 the one transaction that replay discarded as the newest. The writer issues
 descriptor `t + 2` only after the flush of `t + 1` returns, so nothing valid
 lies beyond a transaction that replay may discard. That discarded
-descriptor carries the next sequence and the tail's chain, so it is a valid
-successor, not a conflict, until it is retired. Without retirement it can
-pass again ([discarded history](#discarded-history)). A chain conflict
+descriptor carries the next sequence and the tail's chain. The final
+recovery tail retires it by advancing the epoch
+([discarded history](#discarded-history)). A chain conflict
 therefore needs damage after a flush, a device that broke its flush
 promise, a writer fault or deliberate modification. The
 [restart model](format1-model.md) found no conflict without damage, and
@@ -1005,35 +1095,83 @@ stay inaccessible until an offline salvage, which is later work.
 A transaction is committed when its descriptor and all images are
 durable, and for a data-check transaction its new data blocks too. The
 writer issues them together and then flushes once. It writes the next
-transaction only after that flush returns. Restart:
+transaction only after that flush returns.
 
-1. Read both tail records. A valid copy passes its checksum (C2), the
-   envelope and the parity rule for `k`. If no copy is valid, refuse,
-   unless both blocks are blank (not formatted). If both copies are valid,
-   use the larger `k`. The other copy must hold `k - 1` and a sequence no larger than `c`.
-2. From `next position`, read descriptors in order. Each must be a
-   [valid successor](#predecessor-chain) of the previous descriptor, or of
-   the tail for the first one. Every image must pass its
-   [image check](#journal-checksums) and its own checks. For a data-check
-   transaction, verify its new data blocks
+Every writable open of a group runs recovery, whether or not the group was
+unmounted cleanly. Recovery decides first and writes afterwards. A
+read-only check, the repair preview and FSCK run only the first phase.
+
+**Phase 1, classification.** It reads and never writes.
+
+1. Select the tail ([selecting a tail](#selecting-a-tail)).
+2. From the next position, read descriptors in order and classify the
+   block at each expected position ([predecessor chain](#predecessor-chain)),
+   by epoch, then sequence and chain. Each accepted descriptor is a valid
+   successor of the previous one, or of the tail for the first. Every
+   image must pass its [image check](#journal-checksums) and its own
+   checks. For a data-check transaction, verify its new data blocks
    ([data-check commits](#data-check-commits)).
-3. Stop at the first descriptor that fails. If a descriptor is valid but
-   one of its images fails, discard that transaction. Refuse if a valid
-   successor of the discarded descriptor exists, or if
-   [install evidence](#install-evidence) covers it.
+3. If a descriptor is valid but one of its images fails, discard that
+   transaction. Refuse instead if a valid successor follows it, or if the
+   selected tail's install floor covers it.
 4. If a new data block of a data-check transaction `t` fails its digest,
-   check whether `t` is followed or covered by install evidence. If it is,
-   accept `t` and record each damaged block. Otherwise `t` is the newest
-   transaction, and replay discards it
-   ([data-check commits](#data-check-commits)).
-5. Stop after `J - 2` ring blocks in any case. Refuse if the data counts
-   of the transactions read so far exceed `J - 2`. Refuse on a
-   [chain conflict](#predecessor-chain). A refusal writes nothing.
-6. Before its first write, flush. Retire any discarded transaction
-   ([discarded history](#discarded-history)). Record durable install
-   evidence ([install evidence](#install-evidence)). Install the images of
-   every accepted transaction in order. Recompute the summaries of the
-   installed bitmap blocks. Flush, write the next tail record, then flush.
+   and `t` is followed or covered by the floor, accept `t` and record each
+   damaged block. Otherwise `t` is the newest transaction, and replay
+   discards it.
+5. Stop after `J - 2` ring blocks in any case. Refuse if the data counts of
+   the transactions read so far exceed `J - 2`. Refuse on a chain conflict
+   or a descriptor from a later epoch.
+6. If the selected tail has floor `a`, the accepted transactions must reach
+   `a`. A scan that ends before `a` refuses: covered history is missing.
+
+The decision is a refusal, or an accepted prefix, possibly empty, with at
+most one discarded newest transaction and a list of damaged blocks. A
+refusal, a read-only check and a repair preview issue zero writes and zero
+flushes. On the same bytes they repeat the same classification. A read
+I/O error stops recovery with a typed error and no write. It may be
+retried.
+
+**Phase 2, writes.** Only a writable recovery that phase 1 accepted runs
+it. Let `t` be the newest accepted transaction and `e` the selected epoch.
+
+7. **Fence.** Flush before any write. This makes every block that phase 1
+   read durable, including blocks that a device returned from its volatile
+   cache after a kernel crash. If the fence fails, recovery stops before
+   any write and reports the error.
+8. **Floor.** If `t` is newer than `c` and the selected floor is not
+   already at least `t`, publish a floor record with floor `t`, then
+   flush. It keeps `c`, the next position, the chain and the epoch `e`. If
+   it advanced the epoch, the covered descriptors would carry an earlier
+   epoch than the tail and end the scan, and a crash before the homes
+   would leave a floor whose history replay can no longer find. The
+   [restart model](format1-model.md#decided-rules-2026-12-21) shows that
+   refusal, without any fault.
+9. **Install.** Write the images of every accepted transaction in order,
+   recompute the summaries of the installed bitmap blocks, then flush.
+10. **Final recovery tail.** Publish `c = t`, or the selected `c` if
+    nothing was accepted, with the next position and chain after it,
+    epoch `e + 1` and floor 0, then flush. This retires every descriptor of
+    epoch `e` at or after the new next position
+    ([discarded history](#discarded-history)).
+11. **Admit the writer.** Only now may the writer reuse ring positions or
+    blocks. It stamps new descriptors with `e + 1`.
+
+A discard with nothing to install skips steps 8 and 9. If a flush in steps
+8 to 10 fails, durability is uncertain. Recovery stops, keeps the error
+and admits no writer. The next open classifies the durable bytes again.
+
+#### Crash classification
+
+| Interrupted | Durable state | Next open |
+| --- | --- | --- |
+| Phase 1, or before the fence returns | Nothing written by this recovery | The same classification of the durable bytes. Blocks that existed only in a device cache may be gone, which gives another valid classification |
+| Floor record, before its flush | The selected tail. The target slot holds its old content, a torn block or the floor record | Old content or a torn block: the same tail is selected. The floor record: as the next row |
+| Install, with a floor record or an earlier floor covering `t` | Some homes may hold accepted images | The floor is selected. Its covered transactions still carry epoch `e` and are installed again. A missing or failed covered transaction refuses; covered damaged data installs with the blocks reported |
+| Final recovery tail, before its flush | Homes through `t` are durable | Torn or old content: the floor record or the earlier tail is selected, and installation repeats. The final tail: retired, complete |
+| After the final tail's flush | Complete | The writer runs. A later crash is classified from this tail |
+
+Repeated interruptions repeat the same decision, because no writer runs
+before step 11. Each completed recovery advances the epoch once.
 
 The first flush is part of [A1](#a1-review-follow-up). After a kernel crash
 the device may still hold unflushed blocks in its cache, and replay may
@@ -1052,8 +1190,8 @@ flush returned.
 
 Replay never trusts a home block. It overwrites homes with complete
 images. Repeating an interrupted replay applies the same images again. It
-reads data blocks only to verify them and never copies them. The first
-flush also makes verified data blocks durable, because a device may have
+reads data blocks only to verify them and never copies them. The fence
+also makes verified data blocks durable, because a device may have
 returned them from a volatile cache.
 
 Replay reports every discarded transaction with its sequence and the image
@@ -1064,12 +1202,11 @@ physical block. Neither a discard nor installed damage is ever silent.
 #### Discarded history
 
 When replay discards the newest transaction, its descriptor stays in the
-ring at the tail's next position. Replay then writes a tail with the same
-sequence, next position and chain, so the writer reuses that sequence and
-position. Until a new descriptor durably replaces it, the discarded one is
-again a valid successor. If a later write makes its check pass, a later
-replay installs it. The [restart model](format1-model.md#results) found
-this with honest flushes and no damage:
+ring at the tail's next position, and the writer reuses that sequence,
+that position and the blocks the transaction named. If a later write made
+the discarded transaction's check pass, it would again be a valid
+successor. The [restart model](format1-model.md#results) found this with
+honest flushes and no damage:
 
 1. A data-check transaction for file A commits a descriptor and all
    metadata images, but its new data at block P does not persist. Replay
@@ -1080,35 +1217,136 @@ this with honest flushes and no damage:
    descriptor again, verifies P and installs A, which was reported
    discarded.
 
-[A1](#a1-review-follow-up) requires durable retirement. Replay retires
-every transaction it discards before the writer may reuse any block or ring
-position, and before the new tail record. Retirement shares replay's
-install flush, so it adds no flush. A retirement interrupted by a crash
-leaves either the discarded transaction, which the next replay discards
-again, or its retired form. Both lead to the same state. Its cost appears
-only at recovery and is counted apart from normal commits. Two mechanisms
-remain for review ([Q4](#open-review-items)):
+**Decided 2026-12-21: R2, an epoch** ([Q4](#open-review-items)). The final
+recovery tail advances the epoch. Every descriptor at or after its next
+position then carries an earlier epoch and ends the scan as retired
+history. That covers the discarded transaction, history hidden beyond a
+failed descriptor, and earlier laps. The final tail is flushed before the
+writer is admitted, so nothing reuses a position or block of retired
+history first. Retirement adds no write of its own: every writable
+recovery publishes the final tail anyway. That tail write and its flush,
+with the fence, are the cost, once per writable open and group. They are
+counted at mount, apart from commits and checkpoints. A crash before the
+final tail is durable leaves the earlier tail, and the next recovery
+reaches the same decision, because no writer ran. The discarded bytes stay
+in the ring as evidence until it overwrites them.
 
-- **R1, zero the descriptor.** Replay overwrites the discarded descriptor's
-  ring block with zeros. No format change. It adds one block write per
-  discard and destroys the descriptor, so the evidence survives only in the
-  replay report. It does not cover history beyond a damaged descriptor.
-- **R2, an epoch.** The tail record and every descriptor carry an epoch
-  taken from reserved bytes, for example tail `[88, 96)` and descriptor
-  `[72, 80)`. Each replay that writes a tail increments the epoch, and the
-  writer stamps new descriptors with it. A descriptor from an earlier epoch
-  ends the scan as retired history, and one from a later epoch is refused.
-  This changes the format but adds no I/O. It keeps the discarded bytes as
-  evidence until the ring overwrites them, and it also retires history
-  beyond a descriptor that damage hid.
+| Descriptor epoch versus the selected tail | Outcome |
+| --- | --- |
+| Earlier | End of the ring: retired history or an earlier lap |
+| Equal | The sequence and chain rules decide |
+| Later | Refuse: a newer tail existed and is gone, or the ring was altered |
 
-Skipping the discarded positions instead, by writing a tail whose next
-position lies past them, was also modelled. The sequence stays the same
-across discards, so an old discarded descriptor passes again once the next
-position wraps back to it. The model reached this after two discards in a
-row in a ring of six blocks ([case 6](format1-model.md#counterexamples)).
-A ring of the default size needs many more discards in a row, but it can
-still wrap, so skipping is not proposed.
+Rejected on 2026-12-21: R1, which zeroes the discarded descriptor. It adds
+a write per discard, destroys the evidence and cannot retire history beyond
+a damaged descriptor. Skipping the discarded positions was rejected
+earlier: the sequence stays the same across discards, so an old discarded
+descriptor passes again once the next position wraps back to it. The model
+reached this after two discards in a row in a ring of six blocks
+([case 6](format1-model.md#counterexamples)).
+
+R2 relies on the newest tail. A lost write to that tail can bring discarded
+history back ([tail fallback](#tail-fallback)).
+
+#### Journal damage after acknowledgement
+
+**Policy decided 2026-12-21. The mechanism is open, and it blocks the
+format freeze** ([Q6](#open-review-items)).
+
+- Within the single-fault scope, acknowledged journal history must not
+  disappear under a successful automatic rollback.
+- Where safe recovery is impossible, a specific refusal that preserves the
+  evidence is allowed.
+- Ordinary power cuts with honest flushes must still yield a usable state.
+- The data-check window for the newest transaction's data stays separate
+  and visible ([data-check commits](#data-check-commits)). F1 closes it
+  for a transaction only once a floor that covers it is durable.
+
+The single-fault scope is the one the [restart model](format1-model.md)
+checks. Any number of ordinary crashes, power cuts or kernel crashes with
+honest flushes, may occur, plus at most one fault between two restarts.
+The fault replaces one ring block or one tail slot, after its flush
+returned, with garbage or with its previous durable content, a lost write.
+Damage to homes is detected by C1 to C3 and FSCK, and damage to file data
+is the data-check window or `EIO`. Neither is part of Q6.
+
+The current rules do not meet the policy. Four cases show where:
+
+| Case | An ordinary cut before the acknowledgement leaves it | A lost write after the acknowledgement leaves it | Current rules |
+| --- | --- | --- | --- |
+| Missing newest descriptor | Yes, when the commit flush did not complete | Yes | The bytes are identical in both cases. The scan ends, and the acknowledged transaction disappears |
+| Missing newest image | Yes | Yes | The bytes are identical. Replay discards the transaction |
+| Missing middle descriptor with later history | No: the writer issues `t + 2` only after `t + 1`'s flush | Yes | The scan ends at `t + 1`, and every later transaction disappears. A valid `t + 2` past the gap proves damage or a broken flush promise |
+| Latest tail lost after reuse | No | Yes | A descriptor of the newer epoch at a reused position refuses. Without one, the older tail is selected and nothing shows the loss ([tail fallback](#tail-fallback)) |
+
+Where the bytes are identical, no rule that reads only those bytes can keep
+ordinary power cuts usable and also keep acknowledged history: a refusal
+would refuse ordinary crashes, and a rollback loses the acknowledged
+transaction. Meeting the policy needs evidence that an ordinary cut cannot
+leave. The [restart model](format1-model.md#decided-rules-2026-12-21)
+reproduces each case.
+
+A search past a gap can supply evidence for a refusal. It never gives
+authority to replay across the gap: replay cannot verify the missing
+descriptor's chain or images, so it installs nothing after it. Raw kind-2
+payloads can resemble descriptors, so a block that looks like `t + 2` may
+be file data, and a search must not let file contents refuse an ordinary
+crash. A second copy of each descriptor alone does not protect a missing
+image.
+
+The [work checklist](TODO.md) records a separate evaluation of independent
+durable commit evidence against redundancy. It must state its failure
+assumptions and write order. It must also count false refusals on ordinary
+crashes, bound its reads and give byte and flush budgets. Finally it must
+cover tail fallback and repeated recovery. This specification approves no
+new protocol.
+
+#### Tail fallback
+
+Selecting the older tail when the newer slot is invalid is correct after a
+torn publication. After a lost write, the older tail can be wrong. This
+design test lies outside the fault boundary of the first model, which
+damaged no tail. The [restart model](format1-model.md#decided-rules-2026-12-21)
+reproduces it:
+
+1. Data-check transaction A at position `p` commits its descriptor and
+   images, but its new data at P does not persist. Recovery discards A,
+   publishes the final recovery tail with epoch `e + 1` and flushes.
+2. B reuses P and writes the bytes A intended. Power fails before B's
+   descriptor persists.
+3. Under the new tail, A carries epoch `e` and ends the scan. A stays
+   retired.
+4. One lost write reverts the newest tail slot to its previous content.
+   The older tail, with epoch `e`, is selected. A is a valid successor
+   again, its data check passes, and replay installs A, which it had
+   reported discarded.
+
+The surviving bytes then equal, block for block, those left when A was
+acknowledged and power failed before any checkpoint. A replay that sees
+only those bytes must accept A, or it would lose an acknowledged A in the
+other case. A sole older tail proves what it names: when it was published,
+the transactions through its `c` were installed, or for a floor record
+that their installation through `a` may have begun. It cannot prove that
+no later tail existed. A descriptor of a later epoch proves that one did.
+Its absence proves nothing.
+
+The model found two more cases with one tail fault:
+
+- **An older tail selected.** An ordinary crash tears the newer slot
+  during a publication. One lost write then reverts the older slot to its
+  own previous content. Replay selects a tail two publications old. Its
+  next position holds a current-epoch descriptor with a larger sequence
+  than expected, which ends the scan. The homes then hold a newer state
+  than the tail claims, and acknowledged transactions disappear. No run
+  without a fault found a larger sequence at an expected position, so that
+  block is also evidence of a lost tail.
+- **A stale slot reverted.** One lost write reverts the stale slot to its
+  own previous content. The pair then breaks the rule that the stale slot
+  holds `k - 1`, and replay refuses, although the selected slot is intact.
+
+The tail-fallback policy is open ([Q7](#open-review-items)) and gates the
+freeze. It must say when an older or sole tail may be used, which evidence
+refuses, and what the pair rules require. The same evaluation covers it.
 
 ### Data-check commits
 
@@ -1145,8 +1383,9 @@ the descriptor is, so replay checks it.
   in two-flush order. Replay neither refuses the volume nor drops `t`.
 - **Data failure in the newest transaction.** The crash may have come
   before `t`'s flush, so replay discards `t` and reports the discard,
-  unless [install evidence](#install-evidence) covers `t`. A covered `t` is
-  installed with its damaged blocks reported, as if it were followed.
+  unless the install floor of the selected tail covers `t`
+  ([install evidence](#install-evidence)). A covered `t` is installed with
+  its damaged blocks reported, as if it were followed.
 - **Image failure.** A failed image keeps the existing rule: replay
   discards the transaction, and refuses if it is followed.
 - **Reuse.** A block that a data-check transaction writes or frees
@@ -1194,18 +1433,26 @@ newest in its group. Its new data must be damaged before the group's next
 commit or checkpoint, and the system must restart before either happens.
 Replay then discards it, as if the crash had come before its flush,
 together with every operation that shared it. The [risks](#risks) record
-this window. A checkpoint closes the window only once its
-[install evidence](#install-evidence) is durable. Before that, a discard
-after a partial installation would leave mixed homes.
+this window. A checkpoint closes the window only once its floor record is
+durable ([install evidence](#install-evidence)). Before that, the newest
+transaction can still be discarded, and no home has been written yet. The
+floor does not close the window for transactions committed after it.
 
 ### Install and checkpoint
 
-Installation is deferred and batched. A checkpoint writes the homes of
-all committed transactions, including summaries, and flushes. It then
-writes the tail record for the newest installed sequence, with that
-descriptor's checksum as the chain, and flushes.
-Ring space before the new tail becomes reusable only after that flush. A
-torn tail write therefore falls back to the previous tail, whose ring
+Installation is deferred and batched. A checkpoint through the newest
+committed sequence `a`, with `a` newer than the tail's `c`:
+
+1. publishes a floor record with floor `a`, then flushes;
+2. writes the homes of all committed transactions through `a`, including
+   summaries, then flushes;
+3. publishes a checkpoint tail for `a`, with that descriptor's checksum as
+   the chain, the same epoch and floor 0, then flushes.
+
+Ring space before the new tail becomes reusable only after the last
+flush. A crash before the floor record is durable leaves the earlier tail
+and no home written. After it, the floor covers every transaction through
+`a`. A torn checkpoint tail falls back to the floor record, whose ring
 contents are still intact. A checkpoint runs when the ring passes half
 full, at `syncfs`, at unmount, when pinned memory reaches its budget, and
 before the data counts after the tail would exceed `J - 2`.
@@ -1219,13 +1466,13 @@ in-memory tracking, so the journal has no revoke records.
 
 A redo journal keeps only new images. Once a checkpoint or replay has
 overwritten any home of transaction `t`, Old for `t` can no longer be
-rebuilt. The selection rules can still discard `t` afterwards: a
-data-check failure while `t` is the newest, or a failed image or
-descriptor of `t`, discards it or ends the scan before it. Homes then hold
-part of `t` while replay reports Old. With honest flushes, a checkpoint
-installs only committed transactions, whose blocks are durable, so a plain
-power cut cannot cause this. Damage after the acknowledgement can. The
-[restart model](format1-model.md#results) shows it for this case:
+rebuilt. Without evidence, the selection rules could still discard `t`
+afterwards: a data-check failure while `t` is the newest, or a failed image
+or descriptor of `t`, discards it or ends the scan before it. Homes would
+then hold part of `t` while replay reports Old. With honest flushes, a
+checkpoint installs only committed transactions, whose blocks are durable,
+so a plain power cut cannot cause this. Damage after the acknowledgement
+can. The [restart model](format1-model.md#results) showed it for this case:
 
 - the newest transaction is acknowledged;
 - a checkpoint has written its mapping home but not its bitmap home, and
@@ -1235,33 +1482,39 @@ power cut cannot cause this. Damage after the acknowledgement can. The
 Ignoring the transaction cannot restore the old mapping home. The same
 holds for a replay interrupted after it installed some homes.
 
-[A1](#a1-review-follow-up) requires durable evidence before any
-installation that makes rollback impossible. Replay must then treat every
-transaction the evidence covers as accepted: a data failure installs it
-with the damaged blocks reported, and a failed image, or a scan that ends
-before it, refuses instead of claiming Old. The mechanism is open
-([Q5](#open-review-items)):
+**Decided 2026-12-21: F1, an install floor in the tail record**
+([Q5](#open-review-items)).
 
-- **F1, an install floor in the tail record.** Before writing any home
-  beyond the tail, a checkpoint or replay writes a tail record that keeps
-  the sequence, next position and chain and adds the install floor `a`, the
-  newest sequence it will install, for example at `[96, 104)`. It flushes,
-  installs, flushes and writes the final tail with the floor cleared. This
-  takes reserved bytes and adds one tail write and one flush to every
-  checkpoint, and one to a replay that installs. `syncfs` and unmount
-  therefore wait for one more flush. The deterministic limits of synced
-  operations do not count checkpoints and stay unchanged. Within its
-  bounds, the model found no mixed homes with this rule.
-- **F2, install only followed transactions.** No new field: the evidence
-  is the next descriptor. The newest transaction then stays in the ring
-  until another commit, unmount and `syncfs` need an extra commit to seal
-  it, and the data-check window no longer closes at a checkpoint. Retiring
-  a discarded successor also removes the evidence for its predecessor.
-  Sketched, not carried through the model.
-- **Accept the residual.** Document that damage after the acknowledgement
-  can leave mixed homes after a partial installation, for FSCK to find.
-  This keeps the format but breaks the rule that replay never claims Old
-  when Old cannot be rebuilt.
+- **Content.** A floor record keeps the selected tail's checkpoint
+  sequence, next position, chain and epoch, and sets the floor `a`, the
+  newest sequence the checkpoint or recovery will install. It covers the
+  accepted prefix through `a`. The floor must satisfy
+  `c < a <= c + floor((J - 2) / 2)`.
+- **Order.** The floor record is flushed before any home is written.
+- **Protection.** No publication clears or lowers a floor while it is
+  needed. Only a tail with `c` at least `a` clears it, and only after the
+  homes through `a` are durable. A later floor record may only raise it.
+- **Covered transactions.** Replay treats them as accepted. Missing
+  covered history, or a covered image that fails, refuses with a typed
+  error naming the floor and the sequence where the scan stopped. A covered
+  transaction whose metadata is valid and whose data blocks fail is
+  installed, and those blocks are reported and fail reads with `EIO`.
+- **Data-check window.** A floor closes the window for a transaction only
+  once the floor record that covers it is durable. Before that, damaged
+  data of the newest transaction still discards it.
+
+F1 adds one tail write and one flush to every checkpoint, and to every
+recovery that installs. `syncfs` and unmount each run a checkpoint, so
+each waits for one more flush and one more 4 KiB write. The deterministic
+limits count synced operations, not checkpoints, and stay unchanged.
+META2b reports checkpoint, recovery, `syncfs` and unmount writes and
+flushes separately from commits. Within its bounds, the
+[restart model](format1-model.md#decided-rules-2026-12-21) found no mixed
+homes with this rule unless a tail slot was damaged.
+
+F2, which installs only followed transactions, remains unevaluated.
+Accepting the residual was rejected: it breaks the rule that replay never
+claims Old when Old cannot be rebuilt.
 
 ## Data writes
 
@@ -1491,22 +1744,31 @@ stays in force.
 
 ### Space accounting
 
-Digests count as metadata and are charged to the file's `blocks`. With
-8-byte digests ([A1](#a1-review-follow-up)) a contiguous file needs about
-8.7 bytes of items per 4 KiB data block (0.21%): a 64-block item takes 556
-bytes with its slot. A file with one item per block needs about 53 bytes
-(1.3%): 77 items of 52 bytes fill a leaf. With 4-byte digests these were
-about 4.7 bytes (0.11%) and 49 bytes (1.2%). All are calculations for full
-leaves. Half-full leaves double them.
+Digests count as metadata and are charged to the file's `blocks`. Two
+measures differ. The logical cost of an item is its payload and slot,
+`44 + 8n` bytes with 8-byte digests ([A1](#a1-review-follow-up)). The
+allocated cost divides the whole 4 KiB leaf, with its envelope, trailer and
+unused bytes, among the blocks it maps. Per 4 KiB data block:
+
+| Layout | Logical, 8-byte | Allocated, 8-byte | Logical, 4-byte draft | Allocated, 4-byte draft |
+| --- | ---: | ---: | ---: | ---: |
+| 64-block items | 8.69 B (0.21%) | 9.14 B (0.22%), seven items per leaf | 4.69 B (0.11%) | 4.92 B (0.12%), 13 items per leaf |
+| One item per block | 52 B (1.27%) | 53.19 B (1.30%), 77 items per leaf | 48 B (1.17%) | 49.35 B (1.20%), 83 items per leaf |
+
+The densest 8-byte leaf, 459 blocks, allocates 8.92 B per data block. All
+are calculations for full leaves. Half-full leaves double the allocated
+cost.
 
 Large writes log more mapping leaves. A sequential gibibyte of 64-block
-items fills 586 leaves instead of 316, about 2.3 MiB of leaf writes at
-checkpoint instead of 1.2 MiB. A write chunk still touches at most 32
-mapping leaves ([budgets](#budgets)), which now spans at most 56 MiB of
-full items instead of 104 MiB, so large writes need about twice as many
-chunks. The logged-block bounds per chunk do not change. Small synced
-writes log the same blocks as before: one item of a 4 KiB write fits in
-the mapping leaf it already logs. These are calculations, not
+items fills 586 leaves of seven items, about 2.29 MiB of leaf writes at
+checkpoint, or 572 densest leaves. With 4-byte digests it filled 316
+leaves, about 1.23 MiB. A write chunk still touches at most 32 mapping
+leaves ([budgets](#budgets)). With seven full items per leaf they span 56
+MiB, and densest leaves span at most 57.375 MiB, instead of 104 MiB with 13
+full items per leaf in the draft. Large writes therefore need about twice
+as many chunks. The logged-block bounds per chunk do not change. Small
+synced writes log the same blocks as before: one item of a 4 KiB write fits
+in the mapping leaf it already logs. These are calculations, not
 measurements.
 
 ### Repair policy
@@ -1612,12 +1874,17 @@ maximal transactions because `J >= 512`.
 
 ### Recovery bounds
 
-Per group, replay reads at most `J` ring blocks. With `DATA_CHECK` it
-also reads at most `J - 2` data blocks to verify them. It writes at most
-`J - 2` homes and `S` summary blocks. A mount then reads `S` summary blocks
-for the free count. For the default journal, that is about 4 MiB of ring
-reads per group, plus up to about 4 MiB of data reads with `DATA_CHECK`,
-before summaries. Orphan reclamation is not part of mount.
+Per group, replay reads both tail slots and at most `J - 2` ring blocks.
+With `DATA_CHECK` it also reads at most `J - 2` data blocks to verify them.
+A writable recovery writes at most one floor record, `J - 2` homes, `S`
+summary blocks and one final recovery tail, and issues at most four
+flushes: the fence, one after the floor record, one after the homes and one
+after the final tail. A recovery with nothing to install issues two, the
+fence and the final tail's. A refusal or a read-only check writes and
+flushes nothing. A mount then reads `S` summary blocks for the free count.
+For the default journal, that is about 4 MiB of ring reads per group, plus
+up to about 4 MiB of data reads with `DATA_CHECK`, before summaries. Orphan
+reclamation is not part of mount.
 
 The header rule `J * N <= 65,536` turns this into a bound for the whole
 volume: at most 65,536 ring blocks (256 MiB), plus at most 65,536 data
@@ -1639,9 +1906,10 @@ according to the descriptor flag.
 | Two flushes: data to fresh or unwritten blocks | Old | Old | Old. Free and unwritten blocks may hold any bytes |
 | Two flushes: ring commit, descriptor and images | Old | Redo | Old if any image of the newest transaction fails. Refuse if a valid transaction follows a discarded one |
 | `DATA_CHECK`: data, descriptor and images, one flush | Old | Redo | Old if any image or new data block of the newest transaction fails its check. If a valid descriptor follows, a failed image refuses, and a failed data block installs the transaction with those blocks reported and failing reads with `EIO`. Under [install evidence](#install-evidence) a covered transaction is never Old |
-| Install homes (deferred) | Redo | Redo | Redo overrides any mixture. Replay flushes before its first write, and install evidence must cover the transactions ([A1](#a1-review-follow-up)) |
-| Replay retirement of a discarded transaction (A1) | The discard repeats | Retired | Either outcome; the state is the same ([discarded history](#discarded-history)) |
-| Tail record (deferred) | Redo | Installed | Redo from the older tail. Refuse if neither tail is valid |
+| Floor record, before any home | Redo from the selected tail | Redo, with the floor covering the transactions | Torn: the earlier tail is selected, and no home was written. Recovery's fence precedes it ([crash classification](#crash-classification)) |
+| Install homes (deferred) | Redo | Redo | Redo overrides any mixture. A durable floor covers every transaction whose homes may be written ([install evidence](#install-evidence)) |
+| Checkpoint tail | Redo from the floor record | Installed | Redo from the floor record. Refuse if neither tail is valid |
+| Final recovery tail | Redo from the floor record or the earlier tail; the same decision repeats | Installed, the epoch advanced and discarded history retired | Redo from the older valid slot; the same decision repeats ([discarded history](#discarded-history)) |
 | Caller sync | Installed or Redo | Installed or Redo | No barrier remains for an operation already committed |
 
 An operation is acknowledged after the ring commit flush, which is the
@@ -1674,6 +1942,12 @@ them.
   [allowed combinations](#feature-flags) at probe. Check the data counts
   against 256 per transaction and `J - 2` per ring before reading any data
   block.
+- Check each tail slot's state, the parity of `k`, the floor bound and the
+  pair rules before reading the ring ([selecting a tail](#selecting-a-tail)).
+  Refuse a publication that would need `k` or the epoch above `2^64 - 1`;
+  neither wraps. Refuse a descriptor from a later epoch.
+- Finish classification before any write. A refusal writes and flushes
+  nothing.
 - Return a typed error. Mounts stop writing to a group after a metadata
   error. Data digest errors fail only the affected reads, including damaged
   blocks that replay installs.
@@ -1703,10 +1977,16 @@ it checks:
 
 - both header copies, group rows and feature bits;
 - tail records and the ring, reporting clean, replay required or refusal.
-  Each descriptor is checked as a [valid successor](#predecessor-chain),
-  and each image against its entry ([image check](#journal-checksums)). A
-  chain conflict is a refusal that names the position, sequence, expected
-  chain and stored chain. Repeated checks report it identically.
+  Both tail slots are reported with their state, `k`, `c`, epoch and floor,
+  and a contradictory pair or an active floor is named. Each descriptor is
+  checked as a [valid successor](#predecessor-chain), and each image
+  against its entry ([image check](#journal-checksums)). A chain conflict is
+  a refusal that names the position, sequence, expected chain and stored
+  chain. A descriptor from a later epoch, and covered history that is
+  missing, are refusals that name the position and the values. A valid
+  descriptor found past the end of the scan is reported as evidence, never
+  replayed ([journal damage](#journal-damage-after-acknowledgement)).
+  Repeated checks report each case identically.
   For data-check transactions it applies replay's selection. Damaged
   blocks that replay would install are listed and exit with `corrupt` (4),
   as for `--data`. A newest transaction that replay would discard is
@@ -1729,11 +2009,13 @@ it checks:
 [Repair](repair.md) keeps preview by default and `--apply`. Format 2 adds:
 
 - header restoration from the valid copy, with the copy address corrected;
-- validated replay through journal version 5. The preview lists the
-  transactions replay would discard and the damaged data blocks it would
-  install. `--apply` installs them as replay does, with the same first
-  flush, retirement and install evidence. On a chain conflict the preview
-  reports the conflict and `--apply` refuses without writing or flushing;
+- validated replay through journal version 5. The preview runs phase 1
+  only and writes and flushes nothing. It lists the transactions replay
+  would discard and the damaged data blocks it would install. `--apply`
+  runs both [phases](#commit-and-selection) as replay does: the fence, the
+  floor record, the homes and the final recovery tail. On any refusal,
+  including a chain conflict, the preview reports it and `--apply` refuses
+  without writing or flushing;
 - summary and free count rebuild from the bitmap;
 - bitmap rebuild from ownership, only when every tree validates;
 - offline orphan reclamation.
@@ -1869,13 +2151,14 @@ The [mapping query](#mapping-query) merges adjacent items that are
 contiguous and share a state, so iomap sees one mapping per contiguous run
 rather than one per 256 KiB.
 
-**Amendment proposed 2026-12-21, awaiting acceptance
-([A1](#a1-review-follow-up)):** digests grow to 8 bytes, so a written item
-takes `32 + 8n` bytes. The choice of per-inode trees and inline items
-stands, and so does the 64-block limit. Inline forks hold one item of up to
-9 blocks or two of up to 4 together, a leaf holds seven full items, and one
-mapping answer reaches 29.75 MiB instead of about 55 MiB
-([file mappings](#file-mappings)).
+**Amendment accepted 2026-12-21 ([A1](#a1-review-follow-up)):** digests
+grow to 8 bytes, so a written item takes `32 + 8n` bytes. The choice of
+per-inode trees and inline items stands, and so does the 64-block limit.
+Inline forks hold one item of up to 9 blocks or two of up to 4 together,
+and a leaf holds seven full items. One mapping answer over 17 leaves of
+seven 64-block items reaches 29.75 MiB instead of 55.25 MiB. The query
+still visits at most 17 leaves, and densest leaves reach about 30.48 MiB
+([mapping query](#mapping-query)).
 
 ### D4 Checksum granularity and placement
 
@@ -1898,8 +2181,8 @@ Binding to inode and logical address rules out shared blocks. A future
 reflink or snapshot feature would need a new incompat digest mode bound
 only to the physical address and allocation generation.
 
-**Amendment proposed 2026-12-21, awaiting acceptance
-([A1](#a1-review-follow-up)):** the per-block digest becomes XXH64 of the
+**Amendment accepted 2026-12-21 ([A1](#a1-review-follow-up)):** the
+per-block digest becomes XXH64 of the
 same binding and block, stored as 8 bytes in the item. Granularity,
 binding and inline placement stand. The CRC32C choice above is superseded
 for data because CRC32C digests fail systematically on ordinary
@@ -1989,12 +2272,14 @@ many items stays valid until any of them changes.
 
 ### D13 Checksum coverage
 
-**Proposed 2026-12-21, awaiting owner review:** the table in
+**Proposed 2026-12-21. Accepted 2026-12-21 with both corrections in
+[A1](#a1-review-follow-up)** ([A1 decisions](#a1-decisions)): the table in
 [checksum coverage](#checksum-coverage). Ordinary blocks keep CRC32C over
 `[0, 4092)` at byte 4092, as D9 chose. Inode leaves mask the record CRC
 fields in their checksum input. Kind-1 journal entries and chains store
-canonical checksums. This entry is a specification correction. It is not an
-owner decision, and it changes no field size or offset.
+canonical checksums. The entry began as a specification correction, not an
+owner decision, and changes no field size or offset. Its C8 row is
+superseded by A1's XXH64 digest.
 
 The text first written had three structural gaps. The
 [vectors](format1-crc.md#negative-cases) reproduce each one.
@@ -2026,7 +2311,7 @@ Options considered:
 - **Another algorithm.** Out of scope. [O3](#o3-digest-algorithms) chose
   CRC32C.
 
-**Review direction 2026-12-21, awaiting acceptance
+**Review direction 2026-12-21, accepted 2026-12-21
 ([A1](#a1-review-follow-up)):** retain this entry for metadata and chains,
 rows C1 to C6, including the fixed mask of all 15 record CRC fields,
 mandatory C4 checks for every live slot, the zero rule for unused slots and
@@ -2045,8 +2330,10 @@ The owner recorded these decisions on 2026-12-18. Each entry gives the
 choice, the rejected options with their reasons, and what follows from it.
 An implementation must not change them silently. A change needs a new owner
 decision recorded here. [A1](#a1-review-follow-up) records the owner's
-direction of 2026-12-21, which awaits acceptance. Each entry it would
-change carries a dated note below its original text.
+direction of 2026-12-21. The owner accepted it the same day with the
+clarifications in [A1 decisions](#a1-decisions), which also record the
+choices for Q4 and Q5 and the policy for Q6. Each entry A1 changes keeps
+its original text and carries a dated note below it.
 
 ### O1 Overwrite guarantee
 
@@ -2059,10 +2346,10 @@ change carries a dated note below its original text.
   their digests. This avoids fragmentation for small writes and pays a
   deferred home write. Because no data is written outside the ring, such an
   overwrite commits with one flush even without `DATA_CHECK`.
-  **Amendment proposed 2026-12-21 ([A1](#a1-review-follow-up)):** a hybrid
+  **Amendment accepted 2026-12-21 ([A1](#a1-review-follow-up)):** a hybrid
   image requires `INTEGRITY` and exactly one matching XXH64 digest in the
-  same transaction, which replay always verifies. C7 stays a CRC32C of the
-  raw block.
+  same transaction, which replay always verifies, with or without
+  `DATA_CHECK`. C7 stays a CRC32C of the raw block.
 - **D. `NOCOW` files without digests.** Kept reserved behind incompat bit 2
   as the future escape hatch for databases and virtual machine images.
   Those files would have no digests and no atomic overwrite. A later owner
@@ -2096,7 +2383,7 @@ such as slicing-by-8, and measure it ([algorithm and CPU cost](#algorithm-and-cp
 An image made with `--no-integrity` cannot use `DATA_CHECK` and does not
 detect lost data writes.
 
-**Amendment proposed 2026-12-21, awaiting acceptance
+**Amendment accepted 2026-12-21
 ([A1](#a1-review-follow-up)):** the default stands. With 8-byte digests the
 space cost is about 0.2–1.3%. The faster CRC32C now serves metadata only,
 and INTEGRITY1 measures the XXH64 data digest separately against the same
@@ -2113,7 +2400,7 @@ guardrails. `--no-integrity` keeps two-flush external data writes, with no
   Its lower miss rate does not buy authentication, which stays out of
   scope.
 
-**Amendment proposed 2026-12-21, awaiting acceptance
+**Amendment accepted 2026-12-21
 ([A1](#a1-review-follow-up)):** data digests use XXH64, algorithm 2 at
 offset 105 with incompat bit 5 `DATA_XXH64`. Algorithm 1 is reserved for the
 superseded CRC32C draft, which never shipped. Metadata keeps CRC32C. The
@@ -2170,11 +2457,12 @@ images still discard and refuse as before
   for damage that two-flush order reports as `EIO` on the damaged blocks
   alone.
 
-**Amendment proposed 2026-12-21 ([A1](#a1-review-follow-up)):** a
+**Amendment accepted 2026-12-21 ([A1](#a1-review-follow-up)):** a
 transaction that durable [install evidence](#install-evidence) covers is
 never discarded. A data failure installs it with the damaged blocks
-reported, and a failed image refuses. The mechanism is open
-([Q5](#open-review-items)). One-flush commits stay experimental until the
+reported, and a failed image refuses. The mechanism is F1, an install
+floor in the tail record, chosen for [Q5](#open-review-items) on the same
+day. F2 remains unevaluated. One-flush commits stay experimental until the
 simulator and the performance gates pass, and two-flush order stays the
 control.
 
@@ -2223,7 +2511,7 @@ fails its binding ([digest and binding](#digest-and-binding)). Reads return
 installs an earlier one and reports its damaged blocks. Files without
 digests, under `--no-integrity` or `NOCOW`, have no such check.
 
-**Amendment proposed 2026-12-21, awaiting acceptance
+**Amendment accepted 2026-12-21
 ([A1](#a1-review-follow-up)):** the rationale above did not hold for the
 CRC32C digest. Stale codeword-shaped content passed its binding
 ([Q2](#open-review-items)). With XXH64 it holds except for a chance
@@ -2232,12 +2520,14 @@ new ones. The decision on metadata stands.
 
 ### A1 Review follow-up
 
-**Proposed 2026-12-21 on the owner's direction, awaiting acceptance.** After
-the coverage correction the owner gave a direction on Q1 to Q3. This entry
-applies it to the specification. It is not marked accepted and does not
-freeze the format. The decisions above keep their original text and dates.
-Each entry A1 would change carries a dated note. Q4 to Q6 below stay open.
-META2a starts only after the owner accepts or changes A1.
+**Proposed 2026-12-21 on the owner's direction. Accepted 2026-12-21 with
+clarifications** ([A1 decisions](#a1-decisions)). After the coverage
+correction the owner gave a direction on Q1 to Q3. This entry applies it
+to the specification. Acceptance does not freeze the format. The decisions
+above keep their original text and dates, and each entry A1 changes
+carries a dated note. The owner chose R2 for Q4 and F1 for Q5. Q6 has a
+decided policy and an open mechanism. Q6 and the tail-fallback policy, Q7,
+gate the freeze.
 
 | Item | Direction | Supersedes or changes |
 | --- | --- | --- |
@@ -2245,8 +2535,8 @@ META2a starts only after the owner accepts or changes A1.
 | Q2 data digest | C8 is `LE64(XXH64(binding \|\| block))`, seed 0, 8 bytes per block, on every digest path. Algorithm 2 at offset 105 and incompat bit 5 `DATA_XXH64`. Kind 2 only with `INTEGRITY` and a verified digest. Metadata keeps CRC32C | [O3](#o3-digest-algorithms), [D4](#d4-checksum-granularity-and-placement), the item size in [D3](#d3-extent-representation), the space figures in [O2](#o2-integrity-default), the rationale in [O8](#o8-lost-metadata-writes), and the first correction's C8 |
 | Q3 chain | A chain conflict refuses ([predecessor chain](#predecessor-chain)) | The first correction's rule that replay stops there |
 | First flush | Replay flushes before its first write ([commit and selection](#commit-and-selection)) | Step 6 of the restart rules |
-| Retirement | Replay durably retires discarded history before any reuse ([discarded history](#discarded-history)) | New rule. Mechanism open: [Q4](#open-review-items) |
-| Install evidence | Durable evidence before any installation that makes rollback impossible ([install evidence](#install-evidence)) | Discard rules for covered transactions ([O5](#o5-journal-flushes-and-log-items)). Mechanism open: [Q5](#open-review-items) |
+| Retirement | Replay durably retires discarded history before any reuse ([discarded history](#discarded-history)) | New rule. Mechanism R2, decided 2026-12-21 |
+| Install evidence | Durable evidence before any installation that makes rollback impossible ([install evidence](#install-evidence)) | Discard rules for covered transactions ([O5](#o5-journal-flushes-and-log-items)). Mechanism F1, decided 2026-12-21 |
 
 A1 leaves these unchanged: the legacy formats, metadata checksums C1 to C6
 and their offsets, the binding, the 64-block item limit, every guardrail
@@ -2257,18 +2547,98 @@ publication. The evidence is arithmetic and a model: the
 FSCK tests that META2a, META2b and META2c own
 ([verification plan](#verification-plan)).
 
+### A1 decisions
+
+**Recorded 2026-12-21 on the owner's instruction.** The owner authorized
+recording these choices as owner decisions, dated the day of the
+instruction. Merging the change that proposed A1 did not accept it. These
+decisions close Q1 to Q5 and the policy part of Q6. They do not freeze the
+format ([implementation plan](#implementation-plan)).
+
+1. **D13 and A1 are accepted.** [D13](#d13-checksum-coverage) is accepted
+   with both corrections in A1. The whole-block residue applies only to C1
+   and C2 blocks, not to masked C3 leaves. The "first after format" fixture
+   stays as isolated arithmetic beside the valid
+   [generation-2 pair](format1-crc.md#xxh64-data-digests). A1 is accepted
+   with these clarifications:
+   - C1 to C7 stay CRC32C, with the C3 mask and the independent C4 and
+     zero-rule checks.
+   - C8 is classic XXH64 with seed 0, stored as `LE64`. Its input is the
+     64-byte binding followed by all 4,096 data bytes.
+   - Algorithm 2 and `DATA_XXH64` stay. A hybrid kind-2 image needs a C8
+     check in the same transaction, with or without `DATA_CHECK`.
+   - C8 offsets are relative to the start of the mapping item's payload
+     ([checksum coverage](#checksum-coverage)).
+   - The checks detect accidental damage only
+     ([what the checks provide](#what-the-checks-provide)).
+2. **A current-epoch chain conflict refuses with a typed error**
+   ([predecessor chain](#predecessor-chain)). Classification finishes,
+   reading only, before recovery's first write. A refusal or a diagnostic
+   check issues zero writes and zero flushes. A writable replay that must
+   write first flushes the inputs it read from the cache. If that fence
+   fails, recovery stops before any write. If a later flush fails, recovery
+   stops with the error and admits no writer. The next open decides again
+   from the durable bytes ([commit and selection](#commit-and-selection)).
+3. **R2 for Q4 and F1 for Q5.** An epoch in the tail and in every
+   descriptor retires discarded history
+   ([discarded history](#discarded-history)). An install floor in the tail
+   covers every installation ([install evidence](#install-evidence)). F2
+   remains unevaluated. Two-flush publication stays the control, and
+   `DATA_CHECK` stays experimental. F1 adds a tail write and a flush to each
+   installing checkpoint or recovery. These are counted separately,
+   including their effect on `syncfs` and unmount. The acceptance
+   thresholds do not change ([performance guardrails](#performance-guardrails)).
+4. **Q6 blocks the format freeze.** The policy is decided and the
+   mechanism is open
+   ([journal damage after acknowledgement](#journal-damage-after-acknowledgement)).
+   Within the single-fault scope, a successful automatic rollback must not
+   lose acknowledged journal history. Where safe recovery is impossible, a
+   specific refusal that preserves the evidence is allowed. Ordinary power
+   cuts with honest flushes must still yield a usable state. The newest
+   transaction's data-check window stays separate and visible. F1 does not
+   close it before its floor is durable.
+
+**Superseded clauses.** Each earlier entry keeps its text. These clauses no
+longer apply:
+
+| Earlier clause | Where | Now |
+| --- | --- | --- |
+| "CRC32C only", and the rejection of an 8-byte algorithm, for data digests | [O3](#o3-digest-algorithms) | XXH64 for C8, algorithm 2 and `DATA_XXH64`. Metadata keeps CRC32C |
+| "CRC32C per 4 KiB block" for data | [D4](#d4-checksum-granularity-and-placement) | XXH64 per block, with the same binding, granularity and placement |
+| The first correction's C8, `LE32(CRC32C(...))` at `[32 + 4j, 36 + 4j)` | [D13](#d13-checksum-coverage) | `LE64(XXH64(...))` at item payload `[32 + 8j, 40 + 8j)` |
+| Item size `32 + 4n` and the capacities derived from it | [D3](#d3-extent-representation), [file mappings](#file-mappings) | `32 + 8n`, with the recalculated capacities |
+| Space cost "about 0.1–1.2%" | [O2](#o2-integrity-default) | About 0.2–1.3% ([space accounting](#space-accounting)) |
+| "Digests catch them", where the digest is CRC32C | [O8](#o8-lost-metadata-writes) | Holds for XXH64 except for a chance collision or equal bytes |
+| The constant whole-block value "for every sealed block" | D13 | Only blocks sealed with C1 or C2 |
+| "It is not an owner decision" | D13 | Accepted 2026-12-21 |
+| A wrong chain ends the scan like any failing descriptor | Q3, first correction | A current-epoch chain conflict refuses |
+| "Before its first write, flush. Retire any discarded transaction ... Install ... write the next tail record" | Step 6 of the restart rules in A1 | Phase 1 and phase 2, steps 1 to 11 ([commit and selection](#commit-and-selection)) |
+| Retirement "before the new tail record", sharing replay's install flush | A1 retirement | The final recovery tail is the retirement, published after the homes are durable |
+| "Each replay that writes a tail increments the epoch" | R2 as proposed | Only the final recovery tail advances the epoch. Floor records and checkpoint tails keep it |
+| "Each checkpoint increments `k`" | Tail record | Every publication increments `k`, the floor record included |
+| Tail bytes `[88, 4092)` and descriptor bytes `[72, 80)` reserved zero | Tail record, descriptor | Epoch at tail `[88, 96)` and descriptor `[72, 80)`. Floor at tail `[96, 104)` |
+| A checkpoint writes the homes, then the tail | Install and checkpoint | Floor record, homes, then the checkpoint tail, each flushed |
+| Mechanisms open for Q4 and Q5 | [A1](#a1-review-follow-up), open review items | R2 and F1 |
+
+**Still open, gating the freeze:** a reviewed Q6 mechanism, a documented
+tail-fallback policy with restart evidence (Q7), and codec and golden-vector
+evidence for the layout. META1, META2a and production readiness stay open.
+
 ### Open review items
 
 The [checksum coverage](#checksum-coverage) correction of 2026-12-21
 raised Q1 to Q3. The owner gave a direction on each the same day, recorded
-in [A1](#a1-review-follow-up), which awaits acceptance. Applying that
-direction raised Q4 to Q6. None is decided. O1 to O8 above stand as
-recorded until the owner decides otherwise.
+in [A1](#a1-review-follow-up). Applying that direction raised Q4 to Q6.
+The owner decided Q1 to Q5 and the policy for Q6 on 2026-12-21
+([A1 decisions](#a1-decisions)). Recording them raised Q7. The text of
+each item is kept as it was raised. O1 to O8 above stand as recorded, with
+the dated notes, until the owner decides otherwise.
 
 - **Q1 Coverage correction.** Accept, change or reject
   [D13](#d13-checksum-coverage). META2a starts after this review.
   **Direction 2026-12-21:** retain D13 for metadata and chains, with two
-  corrections ([A1](#a1-review-follow-up)). Awaiting acceptance.
+  corrections ([A1](#a1-review-follow-up)).
+  **Decided 2026-12-21:** D13 accepted with both corrections.
 - **Q2 Codeword-shaped file data.** The data digest is CRC32C over the
   binding and the block ([O3](#o3-digest-algorithms),
   [D4](#d4-checksum-granularity-and-placement)). Under one binding it gives
@@ -2285,7 +2655,9 @@ recorded until the owner decides otherwise.
   check (C7) has the same limit for hybrid data images.
   **Direction 2026-12-21:** change C8 to XXH64 before format 2 freezes,
   keep CRC32C for metadata, and allow kind 2 only with a verified digest
-  ([A1](#a1-review-follow-up)). Awaiting acceptance.
+  ([A1](#a1-review-follow-up)).
+  **Decided 2026-12-21:** as directed, with classic XXH64, seed 0, over
+  the binding followed by the block.
 - **Q3 Wrong chain.** A descriptor at the expected position with the next
   sequence and a valid checksum, but another chain, ends the scan like any
   failing descriptor ([predecessor chain](#predecessor-chain)). Its
@@ -2298,7 +2670,9 @@ recorded until the owner decides otherwise.
   ([predecessor chain](#predecessor-chain)). With honest flushes, the writer
   and replay rules leave no valid descriptor beyond a discarded one, so
   they cannot produce a conflict. The [restart model](format1-model.md#results)
-  found none without damage. Awaiting acceptance.
+  found none without damage.
+  **Decided 2026-12-21:** a current-epoch chain conflict refuses, with
+  zero writes and zero flushes.
 - **Q4 Retirement mechanism.** Replay must retire discarded history
   durably before reuse ([discarded history](#discarded-history)). R1 zeroes
   the descriptor: no format change, one write per discard, no evidence kept,
@@ -2306,12 +2680,17 @@ recorded until the owner decides otherwise.
   repeats an identical descriptor. R2 adds an epoch to the tail and
   descriptors: a format change, no extra I/O, evidence kept, and that case
   covered. Choose before META2a, because R2 changes two record layouts.
+  **Decided 2026-12-21: R2.** Only the final recovery tail advances the
+  epoch ([discarded history](#discarded-history)).
 - **Q5 Install evidence mechanism.** Replay must never claim Old after a
   partial installation ([install evidence](#install-evidence)). F1 adds an
   install floor to the tail and one flush per checkpoint. F2 installs only
   followed transactions and needs a sealing commit. Accepting the residual
   leaves the rule broken after damage. Only F1 was modelled. Choose before
   META2a, because F1 changes the tail layout.
+  **Decided 2026-12-21: F1.** The floor record keeps the epoch and is
+  flushed before any home. F2 remains unevaluated, and accepting the
+  residual was rejected ([install evidence](#install-evidence)).
 - **Q6 Journal damage after acknowledgement.** Replay cannot tell a
   descriptor or metadata image damaged after its acknowledgement from a
   torn commit. In both commit orders, damage to the newest transaction's
@@ -2323,6 +2702,23 @@ recorded until the owner decides otherwise.
   Options include documenting the risk, keeping a second copy of each
   descriptor, or letting FSCK search past a failed descriptor. Whether it
   blocks the freeze is the owner's decision.
+  **Policy decided 2026-12-21. Mechanism open. It blocks the freeze.** No
+  automatic rollback may lose acknowledged journal history within the
+  single-fault scope. A specific refusal that preserves the evidence is
+  allowed where safe recovery is impossible, and ordinary power cuts must
+  stay usable. The four cases and the observations no rule can tell apart
+  are in [journal damage after acknowledgement](#journal-damage-after-acknowledgement).
+  A separate evaluation in the [work checklist](TODO.md) compares
+  independent durable commit evidence with redundancy.
+- **Q7 Tail fallback.** Selecting the older tail is right after a torn
+  publication and can be wrong after a lost write. Under R2, a lost write
+  that reverts the newest tail can bring retired history back, with bytes
+  identical to an acknowledged transaction followed by a power cut. The
+  model also found an older tail selected after a torn newer slot and a
+  lost write, and a pair refusal after a stale slot was reverted
+  ([tail fallback](#tail-fallback)). Open. A documented policy, with
+  restart evidence, gates the freeze. It must say when an older or sole
+  tail may be used and which evidence refuses. The Q6 evaluation covers it.
 
 ## Verification plan
 
@@ -2333,7 +2729,10 @@ only. They do not show that a codec, replay or FSCK behaves correctly, and
 they cannot establish crash safety. The review follow-up added XXH64
 vectors and a [restart model](format1-model.md), also outside the
 repository. The model checks rules in a small abstract state space. It is
-evidence for the design, not a test of any implementation.
+evidence for the design, not a test of any implementation. The decisions
+of 2026-12-21 extended it with the epoch, the install floor and tail faults
+([decided rules](format1-model.md#decided-rules-2026-12-21)), and added
+[tail vectors](format1-crc.md#epoch-and-install-floor-vectors).
 
 - **Crash matrix.** In the simulator, interrupt each barrier with none,
   all and every prefix and torn subset. Cover create, write into a hole,
@@ -2370,6 +2769,26 @@ evidence for the design, not a test of any implementation.
     by writable reopen, with unchanged bytes and no write or flush.
 
   Retirement and install evidence are counted apart from normal commits.
+- **Restart rules of 2026-12-21.** In the simulator, with every crash
+  point and repeated recovery:
+  - tail selection: blank, invalid, sole, stale and contradictory slots,
+    and the floor bound, each with its required outcome;
+  - each phase-2 step: a crash before, during and after the fence, the
+    floor record, the homes and the final recovery tail, classified as in
+    [crash classification](#crash-classification), including a crash right
+    after the floor record and before any home;
+  - a failed fence or later flush: no further write, the error kept, no
+    writer admitted, and the same decision on reopen;
+  - epochs: descriptors from an earlier, the current and a later epoch,
+    across a ring wrap, after a discard with nothing to install, and after
+    repeated recovery;
+  - refusals and diagnostic checks: zero writes and zero flushes, counted
+    by the simulated device.
+
+  The [tail-fallback](#tail-fallback) design test and the
+  [four Q6 cases](#journal-damage-after-acknowledgement) run as known
+  limits. Each records the outcome it observes against the policy. None is
+  a pass condition until Q6 and Q7 are resolved.
 - **Fault injection.** Inject I/O errors and failed flushes at each
   barrier. Add torn writes at 512-byte granularity, misdirected writes,
   dropped data writes, stale ring blocks from an earlier lap and bit flips
@@ -2467,6 +2886,15 @@ case they add one home write per logged metadata block. Repeated changes to
 a hot block share one home write per checkpoint. The hybrid rows add one
 deferred home write per data image.
 
+The rows count commits only. Checkpoints, `syncfs`, unmount and mount
+recovery are counted and reported separately: their floor records, homes,
+tails and flushes. Under F1 an installing checkpoint issues three flushes
+and two tail writes ([install and checkpoint](#install-and-checkpoint)), so
+`syncfs` and unmount each wait for one more flush and one more 4 KiB write
+than without the floor. A writable mount adds the fence and the final
+recovery tail per group ([commit and selection](#commit-and-selection)).
+These counts do not change any threshold here.
+
 ### Timed limits
 
 Run in the PERF1 guest with both builds, or on PERF5 hardware. Use
@@ -2525,20 +2953,26 @@ tests. No stage changes the default format until its guardrails pass.
 1. **META2a: codecs.** Envelope with owner generation, header version 2
    with the `J * N` rule, anchor, nodes, leaves with data generations,
    bitmap, summary, and journal 5 records with data-check fields. Add fuzz
-   targets, golden vectors and the [coverage vectors](format1-crc.md).
-   Nothing mounts. META2a starts after the owner reviews the
-   [coverage correction](#d13-checksum-coverage) and accepts or changes
-   [A1](#a1-review-follow-up), including the choices in Q4 and Q5. The
-   format is frozen when these codecs and golden vectors confirm the
-   layout.
+   targets, golden vectors and the [coverage vectors](format1-crc.md),
+   including the [tail vectors](format1-crc.md#epoch-and-install-floor-vectors).
+   Nothing mounts. The owner accepted the
+   [coverage correction](#d13-checksum-coverage) and
+   [A1](#a1-review-follow-up), with R2 and F1, on 2026-12-21
+   ([A1 decisions](#a1-decisions)). META2a's codecs are provisional until
+   the freeze: they may be written and reviewed now, but a later review may
+   still change the layout. The format freezes only when all three hold:
+   - the codecs and golden vectors confirm the layout;
+   - a reviewed mechanism meets the Q6 policy;
+   - a tail-fallback policy is documented with restart evidence (Q7).
 2. **META2b: journal 5.** Ring commit in both orders, replay with
    data-check verification, deferred install and checkpoint in the
-   simulator, with the first flush, retirement and install evidence. The
+   simulator, with the two recovery phases, the epoch and the install
+   floor ([commit and selection](#commit-and-selection)). The
    data-check prototype computes XXH64 digests, from code that meets the
    INTEGRITY1 constraints below or from a dependency reviewed under the
    [agent rules](AI_AGENT_RULES.md#rust-and-platform-boundaries). Crash
-   matrix for metadata-only operations, data-check cases and the A1 restart
-   cases. Format-2 `mkfs`.
+   matrix for metadata-only operations, data-check cases, the A1 restart
+   cases and the restart rules of 2026-12-21. Format-2 `mkfs`.
 3. **META2c: trees and data.** Inode, directory, mapping and orphan trees
    loaded on demand. Copy on write, unwritten blocks and the merging
    mapping query. FSCK for format 2. Linux mount behind an option. Remove
@@ -2599,25 +3033,33 @@ stable pages and verification before up-to-date folios
   ([O8](#o8-lost-metadata-writes)) until POWER1 is reviewed.
 - **Codeword-shaped file data.** Under a CRC32C digest, blocks that end
   with their own CRC32C share one digest per binding, and lost or stale
-  writes between such versions pass. [A1](#a1-review-follow-up) proposes
-  XXH64 instead. What remains is a chance collision, about 2^-64 per check,
-  and no protection against deliberate forgery.
+  writes between such versions pass. [A1](#a1-review-follow-up), accepted
+  on 2026-12-21, uses XXH64 instead. What remains is a chance collision,
+  about 2^-64 per check, and no protection against deliberate forgery.
 - **Discarded history.** Without durable retirement, a discarded
   transaction can return after a later write makes its check pass
-  ([discarded history](#discarded-history)). The mechanism is open
-  ([Q4](#open-review-items)).
+  ([discarded history](#discarded-history)). R2, decided 2026-12-21,
+  retires it with the final recovery tail. A lost write that reverts that
+  tail can bring it back ([Q7](#open-review-items)).
 - **Partial installation.** Without install evidence, damage after the
   acknowledgement can leave homes from a transaction that replay then
-  discards ([install evidence](#install-evidence)). The mechanism is open
-  ([Q5](#open-review-items)).
-- **Refusals.** A chain conflict and a failed image in a covered
-  transaction refuse the group. The cost is availability: transactions after
-  the tail, possibly acknowledged, stay inaccessible until an offline
-  salvage, which is later work.
+  discards ([install evidence](#install-evidence)). F1, decided 2026-12-21,
+  covers installation with a floor record flushed before any home. The
+  model found mixed homes only with a damaged tail slot.
+- **Refusals.** A current-epoch chain conflict, a descriptor from a later
+  epoch, a contradictory tail pair, missing covered history and a failed
+  image in a covered transaction refuse the group. The cost is
+  availability: transactions after the tail, possibly acknowledged, stay
+  inaccessible until an offline salvage, which is later work.
 - **Journal damage after acknowledgement.** A damaged descriptor or image
   of an acknowledged transaction can lose it and, for a descriptor in the
-  middle of the ring, every later transaction in the group
-  ([Q6](#open-review-items)).
+  middle of the ring, every later transaction in the group. The policy of
+  2026-12-21 forbids that loss within the single-fault scope, but no
+  mechanism meets it yet. It blocks the freeze ([Q6](#open-review-items)).
+- **Tail fallback.** A torn publication and a lost tail write can leave
+  the same slots. Selecting the older tail is then right in one case and
+  wrong in the other ([tail fallback](#tail-fallback)). The policy is open
+  and gates the freeze ([Q7](#open-review-items)).
 - **fuse-iomap.** Kernel-direct reads bypass digest verification.
   Kernel-direct writes need the server to read data back to compute
   digests. Either way, FUSEIOMAP1 has extra cost or a stated gap.

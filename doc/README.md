@@ -100,13 +100,18 @@ leaves the journal and gains a digest per 4 KiB block. Inodes store POSIX
 attributes. The design lists byte layouts, limits, crash states,
 migration and pre-registered performance guardrails. It changes no code
 or image. The owner recorded its [decisions](format1.md#decisions) on
-2026-12-18. The format freezes once the first codecs and golden vectors
-confirm the layout. A proposed [checksum coverage](format1.md#checksum-coverage)
-correction, with [reference vectors](format1-crc.md), awaits owner review.
-So does [amendment A1](format1.md#a1-review-follow-up), which follows the
-owner's direction: XXH64 data digests, refusal of chain conflicts and new
-replay rules checked by a [restart model](format1-model.md). Two of its
-choices, Q4 and Q5, are open.
+2026-12-18. On 2026-12-21 the owner accepted the
+[checksum coverage](format1.md#checksum-coverage) correction, with its
+[reference vectors](format1-crc.md), and
+[amendment A1](format1.md#a1-review-follow-up): XXH64 data digests,
+refusal of chain conflicts, an epoch that retires discarded history and an
+install floor that covers installation
+([A1 decisions](format1.md#a1-decisions)). A
+[restart model](format1-model.md) checks the restart rules. The format
+freezes only when the first codecs and golden vectors confirm the layout, a
+reviewed mechanism meets the policy for journal damage after
+acknowledgement (Q6), and a tail-fallback policy (Q7) is documented with
+restart evidence.
 
 [AFS-FSTESTS1](fstests1.md) runs the 801 generic tests in fstests' `auto`
 group against the FUSE mount, with an ext4 control on loop devices. 80
@@ -147,8 +152,9 @@ shutdown identifies the journal phase and warns about ambiguous commits.
 
 The [mainline track](roadmap.md#mainline-track) has its [fstests
 baseline](fstests1.md). The FORMAT1 implementation stages come next,
-after owner review of the [checksum coverage](format1.md#checksum-coverage)
-correction and [amendment A1](format1.md#a1-review-follow-up). The [production roadmap](roadmap.md#production-roadmap)
+starting with META2a's provisional codecs, now that the owner has accepted
+the [checksum coverage](format1.md#checksum-coverage) correction and
+[amendment A1](format1.md#a1-review-follow-up). The [production roadmap](roadmap.md#production-roadmap)
 separates the disposable USB trial from long-duration and physical
 power-loss qualification.
 See the [work checklist](TODO.md) for milestone scopes and the
@@ -199,14 +205,17 @@ cargo test --workspace
   selection rules, durability assumptions and expected failure outcomes.
 - [Format 2 design](format1.md) proposes the next on-disk layout: dynamic
   metadata, data outside the journal, data digests, POSIX attributes,
-  feature flags and migration. Its decisions are recorded, and it freezes
-  after the first codecs and golden vectors.
+  feature flags and migration. Its decisions are recorded. It freezes
+  after the first codecs and golden vectors, a reviewed Q6 mechanism and a
+  tail-fallback policy.
 - [Format 2 checksum coverage vectors](format1-crc.md) give fixtures,
-  reference values and negative cases for the proposed coverage correction,
-  and the XXH64 digest vectors of amendment A1.
+  reference values and negative cases for the accepted coverage correction,
+  the XXH64 digest vectors of amendment A1, and the epoch and install floor
+  vectors of the tail.
 - [Format 2 restart model](format1-model.md) gives the assumptions,
   transitions, results and counterexamples of the small state model behind
-  the replay rules of amendment A1.
+  the replay rules of amendment A1, and its extension to the decided rules
+  with tail faults.
 
 ## Verification
 

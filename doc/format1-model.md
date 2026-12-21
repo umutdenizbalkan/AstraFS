@@ -1,11 +1,14 @@
 # AFS-FORMAT1 · Restart model
 
-**Review follow-up, 2026-12-21. Evidence for a proposal awaiting owner
-acceptance.** This page records a small state model behind the replay
-rules of [amendment A1](format1.md#a1-review-follow-up). It checks rules,
-not code. No encoder, replay or FSCK for format 2 exists. The model ran as
-a temporary Python program outside the checkout. It is not part of the
-repository, and the repository gains no code, test or CI change.
+**Review follow-up, 2026-12-21. Evidence for A1, which the owner accepted
+on 2026-12-21.** This page records a small state model behind the replay
+rules of [amendment A1](format1.md#a1-review-follow-up). The sections up to
+[provenance](#provenance) are the original results, unchanged. The
+[decided rules](#decided-rules-2026-12-21) extend the model to R2 and F1
+as specified and add tail faults. It checks rules, not code. No encoder,
+replay or FSCK for format 2 exists. Each program ran as a temporary Python
+program outside the checkout. None is part of the repository, and the
+repository gains no code, test or CI change.
 
 ## Questions
 
@@ -260,3 +263,147 @@ of 23 and 36 lines import it unchanged and keep the first trace of a given
 shape. One found the restart case 2 shape of counterexample 3 under V1n,
 the other both Q6 cases of counterexample 7 under V2e. Both used A3's
 bounds with garbage faults only.
+
+## Decided rules, 2026-12-21
+
+The owner chose R2 and F1 on 2026-12-21
+([A1 decisions](format1.md#a1-decisions)), and the specification now gives
+exact restart rules ([commit and selection](format1.md#commit-and-selection)).
+A second program extends the model to those rules. The model above, its
+runs and its results are unchanged. The extension also damages tail slots,
+which the [assumptions](#assumptions) above exclude, so its tail results
+lie outside the first model's fault boundary.
+
+### Extension
+
+The extension imports nothing from the first program. It copies it and
+adds:
+
+- **V3.** V2e with the rules as specified. Every tail write increments
+  the publication count and alternates slots. The pair rules of
+  [selecting a tail](format1.md#selecting-a-tail) apply. A descriptor from
+  a later epoch refuses on its own. Recovery skips the floor record when
+  the selected floor already covers the newest accepted transaction. Only
+  the final recovery tail advances the epoch. The model's floor bound is
+  `c < a <= c + R / 3`, because each of its transactions takes three ring
+  positions.
+- **V3x and V3y.** Counterfactuals that advance the epoch already at the
+  recovery floor record. V3x applies the pair rules; V3y does not.
+- **Tail faults.** An option that lets the one fault hit a tail slot:
+  garbage, or a lost write that returns the slot to its previous durable
+  content.
+- **Gap evidence.** A record, without any action, of a valid current-epoch
+  descriptor with the next sequence just past the position where the scan
+  ended. Another record counts a current-epoch descriptor with a larger
+  sequence than expected at the expected position.
+- **Traces.** A separate program of 261 lines builds short restart traces
+  from the model's transitions and checks the outcome of each.
+
+### Runs
+
+| Run | Bounds | Variant | States |
+| --- | --- | --- | ---: |
+| A3 | A3 above: ring and data faults | V3 | 13,156,098 |
+| A3T | A3 with tail faults added | V3 | 16,497,476 |
+| A3N | A3 without faults | V3x, V3y | 819,120 each |
+| W3 | W3 above | V3 | 1,898,399 |
+| B4 | B4 above | V3 | 9,320,560 |
+
+**Without a fault.** V3 found no resurrection, mixed homes, chain conflict,
+refusal or acknowledged loss in A3, W3 or B4. No run without a fault found
+gap evidence or a larger sequence at an expected position.
+
+**Advancing the epoch at the floor record.** Both counterfactuals refuse
+57,360 states of A3N without any fault. In V3y every one is covered history
+that the scan can no longer find, because the covered descriptors now carry
+an earlier epoch than the tail. In V3x the pair rules catch 52,580 of them
+first as a contradictory pair, and 4,780 refuse as missing covered history.
+This is why a floor record keeps the epoch.
+
+**With one ring or data fault (A3).** V3 found no resurrection, mixed
+homes or chain conflict. The other findings, summed as garbage plus lost
+write:
+
+| Finding | Block hit | States |
+| --- | --- | ---: |
+| Acknowledged loss outside the window | descriptor | 73,888 + 117,120 |
+| Acknowledged loss outside the window | image | 118,672 + 161,776 |
+| Loss in the data-check window | data | 33,752 + 41,432 |
+| Refusal: covered history missing | descriptor | 122,572 + 154,156 |
+| Refusal: covered image failure | image | 196,808 + 235,832 |
+| Refusal: image failure before a valid successor | image | 106,624 + 138,832 |
+| Gap evidence | descriptor | 19,064 + 33,176 |
+
+**With one tail fault (A3T).** The ring and data rows match A3 exactly.
+The tail fault adds:
+
+| Finding | Garbage | Lost write |
+| --- | ---: | ---: |
+| Resurrection | 128 | 128 |
+| Mixed or wrong homes | 0 | 4,816 |
+| Acknowledged loss | 0 | 4,816 |
+| Larger sequence at an expected position | 0 | 2,472 |
+| Gap evidence | 0 | 4,560 |
+| Refusal: future epoch | 115,272 | 127,532 |
+| Refusal: contradictory pair | 0 | 273,736 |
+| Refusal: no valid tail | 31,575 | 2,600 |
+| Refusal: covered history missing | 23,736 | 29,328 |
+| Refusal: image failure before a valid successor | 10,048 | 13,760 |
+
+In 540 states of each kind, recovery accepted a descriptor other than the
+one first written for its sequence, carrying the same state. The model
+does not count that as resurrection.
+
+Garbage in a slot reads as a torn publication, so the older tail is
+selected. That restores discarded history in 128 states, as a lost write
+does. Mixed homes appeared only after a lost tail write. In the shortest
+trace, recovery installs sequences 3 and 4 and loses power while its floor
+record is written, which tears slot A. A lost write then reverts slot B
+from `k = 3` to `k = 1`, so the only valid tail is two publications old
+and claims sequence 1. The homes hold sequence 2, acknowledged sequences 2
+to 4 are lost, and the expected position holds sequence 4, a larger
+sequence than expected. The contradictory-pair refusals are lost writes
+that revert the stale slot, so it no longer holds `k - 1`.
+
+### Restart traces
+
+The trace program reported 0 failed checks.
+
+| Trace | Steps | Outcome |
+| --- | --- | --- |
+| T1 | A checkpoint's floor record for sequence 3 is durable; power fails before the homes | Recovery accepts and installs sequence 3 |
+| T2, V3 | Recovery publishes its floor record, which keeps epoch 0; power fails before the homes | The next recovery installs sequence 3 |
+| T2, V3y | As T2, with the floor record at epoch 1 | Refusal: covered sequence 3 missing, without any fault |
+| T3 | Data-check sequence 3 loses P1; recovery discards it with nothing to install and publishes the final tail at epoch 1; a new sequence 3 writes P1 with the intended bytes; power fails before its descriptor persists | The old sequence 3 at epoch 0 ends the scan and stays retired. A repeated recovery classifies identically |
+| T3, design test | One lost write reverts slot A from the final tail to its previous content | The epoch-0 tail is selected and the old sequence 3 is accepted again: resurrection |
+| T3b | Sequence 3 acknowledged, then a power cut | Every block, including the three ring blocks of sequence 3, equals the design test's |
+| T4 | Missing newest descriptor: a cut before the commit flush, and a lost write after the acknowledgement | Identical bytes. Acknowledged sequence 3 is lost |
+| T4 | Missing newest bitmap image: the same two causes | Identical bytes. Acknowledged sequence 3 is lost |
+| T4 | Missing middle descriptor: sequence 3's descriptor lost while sequence 4 follows | The scan stops at sequence 2. Sequence 4 past the gap is recorded as evidence. Sequences 3 and 4 are lost |
+| T4 | Latest tail lost after reuse: a new sequence 3 at epoch 1 reuses the position, then a lost write reverts slot A | Refusal: future epoch |
+| T5 | Every crash state of an installing recovery: 2 at the fence, 4 at the floor flush, 10 at the home flush, 4 at the final tail's flush | Each next recovery installs sequence 3, with no refusal, loss or mixed homes |
+
+T3 and T3b are the [tail-fallback](format1.md#tail-fallback) design test.
+The surviving bytes cannot show whether A was acknowledged. A sole older
+tail cannot show that no newer tail existed. T4 gives the four
+[Q6 cases](format1.md#journal-damage-after-acknowledgement).
+
+### Limits of the extension
+
+- The bounds are those of A3, W3 and B4 above. The results are not a
+  proof.
+- Tail faults hit the two slots only. Homes, several groups, hybrid images
+  and real encodings stay excluded.
+- Gap evidence is recorded, never acted on. The model does not evaluate a
+  search past a gap or a second copy of anything.
+- It counts no I/O and measures nothing.
+
+### Provenance of the extension
+
+The extension is a temporary Python program, 641 lines, SHA-256
+`27adc601d2e595d6b180c43b9d861bfc188cf4f05ae83e3f3e1359d48bba3567`. The
+trace program has SHA-256
+`ae79e67019f31f4e510586a89ea090459da8d8c6820885116219762f46892be9`. Both
+ran under Python 3.13.18 on 2026-12-21 in scratch space outside the
+checkout. The first program was not modified; its SHA-256 still matches
+the value above.

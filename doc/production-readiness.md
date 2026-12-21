@@ -27,6 +27,8 @@ track](roadmap.md#mainline-track) adds the [kernel entry gates](#mainline-entry)
   access. Probe must refuse `J * N` above 65,536 before replay
   ([recovery bounds](format1.md#recovery-bounds)), and unsupported feature
   and digest algorithm combinations ([feature flags](format1.md#feature-flags)).
+  Tail slots must be checked for state, floor bound and pair rules before
+  the ring is read ([selecting a tail](format1.md#selecting-a-tail)).
   No format-2 decoder exists yet.
 - [ ] Demonstrate atomic publication, restart and safe block reuse for
   multi-page metadata and incremental transactions. [CORE8](core8.md#verification)
@@ -45,9 +47,17 @@ track](roadmap.md#mainline-track) adds the [kernel entry gates](#mainline-entry)
   defects in the design before any code: a discarded transaction that can
   return, replay acting on blocks still in the device cache after a kernel
   crash, and mixed homes after a partial installation or an interrupted
-  replay. [A1](format1.md#a1-review-follow-up) proposes rules for all
-  three. Two of its mechanisms are open, and the model is not evidence for
-  any implementation.
+  replay. [A1](format1.md#a1-review-follow-up), accepted on 2026-12-21,
+  answers all three with a fence flush, an epoch (R2) and an install
+  floor (F1) ([A1 decisions](format1.md#a1-decisions)). An
+  [extended model](format1-model.md#decided-rules-2026-12-21) found no
+  defect of these rules without a fault. With one fault it found
+  acknowledged history lost after journal damage, and lost tail writes that
+  restore retired history or mix homes. The
+  [Q6 policy](format1.md#journal-damage-after-acknowledgement) forbids that
+  loss but no mechanism meets it yet, and the
+  [tail-fallback](format1.md#tail-fallback) policy is open. Both gate the
+  format freeze. The model is not evidence for any implementation.
 - [x] Ship [read-only consistency diagnosis](fsck.md#verification) for
   single-group v1–v3 images.
 - [x] Check [v4 group ownership](group1.md#verification) in read-only
@@ -63,13 +73,14 @@ track](roadmap.md#mainline-track) adds the [kernel entry gates](#mainline-entry)
   defines the policy, and the owner accepted it on 2026-12-18
   ([decisions](format1.md#decisions)): CRC32C digests, on by default once
   INTEGRITY1 passes, with an option to turn them off. This gate stays open
-  until the format freezes after META2a. A proposed
-  [checksum coverage](format1.md#checksum-coverage) correction awaits owner
-  review. Under it, file blocks that end with their own CRC32C share one
-  digest per binding ([Q2](format1.md#open-review-items)). Proposed
-  [amendment A1](format1.md#a1-review-follow-up), on the owner's direction
-  and awaiting acceptance, replaces the data digest with XXH64 and keeps
-  CRC32C for metadata. No digest is implemented or measured.
+  until the format freezes ([freeze conditions](format1.md#implementation-plan)).
+  Under the first [checksum coverage](format1.md#checksum-coverage)
+  correction, file blocks that end with their own CRC32C share one digest
+  per binding ([Q2](format1.md#open-review-items)).
+  [Amendment A1](format1.md#a1-review-follow-up), accepted on 2026-12-21,
+  replaces the data digest with XXH64 and keeps CRC32C for metadata. The
+  checks detect accidental damage only. No digest is implemented or
+  measured.
 - [ ] Ship file-data checksums. Verify detection on read, atomic
   publication with data and ownership, scrub, offline checks, CPU cost
   and space accounting against the [FORMAT1 guardrails](format1.md#performance-guardrails).

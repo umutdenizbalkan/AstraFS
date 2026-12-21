@@ -44,9 +44,12 @@ The [production roadmap](roadmap.md#production-roadmap) gives the order
 and evidence for each milestone. [READ1](read1.md#decision) has hosted
 results and [LINUX2](linux2.md) is complete. [FSTESTS1](fstests1.md)
 set the fstests baseline. Continue with the [mainline track](#mainline-track)
-at the FORMAT1 implementation stages, starting with META2a once the owner
-has reviewed the [checksum coverage correction](format1.md#checksum-coverage)
-and [amendment A1](format1.md#a1-review-follow-up), including Q4 and Q5.
+at the FORMAT1 implementation stages, starting with META2a's provisional
+codecs. The owner accepted the
+[checksum coverage correction](format1.md#checksum-coverage) and
+[amendment A1](format1.md#a1-review-follow-up) on 2026-12-21, with R2 and
+F1 ([A1 decisions](format1.md#a1-decisions)). The format freeze still
+waits for a Q6 mechanism, a tail-fallback policy and the layout evidence.
 Dedicated read
 qualification, dispatcher tuning, MEDIA1 and MEDIA2 are
 [deferred](roadmap.md#deferred-work).
@@ -104,16 +107,50 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   model only. Excludes owner acceptance, the Q4 to Q6 choices, codecs,
   replay, FSCK, crash tests, measurements and any code or dependency
   change.
-- [ ] **AFS-FORMAT1 coverage and A1 review** — The owner accepts, changes
+- [x] **AFS-FORMAT1 coverage and A1 review** — The owner accepts, changes
   or rejects [D13](format1.md#d13-checksum-coverage) and
   [A1](format1.md#a1-review-follow-up), and decides the
   [open items](format1.md#open-review-items): Q4, retirement by zeroing or
   by an epoch; Q5, the install evidence mechanism; Q6, whether journal
   damage after acknowledgement blocks the freeze. Q4 and Q5 can change the
   tail and descriptor layouts. META2a starts after this review.
-- [ ] **AFS-FORMAT1 format frozen** — Freeze format 2 once META2a's codecs
-  and golden vectors confirm the layout. Until then the specification is a
-  freeze candidate. META2, INTEGRITY1 and POSIX1 implement it.
+  Recorded 2026-12-21 in [A1 decisions](format1.md#a1-decisions): D13 and
+  A1 accepted with clarifications, with C8 offsets relative to the item
+  payload; a current-epoch chain conflict refuses with zero writes and
+  flushes; R2 and F1 chosen, with F2 unevaluated; Q6 blocks the freeze,
+  with its policy decided and its mechanism open. The specification gives
+  the [tail layout and selection](format1.md#tail-record), the
+  [two recovery phases](format1.md#commit-and-selection) and their
+  [crash classification](format1.md#crash-classification), and lists the
+  [superseded clauses](format1.md#a1-decisions). Eleven
+  [tail vectors](format1-crc.md#epoch-and-install-floor-vectors) agreed
+  across three CRC32C implementations. The
+  [extended model](format1-model.md#decided-rules-2026-12-21) found no
+  resurrection, mixed homes or refusal without a fault, and its restart
+  traces passed. The [mapping figures](format1.md#mapping-query) were
+  recalculated. Verifies decisions, arithmetic and a bounded abstract
+  model only. Excludes the Q6 mechanism, the tail-fallback policy, codecs,
+  replay, FSCK, crash tests, measurements and any code change.
+- [ ] **AFS-FORMAT1 Q6 and tail fallback** — Evaluate independent durable
+  commit evidence against redundancy for
+  [journal damage after acknowledgement](format1.md#journal-damage-after-acknowledgement)
+  ([Q6](format1.md#open-review-items)), and settle the
+  [tail-fallback](format1.md#tail-fallback) policy (Q7). State the failure
+  assumptions and the write and flush order. Count false refusals on
+  ordinary crashes, which must stay zero. Bound the reads, and give byte and
+  flush budgets per commit, checkpoint and recovery. Cover tail fallback,
+  the stale-slot and torn-slot cases the model found, and repeated
+  recovery. A search past a gap may supply evidence for a refusal, never
+  authority to replay across it, and raw kind-2 payloads can resemble
+  descriptors. Check the result against restart traces. This item approves
+  no protocol and relaxes no guardrail; the owner decides the outcome.
+- [ ] **AFS-FORMAT1 format frozen** — Freeze format 2 only when all three
+  hold: META2a's codecs and golden vectors confirm the layout, including
+  the [tail vectors](format1-crc.md#epoch-and-install-floor-vectors); a
+  reviewed mechanism meets the [Q6 policy](format1.md#journal-damage-after-acknowledgement);
+  and a tail-fallback policy is documented with restart evidence. Until
+  then the specification is a freeze candidate, and META2a's codecs are
+  provisional. META2, INTEGRITY1 and POSIX1 implement it.
 - [ ] **AFS-KCORE1** — Make the core usable inside a kernel module.
   Support format 2 only, use fallible allocation everywhere, bound stack
   use and keep input paths free of panics. Settle the
@@ -185,7 +222,8 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   durable roots, page ownership, reachability, integrity records, transaction
   budgets, migration and safe reclamation. [FORMAT1](format1.md) gives
   this definition, and the owner recorded its [decisions](format1.md#decisions)
-  on 2026-12-18. Check it when the format freezes after META2a.
+  on 2026-12-18 and 2026-12-21. Check it when the format freezes under the
+  [freeze conditions](format1.md#implementation-plan).
 - [ ] **AFS-META2** — Implement growth past fixed catalog reservations.
   Exercise exhaustion, interrupted publication, page reuse, compatibility
   and bounded recovery. Cross-group allocation stays separate. Follow
@@ -193,11 +231,14 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
 - [ ] META2a encodes the [coverage fixtures](format1-crc.md#fixtures) with
   the real codecs, asserts every value and decodes each
   [negative case](format1-crc.md#negative-cases) to its required outcome.
-  It also encodes the [XXH64 vectors](format1-crc.md#xxh64-data-digests)
-  and the generation-2 pair, and keeps the CRC32C digest values as
-  regression controls. META2b and META2c add the replay and FSCK cases in
-  the [verification plan](format1.md#verification-plan), including the A1
-  restart cases that the [model](format1-model.md) found.
+  It also encodes the [XXH64 vectors](format1-crc.md#xxh64-data-digests),
+  the generation-2 pair and the
+  [tail vectors](format1-crc.md#epoch-and-install-floor-vectors), and keeps
+  the CRC32C digest values as regression controls. These codecs stay
+  provisional until the format freezes. META2b and META2c add the replay
+  and FSCK cases in the [verification plan](format1.md#verification-plan),
+  including the A1 restart cases that the [model](format1-model.md) found
+  and the [restart rules of 2026-12-21](format1-model.md#decided-rules-2026-12-21).
 - [x] **AFS-CORE4** — Implement [volatile inode records](../core/src/metadata.rs),
   nonzero 64-bit identities and B+ tree lookup. Evaluate fixed and variable
   records in the [metadata guide](metadata.md#representation-choices).
