@@ -57,7 +57,8 @@ track](roadmap.md#mainline-track) adds the [kernel entry gates](#mainline-entry)
   [Q6 policy](format1.md#journal-damage-after-acknowledgement) forbids that
   loss but no mechanism meets it yet, and the
   [tail-fallback](format1.md#tail-fallback) policy is open. Both gate the
-  format freeze. Recovery memory against reads (Q8) is open, and raw hybrid
+  format freeze. Recovery memory against reads (Q8) is decided: retention, with a typed
+  resource error and no fallback to rereading. Raw hybrid
   images at the expected cursor must be resolved before hybrid is enabled
   ([requirement](format1.md#raw-hybrid-images-at-the-expected-cursor)). The
   model is not evidence for any implementation.

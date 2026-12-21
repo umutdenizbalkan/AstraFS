@@ -422,9 +422,19 @@ result above stay as run. Nothing here is a test of an implementation.
   [adjacent publications](format1.md#adjacent-publications): a floor record
   keeps `c`, next, chain and epoch and raises the floor; clearing a floor
   needs `c` equal to the floor and the same epoch or the next; two floor-0
-  tails need equal `c`, next and chain and an epoch exactly one higher. V3
-  accepted a floor-0 pair whose `c` advanced at the same epoch. V4 is a
-  31-line subclass of the extension that replaces the pair predicate.
+  tails need equal `c`, next and chain and an epoch exactly one higher. V4
+  is a 31-line subclass of the extension that replaces the pair predicate.
+  **All predicate changes**, V3 against V4, for a selected tail `N` and its
+  stale slot `S`:
+  - a floor record: V3 required `c`, next, chain and epoch to match and
+    accepted a floor that did not rise (`fn >= fo`); V4 requires `fn > fo`
+    (a raise), with `fo = 0` allowed;
+  - clearing a floor: V3 accepted any `c >= fo` and either epoch step; V4
+    requires `c = fo` exactly, with the same epoch or the next;
+  - two floor-0 tails: V3 accepted any `c >= c'` with the epoch equal or one
+    higher; V4 requires equal `c`, next and chain and an epoch exactly one
+    higher, which also refuses a same-epoch advance of `c` and a recovery
+    that moves `c`.
 - **Decision table.** The [decision table](format1.md#decision-for-a-transaction)
   was written into the specification. The extension's recovery already
   applied it, so no rule of the model changed.
@@ -436,8 +446,10 @@ result above stay as run. Nothing here is a test of an implementation.
 | Result | Status |
 | --- | --- |
 | Original model, V0 to V2e | Unchanged. The first program's SHA-256 is unchanged |
-| V3 runs A3, A3T, A3N, W3 and B4, and traces T1 to T5 | Unchanged as run. They use the V3 pair rule, which differs from V4 only for the pair of two floor-0 tails with `c` advancing |
-| V4 reruns of A3, A3T, A3N, W3 and B4 | Run on 2026-12-21. Every state count and every finding count equals V3's. See below |
+| V3 runs A3, A3T, W3 and B4, and traces T1 to T5 | Unchanged as run. They use the V3 pair predicate, which V4 tightens in the three ways above |
+| The earlier A3N run | Its 819,120 states belong to the V3x and V3y counterfactuals, which advance the epoch at the floor record. It is not a V3 baseline |
+| V3 baseline for A3N | Not run before this review. Run on 2026-12-21 for the comparison below: 797,376 states |
+| V4 runs of A3, A3T, A3N, W3 and B4 | Run on 2026-12-21. Every state count equals the count of its V3 run, and every finding count is unchanged. See below |
 | Trace outputs that print the tail pair of a sample | Differ in which sample is printed first. The counts do not differ |
 
 ### V4 runs
@@ -446,15 +458,31 @@ result above stay as run. Nothing here is a test of an implementation.
 | --- | --- | ---: | --- |
 | A3 | A3 above | 13,156,098 | identical |
 | A3T | A3 with tail faults | 16,497,476 | identical, including 273,736 contradictory-pair refusals, all lost tail writes |
-| A3N | A3 without a fault, V3x pair rules | 797,376 | none, as for V3 on the same bounds |
+| A3N | A3 with `--fmax 0`: no fault, one ring | 797,376 | none. A V3 run on the same bounds, made on 2026-12-21 for this comparison, also gives 797,376 states and the same findings |
 | W3 | W3 above | 1,898,399 | none |
 | B4 | B4 above | 9,320,560 | none |
 
 No run without a fault refused, lost an acknowledged transaction or found
-gap evidence. A3N ran with V4 only, on the bounds of the V3 run that gave
-the same 797,376 states. The counterfactuals V3x and V3y of the extension
-were not re-run: the strict rule only narrows the pair predicate that V3x
-already applies, and their result concerns the floor record's epoch.
+gap evidence. The ordinary no-fault comparison is the 797,376-state A3N run
+under V3 and under V4. It is distinct from the 819,120-state runs of the
+counterfactuals V3x and V3y, which advance the epoch at the floor record.
+Those were not re-run, and no claim is made about V4 with them.
+
+**Differences encountered.** The predicate changes above are rules. Whether
+the bounded runs reach them is a separate count. A tally of pair
+evaluations where the V3 and V4 predicates disagree, taken in a V4 run:
+
+| Run | Pair evaluations | V3 and V4 disagree |
+| --- | ---: | ---: |
+| A3N | 460,088 | 0 |
+| W3 | 1,165,208 | 0 |
+| B4, A3, A3T | not tallied at this revision | not known |
+
+So in the two no-fault runs tallied, the bounded histories never reach a
+pair on which the predicates differ. That is why their state and finding
+counts match. It says nothing about A3, A3T or B4: their counts match V3's,
+but whether they reach a differing pair is unverified. The tally run is
+scratch work and its result is not part of the specification.
 
 ### Traces
 
@@ -486,10 +514,23 @@ no hybrid images, so it cannot show this. The result is a requirement, see
 
 These are arithmetic, not a model run. With `J = 512` (`R = 510`) and two
 transactions of 250 distinct images, each transaction takes 251 ring blocks:
-502 blocks, 500 images. A retaining recovery reads 502 ring blocks and holds
-500 images (2,048,000 bytes). A recovery that buffers 251 images rereads at
-least 249 and reads at least 751. Rereading all 500 reads 1,002. The
-[recovery bounds](format1.md#recovery-bounds) give the general figures.
+502 positions hold descriptors and images, so there are 500 images. The next
+position is empty, and finding the end takes one more ring read.
+
+| Recovery | Ring reads, with the end probe | Without it |
+| --- | ---: | ---: |
+| Retention (decided 2026-12-21, [Q8](format1.md#open-review-items)) | 503 | 502 |
+| Rereading, keeping at most 251 images | at least 752 | at least 751 |
+| Rereading all 500 images | 1,003 | 1,002 |
+
+Two tail reads come on top in each row. The counts without the end probe
+are the figures of the first review. A full-ring gap scan can bring phase 1
+to 510 ring reads, the cap retention keeps. Retained images are
+2,048,000 bytes. The other state at the sizes of the bounds table is
+`500 * 16 + 2 * 64 + 4 * 4096 = 24,512` bytes before the summary page,
+validation scratch, damage reports and allocator overhead. The
+[recovery bounds](format1.md#recovery-bounds) give the general figures and
+the total working memory.
 
 ### Fault scope of the model
 
@@ -507,6 +548,7 @@ Temporary Python programs outside the checkout, Python 3.13.18, 2026-12-21:
 | V4 subclass | 31 | `8b367614f710a7a61edba4522288420d2ab24c52665dc3c94c54a554ab4887c5` |
 | Trace driver | 184 | `413d925155b3021b606149b3fff9d350aba9f6ab6a1d5c97db9812f2bfcd5d05` |
 | Ring-wrap program | 36 | `54ad85fd1f7a9ec5b5c223184420af984489f237d20c6cb34048c6ee188f37d5` |
+| V4 tally wrapper (A3N, W3 tallies; others unfinished) | 31 | `a60981d6cc4f1b3681fb2e122ff29268922638491281bd07dd7ba3c261392d3f` |
 
 The extension (`27adc601…`), the trace program (`ae79e670…`) and the first
 program (`b5f760ab…`) are unchanged.

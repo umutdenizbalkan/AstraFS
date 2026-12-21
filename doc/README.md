@@ -114,7 +114,8 @@ acknowledgement (Q6), and a tail-fallback policy (Q7) is documented with
 restart evidence. The PR #40 review corrections make the install floor
 authoritative through one decision table, tighten the two-slot checks,
 bound recovery memory and reads, and qualify hybrid-image claims. Q8,
-retaining or rereading images during recovery, is open.
+retaining or rereading images during recovery, was decided on 2026-12-21:
+retention, one group at a time, with a typed resource error and no fallback.
 
 [AFS-FSTESTS1](fstests1.md) runs the 801 generic tests in fstests' `auto`
 group against the FUSE mount, with an ext4 control on loop devices. 80

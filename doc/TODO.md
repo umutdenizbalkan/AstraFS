@@ -144,13 +144,18 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   with the strict pair rule (V4), 24 decision traces, two failed-flush
   traces, a ring-wrap test and the I/O arithmetic back it. Verifies a
   bounded abstract model and arithmetic only. Excludes any protocol, code,
-  CI or dependency change, the Q6 and Q7 decisions and the Q8 choice.
-- [ ] **AFS-FORMAT1 Q8 recovery memory against reads** — The owner chooses
-  between retaining every validated image through the fence (the working
-  rule), rereading at install, or a mix
-  ([Q8](format1.md#open-review-items)). Retaining keeps every approved
-  limit. Rereading adds up to `J - 2 + I` ring reads per group and exceeds
-  the approved replay cap. No limit is raised without the decision.
+  CI or dependency change and the Q6 and Q7 decisions.
+- [x] **AFS-FORMAT1 Q8 recovery memory against reads** — Decided
+  2026-12-21 by the owner: writable recovery [retains](format1.md#recovery-bounds)
+  the exact validated images of the accepted prefix through the fence and
+  until installation no longer needs them, one group at a time. Resources
+  are reserved fallibly before the fence. An insufficient budget is a typed
+  resource error with zero writes and flushes, and there is no fallback to
+  rereading. The read and pin limits, `J * N` and the guardrails are
+  unchanged. Verified by arithmetic only: the J=512 example counts 503 ring
+  reads for retention and at least 752 for rereading, and total working
+  memory is bounded ([bounds](format1.md#recovery-bounds)). Excludes any
+  implementation. Q6, Q7, hybrid eligibility and the freeze stay open.
 - [ ] **AFS-FORMAT1 raw hybrid images at the cursor** — Before hybrid is
   enabled, either exclude raw kind-2 images from positions the cursor can
   reach, or show that no descriptor row can be reached by file content

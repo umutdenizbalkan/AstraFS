@@ -980,12 +980,22 @@ accepts every transaction through `a`.
 **What two tails can show.** The transition table needs only the two
 slots, so a decoder checks it without reading the ring: the parity and
 adjacency of `k`, the three transitions, equal fields, `c = a`, the
-epoch step and the floor bound. It cannot check, and the ring must show:
+epoch step and the floor bound. It establishes that the transition between the two logical states is
+permitted, and nothing about the ring. Physical slot addresses, `k` and the
+checksums follow their own rules. The ring never has to reconstruct
+descriptor `c`: its position may already have been reused
+([predecessor chain](#predecessor-chain)), and the selected tail's chain
+anchors descriptor `c + 1`. What the ring must show is narrower:
 
-- that the chain equals the checksum of descriptor `c`, and that the next
-  position follows that transaction;
-- that the history through a floor exists and its images pass;
-- that the pair is the latest durable state.
+- the live prefix, the descriptors from `c + 1` on, validates under the
+  [decision table](#decision-for-a-transaction);
+- any active floor is honoured: every transaction through `a` is present
+  and its images pass, or the recovery refuses.
+
+A descriptor of a later epoch can contradict a candidate pair, under the
+stated assumptions, and the recovery then refuses. The absence of
+contradicting evidence cannot show that the pair is the latest durable
+state.
 
 **Consistency is not freshness.** A pair that passes is consistent. Neither
 slot shows that no newer slot existed. The tail-fallback design test
@@ -1176,7 +1186,7 @@ Other blocks at the expected position keep their own rules:
 | Valid current-epoch descriptor with a smaller sequence, an earlier lap | End of the ring |
 | Valid current-epoch descriptor with a larger sequence | End of the ring under the current rules. Without hybrid images it never occurs without a fault and is evidence of a lost tail ([tail fallback](#tail-fallback)); a raw hybrid image may resemble it ([qualification](#predecessor-chain)) |
 | Read I/O error | Recovery stops with a typed I/O error, writes nothing and may be retried. It is neither an end of the ring nor a failed check |
-| Valid successor whose own images or data later fail | It still proves that its predecessor was followed. It is then judged as a transaction: discarded if it is the newest, refused if it is itself followed |
+| Valid successor whose own images or data later fail | It still proves that its predecessor was followed. The successor is then judged independently under the [decision table](#decision-for-a-transaction): by its own coverage, successor and evidence, and not by the outcome of its predecessor. Example: `t` and `t + 1` are durable, the floor covers `t + 1`, and only `t + 1`'s external `DATA_CHECK` data is damaged. Then `t + 1` installs with the affected reads returning `EIO`. A failed journal image of `t + 1` refuses. If `t + 2` follows `t + 1`, external damage to `t + 1` still installs it with `EIO` |
 | Current-epoch chain conflict | Refuse |
 
 #### Raw hybrid images at the expected cursor
@@ -1263,15 +1273,22 @@ read-only check, the repair preview and FSCK run only the first phase.
 
 This table is the only statement of the outcome for a transaction `t` whose
 descriptor is otherwise valid: it passes C2, the envelope, the epoch, the
-sequence and the chain at the expected position. `t` is *followed* when a
+sequence and the chain at the expected position. A missing descriptor is
+not such a case, because there is nothing to judge. The first row below
+therefore states the missing-descriptor outcomes apart from the premise.
+Errors that do not concern a transaction stay distinct: a chain conflict, a
+future epoch and a read error each have their own typed response
+([predecessor chain](#predecessor-chain)). `t` is *followed* when a
 valid successor descriptor follows it ([predecessor chain](#predecessor-chain)),
 and *covered* when the selected tail's install floor `a` satisfies `t <= a`.
-The checks run in this order, and the first failing row decides:
+A later block beyond a gap cannot establish a verified successor across
+it: only a valid descriptor at the expected position can. The checks run
+in this order, and the first failing row decides:
 
 | Evidence about `t` | Covered, with or without a successor | Followed, not covered | Neither: the newest `t` |
 | --- | --- | --- | --- |
 | Descriptor, images and new data all pass | Accept | Accept | Accept |
-| The descriptor of a transaction `t <= a` is missing or fails | Refuse: covered history missing | Not applicable | The scan ends before `t`, and nothing after it is replayed. Gap evidence is reported ([journal damage](#journal-damage-after-acknowledgement)) |
+| *Missing descriptor.* No valid descriptor at the expected position for `t` | A covered gap (`t <= a`): refuse, covered history missing | Not applicable: a successor needs the descriptor | An uncovered gap: the scan ends before `t`, and nothing after it is replayed, under the known Q6 limitation. Gap evidence is reported ([journal damage](#journal-damage-after-acknowledgement)) |
 | A journal image fails: a kind-1 image, or a kind-2 image failing C7 or C8 | Refuse: covered image failure | Refuse: image failure with a valid successor | Discard `t` and report it. A torn commit cannot be told from damage here, which is the Q6 limit |
 | Every image passes but the set contradicts its hybrid binding ([descriptor](#descriptor)) | Refuse: binding contradiction | Refuse: binding contradiction | Refuse: binding contradiction |
 | Metadata valid, and a new external data block fails its digest (`DATA_CHECK`) | Install `t`, report each damaged block, and fail reads of it with `EIO` | Install `t`, report each damaged block, and fail reads of it with `EIO` | Discard `t` and report it. This is the data-check window |
@@ -1297,8 +1314,10 @@ it. Let `t` be the newest accepted transaction and `e` the selected epoch.
 
 7. **Fence.** First check that the counters allow the publications phase 2
    needs ([selecting a tail](#selecting-a-tail)) and that the memory
-   [recovery needs](#recovery-bounds) is reserved. A failure here is a
-   preflight refusal: it writes and flushes nothing. Then flush before any
+   [recovery needs](#recovery-bounds) is reserved, fallibly and for this
+   group alone. A failure here is a preflight refusal, a typed resource
+   error for memory: it writes and flushes nothing and never falls back to
+   rereading. Then flush before any
    write. This makes every block that phase 1 read durable, including
    blocks that a device returned from its volatile cache after a kernel
    crash. If the fence fails, recovery stops before any write, keeps the
@@ -1567,7 +1586,7 @@ the descriptor is, so replay checks it.
   check of a data image is mandatory with or without `DATA_CHECK`.
 - **Data failure in a followed transaction.** The
   [decision table](#decision-for-a-transaction) governs every case below.
-  The following descriptor
+  A valid following descriptor
   proves that `t`'s flush had returned, so its new data was durable when
   `t` was acknowledged. A failed block is therefore damage after the
   acknowledgement. Replay installs `t` and reports each damaged inode,
@@ -1608,8 +1627,9 @@ the descriptor is, so replay checks it.
   rule to attribute value extents.
 
 A data block damaged after the acknowledgement fails verification just
-like one that was never written. Only the following descriptor tells the
-two apart. Once `t` is followed or covered by a durable floor, the outcome
+like one that was never written. Only a following descriptor, or a durable
+floor that covers `t` (F1, [install evidence](#install-evidence)), tells
+the two apart. Once `t` is followed or covered, the outcome
 matches two-flush order: the transaction stands, and reads of the damaged
 blocks fail with `EIO`. The
 damage stays detectable after the tail moves past `t`, because the stored
@@ -2014,10 +2034,10 @@ transaction.
 - A writable recovery retains every validated image of the accepted
   transactions through the fence, at most `J - 2 - T` blocks per group for
   `T` accepted transactions, and so at most the pinned bound above
-  ([recovery bounds](#recovery-bounds)). The earlier wording, one
-  transaction of at most 251 blocks or two buffers, held for a one-pass
-  replay. The two-phase rules replace that replay, and the open choice
-  between retaining and rereading is [Q8](#open-review-items).
+  ([recovery bounds](#recovery-bounds)), as decided in
+  [Q8](#open-review-items). The earlier wording, one transaction of at most
+  251 blocks or two buffers, held for a one-pass replay, which the two-phase
+  rules replace.
   Data-check verification reads one data block at a time.
 - FSCK reports `resource_limit` when its budget is too small. Its ownership
   map needs one bit per group block.
@@ -2079,94 +2099,154 @@ maximal transactions because `J >= 512`.
 
 ### Recovery bounds
 
+**Decided 2026-12-21 ([Q8](#open-review-items)): retention.** The owner
+chose that a writable recovery retains the exact validated images of the
+accepted prefix through the fence and until installation no longer needs
+them. The rules:
+
+- The retained bytes are the bytes that passed validation, and they stay
+  immutable while any step may need them. Two transactions can log the same
+  home. Each logged version is a separate retained image, and installation
+  writes them in transaction order. A version that a later accepted image
+  supersedes may be released only after the homes it precedes are durable.
+- Groups recover one at a time.
+- Every resource is reserved fallibly before the fence ([step 7](#commit-and-selection)).
+  An insufficient budget returns a typed resource error. That group's
+  recovery issues zero writes and zero flushes, and the volume stays as it
+  was. The error may be retried with a larger budget.
+- There is no automatic fallback to rereading. Rereading stays a possible
+  future option, which needs its own owner decision and a raised read cap.
+- The existing read and pin limits, the `J * N` rule and every guardrail are
+  unchanged. Q6, Q7, hybrid eligibility and the layout freeze stay open.
+
 A writable recovery needs the images of the accepted transactions in both
 phases. Phase 1 validates every image before the first write, and phase 2
-writes the same images to their homes after the fence. The bounds below
-cover both phases. They count block reads, rereads included, and not
-distinct addresses.
+writes the same images to their homes after the fence. The bounds count
+block reads, rereads included, and not distinct addresses.
 
-Per group, with `R = J - 2` ring positions, `T` accepted transactions and
+Per group, with `R = J - 2` ring positions, `T` accepted transactions,
 `I` accepted images (`I <= R - T`; a full ring holds at least
 `ceil(R / 251)` transactions, because a transaction has at most 250
-images):
+images) and `D` damaged data blocks (`D <= R`):
 
-| Item | Retaining recovery (specified) | Rereading recovery (open, [Q8](#open-review-items)) |
+| Item | Retaining recovery (decided) | Rereading recovery (not adopted) |
 | --- | --- | --- |
-| Tail reads | 2 | 2 |
-| Ring reads, phase 1 | at most `R` | at most `R` |
+| Tail reads | 2, counted apart | 2, counted apart |
+| Ring reads, phase 1 | at most `R`, including the read that finds the end of the accepted prefix | at most `R` |
 | Ring reads, phase 2 | 0 | at most `I` |
 | Ring reads in all | at most `R` | at most `R + I`, at most `2R - T` |
 | Data reads with `DATA_CHECK` | at most `R`, one block at a time | at most `R` |
-| Images held through the fence | `I` blocks of 4 KiB, at most `R - T` | one block at a time |
+| Images held through the fence | `I` pages of 4 KiB, `I <= R - T` | one page at a time |
 | Destination information | 16 bytes per image (home, kind, checksum) and 64 bytes per transaction | the same, plus each image's ring position |
-| Damage reports | 24 bytes per damaged data block, at most `R` blocks | the same |
-| Also | two tail blocks, one descriptor buffer, one data buffer, and the summary buffers for the bitmap images, all reserved before the fence | the same |
+| Damage reports | 24 bytes per damaged data block, `D <= R` | the same |
+| Fixed buffers | two tail pages, one descriptor page and one data page | the same |
+| Summary pages | at most one held at a time | the same |
+| Validation scratch | at most one page, in addition to the retained images; images are validated in place | the same |
 
 Each ring position is read at most once in phase 1, for classification, the
 lookahead and any gap report together. A lookahead at a position already
-read in the pass reuses the fields kept from that read. The
-retaining variant therefore keeps the stated cap of `J - 2` ring reads and
-`J - 2` data reads per group, and 65,536 ring blocks and 65,536 data blocks
-per volume. Reads of the summary homes, at most one per touched summary
-block, are home reads, counted apart as before.
+read reuses the fields kept from that read. The retaining variant therefore
+keeps the cap of `J - 2` ring reads and `J - 2` data reads per group, and
+65,536 ring blocks and 65,536 data blocks per volume.
 
-**Example.** `J = 512` gives `R = 510`. Two transactions of 250 distinct,
-non-overlapping images each occupy `2 * 251 = 502` ring blocks. A power cut
-after the second commit and before a checkpoint leaves both to install, so
-`I = 500`:
+**Summary I/O.** Replay recomputes the free summary of each bitmap block it
+installs ([free space](#free-space)). It reads, patches and writes one summary
+page at a time, so at most one page is held. The reads touch at most
+`min(bitmap images, S)` pages per group, with `S = ceil(M / 1,007)`. They
+are home I/O, charged apart from the journal and `DATA_CHECK` read cap, as
+the other homes' writes are.
 
-- **Retaining.** 502 ring reads. The recovery holds 500 images, 2,048,000
-  bytes (1.95 MiB), and under 20 KB of other state.
-- **Rereading with a 251-block buffer, the old one-transaction wording.**
-  At most 251 images stay in memory, so at least `500 - 251 = 249` images
-  are read again: at least 751 ring reads, 241 above the cap of 510. A
-  two-buffer implementation that holds only the block in flight rereads all
-  500, so 1,002.
-- The ring holds at most `I = 507` images, `R - T` with `T = 3`: 507 blocks
-  of 4 KiB, about 1.98 MiB. For the default `J = 1,024`, at most 1,017
-  images, 3.97 MiB. For `J = 65,536`, at most 65,272 images, 254.97 MiB.
+**Example, counting every read.** `J = 512` gives `R = 510`. Two
+transactions of 250 distinct, non-overlapping images each take
+`2 * 251 = 502` ring positions, descriptors and images together, so
+`I = 500`. A power cut after the second commit and before a checkpoint
+leaves both to install. Finding the end of the accepted prefix takes one more
+read of the next position, which is empty:
 
-**Storage.** Retained images are cache pages and count against the cache
-budget. They are the pinned blocks of the earlier run, now to be installed:
-the writer is admitted only after the final recovery tail, so recovery's
-retained images and the writer's pinned images are never held together. The
-total is the per-group figure above and never exceeds the pinned bound of
-`J - 2` blocks per group, 65,536 blocks (256 MiB) per volume. Groups recover
-one at a time, so the peak is that of the largest group. Recovering groups
-in parallel multiplies it. Memory therefore scales with the configured `J`
-and not with volume size or file count. Every reservation is fallible and
-made in phase 1, before the fence. A failure refuses with a resource error,
-writes nothing and may be retried with a larger budget.
+| Recovery | Ring reads, with the end probe | Same, without the end probe | Over the cap of 510 |
+| --- | ---: | ---: | ---: |
+| Retention (decided) | 503 | 502 | no |
+| Rereading, keeping at most 251 images | at least 752 | at least 751 | at least 242 |
+| Rereading all 500 images | 1,003 | 1,002 | 493 |
 
-**Rereading variant.** It keeps one block in memory and rereads each image
-at step 9, so it adds up to `I` ring reads per group and up to about 512 MiB
-of ring reads per volume beside up to 256 MiB of data reads, 768 MiB in all.
-That exceeds the 512 MiB that the header rule approves, so it needs an owner
-decision. Each reread image is checked again: its canonical checksum must
-equal both its stored value and its entry, and it must pass its envelope
-and body checks. A failure after the fence stops recovery with the error and
-no further write. The floor record is already durable by then, so the next
-open reclassifies the bytes. A transient read error repeats the install. A
-damaged image is a covered image failure and refuses
-([decision table](#decision-for-a-transaction)). A mixed variant that
-retains up to `K` images and rereads the rest reads `R + max(0, I - K)`
+Add the two tail reads in every row. The counts without the end probe are
+the figures of the earlier review. A scan that reaches a full ring, a gap
+scan, can bring phase 1 to 510 ring reads, which retention still never
+exceeds.
+
+**Memory in that example.** The 500 retained images are 2,048,000 bytes.
+Other state, at the sizes in the table and before summary pages, validation
+scratch, damage reports or allocator overhead:
+`500 * 16 + 2 * 64 + 4 * 4096 = 24,512` bytes. Reusing a buffer, such as
+validating a descriptor in place of a separate copy, may count fewer pages
+and must be stated by the implementation. With the summary page (4,096), the
+validation scratch page (4,096) and up to 510 damage reports (12,240), the
+working memory is at most 2,092,944 bytes (1.996 MiB).
+
+**Total working memory.** Two bounds apply, and they are not the same:
+
+- The *image ceiling* is the pin bound: `I <= J - 2 - T` pages per group.
+  `J * N <= 65,536` keeps it at 256 MiB per volume. The ring holds at most
+  `I = 507` images at `J = 512` (2,076,672 bytes), 1,017 at `J = 1,024`
+  (4,165,632 bytes) and 65,272 at `J = 65,536` (254.97 MiB).
+- The *total* adds the other state: `16 I + 64 T + 24 D + 6 * 4096` bytes,
+  at most `40 R + 24,576` because `T <= R / 2`. That is 2,121,792 bytes
+  (2.02 MiB) in all at `J = 512`, 4,231,328 (4.04 MiB) at `J = 1,024` and
+  270,012,624 (257.50 MiB) at `J = 65,536`, of which 2.5 MiB is not image
+  pages. The recovery reserves the total from the cache budget before the
+  fence. A budget below it is a resource error, and the image ceiling never
+  raises the 256 MiB pin limit.
+
+Retained images are cache pages. The writer is admitted only after the
+final recovery tail, so recovery's retained images and the writer's pinned
+images are never held together. Groups recover one at a time, so the volume
+peak is that of the largest group. Recovering groups in parallel multiplies
+it, and is not allowed under this decision. Memory therefore scales with
+the configured `J` and not with volume size or file count.
+
+**Rereading, for the record.** A rereading recovery keeps one image page and
+rereads each image at step 9. It adds up to `I` ring reads per group and up
+to about 512 MiB of ring reads per volume beside up to 256 MiB of data reads,
+768 MiB in all, above the 512 MiB cap. It was not adopted. Were it ever
+adopted, each reread image would be revalidated against its stored checksum
+and entry, and a read error after the fence would stop recovery with no
+further write. The floor record is durable by then, so the next open
+reclassifies the bytes, and a damaged image is a covered image failure that
+refuses ([decision table](#decision-for-a-transaction)). A mixed variant
+retains up to `K` images and rereads the rest, reading `R + max(0, I - K)`
 ring blocks.
 
 **Diagnostics.** A read-only check, the repair preview and FSCK run phase 1
-only. They retain no image: a descriptor buffer, one image buffer and one
-data buffer, plus the same counters. Their reads stay within `R` ring blocks
-and `R` data blocks per group.
+only. They may release an image once it is validated, but must keep enough
+to honour the evaluation order of a transaction without rereading it
+([order of evaluation](#descriptor)):
+
+- per accepted image, its home, kind and checksum, 16 bytes;
+- per kind-2 image, its XXH64 digest over the binding and the block, and its
+  home, 24 bytes more;
+- per `DATA_CHECK` data block, its physical address, expected digest and the
+  inode and logical block for the report, 32 bytes. A transaction has at
+  most 256 data blocks, so at most `32 * min(256, R)` bytes at a time, and
+  `32 * R` bytes in all if reports are kept.
+
+All of it is bounded by `R` entries, with the descriptor buffer, one image
+page and one data page. Their reads stay within `R` ring blocks and `R` data
+blocks per group. **Deferred:** the matching of a kind-2 image to its
+mapping item needs the item records extracted from the mapping images. Their
+bound depends on the hybrid item layout. It is left open until hybrid is
+eligible ([Q6 and Q7](#open-review-items)). A diagnostic that cannot bound
+that state must retain the mapping images or refuse hybrid transactions.
 
 **Writes and flushes.** A writable recovery writes at most one floor
 record, the homes of the accepted images, `S` summary blocks and one final
 recovery tail, and issues at most four flushes: the fence, one after the
 floor record, one after the homes and one after the final tail. A recovery
 with nothing to install issues two, the fence and the final tail's. A
-refusal, a preflight failure or a read-only check writes and flushes
-nothing. A mount then reads `S` summary blocks for the free count. For the
-default journal, that is about 4 MiB of ring reads per group, plus up to
-about 4 MiB of data reads with `DATA_CHECK`, before summaries. Orphan
-reclamation is not part of mount.
+refusal, a preflight failure, a resource error or a read-only check writes
+and flushes nothing. A mount then reads `S` summary blocks for the free
+count. For the default journal, that is about 4 MiB of ring reads per group,
+plus up to about 4 MiB of data reads with `DATA_CHECK`, before summaries.
+Orphan reclamation is not part of mount.
 
 The header rule `J * N <= 65,536` turns the read bound into a bound for the
 whole volume: at most 65,536 ring blocks (256 MiB), plus at most 65,536 data
@@ -2186,12 +2266,12 @@ according to the descriptor flag.
 | --- | --- | --- | --- |
 | Reopen: replay, then tail | Old or Redo, as found | Installed | Repeated replay yields the same state |
 | Two flushes: data to fresh or unwritten blocks | Old | Old | Old. Free and unwritten blocks may hold any bytes |
-| Two flushes: ring commit, descriptor and images | Old | Redo | Old if any image of the newest transaction fails. Refuse if a valid transaction follows a discarded one |
+| Two flushes: ring commit, descriptor and images | Old | Redo | Old if any image of the newest, unfollowed, uncovered transaction fails. A failed image of a followed or covered transaction refuses ([decision table](#decision-for-a-transaction)). Refuse if a valid transaction follows a discarded one |
 | `DATA_CHECK`: data, descriptor and images, one flush | Old | Redo | Old if any image or new data block of the newest, unfollowed, uncovered transaction fails its check. If a valid descriptor follows or a floor covers it, a failed image refuses, and a failed data block installs the transaction with those blocks reported and failing reads with `EIO` ([decision table](#decision-for-a-transaction)). A covered transaction is never Old |
 | Floor record, before any home | Redo from the selected tail | Redo, with the floor covering the transactions | Torn: the earlier tail is selected, and no home was written. Recovery's fence precedes it ([crash classification](#crash-classification)) |
 | Install homes (deferred) | Redo | Redo | Redo overrides any mixture. A durable floor covers every transaction whose homes may be written ([install evidence](#install-evidence)) |
 | Checkpoint tail | Redo from the floor record | Installed | Redo from the floor record. Refuse if neither tail is valid |
-| Final recovery tail | Redo from the floor record or the earlier tail; the same decision repeats | Installed, the epoch advanced and discarded history retired | Redo from the older valid slot; the same decision repeats ([discarded history](#discarded-history)) |
+| Final recovery tail | Redo from the floor record or the earlier tail; the bytes found are classified again | Installed, the epoch advanced and discarded history retired | Redo from the older valid slot; the same decision repeats ([discarded history](#discarded-history)) |
 | Caller sync | Installed or Redo | Installed or Redo | No barrier remains for an operation already committed |
 
 An operation is acknowledged after the ring commit flush, which is the
@@ -2907,7 +2987,8 @@ longer apply:
 **Still open, gating the freeze:** a reviewed Q6 mechanism, a documented
 tail-fallback policy with restart evidence (Q7), and codec and golden-vector
 evidence for the layout. Q8, the choice between retaining and rereading
-images during recovery, is open and does not change the layout. META1, META2a and production readiness stay open.
+images during recovery, was decided on 2026-12-21: retention
+([recovery bounds](#recovery-bounds)). It changes no layout. META1, META2a and production readiness stay open.
 
 ### Open review items
 
@@ -3010,15 +3091,17 @@ the dated notes, until the owner decides otherwise.
 - **Q8 Recovery memory against reads.** Writable recovery needs each
   accepted image in phase 1 and again in phase 2
   ([recovery bounds](#recovery-bounds)). *Retain* every validated image
-  through the fence: at most `J - 2 - T` pages per group, inside the existing
-  pin bound of 256 MiB per volume, and no reads beyond `J - 2` per group.
-  *Reread* at install: one block of memory, up to `J - 2 + I` ring reads per
-  group, about 512 MiB of ring reads per volume, which exceeds the approved
-  512 MiB combined replay cap once data reads are added. A mixed variant
-  sits between them. The specification adopts retaining as the working rule
-  because it keeps every approved limit. Whether the owner accepts that
-  memory use, or prefers rereading and a raised cap, is open. No limit has
-  been raised.
+  through the fence, at most `J - 2 - T` pages per group, inside the pin
+  bound and with no reads beyond `J - 2` per group. *Reread* at install: one
+  page of memory, up to `J - 2 + I` ring reads per group, which exceeds the
+  approved 512 MiB combined replay cap. **Decided 2026-12-21, by the owner's
+  instruction: retention.** The exact validated images stay immutable
+  through the fence and until installation needs them, including distinct
+  versions of a repeated home. Groups recover one at a time. All resources
+  are reserved fallibly before the fence, and an insufficient budget is a
+  typed resource error with zero writes and zero flushes for that group's
+  recovery. There is no automatic fallback to rereading. No limit was
+  raised. Q6, Q7, hybrid eligibility and the freeze stay open.
 
 ## Verification plan
 
@@ -3086,10 +3169,13 @@ of 2026-12-21 extended it with the epoch, the install floor and tail faults
     and two publications. The refusal comes before the fence and writes
     nothing;
   - recovery memory and reads: two transactions of 250 images each in a
-    `J = 512` ring, cut before a checkpoint. Count every block read,
-    rereads included, and all retained storage, against the
-    [recovery bounds](#recovery-bounds). A failed reservation refuses before
-    any write;
+    `J = 512` ring, cut before a checkpoint. Expect 503 ring reads with the
+    end probe, 502 without it and 500 retained images, plus two tail reads.
+    Count every block read and all retained storage against the
+    [recovery bounds](#recovery-bounds). An insufficient budget returns a
+    typed resource error before the fence, with zero writes and zero
+    flushes, and never rereads. Also test repeated homes, which keep
+    distinct retained versions, and a group-at-a-time order;
   - each phase-2 step: a crash before, during and after the fence, the
     floor record, the homes and the final recovery tail, classified as in
     [crash classification](#crash-classification), including a crash right

@@ -54,7 +54,8 @@ accepted the [checksum coverage correction](format1.md#checksum-coverage)
 and [amendment A1](format1.md#a1-review-follow-up) on 2026-12-21 and chose
 R2 and F1 ([A1 decisions](format1.md#a1-decisions)). The Q6 mechanism and
 the tail-fallback policy, Q7, are open and gate the freeze. Q8, retaining
-or rereading images in recovery, is open and changes no layout.** The
+or rereading images in recovery, was decided on 2026-12-21: retention,
+which changes no layout.** The
 [mainline track](#mainline-track) sets the current order. The tables below
 show dependencies between the qualification milestones. META1, META2,
 INTEGRITY1 and POSIX1 now implement the FORMAT1 design. A device or
