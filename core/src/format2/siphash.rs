@@ -41,12 +41,10 @@ pub fn siphash24(key: &[u8; 16], message: &[u8]) -> u64 {
         k0 ^ 0x6c79_6765_6e65_7261,
         k1 ^ 0x7465_6462_7974_6573,
     ]);
-    let mut words = message.chunks_exact(8);
-    for word in &mut words {
-        k.copy_from_slice(word);
-        state.compress(u64::from_le_bytes(k));
+    let (words, rest) = message.as_chunks::<8>();
+    for word in words {
+        state.compress(u64::from_le_bytes(*word));
     }
-    let rest = words.remainder();
     let mut last = [0; 8];
     last[..rest.len()].copy_from_slice(rest);
     last[7] = message.len() as u8;

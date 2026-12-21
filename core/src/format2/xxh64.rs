@@ -73,11 +73,10 @@ impl Xxh64 {
             Self::consume(&mut self.acc, &stripe);
             self.buffered = 0;
         }
-        let mut stripes = bytes.chunks_exact(32);
-        for stripe in &mut stripes {
+        let (stripes, rest) = bytes.as_chunks::<32>();
+        for stripe in stripes {
             Self::consume(&mut self.acc, stripe);
         }
-        let rest = stripes.remainder();
         self.stripe[..rest.len()].copy_from_slice(rest);
         self.buffered = rest.len();
     }
