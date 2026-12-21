@@ -176,6 +176,16 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   no candidate meets every deterministic limit. Verifies a bounded abstract model and arithmetic only. Excludes
   the owner's choice, codecs, replay, FSCK, crash tests, measurements and
   any code, CI, dependency or threshold change.
+- [x] **AFS-FORMAT1 Q6 feasibility across interrupted recoveries** —
+  Delivered in the [feasibility note](q6-feasibility.md), 2026-12-21. It
+  defines the histories the accepted policy admits, runs small deterministic
+  traces (two and three copies, a refusal rule, subsets of lost blocks,
+  identical rewrites, a completed recovery, a reachable Q7 tail history),
+  states the premises of the finite-reversion argument, separates three
+  alternative bounds on damage, and prices simple replication. It is not a
+  lower bound for every mechanism. Verifies a scratch
+  trace engine and arithmetic only. Excludes any mechanism choice, codec,
+  code, CI, dependency or threshold change and any policy change.
 - [ ] **AFS-FORMAT1 Q6 mechanism and tail fallback (owner decision)** —
   Decide the Q6 mechanism, the Q7 fallback policy and the
   [owner decisions](q6-q7-decision.md#owner-decisions) the paper lists.

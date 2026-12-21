@@ -220,6 +220,9 @@ cargo test --workspace
   transitions, results and counterexamples of the small state model behind
   the replay rules of amendment A1, and its extension to the decided rules
   with tail faults.
+- [Q6 feasibility across interrupted recoveries](q6-feasibility.md)
+  analyses whether ordinary journal blocks can meet the accepted policy
+  across unbounded interrupted recoveries, and the premises that decide it.
 - [Q6 and Q7 decision paper](q6-q7-decision.md) compares independent
   commit evidence with redundancy for journal damage after acknowledgement
   and proposes a tail-fallback table. No tested candidate meets the accepted
