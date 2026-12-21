@@ -161,8 +161,24 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   reach, or show that no descriptor row can be reached by file content
   ([open requirement](format1.md#raw-hybrid-images-at-the-expected-cursor)).
   Part of Q6 and Q7.
-- [ ] **AFS-FORMAT1 Q6 and tail fallback** — Evaluate independent durable
-  commit evidence against redundancy for
+- [x] **AFS-FORMAT1 Q6 and Q7 evaluation** — Delivered in the
+  [Q6 and Q7 decision paper](q6-q7-decision.md), 2026-12-21. It states the
+  [contract](q6-q7-decision.md#1-contract), the
+  [paired histories](q6-q7-decision.md#2-ambiguity) that no rule over the
+  surviving bytes can tell apart, three candidates and the rejected ones
+  ([candidates](q6-q7-decision.md#3-candidates)), a Q7 policy for each,
+  bounded-model [evidence](q6-q7-decision.md#4-evidence), the
+  [pricing](q6-q7-decision.md#5-pricing) against the deterministic limits,
+  and a [ranked recommendation](q6-q7-decision.md#recommendation). No
+  candidate meets every deterministic limit, so the result is a tradeoff for
+  the owner. Verifies a bounded abstract model and arithmetic only. Excludes
+  the owner's choice, codecs, replay, FSCK, crash tests, measurements and
+  any code, CI, dependency or threshold change.
+- [ ] **AFS-FORMAT1 Q6 mechanism and tail fallback (owner decision)** —
+  Decide the Q6 mechanism, the Q7 fallback policy and the
+  [owner decisions](q6-q7-decision.md#owner-decisions) the paper lists.
+  Unfinished until the owner chooses. The original scope follows. Evaluate
+  independent durable commit evidence against redundancy for
   [journal damage after acknowledgement](format1.md#journal-damage-after-acknowledgement)
   ([Q6](format1.md#open-review-items)), and settle the
   [tail-fallback](format1.md#tail-fallback) policy (Q7). State the failure

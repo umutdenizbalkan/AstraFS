@@ -1505,8 +1505,9 @@ The [work checklist](TODO.md) records a separate evaluation of independent
 durable commit evidence against redundancy. It must state its failure
 assumptions and write order. It must also count false refusals on ordinary
 crashes, bound its reads and give byte and flush budgets. Finally it must
-cover tail fallback and repeated recovery. This specification approves no
-new protocol.
+cover tail fallback and repeated recovery. The
+[Q6 and Q7 decision paper](q6-q7-decision.md) delivers it. This
+specification approves no new protocol.
 
 #### Tail fallback
 
@@ -1553,7 +1554,9 @@ The model found two more cases with one tail fault:
 
 The tail-fallback policy is open ([Q7](#open-review-items)) and gates the
 freeze. It must say when an older or sole tail may be used, which evidence
-refuses, and what the pair rules require. The same evaluation covers it.
+refuses, and what the pair rules require. The same evaluation covers it,
+and the [decision paper](q6-q7-decision.md) compares the candidates and
+proposes a fallback table. The owner has not decided.
 
 ### Data-check commits
 
@@ -3088,7 +3091,9 @@ the dated notes, until the owner decides otherwise.
   stay usable. The four cases and the observations no rule can tell apart
   are in [journal damage after acknowledgement](#journal-damage-after-acknowledgement).
   A separate evaluation in the [work checklist](TODO.md) compares
-  independent durable commit evidence with redundancy.
+  independent durable commit evidence with redundancy. The
+  [Q6 and Q7 decision paper](q6-q7-decision.md) delivers it, with a ranked
+  recommendation. The mechanism choice stays with the owner.
 - **Q7 Tail fallback.** Selecting the older tail is right after a torn
   publication and can be wrong after a lost write. Under R2, a lost write
   that reverts the newest tail can bring retired history back, with bytes
@@ -3097,7 +3102,9 @@ the dated notes, until the owner decides otherwise.
   lost write, and a pair refusal after a stale slot was reverted
   ([tail fallback](#tail-fallback)). Open. A documented policy, with
   restart evidence, gates the freeze. It must say when an older or sole
-  tail may be used and which evidence refuses. The Q6 evaluation covers it.
+  tail may be used and which evidence refuses. The Q6 evaluation covers it,
+  and the [decision paper](q6-q7-decision.md#34-q7-the-tail-fallback-policy-for-each-candidate)
+  proposes a fallback table for each candidate. Q7 stays open.
   Raw hybrid images at the expected cursor
   ([open requirement](#raw-hybrid-images-at-the-expected-cursor)) are part of
   Q6 and Q7 and a precondition for enabling hybrid.
