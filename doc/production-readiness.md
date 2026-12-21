@@ -55,7 +55,11 @@ track](roadmap.md#mainline-track) adds the [kernel entry gates](#mainline-entry)
   defines the policy, and the owner accepted it on 2026-12-18
   ([decisions](format1.md#decisions)): CRC32C digests, on by default once
   INTEGRITY1 passes, with an option to turn them off. This gate stays open
-  until the format freezes after META2a.
+  until the format freezes after META2a. A proposed
+  [checksum coverage](format1.md#checksum-coverage) correction awaits owner
+  review. It leaves open whether file blocks that end with their own CRC32C,
+  which share one digest per binding, need a different digest
+  ([Q2](format1.md#open-review-items)).
 - [ ] Ship file-data checksums. Verify detection on read, atomic
   publication with data and ownership, scrub, offline checks, CPU cost
   and space accounting against the [FORMAT1 guardrails](format1.md#performance-guardrails).
