@@ -9,15 +9,18 @@
 //! [`select_tail`] reports a sole tail as [`TailSelection::Sole`] and leaves the
 //! fallback decision to the caller.
 //!
-//! **T1, proposed for review:** the clean flag asserts that the summaries and
+//! **T1:** the clean flag asserts that the summaries and
 //! the anchor's free count are durable and exact for the state installed
 //! through the tail's `c`. A clear flag asserts nothing. Neither value shows
 //! freshness, an empty ring or a clean shutdown, and neither lets recovery be
 //! skipped. Only a checkpoint tail that completes an installation at the same
-//! epoch may set it. A sealed floor record with the flag set contradicts
-//! itself, and [`select_tail`] refuses instead of falling back to the other
-//! slot. The codec checks only this structure: that the summaries really are
-//! durable is the writer's proof (META2b).
+//! epoch may set it. That completion clears a floor `a` and has `c = a`, which
+//! is above an older `c >= 1`, so a set flag implies `floor == 0` and `c > 1`.
+//! A sealed tail that breaks this contradicts itself, and [`select_tail`]
+//! refuses instead of falling back to the other slot. The condition is
+//! necessary, not sufficient. A sole tail does not show which publication
+//! wrote it, and that the summaries really are durable is the writer's proof
+//! (META2b).
 
 use core::ops::Deref;
 
@@ -104,12 +107,13 @@ impl Tail {
     /// Check the envelope and body of the block read from `slot`.
     pub fn decode(block: &Block, slot: TailSlot, context: &Context) -> Result<CheckedTail> {
         let tail = Self::fields(block, slot, context)?;
-        tail.check_clean()
-            .map_err(|e| e.at(context.group.tail_address(slot)))?;
-        Ok(CheckedTail(tail))
+        match tail.clean_contradiction() {
+            None => Ok(CheckedTail(tail)),
+            Some(_) => Err(clean_error(slot, context)),
+        }
     }
 
-    /// Every check except the clean flag of an active floor.
+    /// Every check except the clean flag against the floor and `c`.
     fn fields(block: &Block, slot: TailSlot, context: &Context) -> Result<Self> {
         let address = context.group.tail_address(slot);
         // The tail defines the checkpoint sequence, so only `c >= 1` applies.
@@ -118,12 +122,17 @@ impl Tail {
         Self::check_body(block, &envelope, slot, context).map_err(|e| e.at_opt(Some(address)))
     }
 
-    /// T1: a floor record never carries the clean flag.
-    fn check_clean(&self) -> Result<()> {
-        if self.floor == 0 {
-            return Ok(());
+    /// T1: a set clean flag implies `floor == 0` and `c > 1`.
+    fn clean_contradiction(&self) -> Option<CleanContradiction> {
+        if self.flags & CLEAN == 0 {
+            None
+        } else if self.floor != 0 {
+            Some(CleanContradiction::ActiveFloor)
+        } else if self.c <= 1 {
+            Some(CleanContradiction::NoCheckpoint)
+        } else {
+            None
         }
-        expect(T, Field::TailFlags, 0, (self.flags & CLEAN).into())
     }
 
     fn check_body(
@@ -215,6 +224,25 @@ fn above(previous: u64, max: u64, actual: u64) -> Problem {
     }
 }
 
+/// Why a set clean flag contradicts the rest of its own tail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CleanContradiction {
+    /// The install floor is active. This is the reason for `c = 1` too when
+    /// the floor is not 0.
+    ActiveFloor,
+    /// The floor is 0 and `c = 1`: no checkpoint has completed yet.
+    NoCheckpoint,
+}
+
+/// The error for either reason, at the slot's address.
+fn clean_error(slot: TailSlot, context: &Context) -> Error {
+    let problem = Problem::Expected {
+        expected: 0,
+        actual: CLEAN.into(),
+    };
+    Error::new(T, Field::TailFlags, problem).at(context.group.tail_address(slot))
+}
+
 /// The state of one slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotState {
@@ -223,10 +251,11 @@ pub enum SlotState {
     /// Not blank, and fails C2, the envelope, the parity of `k`, a reserved
     /// byte, the floor bound or another field rule. Reported.
     Invalid(Error),
-    /// Sealed and otherwise valid, but an active floor with the clean flag.
-    /// Not a missing slot: ignoring it could expose an older tail.
-    CleanFloor {
+    /// Sealed and otherwise valid, but the clean flag contradicts the floor
+    /// or `c`. Not a missing slot: ignoring it could expose an older tail.
+    CleanContradiction {
         tail: Tail,
+        reason: CleanContradiction,
         error: Error,
     },
     Valid(CheckedTail),
@@ -240,11 +269,12 @@ pub fn classify_slot(block: &Block, slot: TailSlot, context: &Context) -> SlotSt
         Ok(tail) => tail,
         Err(e) => return SlotState::Invalid(e),
     };
-    match tail.check_clean() {
-        Ok(()) => SlotState::Valid(CheckedTail(tail)),
-        Err(e) => SlotState::CleanFloor {
+    match tail.clean_contradiction() {
+        None => SlotState::Valid(CheckedTail(tail)),
+        Some(reason) => SlotState::CleanContradiction {
             tail,
-            error: e.at(context.group.tail_address(slot)),
+            reason,
+            error: clean_error(slot, context),
         },
     }
 }
@@ -265,7 +295,7 @@ pub enum Transition {
 /// The adjacent-publication rule for a stale slot and the next one, both
 /// tails of the same group.
 ///
-/// **T1, proposed for review:** a floor record and every final recovery tail
+/// **T1:** a floor record and every final recovery tail
 /// clear the clean flag, whatever the stale slot holds. A completion at the
 /// same epoch may carry either value. No transition changes only the flag.
 pub fn check_pair(
@@ -372,9 +402,10 @@ pub enum TailSelection {
     Unformatted,
     /// No valid slot, and not both blank. Replay refuses.
     NoValidSlot { a: SlotState, b: SlotState },
-    /// At least one slot is a sealed floor record with the clean flag. Replay
-    /// refuses, whatever the other slot holds.
-    CleanFloor { a: SlotState, b: SlotState },
+    /// At least one slot is sealed and its clean flag contradicts its own
+    /// floor or `c`. Replay refuses, whatever the other slot holds and
+    /// whichever is newer.
+    CleanContradiction { a: SlotState, b: SlotState },
     /// Two valid slots that are not adjacent publications. Replay refuses.
     Contradictory {
         selected: CheckedTail,
@@ -389,8 +420,9 @@ pub fn select_tail(a: &Block, b: &Block, context: &Context) -> TailSelection {
     let sa = classify_slot(a, TailSlot::A, context);
     let sb = classify_slot(b, TailSlot::B, context);
     match (sa, sb) {
-        (a @ SlotState::CleanFloor { .. }, b) | (a, b @ SlotState::CleanFloor { .. }) => {
-            TailSelection::CleanFloor { a, b }
+        (a @ SlotState::CleanContradiction { .. }, b)
+        | (a, b @ SlotState::CleanContradiction { .. }) => {
+            TailSelection::CleanContradiction { a, b }
         }
         (SlotState::Blank, SlotState::Blank) => TailSelection::Unformatted,
         (SlotState::Valid(tail), other) | (other, SlotState::Valid(tail))

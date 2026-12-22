@@ -11,7 +11,7 @@
 //! block only when the caller supplies it ([`Summary::compare`]). Rebuilding
 //! summaries and checking ownership against the trees are deferred.
 //!
-//! **S1, proposed for review:** the envelope count of summary block `j` is
+//! **S1:** the envelope count of summary block `j` is
 //! the exact number of bitmap blocks it covers, `min(1,007, M - 1,007 j)`,
 //! derived from the geometry. Every byte after those entries is zero. A
 //! bitmap block's count stays 0 (`doc/format2-codecs.md`).

@@ -563,6 +563,52 @@ def boundary_cases(data):
     check("floor at MAX, slot B", u32(cases["case_floor_max_b"], 4092), 0x434FFAD8, published=False)
     check("descriptor at 1027", u32(cases["case_descriptor_1027"], 4092), 0x794911AA, published=False)
 
+    # Tails at c = 1, as after format and the first recovery. With the clean
+    # flag set they are sealed contradictions.
+    for name, slot_address, k, epoch, clear, dirty in [
+        ("b", 4, 1, 0, 0x7453698C, 0xAC62776B),
+        ("a", 3, 2, 1, 0x19835D27, 0xC1B243C0),
+    ]:
+        for prefix, flags, c2 in [("case_initial", 0, clear), ("case_initial_clean", 1, dirty)]:
+            block = tail(slot_address, k, 1, 5, 0, epoch=epoch, flags=flags)
+            check(f"{prefix} {name}", u32(block, 4092), c2, published=False)
+            cases[f"{prefix}_{name}"] = block
+
+    # The history from format: transactions 2 and 3, each logging the anchor
+    # and the bitmap at its own generation, and the recovery tail. A second
+    # transaction 3 wrongly logs the images of transaction 2.
+    images = {}
+    for generation in (2, 3):
+        a = envelope(b"AFS2ANCH", 2, 0, generation=generation)
+        a[64:72] = le64(1029)
+        a[96:104] = le64(2)
+        a[104:112] = le64(1)
+        a[112:120] = le64(1)
+        images[generation] = seal(a), bitmap(list(range(1028)) + [1500], generation)
+        cases[f"case_history_anchor{generation}"], cases[f"case_history_bitmap{generation}"] = images[generation]
+
+    def entries(generation):
+        anchor, bits = images[generation]
+        return [(2, u32(anchor, 4092), 1), (1027, u32(bits, 4092), 1)]
+
+    d2 = descriptor(5, 2, 0, entries(2), epoch=1)
+    d3 = descriptor(8, 3, u32(d2, 4092), entries(3), epoch=1)
+    cases["case_history_d2"] = d2
+    cases["case_history_d3"] = d3
+    cases["case_history_d3_stale_images"] = descriptor(8, 3, u32(d2, 4092), entries(2), epoch=1)
+    cases["case_history_recovered"] = tail(3, 6, 3, 11, u32(d3, 4092), epoch=2)
+    for name, c2 in [
+        ("anchor2", 0x9D43340D),
+        ("bitmap2", 0xD5DF1AEF),
+        ("d2", 0xB33121E2),
+        ("anchor3", 0xB99C0996),
+        ("bitmap3", 0xF1002774),
+        ("d3", 0x77B5DB49),
+        ("d3_stale_images", 0xD7801C4D),
+        ("recovered", 0xE70175A3),
+    ]:
+        check(f"history {name}", u32(cases[f"case_history_{name}"], 4092), c2, published=False)
+
     # One transaction with a bound image at 1029 and an unbound one at 1030.
     digest = xxh64(binding() + data)
     check("data pattern C8", digest, 0x08D3FC8D7E6CC0EC)

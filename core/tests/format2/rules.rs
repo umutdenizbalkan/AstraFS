@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 // Copyright 2026 Umut Deniz Balkan
 
-//! The proposed journal rules T1 (clean flag) and D1 (sealed descriptor with
+//! The META2a journal rules T1 (clean flag) and D1 (sealed descriptor with
 //! an invalid body), install floors near `u64::MAX`, the cursor guard and the
 //! precedence of image failures over binding contradictions. The expected
 //! values are written out or computed in `u128`, never taken from the codecs.
@@ -19,7 +19,10 @@ use astrafs_core::{
         journal::{
             descriptor::{self, Descriptor, End, Entry, Expected, Header, Refusal, Successor},
             image::{self, ImageError},
-            tail::{self, CheckedTail, PairError, SlotState, Tail, TailSelection, Transition},
+            tail::{
+                self, CheckedTail, CleanContradiction, PairError, SlotState, Tail, TailSelection,
+                Transition,
+            },
         },
         layout::TailSlot::{self, A, B},
         mapping::{InlineItems, Item, ItemSpec, State},
@@ -121,7 +124,10 @@ fn clean_flag_across_every_transition() {
                 let row = format!("{transition:?} k {k} clean {was} -> {is}: {got:?}");
                 // An active floor may never be clean, on either side.
                 if (was && stale.floor != 0) || (is && newer.floor != 0) {
-                    assert!(matches!(got, TailSelection::CleanFloor { .. }), "{row}");
+                    assert!(
+                        matches!(got, TailSelection::CleanContradiction { .. }),
+                        "{row}"
+                    );
                     outcomes[0] += 1;
                 } else if is && !may_be_clean {
                     let reason = pair_error(
@@ -212,7 +218,11 @@ fn a_clean_floor_never_exposes_the_other_slot() {
             actual: 1,
         },
     );
-    let state = SlotState::CleanFloor { tail: clean, error };
+    let state = SlotState::CleanContradiction {
+        tail: clean,
+        reason: CleanContradiction::ActiveFloor,
+        error,
+    };
     assert_eq!(tail::classify_slot(&block, B, &c), state);
     assert_eq!(Tail::decode(&block, B, &c), Err(error));
     let mut out = [0xa5; 4096];
@@ -228,7 +238,7 @@ fn a_clean_floor_never_exposes_the_other_slot() {
         let a = tail::classify_slot(&other, A, &c);
         assert_eq!(
             tail::select_tail(&other, &block, &c),
-            TailSelection::CleanFloor { a, b: state }
+            TailSelection::CleanContradiction { a, b: state }
         );
     }
     // The same in slot A, with the sole-slot cases in B.
@@ -236,8 +246,11 @@ fn a_clean_floor_never_exposes_the_other_slot() {
     for other in [[0; 4096], tail(3, 5, 7, C2_A, 0, 6), tail(5, 6, 9, 7, 1, 0)] {
         assert!(matches!(
             tail::select_tail(&in_a, &other, &c),
-            TailSelection::CleanFloor {
-                a: SlotState::CleanFloor { .. },
+            TailSelection::CleanContradiction {
+                a: SlotState::CleanContradiction {
+                    reason: CleanContradiction::ActiveFloor,
+                    ..
+                },
                 ..
             }
         ));
@@ -262,6 +275,168 @@ fn a_clean_floor_never_exposes_the_other_slot() {
                 ..
             }
         ));
+    }
+}
+
+/// The tail that format writes.
+const FIRST: Tail = Tail {
+    k: 1,
+    c: 1,
+    next: 5,
+    chain: 0,
+    flags: 0,
+    epoch: 0,
+    floor: 0,
+};
+
+/// `c = 1` with no floor: nothing has been checkpointed, so CLEAN has nothing
+/// to describe. The slot contradicts itself and hides no other slot.
+#[test]
+fn the_clean_flag_needs_a_completed_checkpoint() {
+    let c = ctx();
+    let expected = |address| {
+        tail_error(
+            address,
+            Field::TailFlags,
+            Problem::Expected {
+                expected: 0,
+                actual: 1,
+            },
+        )
+    };
+    let in_a = Tail {
+        k: 2,
+        epoch: 1,
+        ..FIRST
+    };
+    // Address, slot, tail, and the C2 with the flag clear and set.
+    for (address, slot, name, t, clear, set) in [
+        (4, B, "b", FIRST, 0x7453_698c, 0xac62_776b),
+        (3, A, "a", in_a, 0x1983_5d27, 0xc1b2_43c0),
+    ] {
+        let clean = flagged(t, true);
+        let (plain, block) = (sealed(&t), sealed(&clean));
+        assert_eq!((stored(&plain), stored(&block)), (clear, set));
+        dump(&format!("case_initial_{name}"), &plain);
+        dump(&format!("case_initial_clean_{name}"), &block);
+        assert_eq!(Tail::decode(&plain, slot, &c).map(|d| *d), Ok(t));
+        let error = expected(address);
+        let state = SlotState::CleanContradiction {
+            tail: clean,
+            reason: CleanContradiction::NoCheckpoint,
+            error,
+        };
+        assert_eq!(tail::classify_slot(&block, slot, &c), state);
+        assert_eq!(Tail::decode(&block, slot, &c), Err(error));
+        let mut out = [0xa5; 4096];
+        assert_eq!(clean.encode(&c, &mut out), Err(error));
+        assert_eq!(out, [0; 4096]);
+
+        // The peers: blank (a sole slot), damaged, the previous publication,
+        // a legal recovery, a legal floor and another contradiction. The
+        // flagged slot is newer than some and staler than others.
+        let peer = |k| Tail { k, ..t };
+        let mut damaged = sealed(&peer(t.k + 1));
+        damaged[200] ^= 1;
+        let recovery = sealed(&Tail {
+            epoch: t.epoch + 1,
+            ..peer(t.k + 1)
+        });
+        let floor = sealed(&Tail {
+            floor: 2,
+            ..peer(t.k + 1)
+        });
+        let far = sealed(&peer(t.k + 3));
+        let both = sealed(&flagged(peer(t.k + 1), true));
+        let mut peers = vec![[0; 4096], damaged, recovery, floor, far, both];
+        if t.k > 1 {
+            peers.push(sealed(&FIRST));
+        }
+        let other_slot = if slot == A { B } else { A };
+        for other in peers {
+            let peer_state = tail::classify_slot(&other, other_slot, &c);
+            let (got, a, b) = if slot == A {
+                (tail::select_tail(&block, &other, &c), state, peer_state)
+            } else {
+                (tail::select_tail(&other, &block, &c), peer_state, state)
+            };
+            assert_eq!(got, TailSelection::CleanContradiction { a, b });
+        }
+        // With the flag clear, the same successors are legal.
+        for (newer, transition) in [
+            (&recovery, Transition::RecoveryWithoutInstallation),
+            (&floor, Transition::FloorRecord),
+        ] {
+            let got = if slot == A {
+                tail::select_tail(&plain, newer, &c)
+            } else {
+                tail::select_tail(newer, &plain, &c)
+            };
+            assert!(
+                matches!(got, TailSelection::Pair { transition: t, .. } if t == transition),
+                "{got:?}"
+            );
+        }
+
+        // A legal floor at c = 1 stays valid, and with CLEAN it is the
+        // active-floor contradiction.
+        let floored = Tail { floor: 2, ..t };
+        assert_eq!(
+            tail::classify_slot(&sealed(&floored), slot, &c),
+            SlotState::Valid(checked(&floored))
+        );
+        let floored = flagged(floored, true);
+        assert_eq!(
+            tail::classify_slot(&sealed(&floored), slot, &c),
+            SlotState::CleanContradiction {
+                tail: floored,
+                reason: CleanContradiction::ActiveFloor,
+                error,
+            }
+        );
+
+        // Another fault of its own keeps the slot an ordinary invalid one.
+        let mut unsealed = block;
+        unsealed[4092] ^= 1;
+        let mut trailing = block;
+        trailing[4000] = 1;
+        reseal(&mut trailing);
+        for bad in [
+            unsealed,
+            trailing,
+            sealed(&Tail { next: 4, ..clean }),
+            sealed(&Tail { chain: 1, ..clean }),
+            sealed(&Tail { flags: 3, ..clean }),
+        ] {
+            assert!(matches!(
+                tail::classify_slot(&bad, slot, &c),
+                SlotState::Invalid(_)
+            ));
+        }
+
+        // From c = 2 on, a zero floor and CLEAN pass the local check, and a
+        // single candidate stays `Sole`.
+        let two = flagged(
+            Tail {
+                c: 2,
+                chain: 9,
+                ..t
+            },
+            true,
+        );
+        let (block, blank) = (sealed(&two), [0; 4096]);
+        let got = if slot == A {
+            tail::select_tail(&block, &blank, &c)
+        } else {
+            tail::select_tail(&blank, &block, &c)
+        };
+        assert_eq!(
+            got,
+            TailSelection::Sole {
+                tail: checked(&two),
+                other: SlotState::Blank
+            }
+        );
     }
 }
 

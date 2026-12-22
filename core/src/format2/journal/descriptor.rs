@@ -365,7 +365,7 @@ pub enum Refusal {
     /// judged. A stored address that differs from a valid position is an
     /// [`End::Incomplete`] instead.
     InvalidPosition { error: Error },
-    /// **D1, proposed for review:** the block passes C2 and the whole
+    /// **META2a D1:** the block passes C2 and the whole
     /// expected envelope and then fails a descriptor body check. It is no
     /// recognizable tear, so it is not an end of the ring: it names no
     /// successor and permits no discard, no installation and no scan past it.

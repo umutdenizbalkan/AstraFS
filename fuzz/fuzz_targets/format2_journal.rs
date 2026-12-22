@@ -16,7 +16,9 @@ use astrafs_core::{
                 Refusal, Successor,
             },
             image::{self, DataBlock, ImageError},
-            tail::{self, CheckedTail, SlotState, Tail, TailSelection, Transition},
+            tail::{
+                self, CheckedTail, CleanContradiction, SlotState, Tail, TailSelection, Transition,
+            },
         },
         layout::TailSlot,
         mapping::{Binding, InlineItems, Item, ItemSpec, State},
@@ -36,7 +38,7 @@ use libfuzzer_sys::fuzz_target;
 enum Slot {
     Blank,
     Invalid,
-    CleanFloor,
+    Clean(CleanContradiction),
     Valid,
 }
 
@@ -75,10 +77,12 @@ fn slot_model(block: &Block, slot: TailSlot, context: &Context) -> Slot {
         && half(84) <= 1
         && (floor == 0 || (c < floor && u128::from(floor) <= bound))
         && block[104..4092].iter().all(|&b| b == 0);
-    match (formed, floor != 0 && half(84) == 1) {
-        (false, _) => Slot::Invalid,
-        (true, true) => Slot::CleanFloor,
-        (true, false) => Slot::Valid,
+    match (formed, half(84), floor, c) {
+        (false, ..) => Slot::Invalid,
+        (true, 0, ..) => Slot::Valid,
+        (true, _, 0, 1) => Slot::Clean(CleanContradiction::NoCheckpoint),
+        (true, _, 0, _) => Slot::Valid,
+        (true, ..) => Slot::Clean(CleanContradiction::ActiveFloor),
     }
 }
 
@@ -103,8 +107,8 @@ fn pair_model(s: &Tail, n: &Tail) -> Option<Transition> {
 }
 
 /// Tail selection agrees with the raw-byte model of each slot and with the
-/// pair model. A valid slot is canonical, and a clean floor is never treated
-/// as a missing slot.
+/// pair model. A valid slot is canonical, and a slot whose clean flag
+/// contradicts it is never treated as missing.
 fn select(a: &Block, b: &Block, context: &Context) -> TailSelection {
     for (block, slot) in [(a, TailSlot::A), (b, TailSlot::B)] {
         let address = context.group.tail_address(slot);
@@ -117,12 +121,12 @@ fn select(a: &Block, b: &Block, context: &Context) -> TailSelection {
         let state = match tail::classify_slot(block, slot, context) {
             SlotState::Blank => Slot::Blank,
             SlotState::Invalid(_) => Slot::Invalid,
-            SlotState::CleanFloor { error, .. } => {
+            SlotState::CleanContradiction { reason, error, .. } => {
                 assert_eq!(
                     (error.address, error.field),
                     (Some(address), Field::TailFlags)
                 );
-                Slot::CleanFloor
+                Slot::Clean(reason)
             }
             SlotState::Valid(_) => Slot::Valid,
         };
@@ -131,9 +135,12 @@ fn select(a: &Block, b: &Block, context: &Context) -> TailSelection {
     let sa = tail::classify_slot(a, TailSlot::A, context);
     let sb = tail::classify_slot(b, TailSlot::B, context);
     let selection = tail::select_tail(a, b, context);
-    let clean = |s: &SlotState| matches!(s, SlotState::CleanFloor { .. });
+    let clean = |s: &SlotState| matches!(s, SlotState::CleanContradiction { .. });
     if clean(&sa) || clean(&sb) {
-        assert_eq!(selection, TailSelection::CleanFloor { a: sa, b: sb });
+        assert_eq!(
+            selection,
+            TailSelection::CleanContradiction { a: sa, b: sb }
+        );
         return selection;
     }
     let ordered = |x: CheckedTail, y: CheckedTail| if x.k > y.k { (x, y) } else { (y, x) };
@@ -338,8 +345,49 @@ fn pairs(f: &mut Fields<'_>, context: &Context) {
             for other in [clean[1 - i], [0; 4096]] {
                 clean[1 - i] = other;
                 let got = select(&clean[0], &clean[1], context);
-                assert!(matches!(got, TailSelection::CleanFloor { .. }), "{got:?}");
+                assert!(
+                    matches!(got, TailSelection::CleanContradiction { .. }),
+                    "{got:?}"
+                );
             }
+        }
+    }
+
+    // CLEAN before any checkpoint, in either slot. The encoder refuses it, so
+    // the flag is set in a sealed tail at c = 1, with or without a floor.
+    for i in 0..2 {
+        let initial = Tail {
+            k: 2 * (stale.k % (1 << 40)) + 2 + i as u64,
+            c: 1,
+            next: first + f.u64() % (last - first + 1),
+            chain: 0,
+            flags: 0,
+            epoch: stale.epoch,
+            floor: if f.u8() & 1 == 0 { 0 } else { 2 },
+        };
+        let mut sealed = slots;
+        assert!(put(&initial, context, &mut sealed));
+        select(&sealed[0], &sealed[1], context);
+        sealed[i][84] = 1;
+        reseal(&mut sealed[i]);
+        let reason = if initial.floor == 0 {
+            CleanContradiction::NoCheckpoint
+        } else {
+            CleanContradiction::ActiveFloor
+        };
+        let slot = [TailSlot::A, TailSlot::B][i];
+        assert!(matches!(
+            tail::classify_slot(&sealed[i], slot, context),
+            SlotState::CleanContradiction { reason: r, .. } if r == reason
+        ));
+        let damaged = mutate(&slots[1 - i], f);
+        for other in [slots[1 - i], damaged, [0; 4096]] {
+            sealed[1 - i] = other;
+            let got = select(&sealed[0], &sealed[1], context);
+            assert!(
+                matches!(got, TailSelection::CleanContradiction { .. }),
+                "{got:?}"
+            );
         }
     }
 

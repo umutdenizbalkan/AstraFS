@@ -485,7 +485,7 @@ fn successor_classification_order() {
         classify(&f.descriptor_a, &later),
         Ok(Some(End::Retired { epoch: 0 }))
     );
-    // D1 (proposed): a sealed descriptor whose body fails refuses.
+    // META2a D1: a sealed descriptor whose body fails refuses.
     let bad_body = {
         let mut b = f.successor;
         b[92] = 7;
@@ -560,7 +560,7 @@ fn reachable_history_from_format() {
         }
     ));
     // Commit 2 at s + 3 with two images.
-    let anchor2 = {
+    let anchor = |generation| {
         let mut out = [0; 4096];
         let value = Anchor {
             inode_root: 1029,
@@ -569,9 +569,10 @@ fn reachable_history_from_format() {
             directories: 1,
             ..Anchor::default()
         };
-        value.encode(2, &c, &mut out).unwrap();
+        value.encode(generation, &c, &mut out).unwrap();
         out
     };
+    let anchor2 = anchor(2);
     let bitmap2 = fixtures::bitmap(1500, 2);
     let d2 = descriptor_at(
         5,
@@ -620,16 +621,17 @@ fn reachable_history_from_format() {
         }
     ));
     // Commit 3, then a crash. Recovery installs it: floor, recovery tail.
-    let d3 = descriptor_at(
-        8,
-        3,
-        desc2.checksum(),
-        1,
-        &[
-            metadata(2, stored(&anchor2)),
-            metadata(1027, stored(&bitmap2)),
-        ],
-    );
+    let (anchor3, bitmap3) = (anchor(3), fixtures::bitmap(1500, 3));
+    let commit3 = |anchor: &Block, bitmap: &Block| {
+        descriptor_at(
+            8,
+            3,
+            desc2.checksum(),
+            1,
+            &[metadata(2, stored(anchor)), metadata(1027, stored(bitmap))],
+        )
+    };
+    let d3 = commit3(&anchor3, &bitmap3);
     let after_checkpoint = Expected {
         position: 8,
         sequence: 3,
@@ -639,6 +641,10 @@ fn reachable_history_from_format() {
     let Ok(Successor::Valid(desc3)) = descriptor::classify(&d3, &after_checkpoint, &c) else {
         panic!()
     };
+    assert_eq!(
+        image::check_images(&desc3, &[&anchor3, &bitmap3], &c),
+        Ok(())
+    );
     assert_eq!(desc3.next_position(&c), Some(11));
     let floor3 = publish(5, 2, 8, desc2.checksum(), 1, 3);
     assert!(matches!(
@@ -683,9 +689,32 @@ fn reachable_history_from_format() {
         descriptor::classify(&d2, &lap, &c).map(end),
         Ok(Some(End::Retired { epoch: 1 }))
     );
-    // Images of transaction 3 must carry generation 3.
+    // A separate transaction 3 that logs the images of transaction 2. Its
+    // entries match them, so C6 passes, and their generation refuses.
+    let stale3 = commit3(&anchor2, &bitmap2);
+    let Ok(Successor::Valid(stale)) = descriptor::classify(&stale3, &after_checkpoint, &c) else {
+        panic!()
+    };
+    for (entry, block) in [&anchor2, &bitmap2].into_iter().enumerate() {
+        assert_eq!(stale.entry(entry).unwrap().checksum, stored(block));
+        assert_eq!(crc(&block[..4092]), stored(block));
+    }
+    // C2 values computed outside the codecs, also by the Python checker.
+    for (name, block, c2) in [
+        ("anchor2", &anchor2, 0x9d43_340d),
+        ("bitmap2", &bitmap2, 0xd5df_1aef),
+        ("d2", &d2, 0xb331_21e2),
+        ("anchor3", &anchor3, 0xb99c_0996),
+        ("bitmap3", &bitmap3, 0xf100_2774),
+        ("d3", &d3, 0x77b5_db49),
+        ("d3_stale_images", &stale3, 0xd780_1c4d),
+        ("recovered", &recovered, 0xe701_75a3),
+    ] {
+        assert_eq!(stored(block), c2, "{name}");
+        dump(&format!("case_history_{name}"), block);
+    }
     assert_eq!(
-        image::check_images(&desc3, &[&anchor2, &bitmap2], &c).unwrap_err(),
+        image::check_images(&stale, &[&anchor2, &bitmap2], &c).unwrap_err(),
         ImageError::Failure {
             entry: 0,
             error: Error {
