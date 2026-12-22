@@ -8,8 +8,9 @@
 //! `i mod 8` of byte `64 + floor(i / 8)`. A set bit means allocated. Context
 //! checks: the bits of the anchor, journal, bitmap and summary are set, and
 //! bits past the group end are set. A summary is compared with a bitmap
-//! block only when the caller supplies it ([`Summary::compare`]). Rebuilding
-//! summaries and checking ownership against the trees are deferred.
+//! block only when the caller supplies it ([`Summary::compare`]). The
+//! checkpoint and recovery rewrite the entries of installed bitmap blocks.
+//! Checking ownership against the trees is deferred to FSCK (META2c.5).
 //!
 //! **S1:** the envelope count of summary block `j` is
 //! the exact number of bitmap blocks it covers, `min(1,007, M - 1,007 j)`,
@@ -33,6 +34,16 @@ const SM: Structure = Structure::Summary;
 fn bit(block: &Block, i: u64) -> bool {
     let byte = block[ENVELOPE + (i / 8) as usize];
     byte >> (i % 8) & 1 == 1
+}
+
+/// Set or clear `count` bits from `first` on in a bitmap page. The caller
+/// seals the page again.
+pub(crate) fn assign(page: &mut Block, first: u64, count: u64, set: bool) {
+    for i in first..(first + count).min(BITS_PER_BITMAP_BLOCK) {
+        let byte = &mut page[ENVELOPE + (i / 8) as usize];
+        let bit = 1 << (i % 8);
+        *byte = if set { *byte | bit } else { *byte & !bit };
+    }
 }
 
 /// Free blocks and the longest free run of one bitmap block.
@@ -195,7 +206,7 @@ pub struct Summary<'a> {
     index: u64,
 }
 
-fn entry(block: &Block, i: usize) -> SummaryEntry {
+pub(crate) fn entry(block: &Block, i: usize) -> SummaryEntry {
     let at = ENVELOPE + 4 * i;
     SummaryEntry {
         free: u16_at(block, at).unwrap_or(0),

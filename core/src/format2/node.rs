@@ -4,8 +4,8 @@
 //! Internal tree nodes, shared by every tree.
 //!
 //! Context checks here: children inside the group's dynamic area and, when
-//! the caller knows them, keys inside the parent's range. Deferred to the
-//! tree walk (META2c): each child's level is one lower and its keys lie in
+//! the caller knows them, keys inside the parent's range. Left to the
+//! [tree walk](super::tree): each child's level is one lower and its keys lie in
 //! the entry's range.
 
 use super::{
