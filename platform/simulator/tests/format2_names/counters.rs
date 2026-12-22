@@ -23,7 +23,7 @@ use astrafs_core::format2::{
     namespace::Namespace,
     view::ViewError,
 };
-use astrafs_simulator::{Edge, Fault, Simulator};
+use astrafs_simulator::{Edge, Fault, Operation, SimError, Simulator};
 
 /// Name, inode, `d_type`.
 type Named = (&'static str, u64, u8);
@@ -331,86 +331,139 @@ fn wrong_counters_of_a_plan_stay_in_the_plan() {
     }
 }
 
-/// Each read of a refused operation fails once, with the damage committed or
-/// only planned. Nothing is decided by it. The next try gives the answer.
+/// Where the damage is when an operation meets it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Place {
+    /// Committed, in pins.
+    Pins,
+    /// Committed and written to the home blocks by a checkpoint.
+    Homes,
+    /// Staged by the caller, over a sound group.
+    Plan,
+}
+
+/// The outcome of a refused operation with one failing read, or with none.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Refusal {
+    /// The damage was found, after this many reads.
+    Found(usize),
+    /// The read failed. The same plan gave the answer afterwards.
+    Repeated,
+    /// The read failed behind the first change. A new plan gave the answer.
+    Anew,
+}
+
+/// Run the case once. `fail` is the read of the operation that fails.
+fn refuse(case: &Case, place: Place, fail: Option<usize>) -> Refusal {
+    let (new, ctx) = fresh(200, ORDERS[0]);
+    let image = (case.plant)(&ctx).image(&new);
+    let what = format!("{} {place:?} {fail:?}", case.what);
+    let committed = place != Place::Plan;
+    let (refusal, _) = on(&image, &ctx, ORDERS[0], |w| {
+        if committed {
+            commit(w, &*case.damage, place == Place::Homes);
+        }
+        let edit: Edit<'_> = if committed {
+            &same_anchor
+        } else {
+            &*case.damage
+        };
+        let mut sheets = Sheets::new(250, 64);
+        let writer = &*w.writer;
+        let need = Need::images(20);
+        let begun = w.ledger.begin(w.device, writer, sheets.storage(), &need);
+        let mut plan = begun.unwrap();
+        let mut ns = Namespace {
+            device: &mut *w.device,
+            writer,
+            ledger: &mut *w.ledger,
+            work: &mut w.work,
+            is_open: &|_| false,
+            counts: Default::default(),
+        };
+        edit(&mut ns, &mut plan);
+        let from = ns.device.trace().len();
+        if let Some(at) = fail {
+            let fault = Fault::Io(Edge::Before);
+            ns.device.inject_at(from + at, fault).unwrap();
+        }
+        let first = apply(&mut ns, &mut plan, &case.op, 5).unwrap_err();
+        let trace = &ns.device.trace()[from..];
+        let reads = trace.len();
+        assert!(trace.iter().all(|op| matches!(op, Operation::Read(_))));
+        let (last, refusal) = if let Some(at) = fail {
+            // The operation ends at this very read and decides nothing.
+            assert_eq!(reads, at + 1, "{what}");
+            let Operation::Read(home) = trace[at] else {
+                unreachable!()
+            };
+            let error = SimError::InjectedIo;
+            let read = ViewError::Read { block: home, error };
+            assert_eq!(first, NameError::View(read), "{what}");
+            assert!(!writer.is_stopped(), "{what}");
+            let second = apply(&mut ns, &mut plan, &case.op, 5).unwrap_err();
+            w.ledger.abort(plan);
+            if second == NameError::Plan(PlanError::Unfinished) {
+                assert_eq!(case.when, When::Emptied, "{what}");
+                assert!(!w.writer.is_stopped(), "{what}");
+                let next = planned(w, &[edit], std::slice::from_ref(&case.op)).remove(0);
+                (next.unwrap_err(), Refusal::Anew)
+            } else {
+                (second, Refusal::Repeated)
+            }
+        } else {
+            w.ledger.abort(plan);
+            (first, Refusal::Found(reads))
+        };
+        assert!(
+            matches!(last, NameError::View(ViewError::Structure(_))),
+            "{what}: {last:?}"
+        );
+        assert_eq!(field(&last), case.wrong, "{what}");
+        assert_eq!(mutations(&w.device.trace()[from..]), 0, "{what}");
+        assert_eq!(w.writer.is_stopped(), committed, "{what}");
+        if committed {
+            check_stopped(w, &what);
+        } else {
+            w.make(Op::Create(1, b("later")));
+            w.checkpoint();
+        }
+        refusal
+    });
+    refusal
+}
+
+/// Each read of a refused operation fails once, for each place of the damage.
+/// The number of reads differs between them, so each has its own count from a
+/// run without a fault. A failed read decides nothing, and the next try gives
+/// the answer.
 #[test]
 fn failed_reads_leave_wrong_counters_open() {
-    let (new, ctx) = fresh(200, ORDERS[0]);
-    let (mut again, mut anew) = (0, 0);
-    for case in all() {
-        let image = (case.plant)(&ctx).image(&new);
-        for committed in [true, false] {
-            for at in 0.. {
-                let (done, _) = on(&image, &ctx, ORDERS[0], |w| {
-                    if committed {
-                        commit(w, &*case.damage, at % 2 == 0);
-                    }
-                    let edit: Edit<'_> = if committed {
-                        &same_anchor
-                    } else {
-                        &*case.damage
-                    };
-                    let mut sheets = Sheets::new(250, 64);
-                    let writer = &*w.writer;
-                    let need = Need::images(20);
-                    let begun = w.ledger.begin(w.device, writer, sheets.storage(), &need);
-                    let mut plan = begun.unwrap();
-                    let mut ns = Namespace {
-                        device: &mut *w.device,
-                        writer,
-                        ledger: &mut *w.ledger,
-                        work: &mut w.work,
-                        is_open: &|_| false,
-                        counts: Default::default(),
-                    };
-                    edit(&mut ns, &mut plan);
-                    let from = ns.device.trace().len();
-                    // Two placements take turns, so every read fails in one
-                    // that has it.
-                    let fault = Fault::Io(Edge::Before);
-                    ns.device.inject_at(from + at / 2, fault).unwrap();
-                    let what = format!("{} {committed} {at}", case.what);
-                    let first = apply(&mut ns, &mut plan, &case.op, 5).unwrap_err();
-                    if let NameError::View(ViewError::Structure(_)) = first {
-                        assert_eq!(field(&first), case.wrong, "{what}");
-                        assert_eq!(writer.is_stopped(), committed, "{what}");
-                        w.ledger.abort(plan);
-                        return true;
-                    }
-                    assert!(
-                        matches!(first, NameError::View(ViewError::Read { .. })),
-                        "{what}: {first:?}"
-                    );
-                    assert!(!writer.is_stopped(), "{what}");
-                    let mut second = apply(&mut ns, &mut plan, &case.op, 5).unwrap_err();
-                    w.ledger.abort(plan);
-                    if second == NameError::Plan(PlanError::Unfinished) {
-                        assert_eq!(case.when, When::Emptied, "{what}");
-                        assert!(!w.writer.is_stopped(), "{what}");
-                        let next = planned(w, &[edit], std::slice::from_ref(&case.op)).remove(0);
-                        second = next.unwrap_err();
-                        anew += 1;
-                    } else {
-                        again += 1;
-                    }
-                    assert_eq!(field(&second), case.wrong, "{what}");
-                    assert_eq!(mutations(&w.device.trace()[from..]), 0, "{what}");
-                    assert_eq!(w.writer.is_stopped(), committed, "{what}");
-                    if committed {
-                        check_stopped(w, &what);
-                    } else {
-                        w.make(Op::Create(1, b("later")));
-                    }
-                    false
-                });
-                if done && at % 2 == 1 {
-                    break;
+    let cases = all();
+    for place in [Place::Pins, Place::Homes, Place::Plan] {
+        let (mut reads, mut again, mut anew) = (0, 0, 0);
+        for case in &cases {
+            let Refusal::Found(count) = refuse(case, place, None) else {
+                unreachable!()
+            };
+            assert!(count > 0, "{}", case.what);
+            println!("READS|{}|{place:?}|{count}", case.what);
+            for at in 0..count {
+                match refuse(case, place, Some(at)) {
+                    Refusal::Repeated => again += 1,
+                    Refusal::Anew => anew += 1,
+                    found @ Refusal::Found(_) => panic!("{found:?}"),
                 }
             }
+            reads += count;
         }
+        println!(
+            "COUNTERS,failed reads,{place:?},cases={},reads={reads},repeated in the plan={again},in a new plan={anew}",
+            cases.len()
+        );
+        assert_eq!(again + anew, reads);
+        assert!(again > 0 && anew > 0);
     }
-    println!("COUNTERS,failed reads repeated in the plan={again},in a new plan={anew}");
-    assert!(again > 0 && anew > 0);
 }
 
 /// The same operations on sound groups: commit, checkpoint and recovery. The
@@ -423,14 +476,19 @@ fn sound_counters_pass_every_check() {
             if case.op == Op::Unlink(5, b("z")) {
                 continue;
             }
-            let image = (case.plant)(&ctx).image(&new);
+            let plant = (case.plant)(&ctx);
+            let next = plant.next_inode;
+            let image = plant.image(&new);
             let (state, pinned) = on(&image, &ctx, order, |w| {
-                assert_eq!(
-                    planned(w, &[&same_anchor], std::slice::from_ref(&case.op)).len(),
-                    1
-                );
-                let done = w.run(&case.op).unwrap();
-                assert_ne!(done, Done::Unchanged, "{}", case.what);
+                // Beside an edit of the caller, in a plan that is dropped, and
+                // then committed alone.
+                let expected = match case.op {
+                    Op::Create(..) | Op::Mkdir(..) => Done::New(next),
+                    _ => Done::Changed,
+                };
+                let result = planned(w, &[&same_anchor], std::slice::from_ref(&case.op));
+                assert_eq!(result, [Ok(expected)], "{}", case.what);
+                assert_eq!(w.run(&case.op), Ok(expected), "{}", case.what);
                 w.state()
             });
             assert_eq!(recovered(&pinned, &ctx).0, state, "{}", case.what);
