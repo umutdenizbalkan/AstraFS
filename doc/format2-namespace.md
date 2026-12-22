@@ -156,9 +156,17 @@ check these where they pass. The rule of
 is put to the committed state. If that fails too, the group stops. If only the
 plan is wrong, the group goes on. A failed read decides nothing.
 
+**Empty directories.** A live directory without a block has no subdirectory, so
+it has exactly two links. Each lookup of a directory checks this, and so does
+each operation that takes the last name out of one. A record without links is
+no live directory. It is `NotFound` and not judged, because META2c.4 gives it a
+meaning.
+
 **Counters.** An operation stops if a counter does not allow its change: the
 links or blocks of a directory, the anchor's inodes or directories, or
-`next_inode`. If only whole operations have changed the plan, they have kept
+`next_inode`. Before an inode goes, the anchor's two counts are checked as they
+would be afterwards: the root is left, and there are no more directories than
+inodes. If only whole operations have changed the plan, they have kept
 the counters in step, so the committed state is wrong and the group stops. If
 the caller has staged something itself, the committed state is asked:
 
@@ -166,7 +174,7 @@ the caller has staged something itself, the committed state is asked:
 | --- | --- | ---: |
 | `next_inode` | Does its place in the inode tree lie behind the last inode? | 9 |
 | Links and blocks of a directory | Do they fit its tree? The first 24 blocks are counted. If they are not all, the counts are lower bounds. The subdirectory that is moved or removed counts as one | 42 |
-| Inodes and directories in the anchor | The same with the inode tree | 34 |
+| Inodes and directories in the anchor | The same with the inode tree, also for the inodes that are no directories. The inode that goes counts as one of its kind | 34 |
 | An inode or name that vanished | The same lookup, or the directory's tree | 42 |
 
 These reads happen only after a failed check. They scan no whole tree, except
@@ -223,7 +231,7 @@ of the volume. There is no table of inodes or names.
 
 ## Tests
 
-[format2_names.rs](../platform/simulator/tests/format2_names.rs) has 64 tests.
+[format2_names.rs](../platform/simulator/tests/format2_names.rs) has 75 tests.
 Its checker parses raw blocks with its own code. It compares reachable blocks
 with the bitmap, and recomputes counters, link counts, parents, sizes and
 types. The [model](../platform/simulator/tests/format2_names/model.rs) is a pair
@@ -250,6 +258,11 @@ of ordered maps and knows nothing of blocks.
 | Committed damage beside four kinds of unrelated edits, the same damage only in the plan, each failing read, trees larger than a recount, the stated limit | review: `unrelated_edits_do_not_hide_committed_damage`, `contradictions_of_a_plan_stay_in_the_plan`, `a_failed_read_leaves_a_contradiction_open`, `a_recount_of_a_large_tree_is_bounded`, `a_wrong_count_shows_after_several_operations`, `whole_operations_need_no_recount` |
 | Rename inside a full leaf at eight levels: equal, shorter and longer names, a real need for a ninth level, other cookies, the first place of the tree | review: `a_rename_inside_a_full_leaf_needs_no_ninth_level`, `a_rename_to_the_first_place_of_a_full_leaf` |
 | Two names of one inode, sound and damaged, committed and in the plan | review: `a_rename_between_two_names_checks_both` |
+| An anchor that would count more directories than inodes: unlink and replacing rename, in pins and homes, alone and beside four kinds of edits | [counters](../platform/simulator/tests/format2_names/counters.rs): `an_anchor_that_counts_a_file_as_a_directory_stops_the_group` |
+| The same in a tree larger than a recount, and a large group of directories only that is sound | counters: `the_removed_file_is_evidence_in_a_large_tree`, `a_planned_file_is_no_evidence_against_the_group` |
+| A directory that gets empty, or is empty, with a link too many: six and seven operations, lookups and listings | counters: `a_directory_that_gets_empty_with_a_link_stops_the_group`, `an_empty_directory_with_a_link_stops_the_group`, `reading_an_empty_directory_checks_its_links` |
+| Both only in the plan, each failing read, damage that shows late in a plan | counters: `wrong_counters_of_a_plan_stay_in_the_plan`, `failed_reads_leave_wrong_counters_open`, `a_wrong_counter_shows_after_the_second_removal` |
+| The same operations on sound groups with commit, checkpoint and recovery, and a directory record without links | counters: `sound_counters_pass_every_check`, `a_directory_without_links_is_not_judged` |
 
 **First acceptance test.** The fifteenth file of 255-byte names turns two full
 leaves into two trees of three blocks with 8 images. Sixteen inodes, one
@@ -350,6 +363,20 @@ sharpened and `whole_operations_need_no_recount` added for them. A 25th, asking
 the committed state again when there is no plan, changes nothing but the number
 of reads.
 
+**Second review of PR #48.** Two findings about counters. The 11 tests in
+[counters](../platform/simulator/tests/format2_names/counters.rs) were run
+against the core of `73313ab`: 9 fail, and the two controls pass
+(`sound_counters_pass_every_check`, `a_directory_without_links_is_not_judged`):
+
+| Finding | On the reviewed revision | Now |
+| --- | --- | --- |
+| The last name of a file goes while the anchor counts every inode as a directory | `Plan(Image)` from the anchor's codec behind the first change. The group went on | `Directories` before any change, and the group stops |
+| A directory gets empty, or is used while empty, with three links | The operation succeeded | `LinkCount`, and the group stops |
+
+Of 13 faults put into these checks, 12 failed a test at once. The last took a
+file that only the plan has as evidence against the group, and
+`a_planned_file_is_no_evidence_against_the_group` was added for it.
+
 ## Costs
 
 Counts from the tests, not times. The group has 4,000 files in one directory,
@@ -396,12 +423,15 @@ still in memory.
 | Directory below itself | 15 | 21 |
 | Damage between trees, with the search for its source | 3 to 10 | 5 to 31 |
 | The same beside the caller's own edits, including the reads of those edits | | At most 33 |
-| Counters of trees with more than 40 blocks, beside an unchanged anchor | | 35 and 41 |
+| Counters of trees with more than 30 blocks, beside an unchanged anchor or with damage in pins | | 32 to 43 |
 
 A rename between two names of one file visits 7 or 8 blocks with 11 to 13 reads
 in a group of a few blocks. It has one lookup more than before the review. The
 check before a collapse reads the new root, if it is a leaf, and at most one
-bitmap block. These are the only changes to the counts above. No budget changes.
+bitmap block. The second review added no read to an operation that succeeds.
+An empty directory with a link too many is now found by its lookup. Then the
+whole lookup is repeated in the committed state, with 11 reads in place of 6 in
+the small test group. No budget changes.
 
 **Repeated work.** An operation walks the same path more than once: a create
 looks up the parent, reads the bucket, finds the place of the inode and of the
@@ -483,7 +513,7 @@ Given on 2026-12-22 in the first review of PR #48:
 | Core without default features, three no-OS builds, API docs with `-D warnings` | Pass |
 | Comparison of the 71 dumped blocks | Pass |
 | All 17 fuzz targets, 4,096 runs with the CI flags | Pass |
-| `format2_tree_walk`, 4,096 runs with each of the seeds 110 to 112 | Pass |
+| `format2_tree_walk`, 4,096 runs with each of the seeds 113 to 115 | Pass |
 | Relative links in `doc/`, `git diff --check` | Pass |
 
 The first i686 run failed in the stack test alone. That C library gives a thread

@@ -431,6 +431,12 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   two names of one inode
   ([record](format2-namespace.md#tests),
   [tests](../platform/simulator/tests/format2_names/review.rs)).
+- [x] Close the findings of the second PR #48 review: the anchor's counts
+  after a removal, and the two links of an empty directory
+  ([record](format2-namespace.md#operations),
+  [tests](../platform/simulator/tests/format2_names/counters.rs)). Recounts
+  stay at 24 blocks, accepted provisionally. A full recount is META2c.5's
+  work.
 - [ ] Reuse the first walk of a name and a record inside one operation
   ([repeated work](format2-namespace.md#costs)), if the Linux path shows a need.
 - [ ] META2c.3: file mappings, copy on write, unwritten blocks, tails and
