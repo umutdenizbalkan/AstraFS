@@ -8,8 +8,9 @@
 //! layout is not frozen, so an image written here may become unreadable.
 //!
 //! The formatter writes every group first and flushes, and only then writes
-//! both header copies and flushes again. A format interrupted before the
-//! second flush starts leaves no header, so the volume is not recognised.
+//! both header copies and flushes again. A cut before the first header write
+//! leaves no volume. Once a header write is issued, a cut can leave a valid
+//! copy, and the groups under it are complete because they were flushed.
 
 use super::{
     anchor::Anchor,
@@ -239,6 +240,11 @@ pub fn format<D: FreshImage>(
     };
     let mut block = [0; BLOCK_SIZE];
     let decoded = header.encode(0, &mut block).map_err(Config)?;
+    // The codec judges the caller's root fields. They are the same in every
+    // group, so the first root leaf stands for all.
+    if let Some(context) = Context::new(&decoded, 1) {
+        root_leaf(config, &context, &mut block).map_err(Config)?;
+    }
     let capacity = device.capacity().map_err(Device)?;
     if capacity < config.blocks {
         return Err(MkfsError::DeviceTooSmall {

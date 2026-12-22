@@ -145,6 +145,16 @@ pub enum Refusal {
         sequence: u64,
         refusal: descriptor::Refusal,
     },
+    /// A valid successor names more ring positions than remain before the
+    /// tail's next position, so its images would lie on live transactions.
+    /// `required` counts its descriptor and images. Nothing of it was read
+    /// or charged. A proposal for review: `doc/format2-journal.md`.
+    RingOverlap {
+        position: u64,
+        sequence: u64,
+        required: u64,
+        remaining: u64,
+    },
     /// The transaction names a kind-2 image, and hybrid stays disabled.
     Hybrid {
         sequence: u64,
@@ -433,7 +443,8 @@ impl<D: ReadBlocks, P: Pages + ?Sized> Scan<'_, '_, D, P> {
         offset: u64,
         page: usize,
     ) -> Outcome<Look, D> {
-        if offset >= self.context.group.ring_len() {
+        let remaining = self.context.group.ring_len().saturating_sub(offset);
+        if remaining == 0 {
             return Ok(Look::Stop(StopReason::RingFull));
         }
         if previous == u64::MAX {
@@ -442,13 +453,26 @@ impl<D: ReadBlocks, P: Pages + ?Sized> Scan<'_, '_, D, P> {
         let block = &mut self.storage.buffers.descriptors[page];
         read(self.device, expected.position, block, &mut self.reads.ring)?;
         Ok(match descriptor::classify(block, expected, self.context) {
-            Ok(Successor::Valid(descriptor)) => Look::Valid(descriptor.detach()),
+            Ok(Successor::Valid(descriptor)) => {
+                let required = 1 + descriptor.len() as u64;
+                if required > remaining {
+                    return Err(Refusal::RingOverlap {
+                        position: expected.position,
+                        sequence: expected.sequence,
+                        required,
+                        remaining,
+                    }
+                    .into());
+                }
+                Look::Valid(descriptor.detach())
+            }
             Ok(Successor::End(end)) => Look::Stop(StopReason::End(end)),
             Err(refusal) => Look::Refused(refusal),
         })
     }
 
     /// Apply the decision table to one transaction with a valid descriptor.
+    /// [`Self::look`] proved that all its images fit the free positions.
     /// Returns the discard cause, or none when it is accepted and recorded,
     /// then what follows it and the block found there.
     fn judge(
@@ -456,7 +480,6 @@ impl<D: ReadBlocks, P: Pages + ?Sized> Scan<'_, '_, D, P> {
         checked: Detached,
         expected: &Expected,
     ) -> Outcome<(Option<DiscardCause>, Expected, Look), D> {
-        let ring = self.context.group.ring_len();
         let sequence = expected.sequence;
         let covered = sequence <= self.tail.floor;
         let block = &self.storage.buffers.descriptors[self.current];
@@ -505,24 +528,6 @@ impl<D: ReadBlocks, P: Pages + ?Sized> Scan<'_, '_, D, P> {
         };
         let mut failure = None;
         for i in 0..count {
-            if self.used + 1 + i as u64 >= ring {
-                // The image would lie on a block that an earlier transaction
-                // after the tail occupies. That block was already read, or
-                // belongs to one that passed, and cannot be this image.
-                let error = Error::new(
-                    Structure::Image,
-                    Field::Position,
-                    Problem::Range {
-                        min: 0,
-                        max: ring - 1,
-                        actual: self.used + 1 + i as u64,
-                    },
-                );
-                let block = &self.storage.buffers.descriptors[self.current];
-                let entry = Descriptor::attach(block, checked).entry(i);
-                failure = Some((i, entry.map_or(0, |e| e.home), error));
-                break;
-            }
             if let Err((home, error)) = self.image(checked, i, &mut collector)? {
                 failure = Some((i, home, error));
                 break;

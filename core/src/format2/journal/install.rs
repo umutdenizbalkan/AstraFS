@@ -107,10 +107,9 @@ impl<D: BlockDevice> Io<'_, D> {
     /// then bring the summaries of their bitmap blocks up to date, then
     /// flush. Returns how many summary blocks had to be rebuilt.
     ///
-    /// A summary home is not logged, so an interrupted installation can
-    /// leave it torn. Such a page is rebuilt from every bitmap block that it
-    /// covers. All of them are current by then: the logged ones were just
-    /// written, and no installation touched the others.
+    /// The bitmap images choose the summary pages, so each touched page costs
+    /// one read, one write and two walks of the image records, and a page
+    /// that no image touches costs nothing. One page is held at a time.
     pub fn install<P: Pages + ?Sized>(
         &mut self,
         context: &Context,
@@ -119,96 +118,102 @@ impl<D: BlockDevice> Io<'_, D> {
         buffers: &mut Buffers,
         sequence: u64,
     ) -> Done<u64, D> {
-        let step = Step::Homes;
-        let group = &context.group;
-        let structure = |error| Halt::Structure { step, error };
-        let lost = |home| {
-            let problem = Problem::Range {
-                min: 0,
-                max: 0,
-                actual: home,
-            };
-            structure(Error::new(Structure::Image, Field::Home, problem))
-        };
         for (i, record) in images.iter().enumerate() {
             if !record.superseded {
                 let page = pages.page(i).ok_or(lost(record.home))?;
-                self.write(step, record.home, page)?;
+                self.write(Step::Homes, record.home, page)?;
             }
         }
-        let mut rebuilt = 0;
-        for j in 0..group.summary_blocks() {
-            let covers = |record: &ImageRecord| {
-                !record.superseded
-                    && group
-                        .bitmap_index(record.home)
-                        .is_some_and(|k| k / SUMMARY_ENTRIES_PER_BLOCK == j)
-            };
-            if !images.iter().any(covers) {
-                continue;
-            }
-            let address = group.summary_start() + j;
-            let page = &mut buffers.shared[0];
-            self.read(step, address, page)?;
-            if Summary::decode(page, address, Generation::AtMost(sequence), context).is_err() {
-                self.rebuild(context, address, sequence, page, &mut buffers.data)?;
-                rebuilt += 1;
-            }
-            // Later versions of a bitmap block come last and win.
-            let mut failed = None;
-            let entries = images
+        let touched = |after: Option<u64>| {
+            images
                 .iter()
-                .enumerate()
-                .filter(|(_, r)| covers(r))
-                .filter_map(|(i, r)| {
-                    let page = pages.page(i)?;
-                    let limit = Generation::AtMost(sequence);
-                    match Bitmap::decode(page, r.home, limit, context) {
-                        Ok(bitmap) => Some((bitmap.index(), bitmap.summary())),
-                        Err(error) => {
-                            failed.get_or_insert(error);
-                            None
-                        }
-                    }
-                });
-            Summary::patch(page, address, sequence, context, entries).map_err(structure)?;
-            if let Some(error) = failed {
-                return Err(structure(error));
-            }
-            self.write(step, address, page)?;
+                .filter(|r| !r.superseded)
+                .filter_map(|r| context.group.bitmap_index(r.home))
+                .map(|k| k / SUMMARY_ENTRIES_PER_BLOCK)
+                .filter(|&j| after.is_none_or(|last| j > last))
+                .min()
+        };
+        let mut rebuilt = 0;
+        let mut next = touched(None);
+        while let Some(j) = next {
+            rebuilt += u64::from(self.summarize(context, images, pages, buffers, sequence, j)?);
+            next = touched(Some(j));
         }
         self.flush(Step::HomesFlush)?;
         Ok(rebuilt)
     }
 
-    fn rebuild(
+    /// Update summary page `j` from the installed bitmap versions. Returns
+    /// whether the page had to be rebuilt.
+    ///
+    /// A summary home is not logged, so an interrupted installation can leave
+    /// it torn. Then every entry is recomputed: an installed bitmap block
+    /// from memory, any other from its home. The page is sealed once.
+    fn summarize<P: Pages + ?Sized>(
         &mut self,
         context: &Context,
-        address: u64,
+        images: &[ImageRecord],
+        pages: &P,
+        buffers: &mut Buffers,
         sequence: u64,
-        page: &mut Block,
-        scratch: &mut Block,
-    ) -> Done<(), D> {
+        j: u64,
+    ) -> Done<bool, D> {
         let step = Step::Homes;
         let structure = |error| Halt::Structure { step, error };
+        let limit = Generation::AtMost(sequence);
         let group = &context.group;
-        Summary::blank(address, context, page).map_err(structure)?;
-        let first = (address - group.summary_start()) * SUMMARY_ENTRIES_PER_BLOCK;
-        let last = (first + SUMMARY_ENTRIES_PER_BLOCK).min(group.bitmap_blocks());
-        for k in first..last {
-            let home = group.bitmap_start() + k;
-            self.read(step, home, scratch)?;
-            let bitmap = Bitmap::decode(scratch, home, Generation::AtMost(sequence), context)
-                .map_err(structure)?;
-            Summary::patch(
-                page,
-                address,
-                sequence,
-                context,
-                core::iter::once((k, bitmap.summary())),
-            )
-            .map_err(structure)?;
+        let address = group.summary_start() + j;
+        let first = j * SUMMARY_ENTRIES_PER_BLOCK;
+        let count = (group.bitmap_blocks() - first).min(SUMMARY_ENTRIES_PER_BLOCK) as usize;
+        // The pending records of phase 1 are done. This page now holds one bit
+        // for each entry already taken from an image.
+        let [page, _, seen] = &mut buffers.shared;
+        seen.fill(0);
+
+        self.read(step, address, page)?;
+        let damaged = Summary::decode(page, address, limit, context).is_err();
+        if damaged {
+            Summary::blank(address, context, page).map_err(structure)?;
         }
-        Ok(())
+        // Newest first: the first version found of a bitmap block counts.
+        for (i, record) in images.iter().enumerate().rev() {
+            let entry = group
+                .bitmap_index(record.home)
+                .and_then(|k| k.checked_sub(first))
+                .map(|e| e as usize)
+                .filter(|&e| e < count && !record.superseded);
+            let Some(e) = entry.filter(|e| seen[e / 8] & 1 << (e % 8) == 0) else {
+                continue;
+            };
+            seen[e / 8] |= 1 << (e % 8);
+            let image = pages.page(i).ok_or(lost(record.home))?;
+            let bitmap = Bitmap::decode(image, record.home, limit, context).map_err(structure)?;
+            Summary::set(page, e, bitmap.summary());
+        }
+        if damaged {
+            for e in (0..count).filter(|e| seen[e / 8] & 1 << (e % 8) == 0) {
+                let home = group.bitmap_start() + first + e as u64;
+                self.read(step, home, &mut buffers.data)?;
+                let bitmap =
+                    Bitmap::decode(&buffers.data, home, limit, context).map_err(structure)?;
+                Summary::set(page, e, bitmap.summary());
+            }
+        }
+        Summary::reseal(page, address, sequence, context).map_err(structure)?;
+        self.write(step, address, page)?;
+        Ok(damaged)
+    }
+}
+
+/// The page of a retained image is missing. The reservation excludes it.
+const fn lost<E>(home: u64) -> Halt<E> {
+    let problem = Problem::Range {
+        min: 0,
+        max: 0,
+        actual: home,
+    };
+    Halt::Structure {
+        step: Step::Homes,
+        error: Error::new(Structure::Image, Field::Home, problem),
     }
 }

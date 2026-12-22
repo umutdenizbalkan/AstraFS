@@ -18,12 +18,18 @@ use super::{
 };
 use crate::{
     BlockDevice,
-    format2::{envelope::Context, error::Error},
+    format2::{envelope::Context, error::Error, header::Access},
 };
 
 /// Why a group did not recover. No writer is admitted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecoverError<E> {
+    /// The volume has read-only features that this code lacks, so it takes no
+    /// writable recovery. No device operation. Inspection stays available.
+    ReadOnly { unsupported: u64 },
+    /// The device reports an earlier failure and must be reopened. Seen at
+    /// entry or right before the fence. Zero writes and zero flushes.
+    ReopenRequired,
     /// Phase 1 gave no classification. Zero writes and zero flushes.
     Scan(ScanError<E>),
     /// The publication count or the epoch would overflow; the error names
@@ -31,8 +37,10 @@ pub enum RecoverError<E> {
     Counter(Error),
     /// The initiating I/O error of phase 2. Durability is uncertain.
     Io { step: Step, error: E },
-    /// A home needed to rebuild a torn summary is damaged. Every accepted
-    /// transaction stays covered by the durable floor.
+    /// A bitmap home needed to rebuild a damaged summary fails its own check.
+    /// This is a phase-2 failure and not a refusal: the floor is durable and
+    /// homes may have been written, but not flushed. Every accepted
+    /// transaction stays covered.
     Structure { step: Step, error: Error },
 }
 
@@ -88,12 +96,23 @@ pub fn recover<D: BlockDevice, P: Pages + ?Sized>(
     context: &Context,
     storage: &mut Storage<'_, P>,
 ) -> Result<Recovery, RecoverError<D::Error>> {
-    // Preflight. The scan reserved all memory that phase 2 uses.
+    // Preflight. A context also exists for a volume that is only inspected.
+    if let Access::ReadOnly { unsupported } = context.features.access() {
+        return Err(RecoverError::ReadOnly { unsupported });
+    }
+    if device.requires_reopen() {
+        return Err(RecoverError::ReopenRequired);
+    }
+    // The scan reserves all memory that phase 2 uses.
     let classification =
         scan::classify(device, context, storage, Retention::Retain).map_err(RecoverError::Scan)?;
     classification
         .require_counters()
         .map_err(RecoverError::Counter)?;
+    // A shared failure can appear while the scan reads.
+    if device.requires_reopen() {
+        return Err(RecoverError::ReopenRequired);
+    }
 
     let mut io = Io {
         device,

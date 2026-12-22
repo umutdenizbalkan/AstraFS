@@ -105,7 +105,8 @@ pub const PENDING_BYTES: usize = 48;
 /// the two tails and then up to 256 pending `DATA_CHECK` records of 48
 /// bytes, which is exactly 12 KiB. The two descriptor pages hold the
 /// transaction under judgement and its lookahead. During installation the
-/// shared pages hold one summary page and one tail page.
+/// shared pages hold one summary page, one tail page and one bit for each
+/// entry of the summary page, and the data page holds one bitmap home.
 #[derive(Debug, Clone)]
 pub struct Buffers {
     pub(crate) shared: [Block; 3],

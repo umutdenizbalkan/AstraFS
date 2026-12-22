@@ -300,30 +300,22 @@ impl<'a> Summary<'a> {
         })
     }
 
-    /// Replace entries of a checked summary page in place and seal it at
-    /// `generation`. `next` yields each bitmap block index and its value, in
-    /// order, so the last value given for a block stays. Indexes of another
-    /// summary block are skipped. On error the page is zero.
-    pub(crate) fn patch(
+    /// Set entry `i` of a summary page that [`Self::reseal`] seals later.
+    pub(crate) fn set(page: &mut Block, i: usize, e: SummaryEntry) {
+        debug_assert!(i < SUMMARY_ENTRIES_PER_BLOCK as usize);
+        let at = ENVELOPE + 4 * i;
+        page[at..at + 2].copy_from_slice(&e.free.to_le_bytes());
+        page[at + 2..at + 4].copy_from_slice(&e.longest.to_le_bytes());
+    }
+
+    /// Seal an edited summary page at `generation` and check all of it. On
+    /// error the page is zero.
+    pub(crate) fn reseal(
         page: &mut Block,
         address: u64,
         generation: u64,
         context: &Context,
-        entries: impl Iterator<Item = (u64, SummaryEntry)>,
     ) -> Result<()> {
-        let index = context.group.summary_index(address).unwrap_or(u64::MAX);
-        let count = u64::from(Self::required(index, context)?);
-        for (k, e) in entries {
-            let Some(i) = k
-                .checked_sub(index * SUMMARY_ENTRIES_PER_BLOCK)
-                .filter(|&i| i < count)
-            else {
-                continue;
-            };
-            let at = ENVELOPE + 4 * i as usize;
-            page[at..at + 2].copy_from_slice(&e.free.to_le_bytes());
-            page[at + 2..at + 4].copy_from_slice(&e.longest.to_le_bytes());
-        }
         page[48..56].copy_from_slice(&generation.to_le_bytes());
         finish(page, |block| {
             Summary::decode(block, address, Generation::Exactly(generation), context).map(|_| ())
