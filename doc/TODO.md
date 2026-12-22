@@ -434,7 +434,9 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
 - [x] Close the findings of the second PR #48 review: the anchor's counts
   after a removal, and the two links of an empty directory
   ([record](format2-namespace.md#operations),
-  [tests](../platform/simulator/tests/format2_names/counters.rs)). Recounts
+  [tests](../platform/simulator/tests/format2_names/counters.rs)). Every read
+  of a refused operation [fails once](format2-namespace.md#tests), with the
+  damage in pins, in home blocks and only in the plan. Recounts
   stay at 24 blocks, accepted provisionally. A full recount is META2c.5's
   work.
 - [ ] Reuse the first walk of a name and a record inside one operation

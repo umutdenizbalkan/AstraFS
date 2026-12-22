@@ -377,6 +377,25 @@ Of 13 faults put into these checks, 12 failed a test at once. The last took a
 file that only the plan has as evidence against the group, and
 `a_planned_file_is_no_evidence_against_the_group` was added for it.
 
+`failed_reads_leave_wrong_counters_open` counts the reads of each of 17 refused
+operations for each place of the damage, then lets every one of them fail once.
+Each time the error is that read's, nothing is written or flushed, and the
+retry gives the answer. The group stops then if the damage is committed, and
+goes on if only the plan has it.
+
+| Place of the damage | Reads, each failed once | Answer from the same plan | From a new plan |
+| --- | ---: | ---: | ---: |
+| Committed, in pins | 77 | 53 | 24 |
+| Committed, in the home blocks | 138 | 102 | 36 |
+| Only in the plan | 134 | 104 | 30 |
+
+The first version of this test took pins and homes in turns and ended with the
+shorter one. So it missed 44 of the 138 reads with damage in the home blocks,
+in 13 of the 17 cases. All of them passed when added, without a change to the
+core. `sound_counters_pass_every_check` now also compares the result of each
+operation in a plan with the expected one, where it only counted results
+before.
+
 ## Costs
 
 Counts from the tests, not times. The group has 4,000 files in one directory,
@@ -513,7 +532,7 @@ Given on 2026-12-22 in the first review of PR #48:
 | Core without default features, three no-OS builds, API docs with `-D warnings` | Pass |
 | Comparison of the 71 dumped blocks | Pass |
 | All 17 fuzz targets, 4,096 runs with the CI flags | Pass |
-| `format2_tree_walk`, 4,096 runs with each of the seeds 113 to 115 | Pass |
+| `format2_tree_walk`, 4,096 runs with each of the seeds 116 to 118 | Pass |
 | Relative links in `doc/`, `git diff --check` | Pass |
 
 The first i686 run failed in the stack test alone. That C library gives a thread
