@@ -502,8 +502,8 @@ or hash above:
 - An [independent Python encoder](../tools/format2_vectors.py), outside the
   Rust dependency graph, rebuilds the same 23 fixtures, the N9 successor
   and 11 goldens, and CI compares them byte for byte with the blocks the
-  Rust tests write. It adds 24
-  [boundary cases](format2-codecs.md#independent-checker) apart from these.
+  Rust tests write. It adds 36
+  [further cases](format2-codecs.md#independent-checker) apart from these.
 
 The fixtures stay isolated arithmetic: several pairs are not reachable
 histories ([which pairs can occur](#epoch-and-install-floor-vectors)). The

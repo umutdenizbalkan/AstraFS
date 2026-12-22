@@ -13,9 +13,9 @@ readiness, and nothing here freezes the format. META1 and the overall META2
 item stay open. This stage chooses no Q6 mechanism, adopts no G2 and
 decides no Q7. It changes no Q8 constraint, guardrail or freeze criterion
 ([open review items](format1.md#open-review-items),
-[decision paper](q6-q7-decision.md)). It follows three rules that a review
-recommended and the owner has not confirmed: S1, T1 and D1
-([proposed rules](#proposed-rules)).
+[decision paper](q6-q7-decision.md)). It follows three rules that the
+owner confirmed on 2026-12-22 for these provisional codecs: S1, T1 and
+META2a D1 ([confirmed rules](#confirmed-rules)).
 
 ## Scope
 
@@ -151,10 +151,10 @@ checks a refusal of each block encoder.
 | Extent leaf | Item lengths, written and unwritten states, logical and physical ranges, allocation and data generations, order, exact capacity and one past it, the 459-block dense example, slotted digest offsets | B: `mapping_items_in_extent_leaves`, `slotted_layout_is_dense`, `golden_bytes_at_known_offsets`, `digests_in_leaves_verify_against_data` | `format2_extent_leaf` | Ownership, overlap across leaves, bitmap agreement (META2c) |
 | Binding and C8 | 64-byte binding, XXH64 seed 0, `LE64` at the payload-relative offset; a data-generation change alone keeps the binding; no binding for a block address that would overflow | F: `n11_codeword_controls_and_xxh64_digests`, `binding_fields_each_change_the_digest`; D: `a_binding_never_wraps_an_address`; J: `kind_two_binding_in_isolation` | `format2_extent_leaf`, `format2_inode` | Verification on read, `check --data` (INTEGRITY1) |
 | Bitmap | Fixed bits of anchor, journal, bitmap and summary; bits past the group end; count 0 | B: `bitmap_and_summary_bodies` | `format2_bitmap` | Ownership against the trees (META2c) |
-| Summary | Entry bounds, the count from geometry and zero bytes after it (S1, proposed); comparison with a bitmap block of the same volume and group only when supplied | B: `bitmap_and_summary_bodies`; D: `summary_counts_follow_the_geometry`, `a_summary_compares_only_with_its_own_group` | `format2_bitmap` | Rebuild and report (META2b replay, META2c FSCK) |
-| Tail record and selection | Slot parity, floor bound up to `u64::MAX`, counters, reserved bytes; slot states; the three transitions; contradictory pairs; the clean flag (T1, proposed) | J: `epoch_and_floor_vectors`, `tail_slot_states`, `every_listed_pair_outcome`, `pair_rules_beyond_the_vectors`, `transition_predicate_over_the_five_tails`, `reachable_history_from_format`; R: `clean_flag_across_every_transition`, `a_clean_floor_never_exposes_the_other_slot`, `a_commit_after_a_clean_checkpoint_keeps_its_tail`, `install_floor_bound_up_to_the_largest_sequence`, `a_second_floor_at_the_largest_sequence_contradicts`, `slots_are_named_by_parity` | `format2_journal` | Fallback to an older tail (Q7), freshness, publication order, the writer's proof for CLEAN (META2b) |
+| Summary | Entry bounds, the count from geometry and zero bytes after it (S1); comparison with a bitmap block of the same volume and group only when supplied | B: `bitmap_and_summary_bodies`; D: `summary_counts_follow_the_geometry`, `a_summary_compares_only_with_its_own_group` | `format2_bitmap` | Rebuild and report (META2b replay, META2c FSCK) |
+| Tail record and selection | Slot parity, floor bound up to `u64::MAX`, counters, reserved bytes; slot states; the three transitions; contradictory pairs; the clean flag against the floor, `c` and the transition (T1) | J: `epoch_and_floor_vectors`, `tail_slot_states`, `every_listed_pair_outcome`, `pair_rules_beyond_the_vectors`, `transition_predicate_over_the_five_tails`, `reachable_history_from_format`; R: `clean_flag_across_every_transition`, `a_clean_floor_never_exposes_the_other_slot`, `the_clean_flag_needs_a_completed_checkpoint`, `a_commit_after_a_clean_checkpoint_keeps_its_tail`, `install_floor_bound_up_to_the_largest_sequence`, `a_second_floor_at_the_largest_sequence_contradicts`, `slots_are_named_by_parity` | `format2_journal` | Fallback to an older tail (Q7), freshness, publication order, the writer's proof for CLEAN (META2b) |
 | Descriptor | Count, homes, addresses, generations, kinds, padding, parity, epoch, data-check fields, ring budget | J: `descriptor_bodies`, `data_check_ring_budget` | `format2_journal` | Writing descriptors and the commit orders (META2b) |
-| Expected position | Invalid cursor, empty, incomplete, invalid body (D1, proposed), retired, earlier lap, larger sequence, future epoch, chain conflict | J: `successors_after_each_pair`, `successor_classification_order`; R: `a_cursor_outside_the_ring_is_never_a_successor`, `a_sealed_descriptor_with_an_invalid_body_refuses`; F: `n9_wrong_predecessor_is_a_typed_chain_conflict` | `format2_journal` | The scan, the decision table and installation (META2b); raw hybrid images at the cursor (Q6, Q7) |
+| Expected position | Invalid cursor, empty, incomplete, invalid body (META2a D1), retired, earlier lap, larger sequence, future epoch, chain conflict | J: `successors_after_each_pair`, `successor_classification_order`; R: `a_cursor_outside_the_ring_is_never_a_successor`, `a_sealed_descriptor_with_an_invalid_body_refuses`; F: `n9_wrong_predecessor_is_a_typed_chain_conflict` | `format2_journal` | The scan, the decision table and installation (META2b); raw hybrid images at the cursor (Q6, Q7) |
 | Images, C6 and C7 | Recomputed, stored and entry values all equal; type checks of each image; the raw final byte | B: `journal_image_bodies_use_their_type_checks`; J: `hybrid_images_with_data_check`; F: `n1_substituted_image`, `n4_n4b_trailer_and_body_damage`, `n8_raw_data_image_final_byte`, `generation_two_pair_and_isolated_mismatch` | `format2_journal` | Judging failures by coverage and successor (META2b) |
 | Kind-2 binding | Every image first, then the binding; missing images as failures; a failed C8 before any contradiction, in every entry order; a complete set that contradicts its binding as a contradiction; C7 alone never binds | J: `kind_two_binding_in_isolation`, `hybrid_images_with_data_check`; R: `image_failure_outranks_a_contradiction_in_both_orders`, `the_entry_order_never_changes_the_class` | `format2_journal` | Hybrid enablement (open under Q6 and Q7) |
 | Data-check set | Block list, duplicates, generation and digest checks | J: `data_check_block_sets`, `data_check_ring_budget` | `format2_journal` | Reading the data blocks during replay (META2b) |
@@ -244,8 +244,12 @@ recovery tail at epoch 1, commit 2 at `s + 3` with two images, a floor
 record and a checkpoint tail, then commit 3 and a recovery that installs it
 with a new epoch. Each publication passes `select_tail` with the expected
 transition, and each descriptor passes `classify` at its expected position.
-It stops at the codec boundary: it shows the bytes are consistent, not that
-replay or recovery produce them. META2b must produce such histories from
+Each transaction logs an anchor and a bitmap at its own generation, and its
+image set passes `check_images` before the test builds the tails that install
+it. A separate transaction 3 that logs the images of transaction 2 passes C6
+and refuses at the envelope generation, expected 3 and actual 2.
+The test stops at the codec boundary: it is a codec-consistent sequence, and
+does not show that replay or recovery produce it. META2b must produce such histories from
 its own commit and recovery code and run them through these codecs.
 
 ### Independent checker
@@ -259,14 +263,25 @@ then, with `--compare DIR`, requires every block the Rust tests write to
 `DIR` (`ASTRAFS_FORMAT2_DUMP=DIR`) to match its own bytes exactly and every
 block to have been written. CI runs both.
 
-The checker also builds 24 boundary cases, kept apart from the 35 blocks and
+The checker also builds 36 further cases, kept apart from the 35 blocks and
 compared the same way: summary blocks at each boundary of `M`, a floor with
 CLEAN set, floors near `2^64 - 1`, a descriptor and an inode leaf outside
-their areas, empty orphan and extent leaves for the type checks, and the
-kind-2 sets of the precedence tests. It derives each value itself, including
-the C2 values that the review of these codecs reported: `0x9e11e26b` and `0x434ffad8` for
-the floor pair, `0x794911aa` for position 1027, and `0xd418fb8f`,
-`0x6be2ad1e` and `0x0eacf9bc` for the kind-2 sets.
+their areas, empty orphan and extent leaves for the type checks, the kind-2
+sets of the precedence tests, tails at `c = 1` with CLEAN clear and set, and
+the images, descriptors and recovery tail of the history from format. It derives each value itself, including
+the C2 values that the review of these codecs reported: `0x9e11e26b` and `0x434ffad8`
+for the floor pair, `0x794911aa` for position 1027, and `0xd418fb8f`,
+`0x6be2ad1e` and `0x0eacf9bc` for the kind-2 sets. The later cases match
+these reported C2 values:
+
+| Case | C2 |
+| --- | --- |
+| B, `k` 1, `c` 1, epoch 0, CLEAN clear and set | `0x7453698c`, `0xac62776b` |
+| A, `k` 2, `c` 1, epoch 1, CLEAN clear and set | `0x19835d27`, `0xc1b243c0` |
+| Anchor, bitmap and descriptor of transaction 2 | `0x9d43340d`, `0xd5df1aef`, `0xb33121e2` |
+| Anchor, bitmap and descriptor of transaction 3 | `0xb99c0996`, `0xf1002774`, `0x77b5db49` |
+| Descriptor of transaction 3 with the images of transaction 2 | `0xd7801c4d` |
+| Recovery tail A, `k` 6, `c` 3, epoch 2 | `0xe70175a3` |
 
 SHA-256 of the goldens, pinned in the checker and the tests:
 
@@ -298,11 +313,12 @@ structural check must refuse. Encoders refuse the same values, and
 `refused_encodings_leave_nothing_behind` checks that each refusal names the
 block and leaves the output all zero.
 
-## Proposed rules
+## Confirmed rules
 
 A review of these codecs recommended a rule for each reading that the format
-left open. The codecs, tests, checker and fuzz models follow them.
-All three are **proposed for review**. The owner has not confirmed them.
+left open. The codecs, tests, checker and fuzz models follow them. The owner
+confirmed all three on 2026-12-22 ([record](format1.md#open-review-items)).
+The rules are approved, and the format and these codecs stay provisional.
 [format1.md](format1.md) states the same rules in full. No published vector
 or golden changes.
 
@@ -332,18 +348,24 @@ skip recovery.
 - No transition changes the flag alone, and the rule adds no publication and
   no flush. All other flag bits stay reserved. The rules for `k`, the epoch,
   the chain and the floor do not change.
-- A sealed active floor with CLEAN set is a contradiction.
-  `classify_slot` reports `SlotState::CleanFloor` and `select_tail` returns
-  `TailSelection::CleanFloor` whatever the other slot holds, so the slot is
-  never treated as missing.
+- CLEAN set implies floor 0 and `c > 1`, because the completion that sets it
+  has `c = a` above an older `c >= 1`. A sealed, otherwise valid tail that
+  breaks this is a contradiction. `classify_slot` reports
+  `SlotState::CleanContradiction` with the reason, `ActiveFloor` or
+  `NoCheckpoint`, and an error on the tail flags at the slot's address.
+  `select_tail` returns `TailSelection::CleanContradiction` whatever the other
+  slot holds and whichever is newer, so the slot is never treated as missing.
+  The encoder refuses the same fields.
 
 `clean_flag_across_every_transition` tests both bits on both sides of each
 transition in both slot orders.
-`a_clean_floor_never_exposes_the_other_slot` includes the sole slot, and
+`a_clean_floor_never_exposes_the_other_slot` and
+`the_clean_flag_needs_a_completed_checkpoint` cover both reasons in both
+slots, with a sole slot, a damaged peer and a legal successor, and
 `a_commit_after_a_clean_checkpoint_keeps_its_tail` shows that a commit leaves
 the flag and its meaning alone.
 
-**D1, a sealed descriptor with an invalid body**
+**META2a D1, a sealed descriptor with an invalid body**
 ([format rule](format1.md#sealed-descriptor-with-an-invalid-body)). In a
 metadata-only journal, a block at a valid ring position that passes C2 and
 the whole descriptor envelope and then fails a body check refuses the group.
@@ -358,7 +380,8 @@ counts, and nonzero reserved bytes. A zero block, a failed C2 and a failed
 envelope still end the ring, subject to the covered-gap rule, and a valid
 descriptor of an earlier epoch still retires.
 
-D1 assumes that a torn descriptor is recognizable, because it fails C2 except
+This rule is unrelated to [D1 on inode storage](format1.md#d1-inode-storage).
+It assumes that a torn descriptor is recognizable, because it fails C2 except
 for a chance match. A matching CRC alone cannot prove where the bytes came
 from. The rule has no authority over raw hybrid data at a cursor, and hybrid
 stays disabled.
@@ -373,15 +396,14 @@ without exactly one item is never reported as verified. The
 C8 in the image-failure row, above the row for a set whose images all pass,
 so no conflict with the specification was found.
 
-### Unresolved cases
+### Limits of the clean flag
 
-- **CLEAN at `c = 1`.** Format writes 0, and only a completion can set the
-  bit, with `c = a > 1`. A tail with `c = 1` and CLEAN set is therefore not
-  reachable under T1. No stated rule refuses it, so the codec accepts it in a
-  sole slot or as the stale slot of a pair. A review may prefer to refuse it.
-- **A sole tail with CLEAN set.** The bytes do not show whether a completion
-  or a final recovery wrote it, so the flag rule for final recovery tails
-  can be checked only against the stale slot.
+The local condition is necessary, not sufficient. At `c > 1` with floor 0 and
+no valid predecessor, `select_tail` returns `Sole` for a tail with CLEAN set:
+the bytes do not show whether a completion or a final recovery wrote it. The
+rule for final recovery tails is checked only against the stale slot. The
+codec certifies neither the writer nor the durable summaries, and Q7 stays
+open.
 
 Other interpretations, none of which changes a published vector:
 
@@ -430,20 +452,23 @@ leaves its output all zero. Each target also checks its own properties:
 | `format2_dir_leaf` | `check_keys` with the volume's hash key |
 | `format2_extent_leaf` | C8 verifies; a one-bit data flip or another inode refuses; a data-generation change keeps the binding |
 | `format2_bitmap` | Free and longest-run counts against an independent count; a cleared fixed bit names its index; the summary count from geometry; `Summary::compare`, also with a bitmap of another volume |
-| `format2_journal` | Tail selection against a model that reads the raw bytes and uses 128-bit arithmetic, with sequences near `u64::MAX`, both clean bits, clean floors and every transition with one field off; `classify` against an independent body model, with cursors outside the ring; the ring budget; complete and incomplete image sets in shuffled entry order, with missing images as failures, a data flip as a failure of its entry, and a stray kind-2 image as a contradiction |
+| `format2_journal` | Tail selection against a model that reads the raw bytes and uses 128-bit arithmetic, with sequences near `u64::MAX`, both clean bits, clean contradictions of both kinds and every transition with one field off; `classify` against an independent body model, with cursors outside the ring; the ring budget; complete and incomplete image sets in shuffled entry order, with missing images as failures, a data flip as a failure of its entry, and a stray kind-2 image as a contradiction |
 
 CI runs every existing target and the nine new ones with unchanged flags:
 `-runs=4096 -max_len=4097 -len_control=0 -seed=13 -timeout=10
 -rss_limit_mb=1024`. Locally, on the final code from an empty corpus with
-those flags, all 15 targets passed. Run four at a time, they took 58 seconds
-without builds, and the nine new ones between 2 and 27 seconds each. The
-fuzz job's limit is 15 minutes. A further 60 seconds at seed 29 ran 7,988
+those flags, all 15 targets passed. Run four at a time, they took 71 seconds
+without builds, and the nine new ones between 2 and 42 seconds each. The
+fuzz job's limit is 15 minutes. On the revision before the owner's
+confirmation, a further 60 seconds at seed 29 ran 7,988
 to 126,851 inputs in each of the other eight new targets without a failure.
 
 In that longer run the journal target stopped on a fault of its own: its
 input builder added 1 to a next position of `u64::MAX`. The codec was not
 involved. The builder now wraps, the crashing input passes, and 120 seconds
-at each of the seeds 29, 31 and 37 ran 62,300 inputs without a failure.
+at each of the seeds 29, 31 and 37 ran 62,300 inputs without a failure. With the condition on CLEAN at `c = 1`
+added, 120 seconds at each of the seeds 29 and 31 ran 24,079 inputs without a
+failure.
 
 The extent-leaf target found one encoder defect during development: a
 refusal detected late in a slotted or inline encoding left a partial
@@ -473,8 +498,8 @@ format 2 codecs.
   two recovery phases with the epoch and the floor; reading data-check
   blocks and verifying them with C8; the crash matrix; histories produced
   by real commit and recovery code and checked through these codecs; the
-  owner's confirmation of S1, T1 and D1, and the writer's proof that the
-  summaries and the anchor are durable and exact before it sets CLEAN.
+  writer's proof that the summaries and the anchor are durable and exact
+  before it sets CLEAN.
 - **META2c:** tree loading and traversal with child levels and key ranges;
   link counts, directory sizes, parents and reachability; orphan
   processing; ownership of every block against the bitmap; summary rebuild;
@@ -488,19 +513,19 @@ format 2 codecs.
 | --- | --- |
 | `cargo fmt --all -- --check` | Pass |
 | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`, with the CI toolchain 1.100.0 | Pass |
-| `cargo test --workspace --locked` | Pass: 326 passed, 0 failed, 35 ignored, including all 76 format 2 tests |
-| `cargo test --release -p astrafs-core --test format2` | Pass: 76 passed, 0 failed |
+| `cargo test --workspace --locked` | Pass: 327 passed, 0 failed, 35 ignored, including all 77 format 2 tests |
+| `cargo test --release -p astrafs-core --test format2` | Pass: 77 passed, 0 failed |
 | `cargo doc` with `-D warnings`, `cargo check -p astrafs-core --no-default-features` | Pass |
 | No-OS builds for `x86_64-unknown-none`, `aarch64-unknown-none`, `riscv64gc-unknown-none-elf` | Pass |
 | CI steps run from the workflow: headers and licenses, unsafe policy and core dependencies, fstests harness, guide doctests | Pass |
-| Independent checker against 59 dumped blocks (35 blocks and 24 boundary cases), as the CI step runs it | Pass |
+| Independent checker against 71 dumped blocks (35 blocks and 36 further cases), as the CI step runs it | Pass |
 | Fuzz workspace `fmt` and Clippy 1.100.0 | Pass |
-| 15 fuzz targets with the CI flags, and the nine new ones for 60 seconds each | Pass, after one fix to the journal target ([fuzzing](#fuzzing)) |
+| 15 fuzz targets with the CI flags, and longer runs of the nine new ones | Pass, after one fix to the journal target ([fuzzing](#fuzzing)) |
 | Links and anchors in `doc/`, `git diff --check` | Pass |
 
 Local limitations: the 35 ignored tests are the existing ones that need
 `/dev/fuse` or run only in release CI, as on main. The mounted, PERF and
 READ1 jobs were not run locally; this change does not touch their code.
 The fuzz runs used a local nightly toolchain with `cargo-fuzz` 0.13.2. CI
-repeats these checks except the 60-second fuzz runs, the link check and
+repeats these checks except the longer fuzz runs, the link check and
 `git diff --check`.

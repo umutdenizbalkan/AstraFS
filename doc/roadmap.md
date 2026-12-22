@@ -230,8 +230,9 @@ These observations date from 2026-12-17.
    discarded history (R2) and an install floor that covers installation
    (F1), with [tail vectors](format1-crc.md#epoch-and-install-floor-vectors)
    and a [restart model](format1-model.md). META2a's
-   [codecs](format2-codecs.md) are written and stay provisional; three
-   [proposed rules](format2-codecs.md#proposed-rules) await the owner. The format
+   [codecs](format2-codecs.md) are written and stay provisional; the
+   owner confirmed their three [rules](format2-codecs.md#confirmed-rules) on
+   2026-12-22. The format
    freezes only when the codecs and golden vectors confirm the layout, a
    reviewed mechanism meets the [Q6 policy](format1.md#journal-damage-after-acknowledgement), and a
    [tail-fallback](format1.md#tail-fallback) policy is documented with
