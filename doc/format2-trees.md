@@ -55,8 +55,20 @@ A `View` takes each block from the first of these that has it:
   answer. A metadata error on the committed state stops later commits and
   checkpoints of that group and leaves reads and other groups alone.
   `GroupWriter::is_stopped` reports both.
-- A cursor and a claim carry the state they were made in. After another
-  commit, or another change to the plan, they return `Stale`.
+- Damage that a plan's own edits can explain does not stop the group. This
+  covers a staged block, a block that does not fit below a staged parent, and
+  an overlap with a staged leaf on either side. The plan's walk still
+  returns the error. A broken checksum in a committed block stops the group
+  under any parent. After a plan has staged the anchor, its view blames the
+  plan for the inode and orphan trees. After it has staged an inode leaf, it
+  does so for all directory and mapping trees. A walk of the committed state
+  still judges those trees fully.
+- A cursor and a claim carry the state they were made in. A claim from the
+  committed state holds for every plan on that state until the next commit,
+  whatever the plans edit. A claim from a plan's view holds only for that
+  plan, and only until its next edit. Elsewhere it is refused as `Stale`, and
+  the plan that receives it stays unchanged. The part of an extent claim
+  follows the same rule.
 
 ## Traversal
 
@@ -98,18 +110,42 @@ Blocks chosen by open plans, and blocks that the live ring still needs, are
 excluded. Summary entries only order the search. The anchor's free count is
 not used.
 
+**Promises count bits.** `begin` and `join` succeed only if the ledger has
+counted enough clear bits in the acknowledged bitmap to cover the request,
+all open promises and the floor of each purpose. The count starts at the
+first bitmap block and stops as soon as it suffices. It is kept: later
+promises go on from there, a commit adjusts it, and a checkpoint leaves it
+alone. A call that reaches the work limit returns `Budget`, and the next call
+continues. A group whose first bitmap blocks are full pays for reading them
+once.
+
 **Runs.** One allocation is one run inside one bitmap block. It may be
 shorter than asked, down to `least`. The caller continues with the end of
 the run as the next goal. The search goes from the goal to the end of its
 bitmap block, then the part before it, then the following bitmap blocks.
 
+**Long searches.** One call does at most 1,024 units of work, plus one
+summary read for the last block. A unit is a bitmap block examined or a
+summary block read. When the units run out, the plan keeps the position, the
+pass and what it has found. Repeating the request, with the same goal or with
+`resume` as the goal, continues and ends with the answer of an unrestricted
+search. With `M` bitmap blocks and `S` summary blocks it examines at most
+`2M + 1` blocks. While nobody else uses the ledger it reads each summary
+block at most three times and checks each pinned bitmap block once more. The
+number of calls is that work divided by the limit, rounded up.
+
+The position is dropped when the request changes, when the plan changes, when
+any plan takes or gives back a run, and at a commit or checkpoint. Searches
+of other plans do not disturb it. A failed read keeps it.
+
 **Refusals.**
 
 | Result | Meaning |
 | --- | --- |
-| `NoSpace` | The promise does not fit. The free count was confirmed from the bitmap |
-| `Exhausted`, `Fragmented` | The whole bitmap was searched |
-| `Budget` | 1,024 bitmap blocks were searched in one call. Says nothing about space and names where to go on |
+| `NoSpace` | The promise does not fit. The whole bitmap was counted |
+| `Fragmented` | The whole bitmap was searched, and every free run is too short |
+| `Exhausted` | The whole bitmap was searched, and nothing is free. A promise has counted its blocks, so this means that the bitmap changed behind the writer |
+| `Budget` | The work limit of one call was reached. Says nothing about space. Repeat the call |
 | `CheckpointRequired` | Ring space, pins, or free blocks that the ring still holds. The plan stays usable |
 | `View` | A read or a check failed |
 | `Stale` | Another transaction committed first |
@@ -148,7 +184,8 @@ either order.
 
 **Anchor.** Its free count is advisory, so an allocation alone does not log
 the anchor. When something else changes the anchor, the plan writes its own
-count into it.
+count into it. That count comes from the summaries until the ledger has
+counted the whole bitmap.
 
 ### Summary damage
 
@@ -156,22 +193,28 @@ An entry that differs from its bitmap block is compared with both homes, so
 the expected lag before a checkpoint is not reported. A real difference is
 returned by `take_report` and counted. Reads repair nothing.
 
-**Repair boundary, for review.** A checkpoint rewrites the entries of the
-bitmap blocks that it installs. A wrong entry of a bitmap block that no
-transaction touches survives, even when its summary block is rewritten for a
-neighbor. The smallest reproducer is `untouched_entries_stay_wrong` in
-[allocate.rs](../platform/simulator/tests/format2_trees/allocate.rs).
-[FORMAT1](format1.md#free-space) says that such a block is rebuilt and
-reported. An entry that says too much costs a wasted read. One that says too
-little can cost a full search before a refusal, never a wrong refusal. An
-online repair would need a rule for writing a summary block without a
-bitmap change. This stage adds none. The choice belongs to the owner, and
-offline repair to META2c.5.
+**When repair happens.** The owner decided on 2026-12-22 that online checking
+is read-only:
+
+- `audit` and every ordinary read report a real difference with zero writes
+  and zero flushes.
+- A checkpoint, like recovery, refreshes the entries of the bitmap blocks
+  that it installs. An entry of any other bitmap block stays as it is, even
+  when its summary block is rewritten for a neighbor. If the summary block
+  fails its own checks, the rewrite rebuilds all of its entries, as before.
+- Explicit repair of untouched entries belongs to the offline format 2 FSCK
+  in META2c.5, with a preview by default and an explicit apply.
+
+`untouched_entries_stay_wrong` in
+[allocate.rs](../platform/simulator/tests/format2_trees/allocate.rs) shows
+the first two rules. Until repair, an entry that says too much costs a wasted
+read. One that says too little can cost a full search. Neither changes an
+answer.
 
 ## Tests
 
-[format2_trees.rs](../platform/simulator/tests/format2_trees.rs) has 50
-tests in five modules.
+[format2_trees.rs](../platform/simulator/tests/format2_trees.rs) has 62
+tests in seven modules.
 
 | Requirement | Tests |
 | --- | --- |
@@ -185,6 +228,10 @@ tests in five modules.
 | Interrupted commit, checkpoint and recovery | moves: `commit_subsets_are_all_or_nothing`, `crash_states_of_moves_checkpoint_and_recovery` |
 | Uncertain I/O, each operation failing, cached reads after a shared failure | moves: `uncertain_commits_stop_every_view`, `every_operation_can_fail`, `shared_failure_ends_cached_reads` |
 | Allocation against a separate bitmap and reuse model | [random](../platform/simulator/tests/format2_trees/random.rs) |
+| Promises against the reserve with a wrong summary, competing plans, failed joins | allocate: `a_wrong_summary_cannot_open_the_reserve`, `promises_read_little_of_a_large_group` |
+| Searches with small work limits against unrestricted ones, and what drops their progress | [search](../platform/simulator/tests/format2_trees/search.rs) |
+| Claims of two plans, after an edit and after a commit | [claims](../platform/simulator/tests/format2_trees/claims.rs): `claims_belong_to_their_view` |
+| Staged and committed damage told apart | claims: `staged_damage_stays_with_the_plan`, `committed_overlaps_stop_the_group`, `a_staged_parent_does_not_hide_broken_homes` |
 | Boundaries at 32,224 and 1,007, wrong hints, reserve, limits, releases, holds, memory | [allocate](../platform/simulator/tests/format2_trees/allocate.rs) |
 
 **Fixtures and real operations.** The trees of `walk` are built by
@@ -216,8 +263,14 @@ reduce.
 | Fault | Failing tests |
 | --- | --- |
 | Drop the inherited upper bound | 2: `reference_a_inherited_interval`, `a_bad_pin_does_not_expose_its_home` |
-| Prefer the home over a pin | 18, among them both reference tests with commits and the three model tests |
-| Trust the summary | 6 in allocate, among them both hint tests, `refusals_are_distinct` and `untouched_entries_stay_wrong` |
+| Prefer the home over a pin | 22, among them both reference tests with commits and the three model tests |
+| Promise space from the summary | 5 in allocate, among them `a_wrong_summary_cannot_open_the_reserve` |
+| Do not move the count along with a commit | 4, among them two model tests |
+| Accept a claim from any plan's view | `claims_belong_to_their_view` |
+| Forget the position of a search | 6, five of them in search |
+| Keep the position when the state changes | `saved_progress_follows_the_state` |
+| Blame every overlap on the group, or look only at its second leaf | `staged_damage_stays_with_the_plan` |
+| Blame no overlap on the group | `committed_overlaps_stop_the_group` |
 | Ignore a device failure on cached reads | 3 in moves |
 | Ignore live images for file data | 2: `data_check_commits_hold_their_blocks`, `reference_b_views_and_costs` |
 
@@ -229,18 +282,34 @@ Counts from the tests, not times.
 | --- | --- |
 | Lookup at height 8 | 8 visits, 8 reads without pins, 1 page |
 | Scan of reference A | 7 visits for 8 records |
-| First allocation of a small group | 1 summary read, 1 bitmap read |
-| First promise of a group | All summary blocks once, as a mount does. 265 reads for 266,570 bitmap blocks |
-| Later allocation | At most 1 summary and 1 bitmap read when the hint is right |
-| Entry says 0 free, wrongly | 1 recount read and 1 fallback read more |
+| First allocation of a small group | 1 summary read, 1 bitmap read to count and 1 to search |
+| First promise in a group of 266,570 bitmap blocks | The anchor, 266 summary reads and 9 to 17 bitmap reads, see below |
+| Later promise there | The anchor for `begin`, nothing for `join`, until more blocks must be counted |
+| Later allocation | At most 1 summary and 1 bitmap read when the nearest hint is right |
+| Entry says 0 free, wrongly | The search read becomes a fallback read |
 | Checkpoint after reference B | 7 writes, 3 flushes, 1 read |
 | Recovery of reference B, six images | 9 writes, 4 flushes |
 | Commit of 250 images | 251 writes, 1 flush |
 
+The bitmap reads of the first promise depend on the floor. The fixed blocks
+fill the first eight bitmap blocks and part of the ninth in this group, whose
+reserve is 262,144 blocks:
+
+| Purpose of a one-block promise | Bitmap reads |
+| --- | ---: |
+| `Ordinary` | 17 |
+| `Overwrite` | 13 |
+| `TreeGrowth` | 11 |
+| `Deletion` | 9 |
+
+The summary reads are the 265 blocks for the anchor's count, and the first
+one again to compare it with the counted blocks. Before the PR #46 review
+this promise read no bitmap block and trusted the summaries.
+
 | Memory | Bytes on a 64-bit target |
 | --- | --- |
-| Allocator with its three work pages | 12,576, and 24 per open run |
-| Plan | 240, and 4,104 per promised image |
+| Allocator with its three work pages | 12,592, and 24 per open run |
+| Plan | 384, and 4,104 per promised image |
 | Released extents | One slot each, given by the caller |
 | Commit | A 4,000-byte list on the stack |
 
@@ -259,7 +328,7 @@ for META2c.2.
 
 ## Open points
 
-- The [repair boundary](#summary-damage) for untouched summary entries.
+- Offline repair of untouched summary entries, in META2c.5.
 - The shares of the reserve, once later stages supply needs.
 - A plan cannot give back a single fresh block. Only an abort does. META2c.2
   decides whether splits need more.
@@ -273,12 +342,12 @@ for META2c.2.
 | --- | --- |
 | `cargo fmt --check`, workspace and fuzz | Pass |
 | Clippy with `-D warnings`, workspace and fuzz, CI toolchain 1.100.0 | Pass |
-| `cargo test --workspace --locked` | 463 passed, 0 failed, 35 ignored. The ignored tests need `/dev/fuse`, host tools or a large disposable image |
-| New tests in release | 50 passed |
+| `cargo test --workspace --locked` | 474 passed, 0 failed, 35 ignored. The last added test ran separately in debug and release. The ignored tests need `/dev/fuse`, host tools or a large disposable image |
+| New tests in release | 62 passed |
 | Format 2 codec, journal and device tests in release | Pass |
-| i686 in release: codecs, journal, new tests | 77, 78 and 50 passed |
+| i686 in release: codecs, journal, new tests | 77, 78 and 62 passed |
 | Core without default features, three no-OS builds, API docs with `-D warnings` | Pass |
 | Comparison of the 71 dumped blocks | Pass |
 | All 17 fuzz targets, 4,096 runs with the CI flags | Pass |
-| `format2_tree_walk`, 60,000 runs each with seeds 101 and 102 | Pass |
+| `format2_tree_walk`, 30,000 runs with seed 103 | Pass. Seeds 101 and 102 passed 60,000 runs each before the review fixes |
 | Relative links in `doc/`, `git diff --check` | Pass |

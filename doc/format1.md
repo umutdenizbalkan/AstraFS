@@ -867,9 +867,15 @@ writer. The bitmap envelope keeps count 0.
 
 Summary blocks are derived data and are never logged. A checkpoint
 writes them with the homes. Replay recomputes the entries of every bitmap
-block it installs. A summary that disagrees with its bitmap block is
-rebuilt from the bitmap and reported. An allocation reads the summary, then
-one bitmap block.
+block it installs. An allocation reads the summary, then one bitmap block.
+
+**Repair (decided 2026-12-22).** Online checking is read-only. A summary
+entry that disagrees with its bitmap block is reported with zero writes and
+zero flushes, and never decides whether space is free. A checkpoint or replay
+refreshes the entries of the bitmap blocks that it installs, and no others in
+a valid summary block. Explicit repair of the untouched entries belongs to
+the offline [FSCK](#fsck-and-repair), with a preview by default and an
+explicit apply ([details](format2-trees.md#summary-damage)).
 
 The anchor's reserve is withheld from ordinary allocation. It guarantees
 space for COW overwrites in flight, tree growth and deletion. The default is
@@ -2618,7 +2624,8 @@ it checks:
   floor record, the homes and the final recovery tail. On any refusal,
   including a chain conflict, the preview reports it and `--apply` refuses
   without writing or flushing;
-- summary and free count rebuild from the bitmap;
+- summary and free count rebuild from the bitmap, only with `--apply`. The
+  preview lists each difference;
 - bitmap rebuild from ownership, only when every tree validates;
 - offline orphan reclamation.
 

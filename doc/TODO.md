@@ -371,15 +371,22 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   its [test](../platform/simulator/tests/format2_trees.rs). It verifies that
   a root change is visible after its commit, before the checkpoint and after
   recovery from the device alone, that readers use committed pins before
-  homes, and that wrong summary hints never decide a refusal. All results
+  homes, and that wrong summaries decide neither a promise nor a refusal. All results
   are bounded simulator runs. It excludes every namespace and file
   operation, FSCK, a mount and timing.
 - [x] Add the [`format2_tree_walk`](../fuzz/fuzz_targets/format2_tree_walk.rs)
   fuzz target for lookups, seeks and scans, and run it in CI.
 - [ ] Extend `format2_tree_walk` to names and parent walks with META2c.2.
-- [ ] Decide whether an online check may repair a wrong summary entry whose
-  bitmap block no transaction changes
-  ([boundary and reproducer](format2-trees.md#summary-damage)).
+- [x] Close the four findings of the first PR #46 review: promises rest on
+  [counted bits](format2-trees.md#allocation), claims belong to
+  [their view](../platform/simulator/tests/format2_trees/claims.rs), cut
+  searches [go on](../platform/simulator/tests/format2_trees/search.rs) where
+  they stopped, and damage that only a plan has staged does not stop the
+  group.
+- [x] Owner decision on summary repair, given on 2026-12-22: online checking
+  is read-only ([rule](format2-trees.md#summary-damage)).
+- [ ] META2c.5: repair summary entries of untouched bitmap blocks offline,
+  with a preview by default and an explicit apply.
 - [ ] Tune the [shares of the reserve](format2-trees.md#allocation) with the
   needs that META2c.2 to META2c.4 measure.
 - [ ] META2c.2: inode and directory changes, split and merge, names and
