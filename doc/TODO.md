@@ -334,10 +334,21 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   The metadata images are fixture-supplied. It excludes tree algorithms,
   FSCK, a mount, hybrid images and timing, and does not meet the Q6 policy.
 - [x] Run the four Q6 cases and the Q7 tail-fallback test on the real
-  engine as [known limits](format2-journal.md#known-limits). All fail the
-  requested guarantee, so Q6 and Q7 stay open.
-- [ ] Review the [four findings](format2-journal.md#findings-for-review) of
-  META2b, and correct the summary read bound in the specification.
+  engine as [known limits](format2-journal.md#known-limits). Three Q6 cases
+  lose acknowledged transactions. The fourth refuses, which the policy
+  allows, and loses availability. The Q7 test brings discarded history back.
+  Q6 and Q7 stay open.
+- [x] Correct the four defects of the first PR #44 review: read-only
+  features and a shared failure at the entry of recovery, root times before
+  any `mkfs` I/O, the ring overlap before any charge, and summary work
+  driven by the installed bitmap blocks
+  ([before and after](format2-journal.md#findings-for-review)). Show a
+  [reservation](format2-journal.md#fixed-reservation) inside the Q8 limit by
+  measured capacities. Allocator overhead stays unmeasured.
+- [ ] Review the proposed
+  [ring overlap rule](format1.md#descriptor-past-the-free-ring) and the
+  proposed [summary read count](format1.md#recovery-bounds). Neither is an
+  owner decision yet.
 - [ ] Commit a golden image of a whole format 2 volume with its expected
   check output.
 - [ ] META2c repeats the META2b crash matrix and costs with transactions
