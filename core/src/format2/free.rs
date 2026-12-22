@@ -300,6 +300,37 @@ impl<'a> Summary<'a> {
         })
     }
 
+    /// Set entry `i` of a summary page that [`Self::reseal`] seals later.
+    pub(crate) fn set(page: &mut Block, i: usize, e: SummaryEntry) {
+        debug_assert!(i < SUMMARY_ENTRIES_PER_BLOCK as usize);
+        let at = ENVELOPE + 4 * i;
+        page[at..at + 2].copy_from_slice(&e.free.to_le_bytes());
+        page[at + 2..at + 4].copy_from_slice(&e.longest.to_le_bytes());
+    }
+
+    /// Seal an edited summary page at `generation` and check all of it. On
+    /// error the page is zero.
+    pub(crate) fn reseal(
+        page: &mut Block,
+        address: u64,
+        generation: u64,
+        context: &Context,
+    ) -> Result<()> {
+        page[48..56].copy_from_slice(&generation.to_le_bytes());
+        finish(page, |block| {
+            Summary::decode(block, address, Generation::Exactly(generation), context).map(|_| ())
+        })
+    }
+
+    /// A page with the right envelope and all entries zero, to rebuild into.
+    pub(crate) fn blank(address: u64, context: &Context, page: &mut Block) -> Result<()> {
+        page.fill(0);
+        let index = context.group.summary_index(address).unwrap_or(u64::MAX);
+        let count = Self::required(index, context)?;
+        envelope_for(Magic::Summary, address, count, 1, context).write(page);
+        Ok(())
+    }
+
     /// The checked envelope.
     pub const fn envelope(&self) -> &Envelope {
         &self.envelope

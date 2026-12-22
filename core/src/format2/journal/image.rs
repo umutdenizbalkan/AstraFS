@@ -150,15 +150,88 @@ pub enum ImageError {
 
 /// A written item of this transaction found in a mapping image.
 #[derive(Debug, Clone, Copy)]
-struct Found<'a> {
-    item: ItemRef<'a>,
-    inode: u64,
-    inode_generation: u64,
+pub(crate) struct Found<'a> {
+    pub item: ItemRef<'a>,
+    pub inode: u64,
+    pub inode_generation: u64,
+}
+
+impl Found<'_> {
+    /// The binding fields and digest of block `j` of the item.
+    pub fn block(&self, j: u32) -> DataBlock {
+        let item = self.item.item();
+        DataBlock {
+            inode: self.inode,
+            inode_generation: self.inode_generation,
+            logical: item.logical + u64::from(j),
+            physical: item.physical + u64::from(j),
+            allocation_generation: item.allocation_generation,
+            digest: self.item.digest(j).unwrap_or(0),
+        }
+    }
 }
 
 /// Call `visit` for every written item whose data generation is `sequence`,
-/// in the transaction's mapping leaf images and the inline items of its
-/// inode leaf images. Every image must already have passed step 1.
+/// in one kind-1 image that already passed [`check_metadata_image`]. Only a
+/// mapping leaf and the inline items of an inode leaf hold any.
+pub(crate) fn for_each_item_in<'a>(
+    entry: &Entry,
+    image: &'a Block,
+    sequence: u64,
+    context: &Context,
+    visit: &mut impl FnMut(Found<'a>) -> Result<()>,
+) -> Result<()> {
+    if entry.kind != Kind::Metadata || image[36] != 0 {
+        return Ok(());
+    }
+    let expected = Expect {
+        magic: MagicRule::Loggable,
+        address: entry.home,
+        owner: Owner::TypeRule,
+        generation: Generation::Exactly(sequence),
+        position: Position::Unknown,
+    };
+    let env = envelope::check(image, &expected, context)?;
+    let fresh = |item: &ItemRef<'_>| {
+        item.item().state == State::Written && item.item().data_generation == sequence
+    };
+    match env.magic {
+        Magic::Extent => {
+            let leaf = ExtentLeaf::check_body(image, &env, context)?;
+            for k in 0..leaf.len() {
+                if let Some(item) = leaf.item(k, context).filter(fresh) {
+                    visit(Found {
+                        item,
+                        inode: env.owner,
+                        inode_generation: env.owner_generation,
+                    })?;
+                }
+            }
+        }
+        Magic::Inode => {
+            let leaf = InodeLeaf::check_body(image, &env, context)?;
+            for r in 0..leaf.len() {
+                let (Some(record), Some(items)) = (leaf.record(r), leaf.inline_items(r, context))
+                else {
+                    continue;
+                };
+                for k in 0..items.len() {
+                    if let Some(item) = items.item(k, context).filter(fresh) {
+                        visit(Found {
+                            item,
+                            inode: record.number,
+                            inode_generation: record.generation,
+                        })?;
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// [`for_each_item_in`] over every image of a transaction.
 fn for_each_item<'a>(
     descriptor: &Descriptor<'_>,
     images: &[&'a Block],
@@ -167,56 +240,8 @@ fn for_each_item<'a>(
 ) -> Result<()> {
     let sequence = descriptor.header().sequence;
     for (i, image) in images.iter().enumerate() {
-        let Some(entry) = descriptor.entry(i) else {
-            continue;
-        };
-        if entry.kind != Kind::Metadata || image[36] != 0 {
-            continue;
-        }
-        let expected = Expect {
-            magic: MagicRule::Loggable,
-            address: entry.home,
-            owner: Owner::TypeRule,
-            generation: Generation::Exactly(sequence),
-            position: Position::Unknown,
-        };
-        let env = envelope::check(image, &expected, context)?;
-        let fresh = |item: &ItemRef<'_>| {
-            item.item().state == State::Written && item.item().data_generation == sequence
-        };
-        match env.magic {
-            Magic::Extent => {
-                let leaf = ExtentLeaf::check_body(image, &env, context)?;
-                for k in 0..leaf.len() {
-                    if let Some(item) = leaf.item(k, context).filter(fresh) {
-                        visit(Found {
-                            item,
-                            inode: env.owner,
-                            inode_generation: env.owner_generation,
-                        })?;
-                    }
-                }
-            }
-            Magic::Inode => {
-                let leaf = InodeLeaf::check_body(image, &env, context)?;
-                for r in 0..leaf.len() {
-                    let (Some(record), Some(items)) =
-                        (leaf.record(r), leaf.inline_items(r, context))
-                    else {
-                        continue;
-                    };
-                    for k in 0..items.len() {
-                        if let Some(item) = items.item(k, context).filter(fresh) {
-                            visit(Found {
-                                item,
-                                inode: record.number,
-                                inode_generation: record.generation,
-                            })?;
-                        }
-                    }
-                }
-            }
-            _ => {}
+        if let Some(entry) = descriptor.entry(i) {
+            for_each_item_in(&entry, image, sequence, context, &mut visit)?;
         }
     }
     Ok(())
@@ -391,14 +416,7 @@ pub fn data_check_blocks(
     let mut found = 0usize;
     for_each_item(descriptor, images, context, |f| {
         for j in 0..f.item.item().blocks {
-            let block = DataBlock {
-                inode: f.inode,
-                inode_generation: f.inode_generation,
-                logical: f.item.item().logical + u64::from(j),
-                physical: f.item.item().physical + u64::from(j),
-                allocation_generation: f.item.item().allocation_generation,
-                digest: f.item.digest(j).unwrap_or(0),
-            };
+            let block = f.block(j);
             if let Some(seen) = out[..found].iter().find(|b| b.physical == block.physical) {
                 if *seen != block {
                     return Err(Error::new(

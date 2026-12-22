@@ -31,8 +31,9 @@ track](roadmap.md#mainline-track) adds the [kernel entry gates](#mainline-entry)
   the ring is read ([selecting a tail](format1.md#selecting-a-tail)).
   META2a adds [provisional decoders](format2-codecs.md) for single blocks
   and the two header copies, with typed errors, golden blocks and nine
-  short fuzz targets. They implement these header and tail checks, but no
-  probe, mount or replay uses them. Tree walks, FSCK cases, golden images
+  short fuzz targets. META2b's simulator [recovery](format2-journal.md)
+  uses them and checks the ring limit before journal I/O, with one more fuzz
+  target. No probe or mount uses either. Tree walks, FSCK cases, golden images
   of whole volumes and the freeze remain open, so this gate stays open.
 - [ ] Demonstrate atomic publication, restart and safe block reuse for
   multi-page metadata and incremental transactions. [CORE8](core8.md#verification)
@@ -92,8 +93,9 @@ track](roadmap.md#mainline-track) adds the [kernel entry gates](#mainline-entry)
   replaces the data digest with XXH64 and keeps CRC32C for metadata. The
   checks detect accidental damage only. META2a adds a provisional
   [XXH64](../core/src/format2/xxh64.rs) that its codec tests check against
-  the published vectors. No data path computes a digest, and none is
-  measured.
+  the published vectors. META2b's simulated
+  [recovery](format2-journal.md) verifies them. No data path computes a
+  digest, and none is measured.
 - [ ] Ship file-data checksums. Verify detection on read, atomic
   publication with data and ownership, scrub, offline checks, CPU cost
   and space accounting against the [FORMAT1 guardrails](format1.md#performance-guardrails).

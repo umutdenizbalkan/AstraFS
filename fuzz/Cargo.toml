@@ -128,3 +128,10 @@ bench = false
 
 [lints.rust]
 unsafe_code = "forbid"
+
+[[bin]]
+name = "format2_replay"
+path = "fuzz_targets/format2_replay.rs"
+test = false
+doc = false
+bench = false

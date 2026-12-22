@@ -171,6 +171,10 @@ jobs:
           mkdir -p "$dump"
           ASTRAFS_FORMAT2_DUMP="$dump" cargo test --locked -p astrafs-core --test format2
           python3 -I tools/format2_vectors.py --compare "$dump"
+      - name: Run the format 2 journal matrix in release with its coverage counts
+        # The workspace step runs the same tests in debug at a smaller recovery
+        # depth. Rows marked LIMIT, Lost or StaleHome are known limitations.
+        run: cargo test --locked --release -p astrafs-simulator --test format2 --test device -- --nocapture
       - name: Verify private Linux helper discovery, flags, exit codes and systemd gates
         run: |
           /usr/sbin/fsck --version
@@ -474,7 +478,7 @@ jobs:
         run: |
           for target in header catalog recovery paged publication group_repair \
             format2_header format2_anchor format2_node format2_inode format2_dir_leaf \
-            format2_extent_leaf format2_orphan_leaf format2_bitmap format2_journal
+            format2_extent_leaf format2_orphan_leaf format2_bitmap format2_journal format2_replay
           do
             cargo +nightly fuzz run "$target" -- -runs=4096 -max_len=4097 \
               -len_control=0 -seed=13 -timeout=10 -rss_limit_mb=1024

@@ -44,9 +44,10 @@ The [production roadmap](roadmap.md#production-roadmap) gives the order
 and evidence for each milestone. [READ1](read1.md#decision) has hosted
 results and [LINUX2](linux2.md) is complete. [FSTESTS1](fstests1.md)
 set the fstests baseline. META2a's [provisional codecs](format2-codecs.md)
-are written and await review. The owner confirmed their three
-[codec rules](format2-codecs.md#confirmed-rules) on 2026-12-22. META2b
-starts only after that review. The owner accepted the
+are merged. The owner confirmed their three
+[codec rules](format2-codecs.md#confirmed-rules) on 2026-12-22. META2b's
+[formatter and journal 5](format2-journal.md) run in the simulator and
+await review. META2c has not started. The owner accepted the
 [checksum coverage correction](format1.md#checksum-coverage) and
 [amendment A1](format1.md#a1-review-follow-up) on 2026-12-21, with R2 and
 F1 ([A1 decisions](format1.md#a1-decisions)). The format freeze still
@@ -320,12 +321,48 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   ([rule tests](../core/tests/format2/rules.rs)), and the history from format
   recovers a transaction whose images carry its own generation
   ([journal tests](../core/tests/format2/journal.rs)).
-- [ ] META2b and META2c add the replay and FSCK cases in the
-  [verification plan](format1.md#verification-plan), including the A1
-  restart cases that the [model](format1-model.md) found and the
-  [restart rules of 2026-12-21](format1-model.md#decided-rules-2026-12-21).
-  They run histories produced by real commit and recovery code through the
-  META2a codecs, and add the checks those codecs
+- [x] META2b implements format 2 [`mkfs`](../core/src/format2/mkfs.rs) and
+  the [journal 5 engine](../core/src/format2/journal.rs) on the
+  block-device abstraction: the ring writer in both orders, the checkpoint,
+  the shared read-only classifier and phase 2. The
+  [record](format2-journal.md) maps each requirement to its
+  [test](../platform/simulator/tests/format2.rs). It verifies the crash
+  matrix for nine operation classes with repeated interruption, the
+  decision table, the A1 restart cases and the
+  [restart rules of 2026-12-21](format1-model.md#decided-rules-2026-12-21),
+  the recovery bounds and documented faults, all in bounded simulator runs.
+  The metadata images are fixture-supplied. It excludes tree algorithms,
+  FSCK, a mount, hybrid images and timing, and does not meet the Q6 policy.
+- [x] Run the four Q6 cases and the Q7 tail-fallback test on the real
+  engine as [known limits](format2-journal.md#known-limits). Three Q6 cases
+  lose acknowledged transactions. The fourth refuses, which the policy
+  allows, and loses availability. The Q7 test brings discarded history back.
+  Q6 and Q7 stay open.
+- [x] Correct the four defects of the first PR #44 review: read-only
+  features and a shared failure at the entry of recovery, root times before
+  any `mkfs` I/O, the ring overlap before any charge, and summary work
+  driven by the installed bitmap blocks
+  ([before and after](format2-journal.md#findings-for-review)).
+- [x] Hold every legal ring with one
+  [reservation](format2-journal.md#fixed-reservation) inside the Q8 limit,
+  chosen from the ring length alone. Verify it with
+  [measured capacities and the mixed ring](../platform/simulator/tests/format2/reservation.rs)
+  of 507 images and 510 damage reports. Allocator overhead stays unmeasured.
+- [x] Decide the [summary page](../core/src/format2/journal/install.rs) of an
+  installed bitmap block in 64 bits, so that a distant one cannot alias an
+  entry on a 32-bit target. Verify it with a pure test.
+- [x] Review the proposed
+  [ring overlap rule](format1.md#descriptor-past-the-free-ring) and the
+  proposed [summary read count](format1.md#recovery-bounds). The second
+  PR #44 review accepts both.
+- [ ] Obtain the owner's confirmation of these two proposals. Neither is an
+  owner decision yet.
+- [ ] Commit a golden image of a whole format 2 volume with its expected
+  check output.
+- [ ] META2c repeats the META2b crash matrix and costs with transactions
+  from the real tree code, and adds the FSCK cases in the
+  [verification plan](format1.md#verification-plan) and the checks that the
+  META2a codecs
   [defer](format2-codecs.md#what-meta2b-and-meta2c-still-need), with the
   `format2_tree_walk` fuzz target. `format2_xattr` waits for POSIX2 and
   `format2_migrate` for migration.

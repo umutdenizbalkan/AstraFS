@@ -1283,6 +1283,7 @@ Other blocks at the expected position keep their own rules:
 | Read I/O error | Recovery stops with a typed I/O error, writes nothing and may be retried. It is neither an end of the ring nor a failed check |
 | Valid successor whose own images or data later fail | It still proves that its predecessor was followed. The successor is then judged independently under the [decision table](#decision-for-a-transaction): by its own coverage, successor and evidence, and not by the outcome of its predecessor. Example: `t` and `t + 1` are durable, the floor covers `t + 1`, and only `t + 1`'s external `DATA_CHECK` data is damaged. Then `t + 1` installs with the affected reads returning `EIO`. A failed journal image of `t + 1` refuses. If `t + 2` follows `t + 1`, external damage to `t + 1` still installs it with `EIO` |
 | Current-epoch chain conflict | Refuse |
+| Valid successor that needs more ring positions than are left | *Proposed, owner confirmation open:* refuse, [ring overlap](#descriptor-past-the-free-ring) |
 
 The table applies at a valid ring position. A cursor outside
 `[s + 3, s + 1 + J)`, the `R = J - 2` ring positions, or outside the group is an error of the caller. It is
@@ -1325,6 +1326,47 @@ cause.
 
 The rule has no authority over raw hybrid data at the cursor, which the next
 section leaves open. Hybrid stays disabled.
+
+#### Descriptor past the free ring
+
+*Proposed by META2b on 2026-12-22. The PR #44 review of the same day
+accepts the behavior. The owner has not confirmed it, so it stays a
+proposal.* Let `R = J - 2`. Let `U` be the forward offset, in ring
+positions, from the selected tail's next position to the descriptor under
+check, before any reduction modulo `R`. A descriptor with `n` entries there
+needs `1 + n` positions, and `R - U` are left. A block that passed every
+rule above, up to epoch, sequence and chain, may still have
+`1 + n > R - U`. Its last images would then lie on blocks of the
+transactions before it.
+
+`U` is the sum of the declared spans before the descriptor, `1 + n` for
+each. It is not the number of blocks that were read. It is also not the
+space of the accepted transactions alone: when replay looks ahead, `U`
+includes the full span of the transaction still under judgement, even if
+one of its images failed. Example with `R = 510`: two transactions of 250
+images follow the tail, and an uncovered image of the second one failed.
+Only the first is accepted, but the block after the second lies at
+`U = 502`. A successor with 8 images needs 9 positions and has 8. Counting
+the accepted prefix alone would leave 259 and miss the contradiction.
+
+- The group refuses. The typed refusal names the position, the sequence and
+  the required and remaining positions.
+- The descriptor itself is read. The check comes before any memory is
+  charged for its transaction and before any of its images or data is read.
+  Once a scan reaches this descriptor, the result does not depend on the
+  memory budget or on whether images are retained. A budget too small for
+  an earlier transaction still ends the scan before that.
+- It is never read as a failed image, a gap or an end of the ring. A discard
+  is not allowed, and the scan does not go past it. Like the other refusals
+  of the block after a transaction, it also outranks an uncovered image
+  failure of that transaction. A covered image failure refuses before replay
+  looks ahead and keeps its own refusal.
+- `1 + n = R - U` fills the ring exactly and is valid. At `U = R` no
+  position is left, and replay reads no block there.
+
+The writer checks the space before every commit, so an ordinary crash
+cannot leave such a descriptor. The rule reads only the count, so the
+layout does not change.
 
 #### Raw hybrid images at the expected cursor
 
@@ -1496,6 +1538,12 @@ run's plan, and the bytes can differ from what that run read:
   lost, so a transaction the failed run planned to install can be absent;
 - after a failed final-tail flush, the old tail or the new tail may be
   durable, or a torn slot;
+- after a structure error at step 9 the floor is durable, and home writes
+  may have been issued without a flush. It arises only when a torn summary
+  needs a bitmap home that fails its own check. It is not a refusal, since
+  bytes have changed. Recovery stops at that read, with no later flush or
+  final tail, and the next open meets the same error until that home is
+  repaired;
 - the same bytes always give the same phase-1 classification. Different
   bytes may give another result, and any result the
   [decision table](#decision-for-a-transaction) and the rules allow for
@@ -2298,10 +2346,31 @@ keeps the cap of `J - 2` ring reads and `J - 2` data reads per group, and
 
 **Summary I/O.** Replay recomputes the free summary of each bitmap block it
 installs ([free space](#free-space)). It reads, patches and writes one summary
-page at a time, so at most one page is held. The reads touch at most
-`min(bitmap images, S)` pages per group, with `S = ceil(M / 1,007)`. They
-are home I/O, charged apart from the journal and `DATA_CHECK` read cap, as
-the other homes' writes are.
+page at a time, so at most one page is held. Let `H` be the number of
+summary pages that cover at least one installed bitmap block, so
+`H <= min(bitmap images, S)` with `S = ceil(M / 1,007)`. A successful
+installation reads and writes exactly `H` summary pages.
+
+*Correction proposed by META2b on 2026-12-22, accepted in the PR #44 review
+and not yet confirmed by the owner.* The earlier text gave only that count.
+A summary is not logged, so an interrupted installation can leave a torn
+page, which cannot be patched. It is rebuilt from the bitmap.
+Let `m_j` be the number of bitmap blocks that page `j` covers and `u_j` the
+number of distinct ones that this installation writes. The rebuild takes
+those `u_j` from the retained images, the newest version of each, and reads
+the other homes. The additional reads are the sum of `m_j - u_j` over the
+damaged pages among the `H`. A touched page has `u_j >= 1`, so this is at
+most 1,006 reads for each. A damaged page that no installed bitmap block
+touches is neither read nor repaired. The check needs no table: one page
+holds the summary, one the bitmap home, and one bit per entry fits in the
+fixed pages.
+
+The optional CLEAN proof of a checkpoint is separate and adds its own
+`S + M + 1` reads.
+
+All of this is home I/O. It is charged apart from the ring and
+`DATA_CHECK` read caps, as the other homes' writes are. A checkpoint
+installs in the same way.
 
 **Example, counting every read.** `J = 512` gives `R = 510`. Two
 transactions of 250 distinct, non-overlapping images each take
@@ -2347,7 +2416,13 @@ working memory is at most 2,092,944 bytes (1.996 MiB).
   This gives 2,121,792 bytes at `J = 512`, 4,231,328 at `J = 1,024` and
   270,012,624 at `J = 65,536` (about 2.02, 4.04 and 257.50 MiB).
   Reserve the required storage from the cache budget before the fence.
-  Account for any allocator overhead or alignment separately. Insufficient
+  Account for any allocator overhead or alignment separately. The formula
+  counts live records. Separate tables sized for the worst case of every
+  kind at once take more, so an implementation must also fit what it
+  provisions. A caller cannot know the mixture before the scan. Image and
+  transaction records can share one table of `R` slots, since `I + T <= R`,
+  and one reservation then holds every legal ring
+  ([layout and sizes](format2-journal.md#fixed-reservation)). Insufficient
   budget is a resource error. The 256 MiB pin limit applies to image pages.
 
 Retained images are cache pages. The writer is admitted only after the
@@ -3566,7 +3641,9 @@ tests. No stage changes the default format until its guardrails pass.
    INTEGRITY1 constraints below or from a dependency reviewed under the
    [agent rules](AI_AGENT_RULES.md#rust-and-platform-boundaries). Crash
    matrix for metadata-only operations, data-check cases, the A1 restart
-   cases and the restart rules of 2026-12-21. Format-2 `mkfs`.
+   cases and the restart rules of 2026-12-21. Format-2 `mkfs`. The
+   [record](format2-journal.md) gives the results, the known limits and
+   the points for review.
 3. **META2c: trees and data.** Inode, directory, mapping and orphan trees
    loaded on demand. Copy on write, unwritten blocks and the merging
    mapping query. FSCK for format 2. Linux mount behind an option. Remove

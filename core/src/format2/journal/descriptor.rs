@@ -80,6 +80,13 @@ pub struct Descriptor<'a> {
     header: Header,
 }
 
+/// See [`Descriptor::detach`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Detached {
+    envelope: Envelope,
+    header: Header,
+}
+
 fn entry(block: &Block, index: usize) -> Result<Entry> {
     let at = ENTRIES + ENTRY * index;
     let kind = match u8_at(block, at + 12).unwrap_or(0) {
@@ -263,6 +270,23 @@ impl<'a> Descriptor<'a> {
                 epoch: u64_at(block, 72).unwrap_or(0),
             },
         })
+    }
+
+    /// The verified fields without the block, to carry a lookahead forward.
+    pub(crate) const fn detach(&self) -> Detached {
+        Detached {
+            envelope: self.envelope,
+            header: self.header,
+        }
+    }
+
+    /// Reattach fields to the unchanged block that they were verified from.
+    pub(crate) const fn attach(block: &'a Block, checked: Detached) -> Self {
+        Self {
+            block,
+            envelope: checked.envelope,
+            header: checked.header,
+        }
     }
 
     /// The checked envelope.

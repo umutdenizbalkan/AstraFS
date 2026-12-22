@@ -1,13 +1,25 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 // Copyright 2026 Umut Deniz Balkan
 
-//! Journal version 5 codecs: tail records, descriptors and image checks.
+//! Journal version 5: the codecs of META2a and the **provisional** engine
+//! of META2b.
 //!
-//! These are pure validators. They judge the bytes of two tail slots, of
-//! the block at an expected ring position and of a transaction's images.
-//! The replay engine, the decision table, installation, checkpoints, the
-//! fence and the Q6 and Q7 policies belong to META2b and later reviews.
+//! [`tail`], [`descriptor`] and [`image`] are pure validators. [`scan`] is
+//! phase 1 of recovery and the diagnostic check, [`recover`] is phase 2, and
+//! [`writer`] commits and checkpoints. The engine works on one group and on
+//! images that the caller built. It knows no tree algorithm, no name and no
+//! allocator; those belong to META2c. Hybrid data images stay disabled.
+//!
+//! The engine does not meet the Q6 policy and decides nothing about Q7:
+//! `doc/format2-journal.md` records what each known case does.
 
 pub mod descriptor;
 pub mod image;
+mod install;
+pub mod recover;
+pub mod scan;
+pub mod storage;
 pub mod tail;
+pub mod writer;
+
+pub use install::{Step, Traffic};

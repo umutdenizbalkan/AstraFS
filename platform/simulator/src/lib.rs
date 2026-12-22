@@ -5,19 +5,30 @@
 //! There are no files, clocks, background workers or probabilistic faults.
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use astrafs_core::{
     BLOCK_SIZE, Block, BlockDevice, FreshImage, Geometry, GeometryError, ReadBlocks,
 };
 
-type Blocks = BTreeMap<u64, Box<Block>>;
+// Shared until written, so cloning an image copies no block.
+type Blocks = BTreeMap<u64, Arc<Block>>;
 
 /// Immutable outside this crate. Unwritten blocks read as zeros.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Image {
     geometry: Geometry,
     blocks: Blocks,
+}
+
+impl Image {
+    /// The stable bytes of one block, without a device or a trace entry.
+    pub fn block(&self, block: u64) -> Result<Block, SimError> {
+        self.geometry
+            .byte_offset(block)
+            .map_err(SimError::Geometry)?;
+        Ok(self.blocks.get(&block).map_or([0; BLOCK_SIZE], |b| **b))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +51,11 @@ pub enum Fault {
     PowerCut(Edge),
     /// Persist only this many leading bytes of the targeted write, then cut power.
     Tear(usize),
+    /// The system stops at this operation and the device keeps its cache.
+    /// See [`Simulator::restart`].
+    Halt(Edge),
+    /// Acknowledge the write and store it at this block instead.
+    Misdirect(u64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,18 +67,28 @@ pub enum SimError {
     InjectedIo,
     PowerLoss,
     PoweredOff,
+    /// The system stopped, but the device still has power.
+    Halted,
+    MisdirectNeedsWrite,
 }
 
 enum Scheduled {
     Single(Fault),
     FlushCut(BTreeMap<u64, u8>),
+    Cut(BTreeMap<u64, u8>),
+    FlushFailure(BTreeMap<u64, u8>),
+    LyingFlush(Vec<u64>),
 }
 
 pub struct Simulator {
     durable: Image,
     pending: Blocks,
+    /// Acknowledged by a flush that did not persist them. Reads return them
+    /// until power is lost, and no later flush saves them.
+    phantom: Blocks,
     fresh: bool,
     powered: bool,
+    halted: bool,
     trace: Vec<Operation>,
     fault: Option<(usize, Scheduled)>,
 }
@@ -85,8 +111,10 @@ impl Simulator {
         Self {
             durable,
             pending: Blocks::new(),
+            phantom: Blocks::new(),
             fresh: false,
             powered: true,
+            halted: false,
             trace: Vec::new(),
             fault: None,
         }
@@ -95,6 +123,23 @@ impl Simulator {
     /// Disconnect without flushing. Only stable bytes and capacity leave the device.
     pub fn into_durable(self) -> Image {
         self.durable
+    }
+
+    /// Start the system again after [`Fault::Halt`] or a plain kernel crash,
+    /// without a power loss: the device cache survives, unflushed. The trace,
+    /// faults and freshness do not.
+    pub fn restart(self) -> Self {
+        Self {
+            pending: self.pending,
+            phantom: self.phantom,
+            powered: self.powered,
+            ..Self::reopen(self.durable)
+        }
+    }
+
+    /// The blocks written since the last flush, in address order.
+    pub fn pending(&self) -> impl Iterator<Item = u64> + '_ {
+        self.pending.keys().copied()
     }
 
     /// Attempted operations, including the one that faulted.
@@ -121,6 +166,36 @@ impl Simulator {
         index: usize,
         sectors: &[(u64, u8)],
     ) -> Result<(), SimError> {
+        let selected = self.select(sectors)?;
+        self.schedule(index, Scheduled::FlushCut(selected))
+    }
+
+    /// Cut power just before this operation, of any kind, persisting only the
+    /// selected sectors as [`Self::inject_flush_cut_at`] does. Between two
+    /// writes of one block this can keep the earlier version.
+    pub fn inject_cut_at(&mut self, index: usize, sectors: &[(u64, u8)]) -> Result<(), SimError> {
+        let selected = self.select(sectors)?;
+        self.schedule(index, Scheduled::Cut(selected))
+    }
+
+    /// Fail this flush with an I/O error and keep the power. The selected
+    /// sectors become durable and the rest of the cache is lost.
+    pub fn inject_flush_failure_at(
+        &mut self,
+        index: usize,
+        sectors: &[(u64, u8)],
+    ) -> Result<(), SimError> {
+        let selected = self.select(sectors)?;
+        self.schedule(index, Scheduled::FlushFailure(selected))
+    }
+
+    /// Acknowledge this flush without persisting these pending blocks. Reads
+    /// return them until power is lost.
+    pub fn inject_lying_flush_at(&mut self, index: usize, lost: &[u64]) -> Result<(), SimError> {
+        self.schedule(index, Scheduled::LyingFlush(lost.to_vec()))
+    }
+
+    fn select(&self, sectors: &[(u64, u8)]) -> Result<BTreeMap<u64, u8>, SimError> {
         let mut selected = BTreeMap::new();
         for &(block, mask) in sectors {
             self.durable
@@ -131,7 +206,7 @@ impl Simulator {
                 return Err(SimError::InvalidSchedule);
             }
         }
-        self.schedule(index, Scheduled::FlushCut(selected))
+        Ok(selected)
     }
 
     fn schedule(&mut self, index: usize, fault: Scheduled) -> Result<(), SimError> {
@@ -145,10 +220,11 @@ impl Simulator {
         Ok(())
     }
 
-    fn cut_flush(&mut self, op: Operation, sectors: BTreeMap<u64, u8>) -> SimError {
+    /// Persist the selected sectors of the pending blocks.
+    fn persist(&mut self, sectors: BTreeMap<u64, u8>) -> Result<(), SimError> {
         // Validate all targets first. A bad script must never persist a subset.
-        if op != Operation::Flush || sectors.keys().any(|n| !self.pending.contains_key(n)) {
-            return SimError::InvalidSchedule;
+        if sectors.keys().any(|n| !self.pending.contains_key(n)) {
+            return Err(SimError::InvalidSchedule);
         }
         for (block, mask) in sectors {
             if mask == 0 {
@@ -159,19 +235,45 @@ impl Simulator {
                 .durable
                 .blocks
                 .entry(block)
-                .or_insert_with(|| Box::new([0; BLOCK_SIZE]));
+                .or_insert_with(|| Arc::new([0; BLOCK_SIZE]));
+            let stable = Arc::make_mut(stable);
             for (i, sector) in stable.as_chunks_mut::<512>().0.iter_mut().enumerate() {
                 if mask & (1 << i) != 0 {
                     sector.copy_from_slice(&written[i * 512..(i + 1) * 512]);
                 }
             }
         }
-        self.cut_power()
+        Ok(())
+    }
+
+    fn cut_with(&mut self, sectors: BTreeMap<u64, u8>) -> SimError {
+        match self.persist(sectors) {
+            Ok(()) => self.cut_power(),
+            Err(e) => e,
+        }
+    }
+
+    fn lying_flush(&mut self, lost: &[u64]) -> Result<(), SimError> {
+        if lost.iter().any(|n| !self.pending.contains_key(n)) {
+            return Err(SimError::InvalidSchedule);
+        }
+        for block in lost {
+            if let Some(bytes) = self.pending.remove(block) {
+                self.phantom.insert(*block, bytes);
+            }
+        }
+        self.persist_all();
+        Ok(())
+    }
+
+    fn persist_all(&mut self) {
+        self.durable.blocks.append(&mut self.pending);
     }
 
     fn cut_power(&mut self) -> SimError {
         self.powered = false;
         self.pending.clear();
+        self.phantom.clear();
         SimError::PowerLoss
     }
 
@@ -185,6 +287,9 @@ impl Simulator {
         if !self.powered {
             return Err(SimError::PoweredOff);
         }
+        if self.halted {
+            return Err(SimError::Halted);
+        }
         let index = self.trace.len();
         self.trace.push(op);
         let Some((_, fault)) = self.fault.take_if(|(at, _)| *at == index) else {
@@ -192,7 +297,20 @@ impl Simulator {
         };
         let fault = match fault {
             Scheduled::Single(fault) => fault,
-            Scheduled::FlushCut(sectors) => return Err(self.cut_flush(op, sectors)),
+            Scheduled::Cut(sectors) => return Err(self.cut_with(sectors)),
+            _ if op != Operation::Flush => return Err(SimError::InvalidSchedule),
+            Scheduled::FlushCut(sectors) => return Err(self.cut_with(sectors)),
+            Scheduled::FlushFailure(sectors) => {
+                self.persist(sectors)?;
+                self.pending.clear();
+                self.phantom.clear();
+                return Err(SimError::InjectedIo);
+            }
+            Scheduled::LyingFlush(lost) => {
+                self.lying_flush(&lost)?;
+                // A flush has no result beyond success.
+                return effect(self);
+            }
         };
         match fault {
             Fault::Io(Edge::Before) => Err(SimError::InjectedIo),
@@ -205,6 +323,32 @@ impl Simulator {
                 effect(self)?;
                 Err(self.cut_power())
             }
+            Fault::Halt(edge) => {
+                if edge == Edge::After {
+                    effect(self)?;
+                }
+                self.halted = true;
+                Err(SimError::Halted)
+            }
+            Fault::Misdirect(to) => {
+                let Operation::Write(block) = op else {
+                    return Err(SimError::MisdirectNeedsWrite);
+                };
+                self.durable
+                    .geometry
+                    .byte_offset(to)
+                    .map_err(SimError::Geometry)?;
+                let before = self.pending.get(&block).cloned();
+                let result = effect(self)?;
+                let moved = match before {
+                    Some(bytes) => self.pending.insert(block, bytes),
+                    None => self.pending.remove(&block),
+                };
+                if let Some(bytes) = moved {
+                    self.pending.insert(to, bytes);
+                }
+                Ok(result)
+            }
             Fault::Tear(n) => {
                 let Operation::Write(block) = op else {
                     return Err(SimError::TearNeedsWrite);
@@ -216,8 +360,8 @@ impl Simulator {
                         .durable
                         .blocks
                         .entry(block)
-                        .or_insert_with(|| Box::new([0; BLOCK_SIZE]));
-                    stable[..n].copy_from_slice(&written[..n]);
+                        .or_insert_with(|| Arc::new([0; BLOCK_SIZE]));
+                    Arc::make_mut(stable)[..n].copy_from_slice(&written[..n]);
                 }
                 Err(self.cut_power())
             }
@@ -241,6 +385,7 @@ impl ReadBlocks for Simulator {
             match s
                 .pending
                 .get(&block)
+                .or_else(|| s.phantom.get(&block))
                 .or_else(|| s.durable.blocks.get(&block))
             {
                 Some(bytes) => out.copy_from_slice(bytes.as_ref()),
@@ -259,14 +404,15 @@ impl BlockDevice for Simulator {
                 .byte_offset(block)
                 .map_err(SimError::Geometry)?;
             s.fresh = false;
-            s.pending.insert(block, Box::new(*data));
+            s.phantom.remove(&block);
+            s.pending.insert(block, Arc::new(*data));
             Ok(())
         })
     }
 
     fn flush(&mut self) -> Result<(), SimError> {
         self.execute(Operation::Flush, |s| {
-            s.durable.blocks.append(&mut s.pending);
+            s.persist_all();
             Ok(())
         })
     }

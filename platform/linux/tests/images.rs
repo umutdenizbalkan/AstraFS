@@ -5,6 +5,8 @@
 mod barriers;
 #[path = "images/cli.rs"]
 mod cli;
+#[path = "images/format2.rs"]
+mod format2;
 #[path = "images/fsck.rs"]
 mod fsck;
 #[path = "images/groups.rs"]
