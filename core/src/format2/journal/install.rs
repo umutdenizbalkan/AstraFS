@@ -164,7 +164,7 @@ impl<D: BlockDevice> Io<'_, D> {
         let group = &context.group;
         let address = group.summary_start() + j;
         let first = j * SUMMARY_ENTRIES_PER_BLOCK;
-        let count = (group.bitmap_blocks() - first).min(SUMMARY_ENTRIES_PER_BLOCK) as usize;
+        let count = (group.bitmap_blocks() - first).min(SUMMARY_ENTRIES_PER_BLOCK);
         // The pending records of phase 1 are done. This page now holds one bit
         // for each entry already taken from an image.
         let [page, _, seen] = &mut buffers.shared;
@@ -179,9 +179,8 @@ impl<D: BlockDevice> Io<'_, D> {
         for (i, record) in images.iter().enumerate().rev() {
             let entry = group
                 .bitmap_index(record.home)
-                .and_then(|k| k.checked_sub(first))
-                .map(|e| e as usize)
-                .filter(|&e| e < count && !record.superseded);
+                .filter(|_| !record.superseded)
+                .and_then(|k| page_entry(k, first, count));
             let Some(e) = entry.filter(|e| seen[e / 8] & 1 << (e % 8) == 0) else {
                 continue;
             };
@@ -191,7 +190,7 @@ impl<D: BlockDevice> Io<'_, D> {
             Summary::set(page, e, bitmap.summary());
         }
         if damaged {
-            for e in (0..count).filter(|e| seen[e / 8] & 1 << (e % 8) == 0) {
+            for e in (0..count as usize).filter(|e| seen[e / 8] & 1 << (e % 8) == 0) {
                 let home = group.bitmap_start() + first + e as u64;
                 self.read(step, home, &mut buffers.data)?;
                 let bitmap =
@@ -205,6 +204,16 @@ impl<D: BlockDevice> Io<'_, D> {
     }
 }
 
+/// The entry of bitmap block `k` in the summary page that starts at bitmap
+/// block `first` and has `count` entries, at most 1,007. The page is decided
+/// in `u64`: a group can have more than `2^32` bitmap blocks, and a distant
+/// one must not alias an entry of this page where `usize` has 32 bits.
+fn page_entry(k: u64, first: u64, count: u64) -> Option<usize> {
+    k.checked_sub(first)
+        .filter(|&e| e < count)
+        .and_then(|e| usize::try_from(e).ok())
+}
+
 /// The page of a retained image is missing. The reservation excludes it.
 const fn lost<E>(home: u64) -> Halt<E> {
     let problem = Problem::Range {
@@ -215,5 +224,46 @@ const fn lost<E>(home: u64) -> Halt<E> {
     Halt::Structure {
         step: Step::Homes,
         error: Error::new(Structure::Image, Field::Home, problem),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_membership_is_decided_in_64_bits() {
+        const FULL: u64 = SUMMARY_ENTRIES_PER_BLOCK;
+        // A full page in the middle.
+        let first = 3 * FULL;
+        assert_eq!(page_entry(first - 1, first, FULL), None);
+        assert_eq!(page_entry(0, first, FULL), None);
+        assert_eq!(page_entry(first, first, FULL), Some(0));
+        assert_eq!(page_entry(first + FULL - 1, first, FULL), Some(1006));
+        assert_eq!(page_entry(first + FULL, first, FULL), None);
+        // A short last page.
+        assert_eq!(page_entry(first + 4, first, 5), Some(4));
+        assert_eq!(page_entry(first + 5, first, 5), None);
+
+        // 2^32 + 2 bitmap blocks, the first and the last one touched.
+        let far = (1u64 << 32) + 1;
+        assert_eq!(page_entry(0, 0, FULL), Some(0));
+        assert_eq!(page_entry(far, 0, FULL), None);
+        assert_eq!((far / FULL, far % FULL), (4_265_111, 520));
+        let page = far / FULL * FULL;
+        assert_eq!(page_entry(far, page, far + 1 - page), Some(520));
+        assert_eq!(page_entry(0, page, far + 1 - page), None);
+        for wrap in 1..4u64 {
+            assert_eq!(page_entry(wrap << 32, 0, FULL), None);
+        }
+        assert_eq!(page_entry(u64::MAX, 0, FULL), None);
+
+        // The replaced order of the two steps, with a 32-bit `usize` spelled
+        // out: the distant block became entry 1 of page zero.
+        let narrowed = |k: u64, first: u64| {
+            let entry = k.checked_sub(first).map(|e| e as u32);
+            entry.filter(|&e| u64::from(e) < FULL)
+        };
+        assert_eq!(narrowed(far, 0), Some(1));
     }
 }

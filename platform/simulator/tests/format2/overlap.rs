@@ -135,7 +135,8 @@ fn an_overlap_refuses_before_any_charge() {
     }
     println!("OVERLAP,required=9,remaining=8,ring reads=503,mutations=0");
     // It outranks a failed image of its predecessor, like every refusal of
-    // the block after a transaction.
+    // the block after a transaction. The predecessor is not accepted, but its
+    // whole span counts: 8 positions are left, and not 510 - 251 = 259.
     let both = poke(&bad, r.at(400), |b| b[700] ^= 1);
     assert_eq!(refusal(&both, &r.ctx), want);
     // A covered failure is found first and also refuses.

@@ -1283,7 +1283,7 @@ Other blocks at the expected position keep their own rules:
 | Read I/O error | Recovery stops with a typed I/O error, writes nothing and may be retried. It is neither an end of the ring nor a failed check |
 | Valid successor whose own images or data later fail | It still proves that its predecessor was followed. The successor is then judged independently under the [decision table](#decision-for-a-transaction): by its own coverage, successor and evidence, and not by the outcome of its predecessor. Example: `t` and `t + 1` are durable, the floor covers `t + 1`, and only `t + 1`'s external `DATA_CHECK` data is damaged. Then `t + 1` installs with the affected reads returning `EIO`. A failed journal image of `t + 1` refuses. If `t + 2` follows `t + 1`, external damage to `t + 1` still installs it with `EIO` |
 | Current-epoch chain conflict | Refuse |
-| Valid successor that needs more ring positions than are free | *Proposed, for review:* refuse, [ring overlap](#descriptor-past-the-free-ring) |
+| Valid successor that needs more ring positions than are left | *Proposed, owner confirmation open:* refuse, [ring overlap](#descriptor-past-the-free-ring) |
 
 The table applies at a valid ring position. A cursor outside
 `[s + 3, s + 1 + J)`, the `R = J - 2` ring positions, or outside the group is an error of the caller. It is
@@ -1329,23 +1329,40 @@ section leaves open. Hybrid stays disabled.
 
 #### Descriptor past the free ring
 
-*Proposed by META2b on 2026-12-22, for review. Not an owner decision.* Let
-`U` be the ring positions that the accepted transactions after the tail
-occupy, and `R = J - 2`. A descriptor with `n` entries at the expected
-position needs `1 + n` positions, and `R - U` are free. A block that passed
-every rule above, up to epoch, sequence and chain, may still have
-`1 + n > R - U`. Its last images would then lie on live transactions.
+*Proposed by META2b on 2026-12-22. The PR #44 review of the same day
+accepts the behavior. The owner has not confirmed it, so it stays a
+proposal.* Let `R = J - 2`. Let `U` be the forward offset, in ring
+positions, from the selected tail's next position to the descriptor under
+check, before any reduction modulo `R`. A descriptor with `n` entries there
+needs `1 + n` positions, and `R - U` are left. A block that passed every
+rule above, up to epoch, sequence and chain, may still have
+`1 + n > R - U`. Its last images would then lie on blocks of the
+transactions before it.
+
+`U` is the sum of the declared spans before the descriptor, `1 + n` for
+each. It is not the number of blocks that were read. It is also not the
+space of the accepted transactions alone: when replay looks ahead, `U`
+includes the full span of the transaction still under judgement, even if
+one of its images failed. Example with `R = 510`: two transactions of 250
+images follow the tail, and an uncovered image of the second one failed.
+Only the first is accepted, but the block after the second lies at
+`U = 502`. A successor with 8 images needs 9 positions and has 8. Counting
+the accepted prefix alone would leave 259 and miss the contradiction.
 
 - The group refuses. The typed refusal names the position, the sequence and
   the required and remaining positions.
-- The check comes before any memory is charged for that transaction and
-  before any of its images or data is read. The result therefore does not
-  depend on the memory budget or on whether images are retained.
+- The descriptor itself is read. The check comes before any memory is
+  charged for its transaction and before any of its images or data is read.
+  Once a scan reaches this descriptor, the result does not depend on the
+  memory budget or on whether images are retained. A budget too small for
+  an earlier transaction still ends the scan before that.
 - It is never read as a failed image, a gap or an end of the ring. A discard
   is not allowed, and the scan does not go past it. Like the other refusals
   of the block after a transaction, it also outranks an uncovered image
-  failure of that transaction.
-- `1 + n = R - U` fills the ring exactly and is valid.
+  failure of that transaction. A covered image failure refuses before replay
+  looks ahead and keeps its own refusal.
+- `1 + n = R - U` fills the ring exactly and is valid. At `U = R` no
+  position is left, and replay reads no block there.
 
 The writer checks the space before every commit, so an ordinary crash
 cannot leave such a descriptor. The rule reads only the count, so the
@@ -2334,8 +2351,8 @@ summary pages that cover at least one installed bitmap block, so
 `H <= min(bitmap images, S)` with `S = ceil(M / 1,007)`. A successful
 installation reads and writes exactly `H` summary pages.
 
-*Corrected on 2026-12-22 by META2b, for review.* The earlier text gave only
-that count. A summary is not logged, so an interrupted installation can
+*Correction proposed by META2b on 2026-12-22, accepted in the PR #44 review
+and not yet confirmed by the owner.* The earlier text gave only that count. A summary is not logged, so an interrupted installation can
 leave a torn page, which cannot be patched. It is rebuilt from the bitmap.
 Let `m_j` be the number of bitmap blocks that page `j` covers and `u_j` the
 number of distinct ones that this installation writes. The rebuild takes
@@ -2346,6 +2363,9 @@ most 1,006 reads for each. A damaged page that no installed bitmap block
 touches is neither read nor repaired. The check needs no table: one page
 holds the summary, one the bitmap home, and one bit per entry fits in the
 fixed pages.
+
+`u_j` counts distinct homes, not versions. The optional CLEAN proof of a
+checkpoint is separate and adds its own `S + M + 1` reads.
 
 All of this is home I/O. It is charged apart from the ring and
 `DATA_CHECK` read caps, as the other homes' writes are. A checkpoint

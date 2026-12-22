@@ -145,10 +145,12 @@ pub enum Refusal {
         sequence: u64,
         refusal: descriptor::Refusal,
     },
-    /// A valid successor names more ring positions than remain before the
-    /// tail's next position, so its images would lie on live transactions.
-    /// `required` counts its descriptor and images. Nothing of it was read
-    /// or charged. A proposal for review: `doc/format2-journal.md`.
+    /// A valid successor names more ring positions than remain up to the
+    /// selected tail's next position, so its images would lie on blocks of
+    /// transactions before it. `required` counts its descriptor and images.
+    /// The descriptor was read. None of its images or data was read or
+    /// charged. The rule is `doc/format1.md`, "Descriptor past the free
+    /// ring".
     RingOverlap {
         position: u64,
         sequence: u64,
@@ -435,7 +437,9 @@ impl<D: ReadBlocks, P: Pages + ?Sized> Scan<'_, '_, D, P> {
     }
 
     /// Read and classify the block at `expected`, `offset` ring blocks after
-    /// the tail, into descriptor page `page`.
+    /// the tail's next position, into descriptor page `page`. The offset is
+    /// not reduced by the ring length and includes the whole declared span of
+    /// a predecessor that is still under judgement.
     fn look(
         &mut self,
         expected: &Expected,
