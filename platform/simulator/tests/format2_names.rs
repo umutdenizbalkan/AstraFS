@@ -24,6 +24,8 @@ mod accept;
 mod buckets;
 #[path = "format2_names/costs.rs"]
 mod costs;
+#[path = "format2_names/counters.rs"]
+mod counters;
 #[path = "format2_names/crash.rs"]
 mod crash;
 #[path = "format2_names/deep.rs"]

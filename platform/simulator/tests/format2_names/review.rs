@@ -32,13 +32,13 @@ use astrafs_core::{
 };
 use astrafs_simulator::{Edge, Fault, Image, Operation, SimError, Simulator};
 
-type Fail = NameError<SimError>;
-type Desk<'n, 'a, 's, 'l> = Namespace<'n, 'a, 's, 'l, Simulator, Heap>;
-type OwnEdit = Box<dyn Fn(&mut Desk<'_, '_, '_, '_>, &mut Plan<'_, Heap>)>;
+pub type Fail = NameError<SimError>;
+pub type Desk<'n, 'a, 's, 'l> = Namespace<'n, 'a, 's, 'l, Simulator, Heap>;
+pub type OwnEdit = Box<dyn Fn(&mut Desk<'_, '_, '_, '_>, &mut Plan<'_, Heap>)>;
 /// An edit that a caller stages itself, next to the operations.
-type Edit<'e> = &'e dyn Fn(&mut Desk<'_, '_, '_, '_>, &mut Plan<'_, Heap>);
+pub type Edit<'e> = &'e dyn Fn(&mut Desk<'_, '_, '_, '_>, &mut Plan<'_, Heap>);
 
-fn field(error: &Fail) -> Field {
+pub fn field(error: &Fail) -> Field {
     match error {
         NameError::View(ViewError::Structure(error)) => error.field,
         other => panic!("{other:?}"),
@@ -47,7 +47,7 @@ fn field(error: &Fail) -> Field {
 
 /// What a plan with `edits` of the caller's own says about each of `ops`. The
 /// plan is dropped.
-fn planned(
+pub fn planned(
     w: &mut World<'_, '_, '_, Simulator>,
     edits: &[Edit<'_>],
     ops: &[Op],
@@ -124,7 +124,7 @@ fn put(
 }
 
 /// Stage inode `number` with other bytes in its record.
-fn edit_inode(
+pub fn edit_inode(
     ns: &mut Desk<'_, '_, '_, '_>,
     plan: &mut Plan<'_, Heap>,
     number: u64,
@@ -167,14 +167,16 @@ fn edit_dir(
     put(ns, plan, &claim, page, change);
 }
 
-fn same_anchor(ns: &mut Desk<'_, '_, '_, '_>, plan: &mut Plan<'_, Heap>) {
+pub fn same_anchor(ns: &mut Desk<'_, '_, '_, '_>, plan: &mut Plan<'_, Heap>) {
     let anchor = *plan.anchor();
     ns.ledger
         .set_anchor::<SimError, _, _>(ns.writer, plan, &anchor)
         .unwrap();
 }
 
-fn edit_anchor(change: fn(&mut Anchor)) -> impl Fn(&mut Desk<'_, '_, '_, '_>, &mut Plan<'_, Heap>) {
+pub fn edit_anchor(
+    change: fn(&mut Anchor),
+) -> impl Fn(&mut Desk<'_, '_, '_, '_>, &mut Plan<'_, Heap>) {
     move |ns, plan| {
         let mut anchor = *plan.anchor();
         change(&mut anchor);
@@ -185,7 +187,7 @@ fn edit_anchor(change: fn(&mut Anchor)) -> impl Fn(&mut Desk<'_, '_, '_, '_>, &m
 }
 
 /// The group is stopped for commits and checkpoints, and wrote nothing.
-fn check_stopped(w: &mut World<'_, '_, '_, Simulator>, what: &str) {
+pub fn check_stopped(w: &mut World<'_, '_, '_, Simulator>, what: &str) {
     assert!(w.writer.is_stopped(), "{what}");
     let writes = mutations(w.device.trace());
     let next = w.run(&Op::Create(1, b("later")));
@@ -198,7 +200,7 @@ fn check_stopped(w: &mut World<'_, '_, '_, Simulator>, what: &str) {
 }
 
 /// The group goes on: `op` commits, and a checkpoint works.
-fn check_usable(w: &mut World<'_, '_, '_, Simulator>, op: &Op, what: &str) {
+pub fn check_usable(w: &mut World<'_, '_, '_, Simulator>, op: &Op, what: &str) {
     assert!(!w.writer.is_stopped(), "{what}");
     let done = w.run(op);
     assert!(done.is_ok(), "{what}: {done:?}");
@@ -721,7 +723,7 @@ fn a_shrinking_plan_leaves_other_promises_alone() {
 // ---- F3: the source of a contradiction ----
 
 /// Edits of the caller that have nothing to do with the damage.
-fn unrelated(ctx: &Context) -> [(&'static str, OwnEdit); 4] {
+pub fn unrelated(ctx: &Context) -> [(&'static str, OwnEdit); 4] {
     // `/a` holds only the name `b`.
     let key = Plant::new(ctx, 0).key(b"b", 0);
     let gid = |ns: &mut Desk<'_, '_, '_, '_>, plan: &mut Plan<'_, Heap>| {

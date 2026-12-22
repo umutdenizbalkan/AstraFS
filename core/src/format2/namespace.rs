@@ -362,16 +362,30 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editing<'_, '_, '_, '_
         })
     }
 
-    /// Whether the anchor can count the inode `number` out again.
+    /// Whether the anchor can count the inode `number` out again. Afterwards
+    /// the root directory is left at least, and no more directories than
+    /// inodes.
     fn check_counts(&mut self, number: u64, directories: u64) -> Outcome<(), D> {
         let anchor = self.plan.anchor();
-        if anchor.inodes < 2 || anchor.directories <= directories {
+        let error = if anchor.inodes < 2 || anchor.directories <= directories {
             let problem = Problem::Range {
                 min: 2,
                 max: MAX_INODE,
                 actual: anchor.inodes.min(anchor.directories),
             };
-            let error = Error::new(Structure::Anchor, Field::Inodes, problem);
+            Some((Field::Inodes, problem))
+        } else if anchor.directories - directories > anchor.inodes - 1 {
+            let problem = Problem::Range {
+                min: 1,
+                max: anchor.inodes - 1 + directories,
+                actual: anchor.directories,
+            };
+            Some((Field::Directories, problem))
+        } else {
+            None
+        };
+        if let Some((field, problem)) = error {
+            let error = Error::new(Structure::Anchor, field, problem);
             let ask =
                 |view: &mut View<'_, D>, work: &mut Workspace| recount_inodes(view, number, work);
             return Err(self.damaged(error, ask));
@@ -644,7 +658,7 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
             _ => {}
         }
         if is_dir {
-            e.check_empty(&record)?;
+            check_empty(&record)?;
         }
         let last = is_dir || record.links == 1;
         if last {
@@ -756,7 +770,7 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
             match (is_dir, record.file_type() == Some(FileType::Directory)) {
                 (true, false) => return Err(NameError::NotDirectory),
                 (false, true) => return Err(NameError::IsDirectory),
-                (true, true) => e.check_empty(&record)?,
+                (true, true) => check_empty(&record)?,
                 (false, false) => {}
             }
             gone = is_dir || record.links == 1;
@@ -864,22 +878,12 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
     }
 }
 
-impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editing<'_, '_, '_, '_, '_, D, P, Q> {
-    /// A directory without entries that counts no subdirectory either.
-    fn check_empty(&mut self, record: &InodeRecord) -> Outcome<(), D> {
-        if !is_empty(record) {
-            return Err(NameError::NotEmpty);
-        }
-        if record.links != 2 {
-            let problem = Problem::Expected {
-                expected: 2,
-                actual: record.links.into(),
-            };
-            let error = record_error(Field::LinkCount, problem);
-            return Err(self.damaged(error, |view, work| {
-                recount_directory(view, record.number, None, work)
-            }));
-        }
+/// A resolved directory without entries. The check of its record has shown that
+/// it counts no subdirectory either.
+const fn check_empty<E>(record: &InodeRecord) -> Result<(), NameError<E>> {
+    if is_empty(record) {
         Ok(())
+    } else {
+        Err(NameError::NotEmpty)
     }
 }

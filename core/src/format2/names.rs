@@ -272,7 +272,9 @@ pub(crate) fn recount_directory<D: ReadBlocks>(
     Ok(blocks.and(links.map_err(|p| record_error(Field::LinkCount, p))))
 }
 
-/// Hold the anchor's counts against the inode tree in the same way.
+/// Hold the anchor's counts against the inode tree in the same way. An inode of
+/// another type is evidence against an anchor that counts too many directories.
+/// `child` is looked at if the counted part has no such evidence of its type.
 pub(crate) fn recount_inodes<D: ReadBlocks>(
     view: &mut View<'_, D>,
     child: u64,
@@ -280,18 +282,24 @@ pub(crate) fn recount_inodes<D: ReadBlocks>(
 ) -> Result<Judged<()>, NameError<D::Error>> {
     let anchor = view.anchor(&mut work.near)?;
     let is_dir = |r: &InodeRecord| r.file_type() == Some(FileType::Directory);
-    let (mut inodes, mut directories) = (0, 0);
+    let (mut inodes, mut directories): (u64, u64) = (0, 0);
     let (_, all) = recount(view, &inode_root(&anchor), &mut work.paths[0], |record| {
         inodes += 1;
         directories += u64::from(is_dir(record));
     })?;
-    if !all && directories < 2 && child != ROOT_INODE {
-        let found = inode(view, child, &mut work.near)?;
-        directories += u64::from(found.is_some_and(|r| is_dir(&r)));
+    let mut others = inodes - directories;
+    if !all && (directories < 2 || others == 0) && child != ROOT_INODE {
+        match inode(view, child, &mut work.near)?.map(|r| is_dir(&r)) {
+            Some(true) if directories < 2 => directories += 1,
+            Some(false) if others == 0 => others = 1,
+            _ => {}
+        }
     }
     let wrong = |field| move |problem| Error::new(Structure::Anchor, field, problem);
     let inodes = agrees(anchor.inodes, inodes, all).map_err(wrong(Field::Inodes));
-    let directories = agrees(anchor.directories, directories, all);
+    // Both parts of the count have at least what was seen.
+    let directories = agrees(anchor.directories, directories, all)
+        .and_then(|()| agrees(anchor.inodes - anchor.directories, others, all));
     Ok(inodes.and(directories.map_err(wrong(Field::Directories))))
 }
 
@@ -364,8 +372,8 @@ pub fn inode<D: ReadBlocks>(
 }
 
 /// A live directory, or the reason why `number` is none. Checks that the
-/// record agrees with itself: the size counts the tree's blocks, and a tree of
-/// this height has at least one block per level.
+/// record agrees with itself, see [`sound_directory`]. A record without links
+/// is not found and not judged. It is reserved for orphans.
 pub(crate) fn live_directory<D: ReadBlocks>(
     view: &mut View<'_, D>,
     number: u64,
@@ -381,6 +389,10 @@ pub(crate) fn live_directory<D: ReadBlocks>(
     Ok(sound_directory(&record).map(|()| record))
 }
 
+/// Whether the record of a live directory agrees with itself: the size counts
+/// the tree's blocks, a tree of this height has at least one block per level,
+/// and a directory without a block has no subdirectory and so exactly two
+/// links.
 pub(crate) fn sound_directory(record: &InodeRecord) -> Judged<()> {
     let least = match directory_root(record)? {
         Some(root) => u64::from(root.level()) + 1,
@@ -395,6 +407,13 @@ pub(crate) fn sound_directory(record: &InodeRecord) -> Judged<()> {
                 computed: record.size / 4096,
             },
         ));
+    }
+    if least == 0 && record.links != 2 {
+        let problem = Problem::Expected {
+            expected: 2,
+            actual: record.links.into(),
+        };
+        return Err(record_error(Field::LinkCount, problem));
     }
     Ok(())
 }
