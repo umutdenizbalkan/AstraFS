@@ -158,7 +158,8 @@ The [mainline track](roadmap.md#mainline-track) has its [fstests
 baseline](fstests1.md). The FORMAT1 implementation stages have begun:
 META2a's [provisional codecs](format2-codecs.md) encode and decode format 2
 blocks, and META2b adds a [formatter and journal 5](format2-journal.md) in
-the simulator. Nothing mounts format 2, and known
+the simulator. META2c.1 adds [tree traversal and group
+allocation](format2-trees.md). Nothing mounts format 2, and known
 journal damage cases stay open. The owner accepted the
 [checksum coverage](format1.md#checksum-coverage) correction and
 [amendment A1](format1.md#a1-review-follow-up) before this stage began.
@@ -227,6 +228,9 @@ cargo test --workspace
 - [Format 2 mkfs and journal 5](format2-journal.md) record META2b: the
   formatter, writer, checkpoint and recovery, their test coverage, costs,
   memory, known Q6 and Q7 limits and findings for review.
+- [Format 2 tree traversal and allocation](format2-trees.md) records
+  META2c.1: the coherent view, the walks, the allocator's rules, their
+  tests, costs and limits, and the open points for review.
 - [Format 2 restart model](format1-model.md) gives the assumptions,
   transitions, results and counterexamples of the small state model behind
   the replay rules of amendment A1, and its extension to the decided rules
