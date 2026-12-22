@@ -1,0 +1,550 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+// Copyright 2026 Umut Deniz Balkan
+
+//! One group under test, and a checker that shares no code with the trees. The
+//! checker reads raw blocks, follows the pointers with its own parser and
+//! holds what it finds against the bitmap and the counters.
+
+use crate::{
+    desk::{Sheets, Writer, session, volume},
+    rig::{Heap, Recorder, peek},
+};
+use astrafs_core::{
+    Block, BlockDevice, ReadBlocks,
+    format2::{
+        Context,
+        alloc::{Allocator, Need, Plan, PlanError},
+        inode::Timestamp,
+        journal::writer::{Checkpoint, Clean, CommitOrder},
+        mkfs::Integrity,
+        mutate::Workspace,
+        names::{InodeId, NameError},
+        namespace::{Attributes, Namespace, NewInode, Renamed},
+        view::View,
+    },
+};
+use astrafs_simulator::{Image, SimError, Simulator};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const ORDERS: [CommitOrder; 2] = [CommitOrder::TwoFlush, CommitOrder::DataCheck];
+
+/// A new group of `dynamic` or one block less, for either commit order.
+pub fn fresh(dynamic: u64, order: CommitOrder) -> (Image, Context) {
+    volume(
+        2 + 515 + dynamic,
+        Integrity::Experimental {
+            data_check: order == CommitOrder::DataCheck,
+        },
+    )
+}
+
+pub fn at(seconds: i64) -> Timestamp {
+    Timestamp {
+        seconds,
+        nanoseconds: 5,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Op {
+    Create(u64, Vec<u8>),
+    Mkdir(u64, Vec<u8>),
+    /// File, directory, name.
+    Link(u64, u64, Vec<u8>),
+    Unlink(u64, Vec<u8>),
+    Rmdir(u64, Vec<u8>),
+    /// From, old name, to, new name, whether it may replace.
+    Rename(u64, Vec<u8>, u64, Vec<u8>, bool),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Done {
+    New(u64),
+    Changed,
+    Unchanged,
+}
+
+pub type Fail = NameError<SimError>;
+
+pub fn attributes(seconds: i64) -> Attributes {
+    Attributes {
+        permissions: 0o640,
+        uid: seconds as u32,
+        gid: 7,
+    }
+}
+
+/// Join one operation to a plan.
+pub fn apply<D: ReadBlocks>(
+    ns: &mut Namespace<'_, '_, '_, '_, D, Heap>,
+    plan: &mut Plan<'_, Heap>,
+    op: &Op,
+    seconds: i64,
+) -> Result<Done, NameError<D::Error>> {
+    let id = |number| InodeId { group: 1, number };
+    let now = at(seconds);
+    let attributes = attributes(seconds);
+    let mut create =
+        |dir: u64, name: &[u8], new| ns.create(plan, id(dir), name, new, &attributes, now);
+    match op {
+        Op::Create(dir, name) => create(*dir, name, NewInode::File).map(|i| Done::New(i.number)),
+        Op::Mkdir(dir, name) => {
+            create(*dir, name, NewInode::Directory).map(|i| Done::New(i.number))
+        }
+        Op::Link(file, dir, name) => ns
+            .link(plan, id(*file), id(*dir), name, now)
+            .map(|()| Done::Changed),
+        Op::Unlink(dir, name) => ns.unlink(plan, id(*dir), name, now).map(|()| Done::Changed),
+        Op::Rmdir(dir, name) => ns.rmdir(plan, id(*dir), name, now).map(|()| Done::Changed),
+        Op::Rename(from, old, to, new, replace) => ns
+            .rename(plan, id(*from), old, id(*to), new, *replace, now)
+            .map(|done| match done {
+                Renamed::Moved => Done::Changed,
+                Renamed::Unchanged => Done::Unchanged,
+            }),
+    }
+}
+
+/// An open group. Each operation is one transaction unless a test says
+/// otherwise.
+pub struct World<'w, 'a, 'l, D> {
+    pub device: &'w mut D,
+    pub writer: &'w mut Writer<'a>,
+    pub ledger: &'w mut Allocator<'l>,
+    pub work: Box<Workspace>,
+    pub sheets: Sheets,
+    pub ctx: Context,
+    pub order: CommitOrder,
+    /// The next time stamp.
+    pub clock: i64,
+    pub checkpoints: u64,
+    /// The most images of one transaction.
+    pub most_images: usize,
+}
+
+/// Recover `device` and use the group.
+pub fn open<D: BlockDevice, R>(
+    device: &mut D,
+    ctx: &Context,
+    order: CommitOrder,
+    f: impl FnOnce(&mut World<'_, '_, '_, D>) -> R,
+) -> R
+where
+    D::Error: core::fmt::Debug,
+{
+    session(device, ctx, |device, writer, ledger| {
+        f(&mut World {
+            device,
+            writer,
+            ledger,
+            work: Box::default(),
+            sheets: Sheets::new(250, 128),
+            ctx: *ctx,
+            order,
+            clock: 100,
+            checkpoints: 0,
+            most_images: 0,
+        })
+    })
+    .unwrap()
+    .1
+}
+
+/// Use the group of an image, then lose power.
+pub fn on<R>(
+    image: &Image,
+    ctx: &Context,
+    order: CommitOrder,
+    f: impl FnOnce(&mut World<'_, '_, '_, Simulator>) -> R,
+) -> (R, Image) {
+    let mut sim = Simulator::reopen(image.clone());
+    let result = open(&mut sim, ctx, order, f);
+    (result, sim.into_durable())
+}
+
+impl<D: BlockDevice> World<'_, '_, '_, D>
+where
+    D::Error: core::fmt::Debug + PartialEq,
+{
+    pub fn checkpoint(&mut self) -> Checkpoint {
+        self.checkpoints += 1;
+        self.writer.checkpoint(self.device, Clean::Never).unwrap()
+    }
+
+    /// One plan: `f`, then the commit. A refused plan is dropped. Checkpoints
+    /// run when the group asks for one.
+    pub fn plan<R>(
+        &mut self,
+        mut f: impl FnMut(
+            &mut Namespace<'_, '_, '_, '_, D, Heap>,
+            &mut Plan<'_, Heap>,
+        ) -> Result<R, NameError<D::Error>>,
+    ) -> Result<R, NameError<D::Error>> {
+        if self.writer.checkpoint_due().is_some() {
+            self.checkpoint();
+        }
+        loop {
+            let need = Need::default();
+            let mut plan =
+                self.ledger
+                    .begin(self.device, self.writer, self.sheets.storage(), &need)?;
+            let mut ns = Namespace {
+                device: &mut *self.device,
+                writer: &*self.writer,
+                ledger: &mut *self.ledger,
+                work: &mut self.work,
+                is_open: &|_| false,
+                counts: Default::default(),
+            };
+            let result = f(&mut ns, &mut plan);
+            let result = result.and_then(|value| {
+                self.most_images = self.most_images.max(plan.images());
+                if plan.images() != 0 {
+                    self.ledger
+                        .commit(self.device, self.writer, &mut plan, &[], self.order)?;
+                }
+                Ok(value)
+            });
+            self.ledger.abort(plan);
+            if let Err(NameError::Plan(PlanError::CheckpointRequired(_))) = result {
+                self.checkpoint();
+                continue;
+            }
+            return result;
+        }
+    }
+
+    pub fn run(&mut self, op: &Op) -> Result<Done, NameError<D::Error>> {
+        self.clock += 1;
+        let clock = self.clock;
+        self.plan(|ns, plan| apply(ns, plan, op, clock))
+    }
+
+    /// The number of a new inode.
+    pub fn make(&mut self, op: Op) -> u64 {
+        match self.run(&op).unwrap() {
+            Done::New(number) => number,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    pub fn view(&mut self) -> View<'_, D> {
+        View::new(self.device, self.writer)
+    }
+
+    /// The acknowledged state, block by block through the pins.
+    pub fn state(&mut self) -> State {
+        let Self {
+            device,
+            writer,
+            ctx,
+            ..
+        } = self;
+        State::read(ctx, |home| match writer.pinned(home) {
+            Some(block) => *block,
+            None => {
+                let mut out = [0; 4096];
+                device.read(home, &mut out).unwrap();
+                out
+            }
+        })
+    }
+}
+
+/// The state in the homes of an image at rest.
+pub fn state_of(image: &Image, ctx: &Context) -> State {
+    State::read(ctx, |home| peek(image, home))
+}
+
+/// Recover from the device bytes alone. The new view and the installed homes
+/// must agree. Returns the state and the recovered image.
+pub fn recovered(image: &Image, ctx: &Context) -> (State, Image) {
+    let (state, image) = on(image, ctx, CommitOrder::TwoFlush, |w| w.state());
+    assert_eq!(state_of(&image, ctx), state);
+    (state, image)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rec {
+    pub generation: u64,
+    pub mode: u16,
+    pub links: u32,
+    pub uid: u32,
+    pub gid: u32,
+    pub size: u64,
+    pub blocks: u64,
+    /// Access, modification, change and birth time.
+    pub times: [(i64, u32); 4],
+    pub change: u64,
+    /// The type word.
+    pub parent: u64,
+    /// Root and level of the directory tree.
+    pub tree: Option<(u64, u8)>,
+}
+
+impl Rec {
+    pub const fn is_dir(&self) -> bool {
+        self.mode & 0o170_000 == 0o040_000
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Named {
+    pub name: Vec<u8>,
+    pub inode: u64,
+    pub kind: u8,
+}
+
+/// All of a group's namespace and its accounting.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct State {
+    pub inode_root: (u64, u8),
+    pub next_inode: u64,
+    pub inodes: BTreeMap<u64, Rec>,
+    /// Entries by key, for each directory.
+    pub names: BTreeMap<u64, BTreeMap<u64, Named>>,
+    /// Allocated dynamic blocks.
+    pub used: BTreeSet<u64>,
+    /// Blocks of the inode tree.
+    pub inode_blocks: usize,
+    /// Bytes used in the bodies of blocks that have a neighbor, and how many
+    /// bytes there are.
+    pub filled: (u64, u64),
+}
+
+fn u64_at(b: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes(b[at..at + 8].try_into().unwrap())
+}
+fn u32_at(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
+}
+fn u16_at(b: &[u8], at: usize) -> usize {
+    u16::from_le_bytes(b[at..at + 2].try_into().unwrap()).into()
+}
+
+struct Walk<'r, R> {
+    read: &'r mut R,
+    magic: [u8; 8],
+    owner: (u64, u64),
+    /// Bytes of a leaf item before its payload.
+    stride: usize,
+    seen: &'r mut BTreeSet<u64>,
+    filled: &'r mut (u64, u64),
+}
+
+impl<R: FnMut(u64) -> Block> Walk<'_, R> {
+    /// Visit the leaves in order. Returns the number of blocks.
+    fn go(
+        &mut self,
+        address: u64,
+        level: u8,
+        range: (u64, Option<u64>),
+        is_root: bool,
+        leaf: &mut dyn FnMut(&Block, usize),
+    ) -> u64 {
+        assert!(self.seen.insert(address), "block {address} has two parents");
+        let page = (self.read)(address);
+        assert_eq!(page[..8], self.magic, "{address}");
+        assert_eq!(u64_at(&page, 8), address);
+        assert_eq!(page[36], level);
+        assert_eq!((u64_at(&page, 40), u64_at(&page, 56)), self.owner);
+        let count = u16_at(&page, 38);
+        let stride = if level > 0 { 16 } else { self.stride };
+        let keys: Vec<_> = (0..count).map(|i| u64_at(&page, 64 + stride * i)).collect();
+        assert!(keys.is_sorted_by(|a, b| a < b));
+        assert!(
+            keys.iter()
+                .all(|k| *k >= range.0 && range.1.is_none_or(|h| *k < h))
+        );
+        if is_root {
+            assert!(level == 0 || count >= 2, "a root with one child");
+        } else {
+            assert!(count >= 1, "an empty block");
+            let bytes = match (level, self.stride) {
+                (0, 12) => (0..count).map(|i| 12 + u16_at(&page, 74 + 12 * i)).sum(),
+                _ => stride * count,
+            };
+            self.filled.0 += bytes as u64;
+            self.filled.1 += 4028;
+        }
+        if level == 0 {
+            leaf(&page, count);
+            return 1;
+        }
+        let mut blocks = 1;
+        for (i, key) in keys.iter().enumerate() {
+            let high = keys.get(i + 1).copied().or(range.1);
+            let next = u64_at(&page, 72 + 16 * i);
+            blocks += self.go(next, level - 1, (*key, high), false, leaf);
+        }
+        blocks
+    }
+}
+
+impl State {
+    /// Read everything through `read` and check every rule between the blocks:
+    /// reachable blocks and the bitmap, counters, link counts, parents, sizes
+    /// and types.
+    pub fn read(ctx: &Context, mut read: impl FnMut(u64) -> Block) -> Self {
+        let g = ctx.group;
+        let anchor = read(g.start());
+        assert_eq!(&anchor[..8], b"AFS2ANCH");
+        assert_eq!(u64_at(&anchor, 80), 0, "no orphan tree in this stage");
+        let mut state = Self {
+            inode_root: (u64_at(&anchor, 64), anchor[72]),
+            next_inode: u64_at(&anchor, 96),
+            ..Self::default()
+        };
+        let mut seen = BTreeSet::new();
+        let mut filled = (0, 0);
+        let mut records = Vec::new();
+        let (root, level) = state.inode_root;
+        state.inode_blocks = Walk {
+            read: &mut read,
+            magic: *b"AFS2INOD",
+            owner: (0, 0),
+            stride: 256,
+            seen: &mut seen,
+            filled: &mut filled,
+        }
+        .go(root, level, (0, None), true, &mut |page, count| {
+            records.extend((0..count).map(|i| page[64 + 256 * i..320 + 256 * i].to_vec()));
+        }) as usize;
+        for r in records {
+            let time = |i| (u64_at(&r, 56 + 8 * i) as i64, u32_at(&r, 88 + 4 * i));
+            let record = Rec {
+                generation: u64_at(&r, 8),
+                mode: u16_at(&r, 16) as u16,
+                links: u32_at(&r, 20),
+                uid: u32_at(&r, 24),
+                gid: u32_at(&r, 28),
+                size: u64_at(&r, 40),
+                blocks: u64_at(&r, 48),
+                times: std::array::from_fn(time),
+                change: u64_at(&r, 104),
+                parent: u64_at(&r, 112),
+                tree: (r[18] == 2).then(|| (u64_at(&r, 136), r[144])),
+            };
+            state.inodes.insert(u64_at(&r, 0), record);
+        }
+        for (number, record) in &state.inodes {
+            if !record.is_dir() {
+                continue;
+            }
+            let mut names = BTreeMap::new();
+            let mut blocks = 0;
+            if let Some((root, level)) = record.tree {
+                blocks = Walk {
+                    read: &mut read,
+                    magic: *b"AFS2DIRT",
+                    owner: (*number, record.generation),
+                    stride: 12,
+                    seen: &mut seen,
+                    filled: &mut filled,
+                }
+                .go(root, level, (0, None), true, &mut |page, count| {
+                    for i in 0..count {
+                        let slot = 64 + 12 * i;
+                        let from = u16_at(page, slot + 8);
+                        let p = &page[from..from + u16_at(page, slot + 10)];
+                        let entry = Named {
+                            name: p[10..].to_vec(),
+                            inode: u64_at(p, 0),
+                            kind: p[8],
+                        };
+                        names.insert(u64_at(page, slot), entry);
+                    }
+                });
+                assert!(!names.is_empty(), "directory {number} keeps an empty tree");
+            }
+            assert_eq!(record.blocks, blocks, "blocks of directory {number}");
+            assert_eq!(record.size, 4096 * blocks);
+            state.names.insert(*number, names);
+        }
+        state.filled = filled;
+
+        for k in 0..g.bitmap_blocks() {
+            let page = read(g.bitmap_start() + k);
+            let first = g.start() + 32_224 * k;
+            let set = |i: &u64| page[64 + (i / 8) as usize] >> (i % 8) & 1 == 1;
+            let bits = (0..32_224).filter(set).map(|i| first + i);
+            state.used.extend(bits.filter(|b| g.is_dynamic(*b)));
+        }
+        assert_eq!(state.used, seen, "bitmap and reachable blocks");
+        let directories = state.names.len() as u64;
+        assert_eq!(u64_at(&anchor, 104), state.inodes.len() as u64);
+        assert_eq!(u64_at(&anchor, 112), directories);
+        assert!(state.inodes.keys().all(|n| *n < state.next_inode));
+
+        let mut found: BTreeMap<u64, u32> = BTreeMap::new();
+        let mut subdirectories: BTreeMap<u64, u32> = BTreeMap::new();
+        for (dir, names) in &state.names {
+            let distinct: BTreeSet<_> = names.values().map(|e| &e.name).collect();
+            assert_eq!(distinct.len(), names.len(), "a name twice in {dir}");
+            for e in names.values() {
+                *found.entry(e.inode).or_default() += 1;
+                let target = &state.inodes[&e.inode];
+                assert_eq!(e.kind, if target.is_dir() { 4 } else { 8 });
+                if target.is_dir() {
+                    assert_eq!(target.parent, *dir, "parent of {}", e.inode);
+                    *subdirectories.entry(*dir).or_default() += 1;
+                }
+            }
+        }
+        assert_eq!(state.inodes[&1].parent, 1);
+        for (number, record) in &state.inodes {
+            let names = found.get(number).copied().unwrap_or(0);
+            if record.is_dir() {
+                assert_eq!(
+                    names,
+                    u32::from(*number != 1),
+                    "names of directory {number}"
+                );
+                let below = subdirectories.get(number).copied().unwrap_or(0);
+                assert_eq!(record.links, 2 + below, "links of directory {number}");
+                let mut up = *number;
+                for _ in 0..directories {
+                    up = state.inodes[&up].parent;
+                }
+                assert_eq!(up, 1, "directory {number} is cut off");
+            } else {
+                assert_eq!(names, record.links, "links of file {number}");
+            }
+        }
+        state
+    }
+
+    /// The entry `name` of a directory, by a scan.
+    pub fn find(&self, dir: u64, name: &[u8]) -> Option<(u64, &Named)> {
+        let mut all = self.names[&dir].iter().filter(|(_, e)| e.name == name);
+        let found = all.next().map(|(k, e)| (*k, e));
+        assert!(all.next().is_none());
+        found
+    }
+
+    /// Names and inodes without the places of blocks, which depend on what the
+    /// ring still holds.
+    pub fn logical(&self) -> Self {
+        let mut out = self.clone();
+        for record in out.inodes.values_mut() {
+            record.tree = record.tree.map(|(_, level)| (0, level));
+        }
+        out.inode_root.0 = 0;
+        out.used = BTreeSet::new();
+        out
+    }
+}
+
+/// A recording device over an image.
+pub fn recorder(image: &Image) -> Recorder {
+    Recorder::new(Simulator::reopen(image.clone()))
+}
+
+/// A name of `length` bytes that starts with the digits of `tag`.
+pub fn name(tag: u64, length: usize) -> Vec<u8> {
+    let mut out = format!("{tag:06x}").into_bytes();
+    // Not UTF-8, and no byte that names may not have.
+    out.resize(length.max(6), 0xf0 | (tag % 11) as u8);
+    out.truncate(length.max(6));
+    out
+}

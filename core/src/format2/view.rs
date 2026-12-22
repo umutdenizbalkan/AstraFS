@@ -216,6 +216,16 @@ pub struct Counts {
     pub steps: u64,
 }
 
+impl Counts {
+    pub(crate) const fn add(&mut self, more: &Self) {
+        self.visits += more.visits;
+        self.reads += more.reads;
+        self.pin_hits += more.pin_hits;
+        self.staged_hits += more.staged_hits;
+        self.steps += more.steps;
+    }
+}
+
 /// A stable view. It borrows its base, so no commit and no checkpoint can
 /// run while it lives.
 pub struct View<'v, D> {
