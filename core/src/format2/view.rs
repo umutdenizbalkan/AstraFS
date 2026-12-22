@@ -222,6 +222,9 @@ pub struct View<'v, D> {
     device: &'v mut D,
     base: &'v dyn Committed,
     plan: Option<&'v dyn Staged>,
+    /// Part of the search for the source of an error, which judges for
+    /// itself. Failed checks here stop nothing.
+    quiet: bool,
     pub counts: Counts,
 }
 
@@ -232,6 +235,7 @@ impl<'v, D: ReadBlocks> View<'v, D> {
             device,
             base,
             plan: None,
+            quiet: false,
             counts: Counts::default(),
         }
     }
@@ -319,9 +323,37 @@ impl<'v, D: ReadBlocks> View<'v, D> {
             .map_err(|error| ViewError::Read { block: home, error })
     }
 
+    /// Run `f` on a quiet view of the same state, with the plan's edits or
+    /// without them. Its reads count here, its visits and steps do not.
+    pub(crate) fn quietly<R>(&mut self, edits: bool, f: impl FnOnce(&mut View<'_, D>) -> R) -> R {
+        let mut view = View {
+            device: &mut *self.device,
+            base: self.base,
+            plan: self.plan.filter(|_| edits),
+            quiet: true,
+            counts: Counts::default(),
+        };
+        let result = f(&mut view);
+        let Counts {
+            reads,
+            pin_hits,
+            staged_hits,
+            ..
+        } = view.counts;
+        self.counts.reads += reads;
+        self.counts.pin_hits += pin_hits;
+        self.counts.staged_hits += staged_hits;
+        result
+    }
+
+    /// Whether a failed check needs [`View::quietly`] to find its source.
+    pub(crate) const fn edited(&self) -> bool {
+        self.plan.is_some() && !self.quiet
+    }
+
     /// Turn a failed check into an error, and stop the group's writer.
     pub(crate) fn reject(&self, origin: Origin, error: Error) -> ViewError<D::Error> {
-        if origin != Origin::Staged {
+        if origin != Origin::Staged && !self.quiet {
             self.base.fault();
         }
         ViewError::Structure(error)

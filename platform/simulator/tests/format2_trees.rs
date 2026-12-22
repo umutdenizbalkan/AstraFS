@@ -27,5 +27,7 @@ mod pins;
 mod random;
 #[path = "format2_trees/search.rs"]
 mod search;
+#[path = "format2_trees/source.rs"]
+mod source;
 #[path = "format2_trees/walk.rs"]
 mod walk;

@@ -330,6 +330,45 @@ fn saved_progress_follows_the_state() {
     .unwrap();
 }
 
+/// A plan that begins and is dropped without a run changes nothing for the
+/// search of another one, even between all of its calls.
+#[test]
+fn empty_plans_do_not_disturb_a_search() {
+    let (_, ctx) = volume(2 + M * BITS, Integrity::Off);
+    let last = at(&ctx, HOME - 1, 20_000);
+    let mut lies: Vec<_> = (0..M).map(|k| (k, LIE)).collect();
+    lies[(HOME - 1) as usize].1 = (0, 0);
+    let request = data(at(&ctx, HOME, 500), 16, 16);
+    let none: Answer = Err(PlanError::Fragmented { longest: 1 });
+    for (holes, want) in [(&[(last, 16)][..], Ok((last, 16))), (&[], none)] {
+        let (image, ctx) = comb(Integrity::Off, holes, &lies);
+        let mut answers = Vec::new();
+        for budget in [u64::MAX, 1, 2, 3] {
+            let mut sim = Simulator::reopen(image.clone());
+            session(&mut sim, &ctx, |sim, writer, ledger| {
+                let mut sheets = [Sheets::new(4, 0), Sheets::new(4, 0)];
+                let [a, b] = &mut sheets;
+                let mut a = plan(sim, writer, ledger, a);
+                ledger.set_budget(budget);
+                let from = ledger.stats.searched;
+                let bound = (2 * M + 2).div_ceil(budget) + 1;
+                let answer = (0..bound).find_map(|_| {
+                    let other = plan(sim, writer, ledger, b);
+                    ledger.abort(other);
+                    let got = step(sim, writer, ledger, &mut a, &request, budget);
+                    (!matches!(got, Err(PlanError::Budget { .. }))).then_some(got)
+                });
+                answers.push(answer.expect("the search does not end"));
+                // No block is examined again because of the other plan.
+                assert!(ledger.stats.searched - from <= 2 * M + 1);
+                ledger.abort(a);
+            })
+            .unwrap();
+        }
+        assert_eq!(answers, vec![want; 4]);
+    }
+}
+
 /// Exhaustion has its own answer. A promise has counted its blocks, so this
 /// needs a bitmap that changes behind the writer. The next promise counts
 /// again and is refused.

@@ -7,7 +7,7 @@
 
 use crate::{
     desk::{Change, Sheets, Writer, change_file, file, move_root, plant_file, session, volume},
-    grove::{Kind, extent, leaf, node, seal},
+    grove::{Kind, extent, leaf, node},
     rig::Heap,
 };
 use astrafs_core::{
@@ -313,47 +313,76 @@ fn committed_overlaps_stop_the_group() {
     }
 }
 
-/// A committed block with a broken checksum is damage under any parent. An
-/// extent that only the plan names, and that the bitmap calls free, is not.
+/// A committed block with a broken checksum is damage under a staged parent
+/// as well, also if the plan has moved the block's separator.
 #[test]
 fn a_staged_parent_does_not_hide_broken_homes() {
     use astrafs_core::BlockDevice;
     let (image, ctx) = volume(1_200, Integrity::Off);
-    let mut sim = Simulator::reopen(image);
-    session(&mut sim, &ctx, |sim, writer, ledger| {
-        two_leaves(writer, sim, &ctx, 20);
-        writer.checkpoint(sim, Clean::Never).unwrap();
-        let claims = claims(sim, writer);
-        let next = writer.next_sequence().unwrap();
-        let mut sheets = Sheets::new(4, 1);
-        let need = Need::images(4);
-        let mut plan = ledger.begin(sim, writer, sheets.storage(), &need).unwrap();
-        let same = node::<Extents>(&ctx, NODE, 1, next, &[(0, FIRST), (20, SECOND)]);
-        let put: Result<(), Failure> = ledger.put(writer, &mut plan, &claims[0], &same);
-        put.unwrap();
+    for (bad, low) in [(FIRST, 20), (SECOND, 20), (SECOND, 19)] {
+        let mut sim = Simulator::reopen(image.clone());
+        session(&mut sim, &ctx, |sim, writer, ledger| {
+            two_leaves(writer, sim, &ctx, 20);
+            writer.checkpoint(sim, Clean::Never).unwrap();
+            let claims = claims(sim, writer);
+            let next = writer.next_sequence().unwrap();
+            let mut sheets = Sheets::new(4, 1);
+            let need = Need::images(4);
+            let mut plan = ledger.begin(sim, writer, sheets.storage(), &need).unwrap();
+            let node = node::<Extents>(&ctx, NODE, 1, next, &[(0, FIRST), (low, SECOND)]);
+            let put: Result<(), Failure> = ledger.put(writer, &mut plan, &claims[0], &node);
+            put.unwrap();
+            let mut page = [0; 4096];
+            astrafs_core::ReadBlocks::read(sim, bad, &mut page).unwrap();
+            page[100] ^= 1;
+            sim.write(bad, &page).unwrap();
+            let found = scan(&mut plan.view(sim, writer).unwrap(), 0);
+            assert_eq!(found, Err((bad, Field::Checksum, false)));
+            assert!(writer.is_stopped());
+        })
+        .unwrap();
+    }
+}
 
-        let mut pages = [[0; 4096]; 2];
-        let claim = {
-            let mut view = plan.view(sim, writer).unwrap();
-            let root = Extents::root(NODE, 1);
-            let mut cursor = Cursor::seek(&view, &root, 0, &mut pages).unwrap();
-            cursor.next(&mut view).unwrap();
-            cursor.extent(&ctx).unwrap()
-        };
-        let free = ledger.release_extent(sim, writer, &mut plan, &claim);
-        assert!(matches!(
-            free,
-            Err(PlanError::View(ViewError::Structure(e))) if e.field == Field::Bits
-        ));
-        assert!(!writer.is_stopped() && plan.released().is_empty());
-
-        let mut bad = leaf::<Extents>(&ctx, FIRST, next - 1, &[10, 17]);
-        seal(&mut bad);
-        bad[100] ^= 1;
-        sim.write(FIRST, &bad).unwrap();
-        let found = scan(&mut plan.view(sim, writer).unwrap(), 0);
-        assert_eq!(found, Err((FIRST, Field::Checksum, false)));
-        assert!(writer.is_stopped());
-    })
-    .unwrap();
+/// An extent that the bitmap calls free is damage if the committed tree
+/// names it, and the plan's mistake if only the plan does.
+#[test]
+fn free_extents_are_judged_by_who_names_them() {
+    let (image, ctx) = volume(1_200, Integrity::Off);
+    for (key, committed) in [(10, true), (13, false)] {
+        let mut sim = Simulator::reopen(image.clone());
+        session(&mut sim, &ctx, |sim, writer, ledger| {
+            two_leaves(writer, sim, &ctx, 20);
+            let claims = claims(sim, writer);
+            let next = writer.next_sequence().unwrap();
+            let mut sheets = Sheets::new(4, 1);
+            let need = Need::images(4);
+            let mut plan = ledger.begin(sim, writer, sheets.storage(), &need).unwrap();
+            let edited = leaf::<Extents>(&ctx, FIRST, next, &[10, 13, 17]);
+            let put: Result<(), Failure> = ledger.put(writer, &mut plan, &claims[1], &edited);
+            put.unwrap();
+            let mut pages = [[0; 4096]; 2];
+            let claim = {
+                let mut view = plan.view(sim, writer).unwrap();
+                let root = Extents::root(NODE, 1);
+                let mut cursor = Cursor::seek(&view, &root, key, &mut pages).unwrap();
+                cursor.next(&mut view).unwrap();
+                cursor.extent(&ctx).unwrap()
+            };
+            let part = claim.part(1, 1).unwrap();
+            let free = ledger.release_extent(sim, writer, &mut plan, &part);
+            assert!(matches!(
+                free,
+                Err(PlanError::View(ViewError::Structure(e))) if e.field == Field::Bits
+            ));
+            assert!(plan.released().is_empty());
+            assert_eq!(writer.is_stopped(), committed);
+            ledger.abort(plan);
+            if !committed {
+                move_root(sim, writer, ledger, 900).unwrap();
+                writer.checkpoint(sim, Clean::Never).unwrap();
+            }
+        })
+        .unwrap();
+    }
 }

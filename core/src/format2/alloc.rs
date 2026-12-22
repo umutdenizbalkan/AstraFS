@@ -39,7 +39,7 @@ use super::{
         writer::{Commit, CommitOrder, GroupWriter, Transaction, Trigger, WriteError},
     },
     layout::{BITS_PER_BITMAP_BLOCK as BITS, SUMMARY_ENTRIES_PER_BLOCK as PER_SUMMARY},
-    tree::{BlockClaim, ExtentClaim},
+    tree::{BlockClaim, Evidence, ExtentClaim, names_committed},
     view::{Staged, Stamp, View, ViewError, ViewStamp},
 };
 use crate::{Block, BlockDevice, ReadBlocks};
@@ -703,11 +703,11 @@ impl<'a> Allocator<'a> {
 
     fn settle(&mut self, now: Stamp, free: Option<u64>, counted: Counted) {
         self.stamp = now;
+        self.runs += u64::from(self.count != 0);
         self.count = 0;
         self.promised = [0; PURPOSES];
         self.free = free;
         self.counted = counted;
-        self.runs += 1;
     }
 
     /// Start a plan with its worst case. Refuses before anything changes if
@@ -1236,8 +1236,7 @@ impl<'a> Allocator<'a> {
         plan: &mut Plan<'_, Q>,
         claim: &BlockClaim,
     ) -> Result<(), PlanError<D::Error>> {
-        let (start, stamp) = (claim.address(), &claim.stamp);
-        self.release(device, writer, plan, stamp, claim.local, start, 1)
+        self.release(device, writer, plan, Evidence::Block(claim))
     }
 
     /// Release an extent, or a part of it, that a mapping item names. That
@@ -1249,32 +1248,20 @@ impl<'a> Allocator<'a> {
         plan: &mut Plan<'_, Q>,
         claim: &ExtentClaim,
     ) -> Result<(), PlanError<D::Error>> {
-        self.release(
-            device,
-            writer,
-            plan,
-            &claim.stamp,
-            claim.local,
-            claim.start(),
-            claim.blocks(),
-        )
+        self.release(device, writer, plan, Evidence::Extent(claim))
     }
 
-    /// Not public: the bits alone cannot say who owns a block. `local` says
-    /// that the plan's own edits led to the claim.
-    #[allow(clippy::too_many_arguments)]
+    /// Not public: the bits alone cannot say who owns a block.
     fn release<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized>(
         &mut self,
         device: &mut D,
         writer: &GroupWriter<'_, '_, P>,
         plan: &mut Plan<'_, Q>,
-        stamp: &ViewStamp,
-        local: bool,
-        start: u64,
-        blocks: u32,
+        claim: Evidence<'_>,
     ) -> Result<(), PlanError<D::Error>> {
         self.open(writer, plan)?;
-        plan.accepts(stamp)?;
+        plan.accepts(claim.stamp())?;
+        let (start, blocks) = claim.range();
         let group = writer.context().group;
         let refuse = |block, reason| Err(PlanError::Release { block, reason });
         let end = start
@@ -1323,8 +1310,8 @@ impl<'a> Allocator<'a> {
             self.stats.bitmap_reads += view.counts.reads;
             let clear = (bit..bit + count).find(|i| !is_set(&self.buffers.bitmap, *i));
             if let Some(i) = clear {
-                // A tree names a block that the bitmap calls free. If the
-                // plan's own edit names it, only the plan is wrong.
+                // A tree names a block that the bitmap calls free. That is
+                // damage unless only the plan's own edit names it.
                 let error = Error::new(
                     Structure::Bitmap,
                     Field::Bits,
@@ -1333,7 +1320,9 @@ impl<'a> Allocator<'a> {
                         actual: 0,
                     },
                 );
-                if !local {
+                let block = group.start() + k * BITS + i;
+                let own = claim.stamp().plan.is_some();
+                if !own || names_committed(&mut view, &claim, block, &mut self.buffers.mask)? {
                     writer.fault();
                 }
                 return Err(ViewError::Structure(error.item(i as usize).at(home)).into());
@@ -1523,8 +1512,9 @@ impl<'a> Allocator<'a> {
                 kept += 1;
             }
         }
+        // A plan without runs leaves the searches of others alone.
+        self.runs += u64::from(kept != self.count);
         self.count = kept;
-        self.runs += 1;
     }
 }
 

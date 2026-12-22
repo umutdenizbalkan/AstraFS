@@ -110,7 +110,7 @@ fn inode(key: u64) -> InodeRecord {
 }
 
 /// A record whose fork names a tree of its own.
-fn owner(kind: u16, address: u64, level: u8) -> InodeRecord {
+pub fn owner(kind: u16, address: u64, level: u8) -> InodeRecord {
     let mut record = InodeRecord {
         number: OWNER.0,
         generation: OWNER.1,

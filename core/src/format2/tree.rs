@@ -15,6 +15,12 @@
 //! interval, and the intervals are disjoint, so no block passes twice and a
 //! scan ends after at most as many blocks as the group has.
 //!
+//! In a plan's view a failed check can have two sources. It stops the group
+//! only if the committed state fails without the plan's edits: either the
+//! plan has no part in what was compared, or the same place in the committed
+//! tree fails as well. Then the plan's own mistakes stay with the plan, and
+//! its edits do not hide damage.
+//!
 //! These checks cover the visited paths only. A lookup says nothing about
 //! other subtrees, and nothing here compares a tree with the bitmap, the
 //! counters or another tree. That is the work of FSCK (META2c.5). Names,
@@ -284,9 +290,19 @@ impl<E> TreeError<E> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlockClaim {
     pub(crate) stamp: ViewStamp,
-    /// The plan's own edits are on the path.
-    pub(crate) local: bool,
+    pub(crate) trail: Trail,
     pub(crate) envelope: Envelope,
+}
+
+/// Where a claim was found, to look there again without the plan's edits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Trail {
+    root: (u64, u8),
+    owner: Owner,
+    /// A key that leads to the block or the item.
+    key: u64,
+    /// The plan has staged a block of the path.
+    staged: bool,
 }
 
 impl BlockClaim {
@@ -307,8 +323,7 @@ impl BlockClaim {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExtentClaim {
     pub(crate) stamp: ViewStamp,
-    /// The plan's own edits are on the path.
-    pub(crate) local: bool,
+    pub(crate) trail: Trail,
     pub(crate) start: u64,
     pub(crate) blocks: u32,
     pub(crate) inode: u64,
@@ -349,20 +364,19 @@ struct Step {
     /// Exclusive. `None` on the right edge of the tree.
     high: Option<u64>,
     position: Position,
-    /// The plan of this view staged the block, or one above it. Then the
-    /// plan, not the group, can be the reason why the block does not fit.
-    local: bool,
+    /// The plan of this view staged the block or one above it.
+    staged: bool,
 }
 
 impl Step {
-    const fn root<K>(root: &Root<K>, local: bool) -> Self {
+    const fn root<K>(root: &Root<K>) -> Self {
         Self {
             address: root.address,
             level: root.level,
             low: 0,
             high: None,
             position: Position::Root,
-            local,
+            staged: false,
         }
     }
 
@@ -379,7 +393,16 @@ impl Step {
                 self.high
             },
             position: Position::NonRoot,
-            local: self.local,
+            staged: self.staged,
+        }
+    }
+
+    const fn trail<K>(&self, root: &Root<K>) -> Trail {
+        Trail {
+            root: (root.address, root.level),
+            owner: root.owner,
+            key: self.low,
+            staged: self.staged,
         }
     }
 }
@@ -418,7 +441,7 @@ fn rank(
 /// the block is staged.
 fn load<K: Tree, D: ReadBlocks>(
     view: &mut View<'_, D>,
-    owner: Owner,
+    root: &Root<K>,
     step: &mut Step,
     page: &mut Block,
 ) -> Result<Envelope, ViewError<D::Error>> {
@@ -437,12 +460,12 @@ fn load<K: Tree, D: ReadBlocks>(
     }
     let (origin, generation) = view.fetch(step.address, page)?;
     view.counts.visits += 1;
-    step.local |= origin == Origin::Staged;
+    step.staged |= origin == Origin::Staged;
     let step = &*step;
     let expected = Expect {
         magic: MagicRule::Exactly(K::MAGIC, step.level),
         address: step.address,
-        owner,
+        owner: root.owner,
         generation,
         position: step.position,
     };
@@ -457,11 +480,185 @@ fn load<K: Tree, D: ReadBlocks>(
             Ok(envelope)
         })
     };
-    checked.map_err(|e| {
-        // A broken checksum has nothing to do with the path to the block.
-        let own = step.local && (origin == Origin::Staged || e.field != Field::Checksum);
-        view.reject(if own { Origin::Staged } else { origin }, e)
+    let error = match checked {
+        Ok(envelope) => return Ok(envelope),
+        Err(error) => error,
+    };
+    // Both ends of the interval, and the first two keys of the block. A plan
+    // can have moved the separators on both sides, so that the ends lead to
+    // other blocks. A wrong key costs reads only: the committed tree has to
+    // fail by itself.
+    let stride = if step.level > 0 { 16 } else { K::STRIDE };
+    let keys = [
+        step.low,
+        step.high.map_or(u64::MAX, |h| h.saturating_sub(1)),
+        u64_at(page, 64).unwrap_or(0),
+        u64_at(page, 64 + stride).unwrap_or(0),
+    ];
+    let committed = source::<K, D>(view, root, step.staged, page, |view, root, page| {
+        for key in keys {
+            lookup(view, root, key, page)?;
+        }
+        Ok(false)
+    })?;
+    Err(blame(view, committed, error))
+}
+
+/// The error, which stops the group if it is `committed`.
+fn blame<D: ReadBlocks>(view: &View<'_, D>, committed: bool, error: Error) -> ViewError<D::Error> {
+    let origin = if committed {
+        Origin::Home
+    } else {
+        Origin::Staged
+    };
+    view.reject(origin, error)
+}
+
+/// Whether a failed check in the tree of `root` is damage of the committed
+/// state. `staged` says that the plan has staged a block that took part.
+/// `again` looks at the same place in the committed tree. It returns whether
+/// the failure is there too, and any failed check of its own counts as one.
+///
+/// Costs nothing without a plan, and at most a few lookups with one. Uses
+/// `page`. A read error is returned and decides nothing.
+fn source<K: Tree, D: ReadBlocks>(
+    view: &mut View<'_, D>,
+    root: &Root<K>,
+    staged: bool,
+    page: &mut Block,
+    again: impl FnOnce(&mut View<'_, D>, &Root<K>, &mut Block) -> Result<bool, TreeError<D::Error>>,
+) -> Result<bool, ViewError<D::Error>> {
+    if !view.edited() {
+        return Ok(true);
+    }
+    let mut base = Some((root.address, root.level));
+    if view.names_root(root.owner) {
+        // The plan has staged a block that names roots. Did this one change?
+        let old = view.quietly(false, |v| named::<K, D>(v, root.owner, page));
+        let old = match old {
+            Err(ViewError::Structure(_)) => return Ok(true),
+            old => old?,
+        };
+        let new = view.quietly(true, |v| named::<K, D>(v, root.owner, page));
+        let same = match new {
+            Err(ViewError::Structure(_)) => false,
+            new => new? == old,
+        };
+        if !same {
+            base = old;
+        }
+        if same && !staged {
+            return Ok(true);
+        }
+    } else if !staged {
+        return Ok(true);
+    }
+    let Some((address, level)) = base else {
+        return Ok(false);
+    };
+    let root = Root::new(address, level, root.owner);
+    match view.quietly(false, |v| again(v, &root, page)) {
+        Ok(found) => Ok(found),
+        Err(TreeError::View(ViewError::Structure(_))) => Ok(true),
+        Err(TreeError::View(error)) => Err(error),
+        // Lookups have no other error.
+        Err(_) => Ok(false),
+    }
+}
+
+/// The root of `owner`'s tree of this kind, as the view names it.
+fn named<K: Tree, D: ReadBlocks>(
+    view: &mut View<'_, D>,
+    owner: Owner,
+    page: &mut Block,
+) -> Result<Option<(u64, u8)>, ViewError<D::Error>> {
+    let anchor = view.anchor(page)?;
+    let Owner::Inode { number, generation } = owner else {
+        return Ok(match K::MAGIC {
+            Magic::Orphan => orphan_root(&anchor).map(|r| (r.address, r.level)),
+            _ => Some((anchor.inode_root, anchor.inode_root_level)),
+        });
+    };
+    let found = match lookup(view, &inode_root(&anchor), number, page) {
+        Ok(found) => found.item,
+        Err(TreeError::View(error)) => return Err(error),
+        Err(_) => None,
+    };
+    let tree = |r: &InodeRecord| r.generation == generation && r.data_format == fork::TREE;
+    Ok(found.filter(tree).map(|r| {
+        let root = fork_root::<K>(&r);
+        (root.address, root.level)
+    }))
+}
+
+/// Whether the committed state, too, names `block` where the claim was found.
+pub(crate) fn names_committed<D: ReadBlocks>(
+    view: &mut View<'_, D>,
+    claim: &Evidence<'_>,
+    block: u64,
+    page: &mut Block,
+) -> Result<bool, ViewError<D::Error>> {
+    match claim {
+        Evidence::Extent(claim) => {
+            let root = claim.trail.root::<Extents>();
+            let staged = claim.trail.staged;
+            source(view, &root, staged, page, |view, root, page| {
+                let found = lookup(view, root, claim.trail.key, page)?.item;
+                Ok(found.is_some_and(|i| {
+                    let item = i.item();
+                    let end = item.physical + u64::from(item.blocks);
+                    (item.physical..end).contains(&block)
+                }))
+            })
+        }
+        Evidence::Block(claim) => match claim.envelope.magic {
+            Magic::Orphan => names_block::<Orphans, D>(view, claim, page),
+            Magic::Directory => names_block::<Directory, D>(view, claim, page),
+            Magic::Extent => names_block::<Extents, D>(view, claim, page),
+            _ => names_block::<Inodes, D>(view, claim, page),
+        },
+    }
+}
+
+fn names_block<K: Tree, D: ReadBlocks>(
+    view: &mut View<'_, D>,
+    claim: &BlockClaim,
+    page: &mut Block,
+) -> Result<bool, ViewError<D::Error>> {
+    let root = claim.trail.root::<K>();
+    source(view, &root, claim.trail.staged, page, |view, root, page| {
+        let found = lookup(view, root, claim.trail.key, page)?;
+        Ok(found.path().any(|c| c.address() == claim.address()))
     })
+}
+
+/// What a release relies on.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Evidence<'a> {
+    Block(&'a BlockClaim),
+    Extent(&'a ExtentClaim),
+}
+
+impl Evidence<'_> {
+    pub(crate) const fn stamp(&self) -> &ViewStamp {
+        match self {
+            Self::Block(claim) => &claim.stamp,
+            Self::Extent(claim) => &claim.stamp,
+        }
+    }
+    /// First block and length.
+    pub(crate) const fn range(&self) -> (u64, u32) {
+        match self {
+            Self::Block(claim) => (claim.address(), 1),
+            Self::Extent(claim) => (claim.start, claim.blocks),
+        }
+    }
+}
+
+impl Trail {
+    const fn root<K>(&self) -> Root<K> {
+        Root::new(self.root.0, self.root.1, self.owner)
+    }
 }
 
 /// Every key of the leaf lies in the inherited interval, wanted or not.
@@ -504,14 +701,14 @@ pub fn lookup<'p, K: Tree, D: ReadBlocks>(
     page: &'p mut Block,
 ) -> Result<Lookup<'p, K>, TreeError<D::Error>> {
     let mut path = [None; MAX_HEIGHT];
-    let mut step = Step::root(root, view.names_root(root.owner));
+    let mut step = Step::root(root);
     let stamp = view.stamp();
     // The level bounds the loop: it drops by one each time.
     for claim in &mut path {
-        let envelope = load::<K, D>(view, root.owner, &mut step, page)?;
+        let envelope = load::<K, D>(view, root, &mut step, page)?;
         *claim = Some(BlockClaim {
             stamp,
-            local: step.local,
+            trail: step.trail(root),
             envelope,
         });
         let count = usize::from(envelope.count);
@@ -542,6 +739,14 @@ struct Frame {
     index: usize,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct Overlap {
+    error: Error,
+    /// The keys of both items.
+    keys: (u64, u64),
+    staged: bool,
+}
+
 /// An ordered walk that stops and resumes. It keeps one checked page per
 /// level, so each tree block is read once. The pages stay borrowed and no
 /// other user can overwrite them. The position is tied to the view's
@@ -554,9 +759,11 @@ pub struct Cursor<'b, K> {
     frames: [Option<Frame>; MAX_HEIGHT],
     depth: usize,
     start: u64,
-    /// Where the previous item ended, across leaves, and whether the plan's
-    /// own edits led to it.
-    covered: Option<(u64, bool)>,
+    /// The previous item's key and end, across leaves, and whether the plan
+    /// has staged a block of the path to it.
+    covered: Option<(u64, u64, bool)>,
+    /// An overlap whose source is not known yet, because a read failed.
+    overlap: Option<Overlap>,
     visits: u64,
     limit: u64,
     done: bool,
@@ -588,6 +795,7 @@ impl<'b, K: Tree> Cursor<'b, K> {
             depth: 0,
             start,
             covered: None,
+            overlap: None,
             visits: 0,
             limit: group.end() - group.data_start(),
             done: false,
@@ -614,7 +822,7 @@ impl<'b, K: Tree> Cursor<'b, K> {
             .flatten()
             .map(|f| BlockClaim {
                 stamp: self.stamp,
-                local: f.step.local,
+                trail: f.step.trail(&self.root),
                 envelope: f.envelope,
             })
     }
@@ -633,13 +841,15 @@ impl<'b, K: Tree> Cursor<'b, K> {
         if let Some(error) = self.failed {
             return Err(ViewError::Structure(error).into());
         }
-        let (at, envelope, index, local) = loop {
+        if self.overlap.is_some() {
+            return Err(self.settle(view).into());
+        }
+        let (at, envelope, index, staged) = loop {
             if self.done {
                 return Ok(None);
             }
             let Some(at) = self.depth.checked_sub(1) else {
-                let local = view.names_root(self.root.owner);
-                self.push(view, Step::root(&self.root, local))?;
+                self.push(view, Step::root(&self.root))?;
                 continue;
             };
             let Some(frame) = self.frames[at].as_mut() else {
@@ -656,18 +866,20 @@ impl<'b, K: Tree> Cursor<'b, K> {
                 }
             } else if frame.step.level == 0 {
                 frame.index += 1;
-                break (at, frame.envelope, frame.index - 1, frame.step.local);
+                break (at, frame.envelope, frame.index - 1, frame.step.staged);
             } else {
                 let step = frame.step.child(&self.pages[at], count, frame.index);
                 self.push(view, step)?;
             }
         };
-        let item = K::item(&self.pages[at], &envelope, index, view.context());
-        if let Some(item) = &item
-            && let Some(end) = K::end(item)
-        {
+        let context = *view.context();
+        let end = K::item(&self.pages[at], &envelope, index, &context)
+            .as_ref()
+            .and_then(K::end);
+        if let Some(end) = end {
             let start = key_at(&self.pages[at], K::STRIDE, index);
-            if let Some((previous_end, before)) = self.covered.filter(|c| start < c.0) {
+            let before = self.covered.filter(|c| start < c.1);
+            if let Some((previous, previous_end, before)) = before {
                 let problem = Problem::Overlap {
                     previous_end,
                     start,
@@ -675,19 +887,49 @@ impl<'b, K: Tree> Cursor<'b, K> {
                 let error = Error::new(Structure::MappingItem, Field::Key, problem)
                     .item(index)
                     .at(envelope.address);
-                self.failed = Some(error);
-                // Either side can be the plan's own edit. Only two committed
-                // sides prove damage in the group.
-                let origin = if before || local {
-                    Origin::Staged
-                } else {
-                    Origin::Home
-                };
-                return Err(view.reject(origin, error).into());
+                self.overlap = Some(Overlap {
+                    error,
+                    keys: (previous, start),
+                    staged: before || staged,
+                });
+                return Err(self.settle(view).into());
             }
-            self.covered = Some((end, local));
+            self.covered = Some((start, end, staged));
         }
-        Ok(item)
+        Ok(K::item(&self.pages[at], &envelope, index, &context))
+    }
+
+    /// End the walk at an overlap, once its source is known. The committed
+    /// tree has it too if it has both items.
+    fn settle<D: ReadBlocks>(&mut self, view: &mut View<'_, D>) -> ViewError<D::Error> {
+        let Some(Overlap {
+            error,
+            keys: (first, second),
+            staged,
+        }) = self.overlap
+        else {
+            return ViewError::Stopped;
+        };
+        // The pages are free now.
+        self.depth = 0;
+        let page = &mut self.pages[0];
+        let committed = source::<K, D>(view, &self.root, staged, page, |view, root, page| {
+            let end = lookup(view, root, first, page)?
+                .item
+                .as_ref()
+                .and_then(K::end);
+            if end.is_none_or(|end| end <= second) {
+                return Ok(false);
+            }
+            Ok(lookup(view, root, second, page)?.item.is_some())
+        });
+        match committed {
+            Ok(committed) => {
+                self.failed = Some(error);
+                blame(view, committed, error)
+            }
+            Err(unread) => unread,
+        }
     }
 
     fn push<D: ReadBlocks>(
@@ -701,7 +943,7 @@ impl<'b, K: Tree> Cursor<'b, K> {
             });
         }
         let page = &mut self.pages[self.depth];
-        let envelope = match load::<K, D>(view, self.root.owner, &mut step, page) {
+        let envelope = match load::<K, D>(view, &self.root, &mut step, page) {
             Ok(envelope) => envelope,
             Err(error) => {
                 if let ViewError::Structure(e) = error {
@@ -756,7 +998,10 @@ impl Cursor<'_, Extents> {
         let item = found.item();
         Some(ExtentClaim {
             stamp: self.stamp,
-            local: frame.step.local,
+            trail: Trail {
+                key: item.logical,
+                ..frame.step.trail(&self.root)
+            },
             start: item.physical,
             blocks: item.blocks,
             inode: frame.envelope.owner,
