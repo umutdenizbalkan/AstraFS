@@ -15,7 +15,7 @@ fn inode_and_directory_roots_split_together() {
     for order in ORDERS {
         let (image, ctx) = fresh(400, order);
         let long = |i: u64| name(i, 255);
-        let ((full, split), cut) = on(&image, &ctx, order, |w| {
+        let (split, cut) = on(&image, &ctx, order, |w| {
             for i in 0..14 {
                 assert_eq!(w.run(&Op::Create(1, long(i))), Ok(Done::New(2 + i)));
             }
@@ -33,7 +33,7 @@ fn inode_and_directory_roots_split_together() {
             let split = w.state();
             check_split(&full, &split);
             look_up_all(w, 15);
-            (full, split)
+            split
         });
         // Recovery without the checkpoint, and with it.
         let (state, image_a) = recovered(&cut, &ctx);
@@ -166,7 +166,7 @@ fn a_directory_moves_over_an_empty_one() {
             });
             let [src, dst, moved, marker, victim] = ids;
             assert_eq!(src / 16 != dst / 16, apart);
-            let (found, _) = (after.find(dst, b"victim").unwrap().1, ());
+            let found = after.find(dst, b"victim").unwrap().1;
             assert_eq!((found.inode, found.kind), (moved, 4));
             assert_eq!(after.find(moved, b"marker").unwrap().1.inode, marker);
             assert!(after.names[&src].is_empty());

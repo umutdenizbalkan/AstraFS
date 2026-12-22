@@ -20,9 +20,33 @@ mod rig;
 
 #[path = "format2_names/accept.rs"]
 mod accept;
+#[path = "format2_names/buckets.rs"]
+mod buckets;
+#[path = "format2_names/costs.rs"]
+mod costs;
+#[path = "format2_names/crash.rs"]
+mod crash;
+#[path = "format2_names/deep.rs"]
+mod deep;
 #[path = "format2_names/model.rs"]
 mod model;
+#[path = "format2_names/plant.rs"]
+mod plant;
+#[path = "format2_names/refusals.rs"]
+mod refusals;
 #[path = "format2_names/scale.rs"]
 mod scale;
+#[path = "format2_names/shared.rs"]
+mod shared;
+#[path = "format2_names/volume.rs"]
+mod volume;
 #[path = "format2_names/world.rs"]
 mod world;
+
+/// Seal an inode leaf after a change of the record in `slot`.
+fn inode_seal(page: &mut astrafs_core::Block, slot: usize) {
+    let at = 64 + 256 * slot;
+    let crc = astrafs_core::format2::inode::record_crc(page[at..at + 256].try_into().unwrap());
+    page[at + 252..at + 256].copy_from_slice(&crc.to_le_bytes());
+    grove::seal(page);
+}

@@ -7,7 +7,7 @@
 use crate::{
     model::{Model, refusal},
     rig::Rng,
-    world::{Done, ORDERS, Op, State, World, fresh, name, on, recovered},
+    world::{Done, ORDERS, Op, State, World, fresh, name, on, recovered, sized},
 };
 use astrafs_core::format2::{journal::writer::CommitOrder, names::read_directory};
 use astrafs_simulator::Simulator;
@@ -91,7 +91,8 @@ fn arrange<T: Clone + Ord>(items: &[T], order: Order, rng: &mut Rng) -> Vec<T> {
 }
 
 /// More than 1,024 live files in several directories, filled and emptied in
-/// every order of the directory keys, twice. Then nothing is left.
+/// every order of the directory keys, twice in a release build. Then nothing is
+/// left.
 fn fill_and_empty(seed: u64, fill: Order, empty: Order, files: u64, commit: CommitOrder) {
     let mut rng = Rng(seed);
     let (image, ctx) = fresh(3_000, commit);
@@ -99,7 +100,7 @@ fn fill_and_empty(seed: u64, fill: Order, empty: Order, files: u64, commit: Comm
     let key = |n: &Vec<u8>| astrafs_core::format2::dir::entry_key(&ctx.hash_key, n, 0).unwrap();
     let (highest, image) = on(&image, &ctx, commit, |w| {
         let mut highest = State::default();
-        for round in 0..2 {
+        for round in 0..if cfg!(debug_assertions) { 1 } else { 2 } {
             let mut dirs = vec![1];
             for i in 0..3 {
                 let op = Op::Mkdir(dirs[i as usize], name(0xd0 + i, 9));
@@ -232,7 +233,7 @@ fn random(seed: u64, operations: u64, commit: CommitOrder) {
     );
 }
 
-fn choose(rng: &mut Rng, model: &Model, growing: bool) -> Op {
+pub fn choose(rng: &mut Rng, model: &Model, growing: bool) -> Op {
     let pick = |rng: &mut Rng, n: usize| rng.below(n as u64) as usize;
     let dirs: Vec<u64> = (model.inodes.iter())
         .filter(|(_, i)| i.dir)
@@ -298,12 +299,12 @@ fn choose(rng: &mut Rng, model: &Model, growing: bool) -> Op {
 
 #[test]
 fn random_operations_two_flush() {
-    random(0x3c11, 9_000, ORDERS[0]);
+    random(0x3c11, sized(20_000), ORDERS[0]);
 }
 
 #[test]
 fn random_operations_data_check() {
-    random(0x3c12, 9_000, ORDERS[1]);
+    random(0x3c12, sized(20_000), ORDERS[1]);
 }
 
 /// Stops at a fixed place of the directory while it changes: names that stay

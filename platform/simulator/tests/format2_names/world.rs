@@ -7,23 +7,23 @@
 
 use crate::{
     desk::{Sheets, Writer, session, volume},
-    rig::{Heap, Recorder, peek},
+    rig::{Heap, peek},
 };
 use astrafs_core::{
     Block, BlockDevice, ReadBlocks,
     format2::{
         Context,
-        alloc::{Allocator, Need, Plan, PlanError},
+        alloc::{Allocator, Need, Plan, PlanError, Purpose, Stats},
         inode::Timestamp,
         journal::writer::{Checkpoint, Clean, CommitOrder},
         mkfs::Integrity,
         mutate::Workspace,
         names::{InodeId, NameError},
         namespace::{Attributes, Namespace, NewInode, Renamed},
-        view::View,
+        view::{Counts, View},
     },
 };
-use astrafs_simulator::{Image, SimError, Simulator};
+use astrafs_simulator::{Image, Simulator};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const ORDERS: [CommitOrder; 2] = [CommitOrder::TwoFlush, CommitOrder::DataCheck];
@@ -36,6 +36,15 @@ pub fn fresh(dynamic: u64, order: CommitOrder) -> (Image, Context) {
             data_check: order == CommitOrder::DataCheck,
         },
     )
+}
+
+/// The size of a workload. Builds without optimization do a quarter of it.
+pub const fn sized(full: u64) -> u64 {
+    if cfg!(debug_assertions) {
+        full / 4
+    } else {
+        full
+    }
 }
 
 pub fn at(seconds: i64) -> Timestamp {
@@ -64,7 +73,12 @@ pub enum Done {
     Unchanged,
 }
 
-pub type Fail = NameError<SimError>;
+pub const PURPOSES: [Purpose; 4] = [
+    Purpose::Ordinary,
+    Purpose::Overwrite,
+    Purpose::TreeGrowth,
+    Purpose::Deletion,
+];
 
 pub fn attributes(seconds: i64) -> Attributes {
     Attributes {
@@ -105,6 +119,16 @@ pub fn apply<D: ReadBlocks>(
     }
 }
 
+/// What one plan did before its commit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Cost {
+    pub walks: Counts,
+    pub ledger: Stats,
+    pub images: usize,
+    pub allocated: u64,
+    pub freed: u64,
+}
+
 /// An open group. Each operation is one transaction unless a test says
 /// otherwise.
 pub struct World<'w, 'a, 'l, D> {
@@ -120,6 +144,8 @@ pub struct World<'w, 'a, 'l, D> {
     pub checkpoints: u64,
     /// The most images of one transaction.
     pub most_images: usize,
+    /// Work and size of the last plan, and whether it was refused.
+    pub last: Cost,
 }
 
 /// Recover `device` and use the group.
@@ -144,6 +170,7 @@ where
             clock: 100,
             checkpoints: 0,
             most_images: 0,
+            last: Cost::default(),
         })
     })
     .unwrap()
@@ -196,7 +223,23 @@ where
                 is_open: &|_| false,
                 counts: Default::default(),
             };
+            let before = ns.ledger.stats;
             let result = f(&mut ns, &mut plan);
+            let after = ns.ledger.stats;
+            self.last = Cost {
+                walks: ns.counts,
+                ledger: Stats {
+                    summary_reads: after.summary_reads - before.summary_reads,
+                    bitmap_reads: after.bitmap_reads - before.bitmap_reads,
+                    fallback_reads: after.fallback_reads - before.fallback_reads,
+                    count_reads: after.count_reads - before.count_reads,
+                    searched: after.searched - before.searched,
+                    reports: after.reports - before.reports,
+                },
+                images: plan.images(),
+                allocated: PURPOSES.iter().map(|p| plan.drawn(*p).0).sum(),
+                freed: plan.released().iter().map(|r| u64::from(r.1)).sum(),
+            };
             let result = result.and_then(|value| {
                 self.most_images = self.most_images.max(plan.images());
                 if plan.images() != 0 {
@@ -484,7 +527,7 @@ impl State {
             for e in names.values() {
                 *found.entry(e.inode).or_default() += 1;
                 let target = &state.inodes[&e.inode];
-                assert_eq!(e.kind, if target.is_dir() { 4 } else { 8 });
+                assert_eq!(u16::from(e.kind), target.mode >> 12);
                 if target.is_dir() {
                     assert_eq!(target.parent, *dir, "parent of {}", e.inode);
                     *subdirectories.entry(*dir).or_default() += 1;
@@ -521,23 +564,6 @@ impl State {
         assert!(all.next().is_none());
         found
     }
-
-    /// Names and inodes without the places of blocks, which depend on what the
-    /// ring still holds.
-    pub fn logical(&self) -> Self {
-        let mut out = self.clone();
-        for record in out.inodes.values_mut() {
-            record.tree = record.tree.map(|(_, level)| (0, level));
-        }
-        out.inode_root.0 = 0;
-        out.used = BTreeSet::new();
-        out
-    }
-}
-
-/// A recording device over an image.
-pub fn recorder(image: &Image) -> Recorder {
-    Recorder::new(Simulator::reopen(image.clone()))
 }
 
 /// A name of `length` bytes that starts with the digits of `tag`.
