@@ -406,6 +406,10 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   parents.
 - [ ] META2c.3: file mappings, copy on write, unwritten blocks, tails and
   merging queries.
+- [ ] META2c.3: find the committed owner of an extent that a plan has moved to
+  another logical address. Until then a claim on its free block blames the
+  plan and the group goes on
+  ([limit](format2-trees.md#source-of-a-failed-check)).
 - [ ] META2c.4: orphans, multi-step truncate and reclamation.
 - [ ] META2c.5: format 2 FSCK with ownership, and whole-volume golden
   images.
