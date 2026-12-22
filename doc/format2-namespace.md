@@ -506,10 +506,10 @@ Given on 2026-12-22 in the first review of PR #48:
 | --- | --- |
 | `cargo fmt --check`, workspace and fuzz | Pass |
 | Clippy with `-D warnings`, workspace and fuzz, CI toolchain 1.100.0 | Pass |
-| `cargo test --workspace --locked` | 562 passed, 0 failed, 35 ignored. The ignored tests need `/dev/fuse`, host tools or a large disposable image |
-| New tests in debug and in release | 64 passed each |
+| `cargo test --workspace --locked` | 573 passed, 0 failed, 35 ignored. The ignored tests need `/dev/fuse`, host tools or a large disposable image |
+| New tests in debug and in release | 75 passed each |
 | Format 2 codec, journal, device and META2c.1 tests in release | Pass, with all 85 tests of META2c.1 |
-| i686 in release: codecs, journal, META2c.1, new tests | 77, 78, 85 and 64 passed |
+| i686 in release: codecs, journal, META2c.1, new tests | 77, 78, 85 and 75 passed |
 | Core without default features, three no-OS builds, API docs with `-D warnings` | Pass |
 | Comparison of the 71 dumped blocks | Pass |
 | All 17 fuzz targets, 4,096 runs with the CI flags | Pass |
