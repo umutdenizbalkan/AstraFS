@@ -392,6 +392,10 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   finds its [committed owner](format2-trees.md#source-of-a-failed-check) also
   after a plan has moved separators or split extents
   ([tests](../platform/simulator/tests/format2_trees/source.rs)).
+- [x] Close the finding of the fourth PR #46 review: the search for the
+  extent before a key crosses [gaps between separators](format2-trees.md#source-of-a-failed-check)
+  at any number of levels
+  ([tests](../platform/simulator/tests/format2_trees/floor.rs)).
 - [x] Owner decision on summary repair, given on 2026-12-22: online checking
   is read-only ([rule](format2-trees.md#summary-damage)).
 - [ ] META2c.5: repair summary entries of untouched bitmap blocks offline,

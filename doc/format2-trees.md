@@ -91,9 +91,9 @@ the committed root:
 | Failed check | Blocks |
 | --- | ---: |
 | A tree block | 50 |
-| An overlap of two extents | 66 |
+| An overlap of two extents, three predecessor searches | 66 |
 | A claimed tree block is free | 26 |
-| A claimed extent has a free block | 34 |
+| A claimed extent has a free block, one predecessor search | 34 |
 
 It uses the caller's page and scans no tree. A failed read during the search decides nothing: the error is
 the read error, and the same cursor or a repeated lookup asks again.
@@ -109,6 +109,18 @@ commit, so the claim keeps what does not depend on that:
   committed extent that covers the logical block of the free one decides,
   wherever it starts. Splitting, joining, shortening and lengthening an
   extent keep that relation. The first free block of the claim is judged.
+
+**The extent before a key.** `lookup_floor` finds the last item at or before a
+key. Its invariant: every key of a subtree is at least the subtree's separator
+and below the next one, and no block below a root is empty. A parent may name
+a block by a lower key than the block's own first separator, at several levels
+in a row, so a path can end in a gap at any level. The answer is then the last
+item of the subtree left of the deepest turn that had one. The search
+remembers only that turn, reads its subtree in the same page and ends there.
+It visits at most 8 and then 7 blocks, 15 in all, within the 16 per search
+that the table above allows. When the leaf for the key has an item, it costs
+the same as an exact lookup. A failed read ends it without a result, and a
+repeated search starts again.
 
 This judges the places above, not the whole tree. A committed extent that a
 plan has moved to another logical address, which only META2c.3 can need, is
@@ -259,8 +271,8 @@ answer.
 
 ## Tests
 
-[format2_trees.rs](../platform/simulator/tests/format2_trees.rs) has 78
-tests in eight modules.
+[format2_trees.rs](../platform/simulator/tests/format2_trees.rs) has 85
+tests in nine modules.
 
 | Requirement | Tests |
 | --- | --- |
@@ -279,6 +291,8 @@ tests in eight modules.
 | Claims of two plans, after an edit and after a commit | [claims](../platform/simulator/tests/format2_trees/claims.rs): `claims_belong_to_their_view` |
 | N3, wrong levels, wrong links and overlaps, each with its source | [source](../platform/simulator/tests/format2_trees/source.rs) |
 | Owner of a free block after moved separators, splits and longer extents | source: `moved_separators_do_not_hide_committed_blocks`, `split_extents_keep_their_committed_owner`, `joined_extents_are_judged_block_by_block`, `a_long_committed_overlap_is_found_past_a_removed_extent`, `split_extents_do_not_hide_a_committed_overlap`, `a_free_leaf_of_a_plan_stays_with_the_plan`, `a_failed_read_leaves_the_owner_open` |
+| The last item at or before a key: gaps at every level to height 8, a sorted list as reference, failed reads | [floor](../platform/simulator/tests/format2_trees/floor.rs): `a_gap_at_two_levels_leads_to_the_subtree_before`, `gaps_at_every_level_up_to_the_full_height`, `predecessors_against_a_sorted_list`, `a_failed_read_can_be_repeated` |
+| Splits and overlaps across nested gaps, at home and in pins | floor: `a_split_across_nested_gaps_keeps_its_owner`, `an_overlap_across_nested_gaps_keeps_its_source`, `a_failed_second_path_leaves_the_owner_open` |
 | Staged and committed damage told apart | claims: `free_extents_are_judged_by_who_names_them`, `staged_damage_stays_with_the_plan`, `committed_overlaps_stop_the_group`, `a_staged_parent_does_not_hide_broken_homes` |
 | Boundaries at 32,224 and 1,007, wrong hints, reserve, limits, releases, holds, memory | [allocate](../platform/simulator/tests/format2_trees/allocate.rs) |
 
@@ -302,9 +316,9 @@ complete. The other states mix exhaustive and sampled cases:
 | Two moves and a checkpoint | `0x2c1b` | 615 | 7 of 7 | 71 | 544 | 96 |
 | Recovery | `0x2c1c` | 321 | 4 of 4 | 77 | 244 | 48 |
 
-Other seeds: `0x2c11` to `0x2c14` for the walks, `0x2c1d` for random moves
-and `0x2c21` to `0x2c23` for the allocation model. No divergence remained to
-reduce.
+Other seeds: `0x2c11` to `0x2c14` for the walks, `0x2c1d` for random moves,
+`0x2c21` to `0x2c23` for the allocation model, and `0x2c31` to `0x2c34` for
+the predecessor searches. No divergence remained to reduce.
 
 **Sensitivity.** Each fault was put into a scratch copy and removed again:
 
@@ -317,19 +331,21 @@ reduce.
 | Accept a claim from any plan's view | `claims_belong_to_their_view` |
 | Forget the position of a search | 8, seven of them in search |
 | Keep the position when the state changes | `saved_progress_follows_the_state` |
-| Blame every failed check on the group | 9 in source and claims |
-| Blame none that a staged edit is near | 13 in source and claims |
+| Blame every failed check on the group | 12 in source, floor and claims |
+| Blame none that a staged edit is near | 16 in source, floor and claims |
 | Decide by the kind of error, as before the second review | 3 in source |
 | Look only at the first leaf of an overlap | `an_overlap_from_the_right_leaf_alone_stays_with_the_plan` |
 | Look only at its second leaf | 2, among them `staged_damage_stays_with_the_plan` |
 | Look only at the ends of a block's interval | `a_wider_interval_does_not_hide_damage` |
 | Ignore that the plan names another root | 2 in source |
-| Never blame the group for a claim from a plan's view | 5 in source and claims |
+| Never blame the group for a claim from a plan's view | 7 in source, floor and claims |
 | Keep the separator in a block claim | 2, among them `moved_separators_do_not_hide_committed_blocks` |
-| Look up an extent by its exact key | 4, among them `split_extents_keep_their_committed_owner` |
+| Look up an extent by its exact key | 6, among them `split_extents_keep_their_committed_owner` |
 | Ignore the offset of a claimed part, or of its free block | `joined_extents_are_judged_block_by_block` |
-| Do not look in the leaf before | 3 in source |
-| Accept any extent at that place | 3 in source and claims |
+| Search again for the key before the lowest separator, as before the fourth review | All 7 in floor |
+| Do not take a second path, or take the wrong subtree | 10, among them all 7 in floor |
+| Remember the highest turn instead of the deepest | `predecessors_against_a_sorted_list` |
+| Accept any extent at that place | 4 in source, floor and claims |
 | Compare an overlap with one neighbor only | `split_extents_do_not_hide_a_committed_overlap` or `a_long_committed_overlap_is_found_past_a_removed_extent` |
 | Every abort drops the progress of other searches | `empty_plans_do_not_disturb_a_search` |
 | No abort drops it | `saved_progress_follows_the_state` |
@@ -349,7 +365,8 @@ Counts from the tests, not times.
 | Later promise there | The anchor for `begin`, nothing for `join`, until more blocks must be counted |
 | Later allocation | At most 1 summary and 1 bitmap read when the nearest hint is right |
 | Entry says 0 free, wrongly | The search read becomes a fallback read |
-| Source of a failed check in a plan's view, two-level trees | 8 reads for an overlap, 9 for a wrong level from the parent, 7 for a claimed block and 9 for a claimed extent. None without a plan |
+| Source of a failed check in a plan's view, two-level trees | 8 reads for an overlap, 9 for a wrong level from the parent, 7 for a claimed block and 8 for a claimed extent. 10 for a claimed extent behind two gaps in a three-level tree. None without a plan |
+| Last item at or before a key, height 8 | 8 visits like a lookup, 15 at most |
 | Checkpoint after reference B | 7 writes, 3 flushes, 1 read |
 | Recovery of reference B, six images | 9 writes, 4 flushes |
 | Commit of 250 images | 251 writes, 1 flush |
@@ -405,12 +422,12 @@ for META2c.2.
 | --- | --- |
 | `cargo fmt --check`, workspace and fuzz | Pass |
 | Clippy with `-D warnings`, workspace and fuzz, CI toolchain 1.100.0 | Pass |
-| `cargo test --workspace --locked` | 491 passed, 0 failed, 35 ignored. The ignored tests need `/dev/fuse`, host tools or a large disposable image |
-| New tests in release | 78 passed |
+| `cargo test --workspace --locked` | 498 passed, 0 failed, 35 ignored. The ignored tests need `/dev/fuse`, host tools or a large disposable image |
+| New tests in release | 85 passed |
 | Format 2 codec, journal and device tests in release | Pass |
-| i686 in release: codecs, journal, new tests | 77, 78 and 78 passed |
+| i686 in release: codecs, journal, new tests | 77, 78 and 85 passed |
 | Core without default features, three no-OS builds, API docs with `-D warnings` | Pass |
 | Comparison of the 71 dumped blocks | Pass |
 | All 17 fuzz targets, 4,096 runs with the CI flags | Pass |
-| `format2_tree_walk`, 8,000 runs with seed 105 | Pass. Before the third review's fixes seed 104 passed 8,000 runs, before the second review's seed 103 passed 30,000 runs, and before the first review's seeds 101 and 102 passed 60,000 each |
+| `format2_tree_walk`, 8,000 runs with seed 106 | Pass. Before the fourth and the third review's fixes seeds 105 and 104 passed 8,000 runs each, before the second review's seed 103 passed 30,000 runs, and before the first review's seeds 101 and 102 passed 60,000 each |
 | Relative links in `doc/`, `git diff --check` | Pass |
