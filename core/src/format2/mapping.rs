@@ -84,6 +84,50 @@ impl Item {
         }
     }
 
+    /// The first logical block after the item. For a checked item.
+    pub const fn end(&self) -> u64 {
+        self.logical + self.blocks as u64
+    }
+
+    /// Blocks `[offset, offset + blocks)` of the item, with its generations.
+    pub(crate) const fn part(&self, offset: u32, blocks: u32) -> Self {
+        Self {
+            logical: self.logical + offset as u64,
+            physical: self.physical + offset as u64,
+            blocks,
+            ..*self
+        }
+    }
+
+    /// The item with `next` appended, if one item may hold both: adjacent
+    /// logically and physically, the same state and both generations, and short
+    /// enough.
+    pub(crate) fn join(&self, next: &Self, integrity: bool) -> Option<Self> {
+        let cap = if self.has_digests(integrity) {
+            MAX_DIGEST_BLOCKS
+        } else {
+            MAX_ITEM_BLOCKS
+        };
+        let blocks = self.blocks.checked_add(next.blocks)?;
+        let own = (self.state, self.allocation_generation, self.data_generation);
+        let their = (next.state, next.allocation_generation, next.data_generation);
+        let follows = self.end() == next.logical
+            && self.physical + u64::from(self.blocks) == next.physical
+            && own == their;
+        (follows && blocks <= cap).then_some(Self { blocks, ..*self })
+    }
+
+    /// The payload before the digests.
+    pub(crate) fn header(&self) -> [u8; ITEM_HEADER] {
+        let mut out = [0; ITEM_HEADER];
+        out[..8].copy_from_slice(&self.physical.to_le_bytes());
+        out[8..12].copy_from_slice(&self.blocks.to_le_bytes());
+        out[12] = self.state.byte();
+        out[16..24].copy_from_slice(&self.allocation_generation.to_le_bytes());
+        out[24..32].copy_from_slice(&self.data_generation.to_le_bytes());
+        out
+    }
+
     /// Write the payload. `digests` must hold one value per block exactly
     /// when the item has digests, and none otherwise. `out` is the payload.
     pub(crate) fn write_payload(
@@ -109,12 +153,7 @@ impl Item {
                 },
             ));
         };
-        out.fill(0);
-        out[..8].copy_from_slice(&self.physical.to_le_bytes());
-        out[8..12].copy_from_slice(&self.blocks.to_le_bytes());
-        out[12] = self.state.byte();
-        out[16..24].copy_from_slice(&self.allocation_generation.to_le_bytes());
-        out[24..32].copy_from_slice(&self.data_generation.to_le_bytes());
+        out[..ITEM_HEADER].copy_from_slice(&self.header());
         for (j, d) in digests.iter().enumerate() {
             let at = ITEM_HEADER + DIGEST * j;
             out[at..at + DIGEST].copy_from_slice(&d.to_le_bytes());

@@ -483,9 +483,9 @@ fn a_failed_second_path_leaves_the_owner_open() {
         .unwrap();
         if let Some(reads) = reads {
             println!("COST,owner before two gaps,{reads} reads");
-            // Five find the committed root and the plan's, whose inode leaf
-            // is staged. Five are the two paths of the mapping tree.
-            assert_eq!((reads, skip), (10, 11));
+            // Three find the committed root. Five are the two paths of the
+            // mapping tree.
+            assert_eq!((reads, skip), (8, 9));
             return;
         }
     }

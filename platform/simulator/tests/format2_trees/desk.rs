@@ -15,8 +15,8 @@ use astrafs_core::{
     format2::{
         Context,
         alloc::{
-            Allocation, Allocator, Buffers, Content, Need, Plan, PlanError, PlanStorage, Purpose,
-            Request, Reserved,
+            Allocation, Allocator, Buffers, Content, Moved, Need, Plan, PlanError, PlanStorage,
+            Purpose, Request, Reserved,
         },
         anchor::Anchor,
         envelope::{Envelope, Expect, Generation, Magic, MagicRule, Owner, Position},
@@ -62,6 +62,8 @@ pub struct Sheets {
     pub heap: Heap,
     pub homes: Vec<u64>,
     pub freed: Vec<(u64, u32)>,
+    pub converted: Vec<(u64, u32)>,
+    pub moved: Vec<Moved>,
 }
 
 impl Sheets {
@@ -70,6 +72,8 @@ impl Sheets {
             heap: Heap::default(),
             homes: vec![0; images],
             freed: vec![(0, 0); freed],
+            converted: vec![(0, 0); freed],
+            moved: vec![Moved::default(); 8],
         }
     }
     pub fn storage(&mut self) -> PlanStorage<'_, Heap> {
@@ -77,6 +81,8 @@ impl Sheets {
             pages: &mut self.heap,
             homes: &mut self.homes,
             freed: &mut self.freed,
+            converted: &mut self.converted,
+            moved: &mut self.moved,
         }
     }
 }

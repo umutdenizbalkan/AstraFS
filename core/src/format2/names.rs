@@ -211,7 +211,7 @@ const RECOUNT: u64 = 24;
 
 /// Read a tree from its start, at most [`RECOUNT`] blocks. Returns the blocks
 /// read and whether they are all.
-fn recount<K: Tree, D: ReadBlocks>(
+pub(crate) fn recount<K: Tree, D: ReadBlocks>(
     view: &mut View<'_, D>,
     root: &Root<K>,
     pages: &mut [Block; MAX_HEIGHT],
@@ -231,7 +231,7 @@ fn recount<K: Tree, D: ReadBlocks>(
 }
 
 /// A stored count against one that is exact or a lower bound.
-fn agrees(stored: u64, counted: u64, exact: bool) -> Result<(), Problem> {
+pub(crate) fn agrees(stored: u64, counted: u64, exact: bool) -> Result<(), Problem> {
     if stored == counted || (!exact && stored > counted) {
         return Ok(());
     }

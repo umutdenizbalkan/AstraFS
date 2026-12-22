@@ -17,6 +17,10 @@
 //! of a tree whose keys arrive in order it stays full instead, and the new item
 //! opens the next block.
 //!
+//! A splice changes several neighboring items of one leaf at once, for file
+//! mappings: it follows the rules of an insertion if the leaf grows or stays,
+//! and those of a removal if it ends up sparse or empty.
+//!
 //! **Removal** works from the leaf to the root. An empty block leaves the tree
 //! at once. A block below a third of its capacity takes in one neighbor under
 //! the same parent: both become one block if they fit, else they share their
@@ -30,9 +34,10 @@
 //! first one of each node that it passes.
 
 use super::{
-    alloc::{Allocator, Content, Plan, PlanError, Purpose, Request},
+    alloc::{Allocation, Allocator, Content, Need, Plan, PlanError, Purpose, Request},
     envelope::{self, BODY, CHECKSUM, ENVELOPE, Envelope, MAX_LEVEL, Owner},
     journal::{storage::Pages, writer::GroupWriter},
+    mapping::{DIGEST, ITEM_HEADER, MAX_DIGEST_BLOCKS},
     node::NODE_CAPACITY,
     slotted::{self, SLOT},
     tree::{MAX_HEIGHT, Path, Root, Stop, Tree, child, descend, heir, only_child},
@@ -196,16 +201,19 @@ fn entry(key: u64, child: u64) -> [u8; 16] {
     out
 }
 
-/// The items of one or two neighboring blocks, without one of them and with
-/// one more.
+/// A key and the bytes that a leaf stores for it.
+pub(crate) type Add<'a> = (u64, &'a [u8]);
+
+/// The items of one or two neighboring blocks, without some that follow each
+/// other and with new ones in one place.
 #[derive(Clone, Copy)]
 struct Items<'a> {
     shape: Shape,
     parts: [(&'a Block, usize); 2],
-    /// An index into the stored items.
-    skip: Option<usize>,
-    /// An index into the resulting list.
-    add: Option<(usize, u64, &'a [u8])>,
+    /// The first stored item to leave out, and how many.
+    skip: (usize, usize),
+    /// An index into the resulting list, and what is put there.
+    add: (usize, &'a [Add<'a>]),
 }
 
 impl<'a> Items<'a> {
@@ -213,25 +221,27 @@ impl<'a> Items<'a> {
         Self {
             shape,
             parts: [(page, count), (page, 0)],
-            skip: None,
-            add: None,
+            skip: (0, 0),
+            add: (0, &[]),
         }
     }
 
     const fn len(&self) -> usize {
-        self.parts[0].1 + self.parts[1].1 + self.add.is_some() as usize
-            - self.skip.is_some() as usize
+        self.parts[0].1 + self.parts[1].1 + self.add.1.len() - self.skip.1
     }
 
-    fn get(&self, index: usize) -> (u64, &'a [u8]) {
+    fn get(&self, index: usize) -> Add<'a> {
         let mut i = index;
-        if let Some((at, key, body)) = self.add {
-            if i == at {
-                return (key, body);
+        let (at, new) = self.add;
+        if i >= at {
+            if let Some(add) = new.get(i - at) {
+                return *add;
             }
-            i -= usize::from(i > at);
+            i -= new.len();
         }
-        i += usize::from(self.skip.is_some_and(|s| i >= s));
+        if i >= self.skip.0 {
+            i += self.skip.1;
+        }
         let [(left, count), (right, _)] = self.parts;
         if i < count {
             self.shape.item(left, i)
@@ -258,8 +268,9 @@ impl<'a> Items<'a> {
     }
 
     /// Where to cut two or more items that do not fit in one block. Both sides
-    /// fit, because no item takes more than half a block: the cut nearest to
-    /// the middle is at most half an item away from it.
+    /// fit, because no item takes more than half a block and a change adds at
+    /// most four: the cut nearest to the middle is at most half an item away
+    /// from it.
     fn middle(&self) -> usize {
         let half = self.used() / 2;
         let (mut before, mut best) = (0, (usize::MAX, 1));
@@ -381,6 +392,29 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editor<'_, '_, '_, '_,
             .retire(self.device, self.writer, self.plan, &claim)
     }
 
+    /// Add `need` to the promise of the plan.
+    pub(crate) fn promise(&mut self, need: &Need) -> Result<(), PlanError<D::Error>> {
+        self.ledger.join(self.device, self.writer, self.plan, need)
+    }
+
+    pub(crate) fn choose(&mut self, request: &Request) -> Result<Allocation, PlanError<D::Error>> {
+        self.ledger
+            .allocate(self.device, self.writer, self.plan, request)
+    }
+
+    /// Give up the only block of a tree, at the end of `path`.
+    pub(crate) fn retire_leaf<K: Tree>(
+        &mut self,
+        side: usize,
+        root: &Root<K>,
+        path: &Path,
+    ) -> Result<(), PlanError<D::Error>> {
+        match path.leaf() {
+            Some(leaf) => self.retire(root, leaf, Some((side, path.depth - 1))),
+            None => Ok(()),
+        }
+    }
+
     /// Walk to the place of `key` for an item of `length` bytes, and count
     /// the blocks that it needs. An item with this key is replaced. `None` is
     /// a tree without a block. Refuses a ninth level.
@@ -422,7 +456,7 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editor<'_, '_, '_, '_,
             let level = stop.envelope.level;
             let shape = Shape::of::<K>(level);
             let mut items = Items::new(shape, &self.work.paths[side][at], stop.count());
-            items.skip = stop.exact.then_some(stop.index);
+            items.skip = (stop.index, usize::from(stop.exact));
             let length = if level == 0 { length } else { 16 };
             if items.used() + shape.space(length) <= shape.capacity() {
                 return Ok(ready(path, fresh));
@@ -481,43 +515,123 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editor<'_, '_, '_, '_,
         body: &[u8],
         pool: &mut Pool,
     ) -> Result<Change, PlanError<D::Error>> {
-        let path = &ready.path;
+        let skip = ready.path.leaf().map_or(0..0, |leaf| {
+            leaf.index..leaf.index + usize::from(leaf.exact)
+        });
+        self.grow(side, root, &ready.path, skip, &[(key, body)], pool)
+    }
+
+    /// The new blocks that [`Self::splice`] takes, and whether the tree would
+    /// need a ninth level.
+    pub(crate) fn measure_splice<K: Tree>(
+        &self,
+        side: usize,
+        root: &Root<K>,
+        path: &Path,
+        skip: Range<usize>,
+        adds: &[Add<'_>],
+    ) -> (usize, bool) {
+        let mut fresh = 0;
+        for at in (0..path.depth).rev() {
+            let Some(stop) = path.stop(at) else { break };
+            let shape = Shape::of::<K>(stop.envelope.level);
+            let mut items = Items::new(shape, &self.work.paths[side][at], stop.count());
+            let entry = [(0, &[0; 16][..])];
+            if stop.envelope.level == 0 {
+                items.skip = (skip.start, skip.len());
+                items.add = (skip.start, adds);
+            } else {
+                items.add = (stop.index + 1, &entry);
+            }
+            if items.fits() {
+                return (fresh, false);
+            }
+            fresh += 1;
+        }
+        (fresh + 1, root.level() == MAX_LEVEL)
+    }
+
+    /// Put `adds`, at most four, in the place of the items `skip` of the leaf
+    /// at the end of `path`. The leaf splits or merges as its new contents ask.
+    /// The keys must belong into that leaf. Not all of the tree may go through
+    /// an empty `adds` unless the caller takes an empty tree.
+    pub(crate) fn splice<K: Tree>(
+        &mut self,
+        side: usize,
+        root: &Root<K>,
+        path: &Path,
+        skip: Range<usize>,
+        adds: &[Add<'_>],
+        pool: &mut Pool,
+    ) -> Result<Change, PlanError<D::Error>> {
+        let Some(leaf) = path.leaf() else {
+            return self.grow(side, root, path, skip, adds, pool);
+        };
+        let page = &self.work.paths[side][path.depth - 1];
+        let mut items = Items::new(Shape::of::<K>(0), page, leaf.count());
+        items.skip = (skip.start, skip.len());
+        items.add = (skip.start, adds);
+        // A key below all separators has to lower them, so it never merges.
+        let below = (0..path.depth).any(|at| path.stop(at).is_some_and(|s| s.below));
+        let shrinks = items.len() == 0 || (path.depth > 1 && items.is_sparse() && !below);
+        if shrinks {
+            self.shrink(side, root, path, skip, adds)
+        } else {
+            self.grow(side, root, path, skip, adds, pool)
+        }
+    }
+
+    /// Change a leaf that keeps its place, or splits. It never merges, whatever
+    /// it holds afterwards.
+    pub(crate) fn grow<K: Tree>(
+        &mut self,
+        side: usize,
+        root: &Root<K>,
+        path: &Path,
+        skip: Range<usize>,
+        adds: &[Add<'_>],
+        pool: &mut Pool,
+    ) -> Result<Change, PlanError<D::Error>> {
         let (mut address, mut level) = (root.address(), root.level());
         let mut added = 0;
         let mut carry: Option<(u64, [u8; 16])> = None;
+        let lowest = adds.first().map(|a| a.0);
         for at in (0..path.depth).rev() {
             let Some(stop) = path.stop(at) else { break };
             let own = stop.envelope;
-            let leaf = own.level == 0;
             let page = &self.work.paths[side][at];
             let mut items = Items::new(Shape::of::<K>(own.level), page, stop.count());
-            if leaf {
-                items.skip = stop.exact.then_some(stop.index);
-                items.add = Some((stop.index, key, body));
-            } else {
-                items.add = carry.as_ref().map(|(k, e)| (stop.index + 1, *k, &e[..]));
+            let up;
+            if own.level == 0 {
+                items.skip = (skip.start, skip.len());
+                items.add = (skip.start, adds);
+            } else if let Some((key, entry)) = &carry {
+                up = [(*key, &entry[..])];
+                items.add = (stop.index + 1, &up);
             }
-            let low = stop.below.then_some(key);
+            let low = lowest.filter(|_| stop.below);
             let count = items.len();
+            let changes = !items.add.1.is_empty() || items.skip.1 != 0;
             let header = self.header::<K>(root.owner(), own.address, own.level);
             if items.fits() {
-                if items.add.is_some() || low.is_some() {
+                if changes || low.is_some() {
                     items.pack(0..count, &header, low, &mut self.work.out[0]);
                     self.stage(own.address, 0)?;
                 }
                 carry = None;
                 continue;
             }
-            let last = items.add.is_some_and(|(i, _, _)| i + 1 == count);
-            let append = K::APPEND && last && stop.at_right_edge() && items.skip.is_none();
-            let cut = if append { count - 1 } else { items.middle() };
+            let first_new = items.add.0;
+            let last = first_new + items.add.1.len() == count;
+            let append = K::APPEND && last && stop.at_right_edge() && first_new > 0;
+            let cut = if append { first_new } else { items.middle() };
             let new = pool.take()?;
             let next = self.header::<K>(root.owner(), new, own.level);
             let (first, _) = items.get(cut);
             let [left, right] = &mut self.work.out;
             items.pack(cut..count, &next, None, right);
             // A full block that only passes the new item on does not change.
-            if !append || low.is_some() {
+            if !append || low.is_some() || items.skip.1 != 0 {
                 items.pack(0..cut, &header, low, left);
                 self.stage(own.address, 0)?;
             }
@@ -529,19 +643,19 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editor<'_, '_, '_, '_,
             address = pool.take()?;
             let header = self.header::<K>(root.owner(), address, 0);
             let mut items = Items::new(Shape::of::<K>(0), &self.work.near, 0);
-            items.add = Some((0, key, body));
-            items.pack(0..1, &header, None, &mut self.work.out[0]);
+            items.add = (0, adds);
+            items.pack(0..adds.len(), &header, None, &mut self.work.out[0]);
             self.stage(address, 0)?;
             (level, added) = (0, 1);
         } else if let Some((key, right)) = carry {
             let new = pool.take()?;
             level += 1;
             let header = self.header::<K>(root.owner(), new, level);
-            // Any page serves as the source of the first entry.
+            // Any page serves as the source of the entries.
             let left = entry(0, address);
-            self.work.near[ENVELOPE..ENVELOPE + 16].copy_from_slice(&left);
-            let mut items = Items::new(Shape::NODE, &self.work.near, 1);
-            items.add = Some((1, key, &right));
+            let both = [(0, &left[..]), (key, &right[..])];
+            let mut items = Items::new(Shape::NODE, &self.work.near, 0);
+            items.add = (0, &both);
             items.pack(0..2, &header, None, &mut self.work.out[0]);
             self.stage(new, 0)?;
             address = new;
@@ -572,7 +686,7 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editor<'_, '_, '_, '_,
         let page = &self.work.paths[side][path.depth - 1];
         let gone = (0..stop.count()).find(|i| shape.item(page, *i).0 == old)?;
         let mut items = Items::new(shape, page, stop.count());
-        items.skip = Some(gone);
+        items.skip = (gone, 1);
         let used = items.used() + shape.space(length);
         let sparse = path.depth > 1 && 3 * used < shape.capacity();
         (used <= shape.capacity() && !sparse).then_some(gone)
@@ -594,8 +708,9 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editor<'_, '_, '_, '_,
         };
         let page = &self.work.paths[side][ready.path.depth - 1];
         let mut items = Items::new(Shape::of::<K>(0), page, stop.count());
-        items.skip = Some(gone);
-        items.add = Some((stop.index - usize::from(gone < stop.index), key, body));
+        items.skip = (gone, 1);
+        let new = [(key, body)];
+        items.add = (stop.index - usize::from(gone < stop.index), &new);
         let header = self.header::<K>(root.owner(), stop.envelope.address, 0);
         items.pack(0..items.len(), &header, None, &mut self.work.out[0]);
         self.stage(stop.envelope.address, 0)?;
@@ -623,7 +738,20 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editor<'_, '_, '_, '_,
         let Some(leaf) = path.leaf().filter(|l| l.exact) else {
             return Ok(None);
         };
-        let mut above = Above::Drop(leaf.index);
+        let skip = leaf.index..leaf.index + 1;
+        self.shrink(side, root, &path, skip, &[]).map(Some)
+    }
+
+    /// Change a leaf that is empty or sparse afterwards.
+    fn shrink<K: Tree>(
+        &mut self,
+        side: usize,
+        root: &Root<K>,
+        path: &Path,
+        skip: Range<usize>,
+        adds: &[Add<'_>],
+    ) -> Result<Change, PlanError<D::Error>> {
+        let mut above = None;
         let mut change = Change {
             root: Some((root.address(), root.level())),
             added: 0,
@@ -637,13 +765,18 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editor<'_, '_, '_, '_,
             let shape = Shape::of::<K>(own.level);
             let page = &self.work.paths[side][at];
             let mut items = Items::new(shape, page, stop.count());
-            let body;
+            let (body, new);
             match above {
-                Above::Drop(i) | Above::Join(i) => items.skip = Some(i),
-                Above::Rekey(i, key) => {
+                None => {
+                    items.skip = (skip.start, skip.len());
+                    items.add = (skip.start, adds);
+                }
+                Some(Above::Drop(i) | Above::Join(i)) => items.skip = (i, 1),
+                Some(Above::Rekey(i, key)) => {
                     body = entry(key, key_of(&shape.item(page, i).1[8..]));
-                    items.skip = Some(i);
-                    items.add = Some((i, key, &body));
+                    new = [(key, &body[..])];
+                    items.skip = (i, 1);
+                    items.add = (i, &new);
                 }
             }
             let header = self.header::<K>(root.owner(), own.address, own.level);
@@ -655,26 +788,32 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editor<'_, '_, '_, '_,
                     change.root = None;
                     break;
                 };
-                above = Above::Drop(parent.index);
+                above = Some(Above::Drop(parent.index));
                 continue;
             }
             if parent.is_none() && own.level > 0 && items.len() == 1 {
                 // The other one of its two children.
-                let index = usize::from(items.skip == Some(0));
-                let joined = matches!(above, Above::Join(_));
+                let index = usize::from(items.skip == (0, 1));
+                let joined = matches!(above, Some(Above::Join(_)));
                 change.root =
                     Some(self.succeed(root, &stop, (side, at), index, joined, &mut change)?);
                 break;
             }
             let neighbors = parent.map_or(0, |p| p.count() - 1);
-            let settled = matches!(above, Above::Rekey(..)) || !items.is_sparse();
+            let settled = matches!(above, Some(Above::Rekey(..))) || !items.is_sparse();
             if settled || neighbors == 0 {
                 items.pack(0..items.len(), &header, None, &mut self.work.out[0]);
                 self.stage(own.address, 0)?;
                 break;
             }
             let Some(parent) = parent else { break };
-            let skip = items.skip;
+            let gone = items.skip;
+            // Nodes above a leaf only lose an entry here.
+            let new = if own.level == 0 {
+                (skip.start, adds)
+            } else {
+                (0, &[][..])
+            };
 
             // Take in the block before, or after the first one.
             let mine = parent.index;
@@ -692,12 +831,13 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editor<'_, '_, '_, '_,
             let mut both = Items {
                 shape,
                 parts: [(page, stop.count()), theirs],
-                skip,
-                add: None,
+                skip: gone,
+                add: new,
             };
             let (left, right) = if other < mine {
                 both.parts.swap(0, 1);
-                both.skip = both.skip.map(|i| i + near.count());
+                both.skip.0 += near.count();
+                both.add.0 += near.count();
                 (&near, &stop)
             } else {
                 (&stop, &near)
@@ -710,7 +850,7 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editor<'_, '_, '_, '_,
                 let from_path = (other < mine).then_some((side, at));
                 self.retire(root, right, from_path)?;
                 change.removed += 1;
-                above = Above::Join(mine.max(other));
+                above = Some(Above::Join(mine.max(other)));
             } else {
                 let cut = both.middle();
                 let next = self.header::<K>(root.owner(), right.envelope.address, own.level);
@@ -720,10 +860,10 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editor<'_, '_, '_, '_,
                 both.pack(cut..count, &next, None, more);
                 self.stage(left.envelope.address, 0)?;
                 self.stage(right.envelope.address, 1)?;
-                above = Above::Rekey(mine.max(other), first);
+                above = Some(Above::Rekey(mine.max(other), first));
             }
         }
-        Ok(Some(change))
+        Ok(change)
     }
 
     /// The new root in place of the old one `stop`, which keeps only the child
@@ -759,5 +899,9 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editor<'_, '_, '_, '_,
     }
 }
 
-// No item takes more than half of a leaf, which `Items::middle` relies on.
+// No item takes more than half of a leaf, which `Items::middle` relies on, and
+// two blocks hold a full one with everything that one change adds: a mapping
+// item of 64 blocks and the headers of two more parts.
 const _: () = assert!(2 * (SLOT + 10 + super::dir::MAX_NAME) <= BODY);
+const EXTENT: usize = SLOT + ITEM_HEADER + DIGEST * MAX_DIGEST_BLOCKS as usize;
+const _: () = assert!(2 * EXTENT <= BODY && 2 * EXTENT + 2 * (SLOT + ITEM_HEADER) <= BODY);

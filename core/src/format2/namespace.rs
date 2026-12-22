@@ -123,7 +123,7 @@ impl Payload {
 impl InodeRecord {
     /// One more change at `now`. A directory whose names change also gets a new
     /// modification time. The counter only has to differ, so it may wrap.
-    fn stamp(&mut self, now: Timestamp, contents: bool) {
+    pub(crate) fn stamp(&mut self, now: Timestamp, contents: bool) {
         self.change = self.change.wrapping_add(1);
         self.ctime = now;
         if contents {
@@ -177,7 +177,7 @@ fn tree_of(record: &InodeRecord) -> (Root<Directory>, bool) {
     }
 }
 
-const fn check_time(now: Timestamp) -> bool {
+pub(crate) const fn check_time(now: Timestamp) -> bool {
     now.nanoseconds < 1_000_000_000
 }
 
@@ -267,7 +267,7 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editing<'_, '_, '_, '_
     }
 
     /// End an operation. After a failure its part of the plan is no use.
-    fn finish<T>(&mut self, mark: &Mark, result: Outcome<T, D>) -> Outcome<T, D> {
+    pub(crate) fn finish<T>(&mut self, mark: &Mark, result: Outcome<T, D>) -> Outcome<T, D> {
         match result {
             Ok(value) => {
                 self.ledger.complete(self.plan, mark);
@@ -284,7 +284,7 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editing<'_, '_, '_, '_
     /// the committed state is wrong, unless the caller has staged something
     /// itself. Then `ask` has to find the damage in the committed state. It
     /// may use all working pages.
-    fn damaged(
+    pub(crate) fn damaged(
         &mut self,
         error: Error,
         ask: impl FnOnce(&mut View<'_, D>, &mut Workspace) -> Outcome<Judged<()>, D>,
@@ -306,7 +306,7 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editing<'_, '_, '_, '_
     /// Change an inode record in place. A change that a directory's numbers do
     /// not allow is held against its tree. `child` may be a subdirectory that
     /// shows a link.
-    fn update(
+    pub(crate) fn update(
         &mut self,
         number: u64,
         child: Option<u64>,

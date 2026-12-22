@@ -39,6 +39,7 @@ use super::{
         writer::{Commit, CommitOrder, GroupWriter, Transaction, Trigger, WriteError},
     },
     layout::{BITS_PER_BITMAP_BLOCK as BITS, SUMMARY_ENTRIES_PER_BLOCK as PER_SUMMARY},
+    mapping::State as Mapped,
     tree::{BlockClaim, Evidence, ExtentClaim, names_committed},
     view::{Staged, Stamp, View, ViewError, ViewStamp},
 };
@@ -319,7 +320,8 @@ pub enum PlanError<E> {
     Unused {
         block: u64,
     },
-    /// Data for a block that this plan did not allocate for data.
+    /// Data for a block that this plan has neither allocated for data nor
+    /// converted, or whose new content is not at hand.
     Data {
         block: u64,
     },
@@ -343,6 +345,21 @@ pub struct PlanStorage<'a, P: Pages + ?Sized> {
     pub homes: &'a mut [u64],
     /// One slot per released extent.
     pub freed: &'a mut [(u64, u32)],
+    /// One slot per existing unwritten extent that gets its first data.
+    pub converted: &'a mut [(u64, u32)],
+    /// One slot per extent that moves to another logical block.
+    pub moved: &'a mut [Moved],
+}
+
+/// Where the committed state maps an extent that a plan has moved inside its
+/// file. Keyed by the physical blocks, so that splits, joins and changes of the
+/// representation do not affect it. Plan storage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Moved {
+    start: u64,
+    blocks: u32,
+    /// The logical block of `start` before the plan.
+    logical: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -366,6 +383,8 @@ pub struct Plan<'a, P: Pages + ?Sized> {
     storage: PlanStorage<'a, P>,
     images: usize,
     freed: usize,
+    converted: usize,
+    moved: usize,
     limit: usize,
     promised: [u64; PURPOSES],
     used: [u64; PURPOSES],
@@ -383,6 +402,37 @@ pub(crate) struct Mark {
     promised: [u64; PURPOSES],
     used: [u64; PURPOSES],
     runs: usize,
+    /// Entries of both tables, and the length of the last one, which can grow.
+    freed: (usize, u32),
+    converted: (usize, u32),
+}
+
+/// Add an extent to a table, or to its last entry if that ends where it starts.
+fn append(table: &mut [(u64, u32)], count: &mut usize, start: u64, blocks: u32) -> bool {
+    if let Some(last) = table[..*count].last_mut()
+        && last.0 + u64::from(last.1) == start
+        && let Some(sum) = last.1.checked_add(blocks)
+    {
+        last.1 = sum;
+        return true;
+    }
+    let Some(slot) = table.get_mut(*count) else {
+        return false;
+    };
+    *slot = (start, blocks);
+    *count += 1;
+    true
+}
+
+fn table_mark(table: &[(u64, u32)], count: usize) -> (usize, u32) {
+    (count, table[..count].last().map_or(0, |l| l.1))
+}
+
+fn table_rewind(table: &mut [(u64, u32)], (count, last): (usize, u32)) -> usize {
+    if let Some(entry) = table[..count].last_mut() {
+        entry.1 = last;
+    }
+    count
 }
 
 /// An unfinished search. It continues only while nothing that it has seen
@@ -473,6 +523,55 @@ impl<P: Pages + ?Sized> Plan<'_, P> {
     /// Free slots for released extents.
     pub(crate) fn release_slots(&self) -> usize {
         self.storage.freed.len() - self.freed
+    }
+
+    /// Free slots for converted extents.
+    pub(crate) fn conversion_slots(&self) -> usize {
+        self.storage.converted.len() - self.converted
+    }
+
+    /// Existing unwritten extents that this plan may write.
+    pub fn converted(&self) -> &[(u64, u32)] {
+        &self.storage.converted[..self.converted]
+    }
+
+    /// The logical block at which the committed state maps `block`, if a claim
+    /// has recorded that the plan moved it.
+    fn origin(&self, block: u64) -> Option<u64> {
+        let moved = self.storage.moved[..self.moved].iter();
+        let inside = |m: &&Moved| overlap(m.start, m.blocks, block, 1);
+        moved
+            .into_iter()
+            .find(inside)
+            .map(|m| m.logical + (block - m.start))
+    }
+
+    /// Staged mapping leaves and staged bitmap blocks.
+    pub(crate) fn tally(&self) -> (usize, usize) {
+        let (mut leaves, mut bitmaps) = (0, 0);
+        for page in (0..self.images).filter_map(|i| self.storage.pages.page(i)) {
+            leaves += usize::from(page[..8] == Magic::Extent.bytes() && page[36] == 0);
+            bitmaps += usize::from(page[..8] == Magic::Bitmap.bytes());
+        }
+        (leaves, bitmaps)
+    }
+
+    /// What identifies the plan for as long as it lives.
+    pub(crate) const fn key(&self) -> ViewStamp {
+        ViewStamp {
+            base: self.stamp,
+            plan: Some((self.id, 0)),
+        }
+    }
+
+    /// Whether an operation has failed between its changes.
+    pub(crate) fn is_spoiled(&self) -> bool {
+        self.state == State::Unfinished
+    }
+
+    /// Whether the plan has staged a version of bitmap block `k`.
+    pub(crate) fn has_bitmap(&self, k: u64, context: &Context) -> bool {
+        self.slot(context.group.bitmap_start() + k).is_some()
     }
 
     /// An operation failed between its changes.
@@ -784,6 +883,8 @@ impl<'a> Allocator<'a> {
             storage,
             images: 0,
             freed: 0,
+            converted: 0,
+            moved: 0,
             limit: 0,
             promised: [0; PURPOSES],
             used: [0; PURPOSES],
@@ -1064,19 +1165,21 @@ impl<'a> Allocator<'a> {
     }
 
     /// The state to return to if the next operation is refused.
-    pub(crate) const fn mark<Q: Pages + ?Sized>(&self, plan: &Plan<'_, Q>) -> Mark {
+    pub(crate) fn mark<Q: Pages + ?Sized>(&self, plan: &Plan<'_, Q>) -> Mark {
         Mark {
             images: plan.images,
             limit: plan.limit,
             promised: plan.promised,
             used: plan.used,
             runs: self.count,
+            freed: table_mark(plan.storage.freed, plan.freed),
+            converted: table_mark(plan.storage.converted, plan.converted),
         }
     }
 
-    /// Undo a promise and the allocations made since `mark`. Nothing else may
-    /// have changed the plan, and nobody else the ledger. Earlier operations
-    /// of the plan stay.
+    /// Undo a promise, the allocations, the releases and the conversions made
+    /// since `mark`. Nothing else may have changed the plan, and nobody else the
+    /// ledger. Earlier operations of the plan stay.
     pub(crate) fn rewind<P: Pages + ?Sized, Q: Pages + ?Sized>(
         &mut self,
         writer: &GroupWriter<'_, '_, P>,
@@ -1087,6 +1190,8 @@ impl<'a> Allocator<'a> {
         // New bitmap images are dropped with their bits. In an older one the
         // bits are cleared again.
         plan.images = mark.images;
+        plan.freed = table_rewind(plan.storage.freed, mark.freed);
+        plan.converted = table_rewind(plan.storage.converted, mark.converted);
         let sequence = plan.sequence;
         for r in &self.reserved[mark.runs..self.count] {
             let first = r.start - group.start();
@@ -1153,7 +1258,7 @@ impl<'a> Allocator<'a> {
         let own = |r: &Reserved| r.plan == plan.id && overlap(r.start, r.blocks, block, 1);
         let run = self.reserved[..self.count].iter().position(own);
         if let Some(i) = run {
-            self.give_back(writer, plan, i, block)?;
+            self.give_back(writer, plan, i, block, 1)?;
         }
         if let Some(i) = plan.slot(block) {
             let last = plan.images - 1;
@@ -1174,23 +1279,53 @@ impl<'a> Allocator<'a> {
         self.release(device, writer, plan, Evidence::Block(&claim))
     }
 
-    /// Free one block of run `i`, which `plan` has allocated.
+    /// Free slots for runs of open plans.
+    pub(crate) fn run_slots(&self) -> usize {
+        self.reserved.len() - self.count
+    }
+
+    /// Give data blocks back that `plan` has allocated and that no mapping names
+    /// any more. They are free again at once. May take one slot for a run.
+    pub(crate) fn cancel<E, P: Pages + ?Sized, Q: Pages + ?Sized>(
+        &mut self,
+        writer: &GroupWriter<'_, '_, P>,
+        plan: &mut Plan<'_, Q>,
+        start: u64,
+        blocks: u32,
+    ) -> Result<(), PlanError<E>> {
+        self.open(writer, plan)?;
+        let end = start + u64::from(blocks);
+        let mut at = start;
+        while at < end {
+            let own = |r: &Reserved| r.plan == plan.id && overlap(r.start, r.blocks, at, 1);
+            let Some(i) = self.reserved[..self.count].iter().position(own) else {
+                return Err(PlanError::Data { block: at });
+            };
+            let run = self.reserved[i];
+            let stop = end.min(run.start + u64::from(run.blocks));
+            self.give_back(writer, plan, i, at, (stop - at) as u32)?;
+            at = stop;
+        }
+        Ok(())
+    }
+
+    /// Free `blocks` blocks from `block` on of run `i`, which `plan` has
+    /// allocated.
     fn give_back<E, P: Pages + ?Sized, Q: Pages + ?Sized>(
         &mut self,
         writer: &GroupWriter<'_, '_, P>,
         plan: &mut Plan<'_, Q>,
         i: usize,
         block: u64,
+        blocks: u32,
     ) -> Result<(), PlanError<E>> {
         let run = self.reserved[i];
-        let (before, after) = (
-            block - run.start,
-            run.start + u64::from(run.blocks) - block - 1,
-        );
+        let end = block + u64::from(blocks);
+        let (before, after) = (block - run.start, run.start + u64::from(run.blocks) - end);
         if before != 0 && after != 0 {
             check_table(Resource::Records, self.reserved.len(), self.count + 1)?;
             self.reserved[self.count] = Reserved {
-                start: block + 1,
+                start: end,
                 blocks: after as u32,
                 ..run
             };
@@ -1199,22 +1334,23 @@ impl<'a> Allocator<'a> {
         } else if before != 0 {
             self.reserved[i].blocks = before as u32;
         } else if after != 0 {
-            self.reserved[i].start = block + 1;
+            self.reserved[i].start = end;
             self.reserved[i].blocks = after as u32;
         } else {
             self.reserved.copy_within(i + 1..self.count, i);
             self.count -= 1;
         }
         self.runs += 1;
-        plan.used[run.purpose as usize] -= 1;
+        plan.used[run.purpose as usize] -= u64::from(blocks);
         plan.edits += 1;
         let group = writer.context().group;
         let at = block - group.start();
+        // A run lies inside one bitmap block.
         let slot = plan.slot(group.bitmap_start() + at / BITS);
         let sequence = plan.sequence;
         if let Some(i) = slot {
             let page = plan.page(i)?;
-            assign(page, at % BITS, 1, false);
+            assign(page, at % BITS, blocks.into(), false);
             restamp(page, sequence);
         }
         Ok(())
@@ -1468,25 +1604,137 @@ impl<'a> Allocator<'a> {
         Ok(())
     }
 
-    /// Not public: the bits alone cannot say who owns a block.
-    fn release<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized>(
+    /// Let the plan write data into an existing unwritten extent, or a part of
+    /// it, that a mapping item names. The blocks keep their bits, so no bitmap
+    /// block is logged. The commit accepts data for blocks that the plan has
+    /// allocated or converted, and the writer accepts only data that a new item
+    /// names.
+    pub fn convert_extent<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized>(
         &mut self,
         device: &mut D,
         writer: &GroupWriter<'_, '_, P>,
         plan: &mut Plan<'_, Q>,
-        claim: Evidence<'_>,
+        claim: &ExtentClaim,
     ) -> Result<(), PlanError<D::Error>> {
+        self.convert(device, writer, plan, claim)?;
+        plan.foreign = true;
+        Ok(())
+    }
+
+    pub(crate) fn convert<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized>(
+        &mut self,
+        device: &mut D,
+        writer: &GroupWriter<'_, '_, P>,
+        plan: &mut Plan<'_, Q>,
+        claim: &ExtentClaim,
+    ) -> Result<(), PlanError<D::Error>> {
+        let evidence = Evidence::Extent(claim);
+        let (start, blocks) = evidence.range();
+        // Written blocks change by copy on write only.
+        if claim.state() != Mapped::Unwritten {
+            return Err(PlanError::Data { block: start });
+        }
+        let end = self.unused(writer, plan, &evidence)?;
+        let group = writer.context().group;
+        let spans = Spans {
+            next: start - group.start(),
+            end: end - group.start(),
+        };
+        for span in spans {
+            self.check_set(device, writer, plan, &evidence, span)?;
+        }
+        let mut count = plan.converted;
+        if !append(plan.storage.converted, &mut count, start, blocks) {
+            return check_table(Resource::Records, plan.converted, plan.converted + 1);
+        }
+        plan.converted = count;
+        plan.edits += 1;
+        Ok(())
+    }
+
+    /// Record where the committed state maps an extent before the plan gives it
+    /// another logical block in the same file. The claim comes from the committed
+    /// state or from the plan's current view, and must be recorded before the
+    /// move. Blocks that have moved before keep their first record. A later
+    /// failed check of the bitmap then finds the committed owner. The record only
+    /// says where to look; the committed state decides.
+    pub fn relocate_extent<E, P: Pages + ?Sized, Q: Pages + ?Sized>(
+        &mut self,
+        writer: &GroupWriter<'_, '_, P>,
+        plan: &mut Plan<'_, Q>,
+        claim: &ExtentClaim,
+    ) -> Result<(), PlanError<E>> {
+        let evidence = Evidence::Extent(claim);
+        let (start, _) = evidence.range();
+        self.open(writer, plan)?;
+        plan.accepts(&claim.stamp)?;
+        let end = self.inside(writer, &evidence)?;
+        // Count first, so that a full table changes nothing.
+        for store in [false, true] {
+            let (mut at, mut count) = (start, plan.moved);
+            while at < end {
+                let known = plan.storage.moved[..plan.moved].iter();
+                let next = known
+                    .filter(|m| m.start + u64::from(m.blocks) > at)
+                    .min_by_key(|m| m.start);
+                let stop = match next {
+                    Some(m) if m.start <= at => {
+                        at = m.start + u64::from(m.blocks);
+                        continue;
+                    }
+                    Some(m) => end.min(m.start),
+                    None => end,
+                };
+                check_table(Resource::Records, plan.storage.moved.len(), count + 1)?;
+                if store {
+                    plan.storage.moved[count] = Moved {
+                        start: at,
+                        blocks: (stop - at) as u32,
+                        logical: claim.logical() + (at - start),
+                    };
+                }
+                count += 1;
+                at = stop;
+            }
+            if store {
+                plan.moved = count;
+            }
+        }
+        plan.edits += 1;
+        plan.foreign = true;
+        Ok(())
+    }
+
+    /// The end of a claimed range, if it lies in the dynamic area.
+    fn inside<E, P: Pages + ?Sized>(
+        &self,
+        writer: &GroupWriter<'_, '_, P>,
+        claim: &Evidence<'_>,
+    ) -> Result<u64, PlanError<E>> {
+        let (start, blocks) = claim.range();
+        let group = writer.context().group;
+        start
+            .checked_add(blocks.into())
+            .filter(|end| blocks != 0 && group.is_dynamic(start) && *end <= group.end())
+            .ok_or(PlanError::Release {
+                block: start,
+                reason: ReleaseError::Range,
+            })
+    }
+
+    /// Check that a claimed range is current, inside the group, and that no plan
+    /// has released, allocated or staged any of it. Returns its end.
+    fn unused<E, P: Pages + ?Sized, Q: Pages + ?Sized>(
+        &mut self,
+        writer: &GroupWriter<'_, '_, P>,
+        plan: &Plan<'_, Q>,
+        claim: &Evidence<'_>,
+    ) -> Result<u64, PlanError<E>> {
         self.open(writer, plan)?;
         plan.accepts(claim.stamp())?;
         let (start, blocks) = claim.range();
-        let group = writer.context().group;
+        let end = self.inside(writer, claim)?;
         let refuse = |block, reason| Err(PlanError::Release { block, reason });
-        let end = start
-            .checked_add(blocks.into())
-            .filter(|end| blocks != 0 && group.is_dynamic(start) && *end <= group.end());
-        let Some(end) = end else {
-            return refuse(start, ReleaseError::Range);
-        };
         let hits = |&&(s, b): &&(u64, u32)| overlap(s, b, start, blocks);
         if let Some(&(s, _)) = plan.released().iter().find(hits) {
             return refuse(s.max(start), ReleaseError::Twice);
@@ -1502,7 +1750,26 @@ impl<'a> Allocator<'a> {
         if let Some(&home) = staged.iter().find(|h| (start..end).contains(h)) {
             return refuse(home, ReleaseError::Staged);
         }
-        check_table(Resource::Records, plan.storage.freed.len(), plan.freed + 1)?;
+        Ok(end)
+    }
+
+    /// Not public: the bits alone cannot say who owns a block.
+    pub(crate) fn release<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized>(
+        &mut self,
+        device: &mut D,
+        writer: &GroupWriter<'_, '_, P>,
+        plan: &mut Plan<'_, Q>,
+        claim: Evidence<'_>,
+    ) -> Result<(), PlanError<D::Error>> {
+        let end = self.unused(writer, plan, &claim)?;
+        let (start, blocks) = claim.range();
+        let group = writer.context().group;
+        // An extent that continues the last one shares its slot.
+        let next = plan.released().last().map(|l| l.0 + u64::from(l.1));
+        let sum = plan.released().last().and_then(|l| l.1.checked_add(blocks));
+        let joins = matches!(claim, Evidence::Extent(_)) && next == Some(start) && sum.is_some();
+        let slots = plan.freed + usize::from(!joins);
+        check_table(Resource::Records, plan.storage.freed.len(), slots)?;
 
         let spans = Spans {
             next: start - group.start(),
@@ -1524,8 +1791,12 @@ impl<'a> Allocator<'a> {
             self.check_set(device, writer, plan, &claim, span)?;
             plan.stage_bitmap(group.bitmap_start() + span.0, &self.buffers.bitmap)?;
         }
-        plan.storage.freed[plan.freed] = (start, blocks);
-        plan.freed += 1;
+        if joins {
+            plan.storage.freed[plan.freed - 1].1 += blocks;
+        } else {
+            plan.storage.freed[plan.freed] = (start, blocks);
+            plan.freed += 1;
+        }
         plan.edits += 1;
         Ok(())
     }
@@ -1560,7 +1831,8 @@ impl<'a> Allocator<'a> {
         );
         let block = group.start() + k * BITS + i;
         let own = claim.stamp().plan.is_some();
-        if !own || names_committed(&mut view, claim, block, &mut self.buffers.mask)? {
+        let origin = plan.origin(block);
+        if !own || names_committed(&mut view, claim, block, origin, &mut self.buffers.mask)? {
             writer.fault();
         }
         let home = group.bitmap_start() + k;
@@ -1707,7 +1979,9 @@ impl<'a> Allocator<'a> {
                 .iter()
                 .filter(own)
                 .any(|r| r.content == Content::Data && overlap(r.start, r.blocks, block, 1));
-            if !allocated {
+            let within = |f: &(u64, u32)| overlap(f.0, f.1, block, 1);
+            let converted = plan.converted().iter().any(within);
+            if !allocated && (!converted || plan.released().iter().any(within)) {
                 return Err(PlanError::Data { block });
             }
         }
