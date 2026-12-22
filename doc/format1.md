@@ -11,12 +11,15 @@ is recorded. On 2026-12-21 the owner accepted the
 clarifications. The owner also chose an epoch to retire discarded history
 and an install floor to cover installation, and set the policy for journal
 damage after acknowledgement ([A1 decisions](#a1-decisions)). META2a's
-provisional codecs are written and await review. They follow three rules
+provisional codecs and META2b's [formatter and journal 5](format2-journal.md)
+are merged. The codecs follow three rules
 that the owner confirmed on 2026-12-22 for the provisional codecs
 ([codec rules](#open-review-items)): the [summary count](#free-space) (S1), the
 [clean flag](#the-clean-flag) (T1) and a
 [sealed descriptor with an invalid body](#sealed-descriptor-with-an-invalid-body)
-(D1).
+(D1). On the same day the owner confirmed two rules from META2b: the
+[ring overlap](#descriptor-past-the-free-ring) refusal and the
+[summary read count](#recovery-bounds).
 The format is frozen only after codecs and golden vectors confirm the
 layout, a reviewed mechanism meets the damage policy (Q6), and a
 tail-fallback policy is documented with restart evidence (Q7). Until then a review may still
@@ -1283,7 +1286,7 @@ Other blocks at the expected position keep their own rules:
 | Read I/O error | Recovery stops with a typed I/O error, writes nothing and may be retried. It is neither an end of the ring nor a failed check |
 | Valid successor whose own images or data later fail | It still proves that its predecessor was followed. The successor is then judged independently under the [decision table](#decision-for-a-transaction): by its own coverage, successor and evidence, and not by the outcome of its predecessor. Example: `t` and `t + 1` are durable, the floor covers `t + 1`, and only `t + 1`'s external `DATA_CHECK` data is damaged. Then `t + 1` installs with the affected reads returning `EIO`. A failed journal image of `t + 1` refuses. If `t + 2` follows `t + 1`, external damage to `t + 1` still installs it with `EIO` |
 | Current-epoch chain conflict | Refuse |
-| Valid successor that needs more ring positions than are left | *Proposed, owner confirmation open:* refuse, [ring overlap](#descriptor-past-the-free-ring) |
+| Valid successor that needs more ring positions than are left | *Confirmed by the owner on 2026-12-22:* refuse, [ring overlap](#descriptor-past-the-free-ring) |
 
 The table applies at a valid ring position. A cursor outside
 `[s + 3, s + 1 + J)`, the `R = J - 2` ring positions, or outside the group is an error of the caller. It is
@@ -1329,9 +1332,8 @@ section leaves open. Hybrid stays disabled.
 
 #### Descriptor past the free ring
 
-*Proposed by META2b on 2026-12-22. The PR #44 review of the same day
-accepts the behavior. The owner has not confirmed it, so it stays a
-proposal.* Let `R = J - 2`. Let `U` be the forward offset, in ring
+*Confirmed by the owner on 2026-12-22 for provisional format 2, as reviewed
+in PR #44 at `6ebd213`.* Let `R = J - 2`. Let `U` be the forward offset, in ring
 positions, from the selected tail's next position to the descriptor under
 check, before any reduction modulo `R`. A descriptor with `n` entries there
 needs `1 + n` positions, and `R - U` are left. A block that passed every
@@ -1349,8 +1351,9 @@ Only the first is accepted, but the block after the second lies at
 `U = 502`. A successor with 8 images needs 9 positions and has 8. Counting
 the accepted prefix alone would leave 259 and miss the contradiction.
 
-- The group refuses. The typed refusal names the position, the sequence and
-  the required and remaining positions.
+- The group refuses before the fence, with zero writes and zero flushes. The
+  typed refusal names the position, the sequence and the required and
+  remaining positions.
 - The descriptor itself is read. The check comes before any memory is
   charged for its transaction and before any of its images or data is read.
   Once a scan reaches this descriptor, the result does not depend on the
@@ -2351,8 +2354,8 @@ summary pages that cover at least one installed bitmap block, so
 `H <= min(bitmap images, S)` with `S = ceil(M / 1,007)`. A successful
 installation reads and writes exactly `H` summary pages.
 
-*Correction proposed by META2b on 2026-12-22, accepted in the PR #44 review
-and not yet confirmed by the owner.* The earlier text gave only that count.
+*Correction confirmed by the owner on 2026-12-22 for provisional format 2,
+as reviewed in PR #44 at `6ebd213`.* The earlier text gave only that count.
 A summary is not logged, so an interrupted installation can leave a torn
 page, which cannot be patched. It is rebuilt from the bitmap.
 Let `m_j` be the number of bitmap blocks that page `j` covers and `u_j` the
@@ -2361,7 +2364,9 @@ those `u_j` from the retained images, the newest version of each, and reads
 the other homes. The additional reads are the sum of `m_j - u_j` over the
 damaged pages among the `H`. A touched page has `u_j >= 1`, so this is at
 most 1,006 reads for each. A damaged page that no installed bitmap block
-touches is neither read nor repaired. The check needs no table: one page
+touches is neither read nor repaired. A bitmap home that fails its check
+during a rebuild stops recovery in phase 2
+([what the next run sees](#decision-for-a-transaction)). The check needs no table: one page
 holds the summary, one the bitmap home, and one bit per entry fits in the
 fixed pages.
 

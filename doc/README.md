@@ -158,7 +158,7 @@ The [mainline track](roadmap.md#mainline-track) has its [fstests
 baseline](fstests1.md). The FORMAT1 implementation stages have begun:
 META2a's [provisional codecs](format2-codecs.md) encode and decode format 2
 blocks, and META2b adds a [formatter and journal 5](format2-journal.md) in
-the simulator, which await review. Nothing mounts format 2, and known
+the simulator. Nothing mounts format 2, and known
 journal damage cases stay open. The owner accepted the
 [checksum coverage](format1.md#checksum-coverage) correction and
 [amendment A1](format1.md#a1-review-follow-up) before this stage began.
