@@ -110,11 +110,21 @@ pub fn session<D: BlockDevice, R>(
     ctx: &Context,
     f: impl FnOnce(&mut D, &mut Writer<'_>, &mut Allocator<'_>) -> R,
 ) -> Result<(Classification, R), RecoverError<D::Error>> {
+    session_with(device, ctx, 64, f)
+}
+
+/// The same with a ledger for `runs` new runs of open plans.
+pub fn session_with<D: BlockDevice, R>(
+    device: &mut D,
+    ctx: &Context,
+    runs: usize,
+    f: impl FnOnce(&mut D, &mut Writer<'_>, &mut Allocator<'_>) -> R,
+) -> Result<(Classification, R), RecoverError<D::Error>> {
     let mut memory = Memory::new(ctx);
     let recovery = recover(device, ctx, &mut memory.storage())?;
     let (storage, held) = memory.split();
     let mut writer = GroupWriter::new(recovery.admission, storage, held);
-    let mut desk = Desk::new(64);
+    let mut desk = Desk::new(runs);
     let mut ledger = desk.open(&mut writer);
     let result = f(device, &mut writer, &mut ledger);
     Ok((recovery.classification, result))

@@ -61,6 +61,15 @@ pub const JUNK: u8 = 0xd7;
 /// A new group of about `dynamic` blocks with files 2 to `files + 1`, at rest.
 /// All free blocks hold [`JUNK`].
 pub fn started(dynamic: u64, mode: Mode, files: u64) -> (Image, Context) {
+    let (image, ctx) = clean(dynamic, mode, files);
+    let used = state_of(&image, &ctx).used;
+    let free = (ctx.group.data_start()..ctx.group.end()).filter(|b| !used.contains(b));
+    let junk: Vec<_> = free.map(|b| (b, [JUNK; 4096])).collect();
+    (store(&image, &junk), ctx)
+}
+
+/// The same with free blocks of zeros, for groups of any size.
+pub fn clean(dynamic: u64, mode: Mode, files: u64) -> (Image, Context) {
     let (image, ctx) = volume(2 + 515 + dynamic, mode.integrity);
     let ((), image) = on(&image, &ctx, mode.order, |w| {
         for i in 0..files {
@@ -69,10 +78,7 @@ pub fn started(dynamic: u64, mode: Mode, files: u64) -> (Image, Context) {
         }
         w.checkpoint();
     });
-    let used = state_of(&image, &ctx).used;
-    let free = (ctx.group.data_start()..ctx.group.end()).filter(|b| !used.contains(b));
-    let junk: Vec<_> = free.map(|b| (b, [JUNK; 4096])).collect();
-    (store(&image, &junk), ctx)
+    (image, ctx)
 }
 
 /// One chunk of an operation. Returns the bytes done.
@@ -114,6 +120,9 @@ pub struct Bench<'b, 'w, 'a, 'l, D> {
 pub struct Most {
     pub images: usize,
     pub data: usize,
+    /// Staged mapping leaves and bitmap blocks.
+    pub leaves: usize,
+    pub bitmaps: usize,
 }
 
 /// Use the files of an image, then lose power.
@@ -222,6 +231,8 @@ where
                 self.last = Most {
                     images: plan.images(),
                     data: data.len(),
+                    leaves: plan.tally().0,
+                    bitmaps: plan.tally().1,
                 };
                 self.most.images = self.most.images.max(plan.images());
                 self.most.data = self.most.data.max(data.len());
@@ -311,11 +322,6 @@ where
         for op in ops {
             model.apply(op, op.length(), sequence);
         }
-    }
-
-    /// A namespace operation in a plan of its own.
-    pub fn name(&mut self, op: &Op) {
-        self.w.run(op).unwrap();
     }
 
     /// Hold the acknowledged state and the answers of all files against the

@@ -94,7 +94,7 @@ pub fn cases() -> Vec<Case> {
 }
 
 /// The group before a case, at rest and with a cold cache.
-fn prepared(case: &Case, mode: Mode) -> (Image, Context) {
+pub fn prepared(case: &Case, mode: Mode) -> (Image, Context) {
     let (image, ctx) = started(700, mode, 1);
     let ((), image) = with(&image, &ctx, mode, |b| {
         b.batch_all(2, &case.before);

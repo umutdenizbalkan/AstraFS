@@ -35,7 +35,7 @@ pub enum Shape {
 }
 
 impl Shape {
-    const fn key(&self) -> u64 {
+    pub const fn key(&self) -> u64 {
         match self {
             Self::Leaf(key, _) | Self::Node(key, _) => *key,
         }

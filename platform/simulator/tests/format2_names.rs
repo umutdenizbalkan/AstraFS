@@ -30,6 +30,9 @@ mod counters;
 mod crash;
 #[path = "format2_names/deep.rs"]
 mod deep;
+#[allow(dead_code)]
+#[path = "format2_files/graft.rs"]
+mod graft;
 #[path = "format2_names/model.rs"]
 mod model;
 #[path = "format2_names/plant.rs"]

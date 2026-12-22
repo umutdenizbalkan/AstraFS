@@ -51,7 +51,7 @@ fn model(keys: &[u64], key: u64) -> Option<u64> {
     keys.iter().copied().filter(|k| *k <= key).max()
 }
 
-const NEST: u64 = 570;
+pub const NEST: u64 = 570;
 
 /// Two leaves below two nodes with one child each. The gap below the right
 /// one is 20 at the root and 21 in the node.
@@ -75,7 +75,7 @@ fn nested(
     ]
 }
 
-const GAPS: [u64; 4] = [0, 20, 0, 21];
+pub const GAPS: [u64; 4] = [0, 20, 0, 21];
 
 #[test]
 fn a_gap_at_two_levels_leads_to_the_subtree_before() {
@@ -279,7 +279,7 @@ fn a_failed_read_can_be_repeated() {
 
 /// Commit the nested tree as the mapping of inode 77. Without a checkpoint
 /// only the pins have it, and the homes stay empty.
-fn plant(
+pub fn plant(
     sim: &mut Simulator,
     writer: &mut Writer<'_>,
     ctx: &Context,
@@ -306,7 +306,7 @@ fn plant(
 
 /// Stage new versions of blocks that keep their addresses. The key leads to
 /// the old one, whose depth is the last value.
-fn stage(
+pub fn stage(
     sim: &mut Simulator,
     writer: &Writer<'_>,
     ledger: &mut Allocator<'_>,
@@ -326,7 +326,7 @@ fn stage(
     }
 }
 
-fn extent_at(view: &mut View<'_, Simulator>, ctx: &Context, key: u64) -> ExtentClaim {
+pub fn extent_at(view: &mut View<'_, Simulator>, ctx: &Context, key: u64) -> ExtentClaim {
     let mut pages = [[0; 4096]; 3];
     let mut cursor = Cursor::seek(view, &Extents::root(NEST, 2), key, &mut pages).unwrap();
     assert_eq!(Extents::raw(&cursor.next(view).unwrap().unwrap()), key);

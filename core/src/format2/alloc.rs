@@ -546,8 +546,16 @@ impl<P: Pages + ?Sized> Plan<'_, P> {
             .map(|m| m.logical + (block - m.start))
     }
 
+    /// Blocks for `purpose` that the operation since `mark` was promised and has
+    /// not used. What was left before it stays with the plan.
+    pub(crate) const fn spare(&self, mark: &Mark, purpose: Purpose) -> u64 {
+        let i = purpose as usize;
+        let left = self.promised[i] - self.used[i];
+        left.saturating_sub(mark.promised[i] - mark.used[i])
+    }
+
     /// Staged mapping leaves and staged bitmap blocks.
-    pub(crate) fn tally(&self) -> (usize, usize) {
+    pub fn tally(&self) -> (usize, usize) {
         let (mut leaves, mut bitmaps) = (0, 0);
         for page in (0..self.images).filter_map(|i| self.storage.pages.page(i)) {
             leaves += usize::from(page[..8] == Magic::Extent.bytes() && page[36] == 0);
@@ -1252,8 +1260,7 @@ impl<'a> Allocator<'a> {
         plan: &mut Plan<'_, Q>,
         claim: &BlockClaim,
     ) -> Result<(), PlanError<D::Error>> {
-        self.open(writer, plan)?;
-        plan.accepts(&claim.stamp)?;
+        self.check_taken(device, writer, plan, &Evidence::Block(claim))?;
         let block = claim.address();
         let own = |r: &Reserved| r.plan == plan.id && overlap(r.start, r.blocks, block, 1);
         let run = self.reserved[..self.count].iter().position(own);
@@ -1634,6 +1641,7 @@ impl<'a> Allocator<'a> {
         if claim.state() != Mapped::Unwritten {
             return Err(PlanError::Data { block: start });
         }
+        self.check_taken(device, writer, plan, &evidence)?;
         let end = self.unused(writer, plan, &evidence)?;
         let group = writer.context().group;
         let spans = Spans {
@@ -1722,6 +1730,32 @@ impl<'a> Allocator<'a> {
             })
     }
 
+    /// An open plan could allocate a block only because the bitmap called it free.
+    /// A tree that has had the block since before the plan contradicts that.
+    fn check_taken<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized>(
+        &mut self,
+        device: &mut D,
+        writer: &GroupWriter<'_, '_, P>,
+        plan: &Plan<'_, Q>,
+        claim: &Evidence<'_>,
+    ) -> Result<(), PlanError<D::Error>> {
+        self.open(writer, plan)?;
+        plan.accepts(claim.stamp())?;
+        if claim.generation() >= plan.sequence {
+            return Ok(());
+        }
+        let (start, blocks) = claim.range();
+        let taken = self.reserved[..self.count].iter();
+        let first = taken
+            .filter(|r| overlap(r.start, r.blocks, start, blocks))
+            .map(|r| r.start.max(start))
+            .min();
+        match first {
+            Some(block) => self.contradiction(device, writer, plan, claim, block),
+            None => Ok(()),
+        }
+    }
+
     /// Check that a claimed range is current, inside the group, and that no plan
     /// has released, allocated or staged any of it. Returns its end.
     fn unused<E, P: Pages + ?Sized, Q: Pages + ?Sized>(
@@ -1761,6 +1795,7 @@ impl<'a> Allocator<'a> {
         plan: &mut Plan<'_, Q>,
         claim: Evidence<'_>,
     ) -> Result<(), PlanError<D::Error>> {
+        self.check_taken(device, writer, plan, &claim)?;
         let end = self.unused(writer, plan, &claim)?;
         let (start, blocks) = claim.range();
         let group = writer.context().group;
@@ -1816,11 +1851,31 @@ impl<'a> Allocator<'a> {
         self.load(&mut view, k)?;
         self.stats.bitmap_reads += view.counts.reads;
         let clear = (bit..bit + count).find(|i| !is_set(&self.buffers.bitmap, *i));
-        let Some(i) = clear else {
-            return Ok(());
-        };
-        // A tree names a block that the bitmap calls free. That is damage
-        // unless only the plan's own edit names it.
+        match clear {
+            Some(i) => {
+                let block = group.start() + k * BITS + i;
+                self.contradiction(device, writer, plan, claim, block)
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// Judge a tree that names `block`, which the bitmap calls free. That is
+    /// damage unless only the plan's own edit names it.
+    fn contradiction<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized>(
+        &mut self,
+        device: &mut D,
+        writer: &GroupWriter<'_, '_, P>,
+        plan: &Plan<'_, Q>,
+        claim: &Evidence<'_>,
+        block: u64,
+    ) -> Result<(), PlanError<D::Error>> {
+        let group = writer.context().group;
+        let mut view = View::planned(device, writer, plan);
+        let (k, i) = (
+            (block - group.start()) / BITS,
+            (block - group.start()) % BITS,
+        );
         let error = Error::new(
             Structure::Bitmap,
             Field::Bits,
@@ -1829,7 +1884,6 @@ impl<'a> Allocator<'a> {
                 actual: 0,
             },
         );
-        let block = group.start() + k * BITS + i;
         let own = claim.stamp().plan.is_some();
         let origin = plan.origin(block);
         if !own || names_committed(&mut view, claim, block, origin, &mut self.buffers.mask)? {

@@ -5,13 +5,14 @@
 
 use crate::{
     bench::{MODES, Mode, name_in, started, step, survives, with},
+    graft::{Shape, graft},
     model::{BLOCK, FileOp},
     rig::Rng,
     world::Op,
 };
 use astrafs_core::format2::{
     names::NameError,
-    query::{FileError, OpenFile},
+    query::{FileError, Intent, Kind, OpenFile},
 };
 
 pub fn bytes(rng: &mut Rng, length: usize) -> Vec<u8> {
@@ -172,6 +173,21 @@ fn joined(mode: Mode, blocks: u64, rounds: u64, seed: u64) {
                     let mut out = vec![0xee; 30_000];
                     let n = files.read(Some(&*plan), file, from, &mut out)?;
                     assert!(out[..n] == model.bytes(from, 30_000), "{op:?} at {from}");
+                    let answer = files.map(Some(&*plan), file, from, 1, Intent::Report)?;
+                    assert!(file.is_current(&answer));
+                    let first = answer.offset / BLOCK;
+                    let last = (answer.offset + answer.length)
+                        .div_ceil(BLOCK)
+                        .min(blocks + 1);
+                    assert!((first..last).contains(&(from / BLOCK)));
+                    for at in first..last {
+                        let kind = match model.slots.get(&at) {
+                            None => Kind::Hole,
+                            Some(slot) if slot.written => Kind::Data,
+                            Some(_) => Kind::Unwritten,
+                        };
+                        assert_eq!(answer.kind, kind, "{op:?}: block {at}");
+                    }
                 }
                 done = (models, count);
                 if drop {
@@ -201,4 +217,95 @@ fn several_operations_in_one_plan() {
     joined(MODES[0], 40, rounds(300), 0x3c11);
     joined(MODES[1], 60, rounds(300), 0x3c12);
     joined(MODES[2], 60, rounds(300), 0x3c13);
+}
+
+/// A mapping of any legal shape: leaves of one to eight items, nodes with one to
+/// four children, separators anywhere between two items. Items pass the end of
+/// their leaf's keys where a separator allows it.
+fn any_shape(rng: &mut Rng, level: u64, first_block: u64) -> (Shape, u64) {
+    let mut logical = 0;
+    let mut physical = first_block;
+    let mut row = Vec::new();
+    // The first key of the items before.
+    let mut last = None;
+    for _ in 0..if level == 0 { 1 } else { 4 + rng.below(12) } {
+        let mut items = Vec::new();
+        for _ in 0..1 + rng.below(8) {
+            logical += [0, 0, 1, 3, 9][rng.below(5) as usize];
+            let blocks = 1 + rng.below(6);
+            physical += [0, 0, 1][rng.below(3) as usize];
+            items.push((logical, physical, blocks as u32, rng.below(3) > 0));
+            logical += blocks;
+            physical += blocks;
+        }
+        let low = last.map_or(0, |l| l + 1);
+        let key = items[0].0 - rng.below(items[0].0 - low + 1);
+        last = items.last().map(|i| i.0);
+        row.push((low, Shape::Leaf(key, items)));
+    }
+    for up in 1..=level {
+        let mut above = Vec::new();
+        while !row.is_empty() {
+            let take = if up == level {
+                row.len()
+            } else {
+                // The root needs two children in the end.
+                let spare = row.len() - usize::from(above.is_empty());
+                1 + rng.below(spare.clamp(1, 4) as u64) as usize
+            };
+            let own: Vec<_> = row.drain(..take).collect();
+            let (low, first) = (own[0].0, own[0].1.key());
+            let key = first - rng.below(first - low + 1);
+            let own = own.into_iter().map(|c| c.1).collect();
+            above.push((low, Shape::Node(key, own)));
+        }
+        row = above;
+    }
+    (row.remove(0).1, logical)
+}
+
+/// Trees of each height that no operation here has made, then operations on
+/// them with a full check after each.
+fn planted(mode: Mode, seed: u64) {
+    let mut rng = Rng(seed);
+    let (mut operations, mut most_images) = (0, 0);
+    for round in 0..rounds(64) {
+        let (image, ctx) = started(1500, mode, 1);
+        let level = round % 8;
+        let (shape, end) = any_shape(&mut rng, level, ctx.group.data_start() + 40);
+        let size = end * BLOCK - rng.below(2) * 1000;
+        let image = graft(&image, &ctx, 2, size, &shape, ctx.group.end() - 1);
+        let (state, image) = with(&image, &ctx, mode, |b| {
+            b.learn(2);
+            b.check_answers(2, true);
+            for _ in 0..10 {
+                let size = b.models[&2].size;
+                let op = random_op(&mut rng, end + 10, size);
+                b.checked(2, &op);
+                operations += 1;
+            }
+            most_images = most_images.max(b.most.images);
+            b.w.state()
+        });
+        survives(&image, &ctx, &state);
+    }
+    println!(
+        "PLANTED,{mode:?},seed={seed:#x},trees={},operations={operations},most images={most_images}",
+        rounds(64)
+    );
+}
+
+#[test]
+fn trees_of_any_legal_shape_plain() {
+    planted(MODES[0], 0x3c31);
+}
+
+#[test]
+fn trees_of_any_legal_shape_digests() {
+    planted(MODES[1], 0x3c32);
+}
+
+#[test]
+fn trees_of_any_legal_shape_data_check() {
+    planted(MODES[2], 0x3c33);
 }

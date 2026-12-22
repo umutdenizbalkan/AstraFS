@@ -6,6 +6,7 @@
 
 use crate::{
     desk::{Sheets, Writer},
+    graft::{Shape, graft},
     plant::{Plant, packed, record},
     rig::{Heap, mutations, poke},
     world::{Done, ORDERS, Op, PURPOSES, World, apply, at, attributes, fresh, name, on, recovered},
@@ -280,17 +281,14 @@ fn files_with_blocks_wait_for_reclamation() {
         r.size = 3;
         r.fork[..3].copy_from_slice(b"abc");
     });
-    let tree = with(3, |r| {
-        r.data_format = fork::TREE;
-        r.data_bytes = 16;
-        r.blocks = 1;
-        r.fork[..8].copy_from_slice(&700u64.to_le_bytes());
-    });
     plant.inodes.insert(2, inline);
     let lines = &mut plant.dirs.get_mut(&1).unwrap().0;
     lines.iter_mut().filter(|l| l.1 == 2).for_each(|l| l.2 = 10);
-    plant.inodes.insert(3, tree);
-    on(&plant.image(&new), &ctx, ORDERS[0], |w| {
+    // One block of data and one of the mapping tree.
+    let end = ctx.group.end();
+    let shape = Shape::Leaf(0, vec![(0, end - 1, 1, true)]);
+    let image = graft(&plant.image(&new), &ctx, 3, 4096, &shape, end - 2);
+    on(&image, &ctx, ORDERS[0], |w| {
         let data = NameError::Data { inode: 3 };
         refuse(w, &Op::Unlink(1, name(3, 8)), data);
         refuse(w, &Op::Rename(1, name(4, 8), 1, name(3, 8), true), data);

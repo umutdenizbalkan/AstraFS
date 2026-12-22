@@ -25,11 +25,21 @@ mod world;
 mod accept;
 #[path = "format2_files/bench.rs"]
 mod bench;
+#[path = "format2_files/costs.rs"]
+mod costs;
 #[path = "format2_files/crash.rs"]
 mod crash;
+#[path = "format2_files/damage.rs"]
+mod damage;
+#[path = "format2_files/forms.rs"]
+mod forms;
 #[path = "format2_files/generated.rs"]
 mod generated;
 #[path = "format2_files/graft.rs"]
 mod graft;
+#[path = "format2_files/limits.rs"]
+mod limits;
 #[path = "format2_files/model.rs"]
 mod model;
+#[path = "format2_files/refusals.rs"]
+mod refusals;

@@ -1002,6 +1002,13 @@ impl Evidence<'_> {
             Self::Extent(claim) => &claim.stamp,
         }
     }
+    /// The transaction that allocated the extent, or wrote the block last.
+    pub(crate) const fn generation(&self) -> u64 {
+        match self {
+            Self::Block(claim) => claim.envelope.generation,
+            Self::Extent(claim) => claim.allocation_generation,
+        }
+    }
     /// First block and length.
     pub(crate) const fn range(&self) -> (u64, u32) {
         match self {
@@ -1515,6 +1522,24 @@ impl<'b, K: Tree> Cursor<'b, K> {
         }
         Ok(most)
     }
+}
+
+/// Ownership evidence for item `index` in the data fork of `record`, which the
+/// caller has just read through `view`. A mapping in a tree has none here:
+/// [`Cursor::extent`] gives that.
+pub fn inline_extent<D: ReadBlocks>(
+    view: &View<'_, D>,
+    record: &InodeRecord,
+    index: usize,
+) -> Option<ExtentClaim> {
+    let Ok(FileMap::Inline) = extent_root(record) else {
+        return None;
+    };
+    let context = view.context();
+    let items = inline_of(record, view.horizon(), context).ok()?;
+    let item = *items.item(index, context)?.item();
+    let owner = (record.number, record.generation);
+    Some(ExtentClaim::of(view.stamp(), owner, None, true, &item))
 }
 
 impl Cursor<'_, Extents> {

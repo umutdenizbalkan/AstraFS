@@ -578,9 +578,13 @@ where
 
     /// Take up to `most` blocks in one run, as many as there are.
     fn obtain(&mut self, most: u32, purpose: Purpose, goal: u64) -> Outcome<Allocation, D> {
-        let mut most = most;
+        // A run cannot be longer than one bitmap block.
+        let mut most = most.min(BITS as u32);
+        // What an earlier run has left of its promise comes first.
+        let spare = self.e.plan.spare(&self.mark, purpose);
         loop {
-            let need = Need::images(0).with(purpose, most);
+            let more = u64::from(most).saturating_sub(spare) as u32;
+            let need = Need::images(0).with(purpose, more);
             match self.e.promise(&need) {
                 Ok(()) => break,
                 Err(
@@ -592,10 +596,10 @@ where
                     },
                 ) => {
                     let left = free.saturating_sub(promised.saturating_add(withheld));
-                    if left == 0 || left >= u64::from(most) {
+                    if left + spare == 0 || left >= u64::from(more) {
                         return Err(error.into());
                     }
-                    most = left as u32;
+                    most = (left + spare) as u32;
                 }
                 Err(PlanError::Budget { .. }) => {}
                 Err(error) => return Err(error.into()),

@@ -6,7 +6,7 @@
 //! holds what it finds against the bitmap and the counters.
 
 use crate::{
-    desk::{Sheets, Writer, session, volume},
+    desk::{Sheets, Writer, session_with, volume},
     rig::{Heap, peek},
 };
 use astrafs_core::{
@@ -161,7 +161,21 @@ pub fn open<D: BlockDevice, R>(
 where
     D::Error: core::fmt::Debug,
 {
-    session(device, ctx, |device, writer, ledger| {
+    open_with(device, ctx, order, 64, f)
+}
+
+/// The same with a ledger for `runs` new runs of open plans.
+pub fn open_with<D: BlockDevice, R>(
+    device: &mut D,
+    ctx: &Context,
+    order: CommitOrder,
+    runs: usize,
+    f: impl FnOnce(&mut World<'_, '_, '_, D>) -> R,
+) -> R
+where
+    D::Error: core::fmt::Debug,
+{
+    session_with(device, ctx, runs, |device, writer, ledger| {
         f(&mut World {
             device,
             writer,
