@@ -20,8 +20,8 @@ use super::{
     descriptor::{self, DataBudget, Descriptor, Detached, End, Expected, Kind, Successor},
     image::{self, DataBlock},
     storage::{
-        Damage, ImageRecord, Pages, Resource, ResourceError, Storage, TransactionRecord, Usage,
-        pending, put_pending,
+        self, Damage, ImageRecord, Pages, Record, Resource, ResourceError, Storage,
+        TransactionRecord, Usage, pending, put_pending, put_transaction,
     },
     tail::{PairError, Tail, TailSelection, select_tail},
 };
@@ -119,6 +119,28 @@ impl Classification {
     /// The tail publications that a writable recovery needs.
     pub const fn publications(&self) -> u64 {
         if self.needs_floor() { 2 } else { 1 }
+    }
+
+    /// Accepted transaction `ordinal`, counted from zero, in the record table
+    /// that this classification filled.
+    pub fn transaction(
+        &self,
+        records: &[Record],
+        context: &Context,
+        ordinal: usize,
+    ) -> Option<TransactionRecord> {
+        if ordinal >= self.transactions {
+            return None;
+        }
+        storage::transaction(records, ordinal, &self.tail, &context.group)
+    }
+
+    /// Accepted image `index` in ring order, from the same table.
+    pub fn image(&self, records: &[Record], index: usize) -> Option<ImageRecord> {
+        if index >= self.images {
+            return None;
+        }
+        records.get(index)?.image()
     }
 
     /// The counter check of the preflight. A diagnostic may report it.
@@ -515,10 +537,10 @@ impl<D: ReadBlocks, P: Pages + ?Sized> Scan<'_, '_, D, P> {
             sequence,
             position: header.position,
             checksum: following.chain,
-            first_image: self.images as u32,
-            images: count as u16,
-            data_count: header.data_count,
-            first_damage: self.damage as u32,
+            first_image: self.images,
+            images: count,
+            data_count: header.data_count.into(),
+            first_damage: self.damage,
             damage: 0,
         };
 
@@ -579,10 +601,11 @@ impl<D: ReadBlocks, P: Pages + ?Sized> Scan<'_, '_, D, P> {
             Ok(damaged) => damaged,
             Err(damage) => return Ok((Some(DiscardCause::Data(damage)), following, ahead)),
         };
-        self.storage.transactions[self.transactions] = TransactionRecord {
-            damage: damaged as u32,
+        let record = TransactionRecord {
+            damage: damaged,
             ..record
         };
+        put_transaction(self.storage.records, self.transactions, &record)?;
         self.transactions += 1;
         self.images += count;
         self.damage += damaged;
@@ -621,7 +644,7 @@ impl<D: ReadBlocks, P: Pages + ?Sized> Scan<'_, '_, D, P> {
         };
         let Storage {
             pages,
-            images,
+            records,
             buffers,
             ..
         } = &mut *self.storage;
@@ -639,7 +662,7 @@ impl<D: ReadBlocks, P: Pages + ?Sized> Scan<'_, '_, D, P> {
         {
             return Ok(Err((entry.home, error)));
         }
-        images[slot] = ImageRecord::new(&entry);
+        records[slot] = Record::from_image(&ImageRecord::new(&entry));
         if header.data_check && collector.error.is_none() {
             let shared = &mut buffers.shared;
             let result = image::for_each_item_in(

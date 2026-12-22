@@ -5,10 +5,9 @@
 
 use crate::{
     fixture::{Bytes, Op, Txn, Volume, content},
-    overlap::largest,
     rig::{
-        Heap, Memory, Split, commit, config, diagnose, formatted, mutations, peek, poke, reader,
-        reopen, reseal, ring_reads, selected, session, sole_tail,
+        Heap, Memory, commit, config, diagnose, formatted, mutations, peek, poke, reader, reopen,
+        reseal, selected, session, sole_tail,
     },
 };
 use astrafs_core::{
@@ -19,8 +18,7 @@ use astrafs_core::{
             recover::{RecoverError, recover},
             scan::{Retention, ScanError, StopReason, classify},
             storage::{
-                Exhausted, FIXED_BYTES, Limits, PENDING_BYTES, Pages, Resource, ResourceError,
-                TransactionRecord, Usage,
+                Exhausted, FIXED_BYTES, Limits, PENDING_BYTES, Pages, Reservation, Resource,
             },
             writer::{Clean, CommitOrder, GroupWriter},
         },
@@ -165,14 +163,11 @@ fn every_resource_refusal_precedes_the_fence() {
     let (image, ctx, _) = full(false);
     let needed = 500 * 4112 + 2 * 64 + FIXED_BYTES;
     type Change<'a> = &'a dyn Fn(&mut Memory);
-    let shrink: [(Resource, Change<'_>); 6] = [
+    let shrink: [(Resource, Change<'_>); 5] = [
         (Resource::Pages, &|m| m.heap.cap = Some(499)),
         (Resource::Images, &|m| m.limits.images = 499),
         (Resource::Bytes, &|m| m.limits.bytes = needed - 1),
-        (Resource::ImageRecords, &|m| m.images.truncate(499)),
-        (Resource::TransactionRecords, &|m| {
-            m.transactions.truncate(1)
-        }),
+        (Resource::Records, &|m| m.records.truncate(501)),
         (Resource::Bytes, &|m| m.limits.bytes = FIXED_BYTES - 1),
     ];
     let g = ctx.group;
@@ -254,10 +249,8 @@ fn the_combined_budget_covers_every_ring() {
     assert_eq!((PENDING_BYTES, 256 * PENDING_BYTES), (48, 12 * 1024));
 }
 
-/// 510 data blocks, all damaged, under a floor and under a successor: every
-/// one is reported, charged apart from the images, and fails its reads.
-#[test]
-fn the_largest_damage_report() {
+/// 510 data blocks of three transactions, all damaged, and what they are.
+pub fn most_damage() -> (Image, Context, Volume, Vec<u64>) {
     let (image, ctx, mut v) = formatted(CommitOrder::DataCheck, 900);
     let txns = [
         v.apply(&[Op::Create("a"), Op::Create("b")]),
@@ -275,6 +268,14 @@ fn the_largest_damage_report() {
     for block in &bad {
         image = poke(&image, *block, |b| b[5] ^= 1);
     }
+    (image, ctx, v, bad)
+}
+
+/// Every damaged block under a successor is reported, charged apart from the
+/// images, and fails its reads.
+#[test]
+fn the_largest_damage_report() {
+    let (image, ctx, v, bad) = most_damage();
     let (r, end, damage) = reopen(&image, &ctx).unwrap();
     let c = r.classification;
     assert_eq!((c.transactions, c.damage, c.reads.data), (4, 510, 510));
@@ -296,20 +297,6 @@ fn the_largest_damage_report() {
     for retention in [Retention::Retain, Retention::Release] {
         assert_eq!(diagnose(&image, &ctx, retention).unwrap().1, damage);
     }
-    // The split for any ring has room for 93 reports. It refuses before the
-    // fence, and the split for any damage then recovers, also in the limit.
-    let mut memory = Memory::reserved(&ctx, ANY_RING).unwrap();
-    let e = resource(&image, &ctx, &mut memory);
-    assert_eq!(
-        (e.resource, e.limit, e.needed),
-        (Resource::DamageRecords, 93, 94)
-    );
-    let mut memory = Memory::reserved(&ctx, ANY_DAMAGE).unwrap();
-    let mut sim = Simulator::reopen(image.clone());
-    let again = recover(&mut sim, &ctx, &mut memory.storage()).unwrap();
-    assert_eq!(again.classification, c);
-    let backing = account("510 damaged blocks", &memory, &c.usage);
-    assert!(backing <= memory.limits.bytes);
     // A damage table that is one short refuses before the fence.
     let mut memory = Memory::new(&ctx);
     memory.damage.truncate(509);
@@ -385,128 +372,6 @@ fn a_second_group_fails_alone() {
     }
 }
 
-/// The backing of one fixed reservation, split by what it is for.
-fn account(name: &str, memory: &Memory, usage: &Usage) -> u64 {
-    let (pages, images) = (memory.heap.pages.capacity(), memory.images.capacity());
-    let transactions = memory.transactions.capacity();
-    let record = size_of::<TransactionRecord>() as u64;
-    let unused = (pages as u64 - usage.images) * 4096
-        + (images as u64 - usage.images) * 16
-        + (transactions as u64 - usage.transactions) * record
-        + (memory.damage.capacity() as u64 - usage.damage) * 24;
-    // The charge counts 64 bytes for each transaction record.
-    let padding = (64 - record) * usage.transactions;
-    let backing = memory.backing();
-    assert_eq!(backing, usage.bytes - padding + unused);
-    println!(
-        "RESERVED,{name},charged={},record padding={padding},unused={unused},backing={backing},page pointers=0,limit={}",
-        usage.bytes, memory.limits.bytes
-    );
-    backing
-}
-
-/// Any number of transactions, and up to 93 damaged blocks. Chosen from the
-/// limit and the ring length alone.
-pub const ANY_RING: Split = Split {
-    pages: 507,
-    images: 507,
-    transactions: 255,
-    damage: 93,
-};
-
-/// The other end: every damage report, and up to 210 transactions.
-pub const ANY_DAMAGE: Split = Split {
-    pages: 505,
-    images: 505,
-    transactions: 210,
-    damage: 510,
-};
-
-pub fn resource(image: &Image, ctx: &Context, memory: &mut Memory) -> ResourceError {
-    let mut sim = Simulator::reopen(image.clone());
-    let result = recover(&mut sim, ctx, &mut memory.storage());
-    ring_reads(sim.trace(), ctx);
-    assert_eq!(mutations(sim.trace()), 0);
-    assert!(sim.into_durable() == *image);
-    match result {
-        Err(RecoverError::Scan(ScanError::Resource(e))) => e,
-        other => panic!("{other:?}"),
-    }
-}
-
-/// One fixed reservation inside the Q8 limit, by its real capacities, holds
-/// the largest ring and also the ring with the most transactions. Recovery
-/// is not told which one it gets.
-#[test]
-fn a_fixed_reservation_fits_the_limit() {
-    let (large, ctx) = largest();
-    assert_eq!(size_of::<TransactionRecord>(), 40);
-
-    let (image, small, mut v) = formatted(CommitOrder::TwoFlush, 64);
-    let create = v.apply(&[Op::Create("a")]);
-    let touches: Vec<_> = (0..255).map(|_| v.apply(&[Op::Touch("a")])).collect();
-    let ((), many) = session(&image, &small, |w, sim| {
-        commit(w, sim, &create).unwrap();
-        w.checkpoint(sim, Clean::Never).unwrap();
-        for t in &touches {
-            commit(w, sim, t).unwrap();
-        }
-        assert_eq!(w.ring_used(), 510);
-    });
-
-    for (name, image, ctx, images, transactions) in [
-        ("507 images", &large, &ctx, 507, 3),
-        ("255 transactions", &many, &small, 255, 255),
-    ] {
-        let mut memory = Memory::reserved(ctx, ANY_RING).unwrap();
-        let before = memory.backing();
-        let mut sim = Simulator::reopen(image.clone());
-        let r = recover(&mut sim, ctx, &mut memory.storage()).unwrap();
-        let u = r.classification.usage;
-        assert_eq!(
-            (u.images, u.transactions, u.damage),
-            (images, transactions, 0)
-        );
-        assert_eq!(u.bytes, 4112 * images + 64 * transactions + FIXED_BYTES);
-        // Recovery grew nothing.
-        assert_eq!(account(name, &memory, &u), before);
-        assert_eq!(before, 2_121_792);
-        assert!(before <= memory.limits.bytes);
-
-        // One short of what this ring needs refuses before the fence.
-        let exact = Split {
-            pages: images as usize,
-            images: images as usize,
-            transactions: transactions as usize,
-            damage: 0,
-        };
-        let mut memory = Memory::reserved(ctx, exact).unwrap();
-        memory.limits.bytes = u.bytes;
-        let mut sim = Simulator::reopen(image.clone());
-        recover(&mut sim, ctx, &mut memory.storage()).unwrap();
-        type Shrink = fn(&mut Split);
-        let cases: [(Resource, Shrink, u64); 4] = [
-            (Resource::Pages, |s| s.pages -= 1, 0),
-            (Resource::ImageRecords, |s| s.images -= 1, 0),
-            (Resource::TransactionRecords, |s| s.transactions -= 1, 0),
-            (Resource::Bytes, |_| {}, 1),
-        ];
-        for (kind, shrink, less) in cases {
-            let mut split = exact;
-            shrink(&mut split);
-            let mut memory = Memory::reserved(ctx, split).unwrap();
-            memory.limits.bytes = u.bytes - less;
-            assert_eq!(resource(image, ctx, &mut memory).resource, kind);
-        }
-    }
-    let u = 507 * 4112 + 3 * 64 + FIXED_BYTES;
-    assert_eq!(u, 2_109_552);
-    // Worst-case tables for everything at once do not fit.
-    let ring = 510;
-    let all = 507 * 4096 + ring * 16 + ring / 2 * 40 + ring * 24 + FIXED_BYTES;
-    assert_eq!((all, all - 2_121_792), (2_131_848, 10_056));
-}
-
 /// The allocator interface itself refuses. Nothing already held is lost.
 #[test]
 fn a_failed_page_allocation_is_an_error() {
@@ -517,11 +382,11 @@ fn a_failed_page_allocation_is_an_error() {
     assert_eq!(heap.reserve(usize::MAX / 4096), Err(Exhausted));
     assert_eq!((heap.pages.len(), heap.page(1).unwrap()[9]), (2, 7));
     let (_, ctx, _) = formatted(CommitOrder::TwoFlush, 64);
-    let split = Split {
-        pages: usize::MAX / 4096,
-        ..ANY_RING
+    let size = Reservation {
+        pages: (usize::MAX / 4096) as u64,
+        ..Reservation::for_group(&ctx)
     };
-    assert!(Memory::reserved(&ctx, split).is_err());
+    assert!(Memory::reserved(&ctx, size).is_err());
 }
 
 /// The largest ring of the format, mostly empty: a short history of 501

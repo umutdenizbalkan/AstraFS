@@ -241,7 +241,7 @@ fn exact_fit() -> Ring {
     }
 }
 
-/// The 507-image history for the memory tests.
+/// The 507-image history for the reservation tests.
 pub fn largest() -> (Image, Context) {
     let r = exact_fit();
     (r.image, r.ctx)

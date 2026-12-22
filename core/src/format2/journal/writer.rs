@@ -20,7 +20,10 @@ use super::{
     install::{Done, Halt, Io, Step, Traffic},
     recover::Admission,
     scan::missing_page,
-    storage::{ImageRecord, Pages, Resource, ResourceError, Storage, TransactionRecord, Usage},
+    storage::{
+        ImageRecord, Pages, Record, Resource, ResourceError, Storage, TransactionRecord, Usage,
+        put_transaction,
+    },
     tail::{CLEAN, Tail},
 };
 use crate::{
@@ -272,8 +275,10 @@ impl<'a, 's, P: Pages + ?Sized> GroupWriter<'a, 's, P> {
     /// The newest pinned image of `home`. The home itself is stale while
     /// this is `Some`.
     pub fn pinned(&self, home: u64) -> Option<&Block> {
-        let live = &self.storage.images[..self.images];
-        let i = live.iter().position(|r| r.home == home && !r.superseded)?;
+        let live = &self.storage.records[..self.images];
+        let i = live
+            .iter()
+            .position(|r| r.image().is_some_and(|r| r.home == home && !r.superseded))?;
         self.storage.pages.page(i)
     }
 
@@ -322,14 +327,16 @@ impl<'a, 's, P: Pages + ?Sized> GroupWriter<'a, 's, P> {
         }
 
         let count = transaction.images.len();
-        for record in &mut self.storage.images[..self.images] {
-            record.superseded |= transaction.images.iter().any(|(h, _)| *h == record.home);
+        for record in &mut self.storage.records[..self.images] {
+            let home = record.image().map(|r| r.home);
+            if transaction.images.iter().any(|(h, _)| Some(*h) == home) {
+                record.supersede();
+            }
         }
-        self.storage.transactions[self.transactions] = next;
         self.transactions += 1;
         self.images += count;
         self.used += 1 + count as u64;
-        self.data_count += u64::from(next.data_count);
+        self.data_count += next.data_count as u64;
         if data_check {
             for &(block, _) in transaction.data {
                 self.hold(block, 1);
@@ -478,7 +485,7 @@ impl<'a, 's, P: Pages + ?Sized> GroupWriter<'a, 's, P> {
             return Err(Required(Trigger::DataCount));
         }
         let held = &self.held[..self.held_count];
-        let live = &self.storage.images[..self.images];
+        let live = &self.storage.records[..self.images];
         let kept = |block: u64| held.iter().any(|h| h.contains(block));
         for &(block, _) in t.images {
             if kept(block) {
@@ -486,7 +493,11 @@ impl<'a, 's, P: Pages + ?Sized> GroupWriter<'a, 's, P> {
             }
         }
         for &(block, _) in t.data {
-            if kept(block) || live.iter().any(|r| r.home == block) {
+            if kept(block)
+                || live
+                    .iter()
+                    .any(|r| r.image().is_some_and(|r| r.home == block))
+            {
                 return Err(Required(Trigger::Reuse { block }));
             }
         }
@@ -547,7 +558,7 @@ impl<'a, 's, P: Pages + ?Sized> GroupWriter<'a, 's, P> {
             page.copy_from_slice(block);
             entries[i].home = home;
             entries[i].checksum = envelope::stored(block);
-            self.storage.images[slot] = ImageRecord::new(&entries[i]);
+            self.storage.records[slot] = Record::from_image(&ImageRecord::new(&entries[i]));
         }
         let data_count = if data_check { t.data.len() as u16 } else { 0 };
         let header = Header {
@@ -560,16 +571,19 @@ impl<'a, 's, P: Pages + ?Sized> GroupWriter<'a, 's, P> {
         };
         let page = &mut self.storage.buffers.descriptors[0];
         Descriptor::encode(&header, &entries[..t.images.len()], &self.context, page)?;
-        Ok(TransactionRecord {
+        let record = TransactionRecord {
             sequence,
             position: self.position,
             checksum: envelope::stored(page),
-            first_image: self.images as u32,
-            images: t.images.len() as u16,
-            data_count,
+            first_image: self.images,
+            images: t.images.len(),
+            data_count: data_count.into(),
             first_damage: 0,
             damage: 0,
-        })
+        };
+        put_transaction(self.storage.records, self.transactions, &record)
+            .map_err(WriteError::Resource)?;
+        Ok(record)
     }
 
     fn issue<D: BlockDevice>(
@@ -688,7 +702,7 @@ impl<'a, 's, P: Pages + ?Sized> GroupWriter<'a, 's, P> {
         )?;
         done.summaries_rebuilt = io.install(
             context,
-            &self.storage.images[..self.images],
+            &self.storage.records[..self.images],
             self.storage.pages,
             buffers,
             self.newest,

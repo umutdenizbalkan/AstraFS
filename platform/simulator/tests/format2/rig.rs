@@ -16,9 +16,7 @@ use astrafs_core::{
         journal::{
             recover::{RecoverError, Recovery, recover},
             scan::{Classification, Refusal, Retention, ScanError, classify},
-            storage::{
-                Buffers, Damage, Exhausted, ImageRecord, Limits, Pages, Storage, TransactionRecord,
-            },
+            storage::{Buffers, Damage, Exhausted, Limits, Pages, Record, Reservation, Storage},
             tail::{Tail, TailSelection, select_tail},
             writer::{Clean, Commit, CommitOrder, GroupWriter, Held, Transaction, WriteError},
         },
@@ -101,15 +99,6 @@ impl Pages for Heap {
     }
 }
 
-/// How many entries of each kind a fixed reservation holds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Split {
-    pub pages: usize,
-    pub images: usize,
-    pub transactions: usize,
-    pub damage: usize,
-}
-
 fn table<T: Clone + Default>(count: usize) -> Result<Vec<T>, Exhausted> {
     let mut out = Vec::new();
     out.try_reserve_exact(count).map_err(|_| Exhausted)?;
@@ -124,8 +113,7 @@ fn backing<T>(v: &Vec<T>) -> u64 {
 /// All caller-owned memory of one group.
 pub struct Memory {
     pub heap: Heap,
-    pub images: Vec<ImageRecord>,
-    pub transactions: Vec<TransactionRecord>,
+    pub records: Vec<Record>,
     pub damage: Vec<Damage>,
     /// One entry, in a vector because that can be reserved fallibly.
     pub buffers: Vec<Buffers>,
@@ -138,8 +126,7 @@ impl Memory {
         let ring = ctx.group.ring_len() as usize;
         Self {
             heap: Heap::default(),
-            images: vec![ImageRecord::default(); ring],
-            transactions: vec![TransactionRecord::default(); ring / 2],
+            records: vec![Record::default(); ring],
             damage: vec![Damage::default(); ring],
             buffers: vec![Buffers::default()],
             held: vec![Held::default(); ring],
@@ -149,19 +136,18 @@ impl Memory {
 
     /// Everything that a recovery uses, reserved before it starts. The store
     /// never grows past it. Every allocation here is fallible.
-    pub fn reserved(ctx: &Context, split: Split) -> Result<Self, Exhausted> {
+    pub fn reserved(ctx: &Context, size: Reservation) -> Result<Self, Exhausted> {
         let mut heap = Heap {
             pages: Vec::new(),
-            cap: Some(split.pages),
+            cap: Some(size.pages as usize),
         };
         heap.pages
-            .try_reserve_exact(split.pages)
+            .try_reserve_exact(size.pages as usize)
             .map_err(|_| Exhausted)?;
         Ok(Self {
             heap,
-            images: table(split.images)?,
-            transactions: table(split.transactions)?,
-            damage: table(split.damage)?,
+            records: table(size.records as usize)?,
+            damage: table(size.damage as usize)?,
             buffers: table(1)?,
             held: Vec::new(),
             limits: Limits::for_group(ctx),
@@ -172,8 +158,7 @@ impl Memory {
     /// without what the allocator adds.
     pub fn backing(&self) -> u64 {
         backing(&self.heap.pages)
-            + backing(&self.images)
-            + backing(&self.transactions)
+            + backing(&self.records)
             + backing(&self.damage)
             + backing(&self.buffers)
     }
@@ -186,8 +171,7 @@ impl Memory {
         (
             Storage {
                 pages: &mut self.heap,
-                images: &mut self.images,
-                transactions: &mut self.transactions,
+                records: &mut self.records,
                 damage: &mut self.damage,
                 buffers: &mut self.buffers[0],
                 limits: self.limits,

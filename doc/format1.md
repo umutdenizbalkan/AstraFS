@@ -2352,8 +2352,9 @@ summary pages that cover at least one installed bitmap block, so
 installation reads and writes exactly `H` summary pages.
 
 *Correction proposed by META2b on 2026-12-22, accepted in the PR #44 review
-and not yet confirmed by the owner.* The earlier text gave only that count. A summary is not logged, so an interrupted installation can
-leave a torn page, which cannot be patched. It is rebuilt from the bitmap.
+and not yet confirmed by the owner.* The earlier text gave only that count.
+A summary is not logged, so an interrupted installation can leave a torn
+page, which cannot be patched. It is rebuilt from the bitmap.
 Let `m_j` be the number of bitmap blocks that page `j` covers and `u_j` the
 number of distinct ones that this installation writes. The rebuild takes
 those `u_j` from the retained images, the newest version of each, and reads
@@ -2364,8 +2365,8 @@ touches is neither read nor repaired. The check needs no table: one page
 holds the summary, one the bitmap home, and one bit per entry fits in the
 fixed pages.
 
-`u_j` counts distinct homes, not versions. The optional CLEAN proof of a
-checkpoint is separate and adds its own `S + M + 1` reads.
+The optional CLEAN proof of a checkpoint is separate and adds its own
+`S + M + 1` reads.
 
 All of this is home I/O. It is charged apart from the ring and
 `DATA_CHECK` read caps, as the other homes' writes are. A checkpoint
@@ -2416,9 +2417,12 @@ working memory is at most 2,092,944 bytes (1.996 MiB).
   270,012,624 at `J = 65,536` (about 2.02, 4.04 and 257.50 MiB).
   Reserve the required storage from the cache budget before the fence.
   Account for any allocator overhead or alignment separately. The formula
-  counts live records. Tables sized for the worst case of every kind at
-  once take more, so an implementation must also fit what it provisions
-  ([one way](format2-journal.md#fixed-reservation)). Insufficient
+  counts live records. Separate tables sized for the worst case of every
+  kind at once take more, so an implementation must also fit what it
+  provisions. A caller cannot know the mixture before the scan. Image and
+  transaction records can share one table of `R` slots, since `I + T <= R`,
+  and one reservation then holds every legal ring
+  ([layout and sizes](format2-journal.md#fixed-reservation)). Insufficient
   budget is a resource error. The 256 MiB pin limit applies to image pages.
 
 Retained images are cache pages. The writer is admitted only after the

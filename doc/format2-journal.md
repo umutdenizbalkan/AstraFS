@@ -134,7 +134,10 @@ Every row passed in debug and release on 2026-12-22.
 | Descriptor bytes of that ring | `overlap::an_independent_byte_reference` | Four C2 values from the Python encoder match |
 | Summary reads and bytes, for recovery and checkpoint | `summaries::reads_follow_the_touched_pages` | [Summary reads](#summary-reads), by address |
 | A damaged bitmap home during a rebuild | `summaries::a_damaged_bitmap_home_stops_a_rebuild`, `faults::torn_summary_homes` | [Trace](#damaged-bitmap-during-a-rebuild) |
-| A reservation inside the Q8 limit | `resources::a_fixed_reservation_fits_the_limit` | [Fixed reservation](#fixed-reservation) |
+| One reservation for every legal ring | `reservation::one_reservation_holds_every_ring`, `reservation::the_reservation_fits_at_every_ring_length` | [Fixed reservation](#fixed-reservation) |
+| 507 images and 510 damaged blocks together | `reservation::a_full_ring_with_full_damage` | 510 ring, 510 data and 2 tail reads, 0 phase-2 ring reads, homes in ring order |
+| Reports from shared slots: wrap, last sequence, staged discard | `reservation`, [unit test](../core/src/format2/journal/storage.rs) | Every field equals the value taken from the history |
+| Summary page of a bitmap block on 32-bit targets | [unit test](../core/src/format2/journal/install.rs) | Block `2^32 + 1` belongs to page 4,265,111, entry 520, and never to page 0 |
 | Every resource refusal precedes the fence; a second group fails alone | `resources` | Zero writes and zero flushes; the first group stays recovered |
 | Diagnostics agree with retained and released images | `replay`, `decision`, `resources`, fuzzing | Equal in every case |
 | Q6 cases and tail fallback | `limits` | [Known limits](#known-limits) |
@@ -291,36 +294,81 @@ charge.
 
 ### Fixed reservation
 
-The charge counts live records at the sizes of the specification. It is
-valid, but it is not what a caller with fixed tables provisions. The
-general test memory has tables for the worst case of each kind at once:
-30,600 bytes. With 507 pages and the fixed pages that is 2,131,848 bytes,
-10,056 above the limit.
+The charge counts live records at the sizes of the specification. A caller
+provisions tables, and cannot know before the scan what the ring holds. One
+[reservation](../core/src/format2/journal/storage.rs) (`Reservation`)
+depends on the ring length alone and holds every legal ring, without a retry
+or a second scan. With `R = J - 2` and `K = ceil(R / 251)`:
 
-The caller can fit the limit with a different split. It chooses it from the
-limit and the ring length, before recovery and without knowing the history:
-507 pages, 507 image records, 255 transaction records and 93 damage records.
-The measured capacities add up to exactly 2,121,792 bytes.
+| Part | Capacity | Bytes at `J = 512` |
+| --- | --- | ---: |
+| Image pages | `R - K` | 2,076,672 |
+| Record slots, 16 bytes each | `R` | 8,160 |
+| Damage records, 24 bytes each | `R` | 12,240 |
+| Fixed pages | 6 | 24,576 |
+| Total | `4136 R - 4096 K + 24,576` | 2,121,648 |
 
-| Ring | Logical charge | Less record padding | Unused capacity | Backing | Page pointers |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 507 images in 3 transactions | 2,109,552 | 72 | 12,312 | 2,121,792 | 0 |
-| 255 images in 255 transactions | 1,089,456 | 6,120 | 1,038,456 | 2,121,792 | 0 |
-| 11 images, 510 damaged blocks, second split | 82,304 | 96 | 2,039,568 | 2,121,776 | 0 |
+Every image and every descriptor takes one ring position, so `I + T <= R`,
+and both kinds of record share the slots. Images fill the table from the
+front in ring order, and transactions from the back. The scan checks
+`I + T` with the transaction under judgement and all its images included,
+before it stages any of them. The lookahead stays in its descriptor page
+until it is judged itself.
 
-- *Record padding:* a transaction record is charged 64 bytes and takes 40.
-- *Page pointers:* the store is one contiguous block. A store of separate
-  pages would add 8 bytes each, 4,056 for 507.
+- *Image slot:* home, checksum, kind and the superseded mark.
+- *Transaction slot:* the descriptor's checksum and five 16-bit fields:
+  first image, images, data count, first damage record and damage records.
+  Every value fits, because `R` is at most 65,534. A larger one is an error
+  and is never cut off.
+- *Derived:* transaction `q`, counted from 0, has sequence `c + q + 1` and
+  its descriptor at ring index `ring_index(tail.next) + q + first_image`,
+  modulo `R`. `Classification::transaction` returns the full record.
+- A tag tells the two kinds apart. The code is safe Rust with typed access,
+  and the slot size is checked when it compiles.
+
+| `J` | Measured backing | Below the Q8 limit, `48 K` |
+| ---: | ---: | ---: |
+| 512 | 2,121,648 | 144 |
+| 1,024 | 4,231,088 | 240 |
+| 65,536 | 270,000,048 | 12,576 |
+
+The backing is the real capacity of the test's vectors. The formula itself
+was evaluated for all 65,025 journal lengths. The same reservation at
+`J = 512` then served each of these rings on the first attempt:
+
+| Ring | Logical charge | Backing |
+| --- | ---: | ---: |
+| 507 images in 3 transactions | 2,109,552 | 2,121,648 |
+| 255 images in 255 transactions | 1,089,456 | 2,121,648 |
+| 11 images in 4 transactions, 510 damaged blocks | 82,304 | 2,121,648 |
+| 507 images in 3 transactions, 93 damaged blocks | 2,111,784 | 2,121,648 |
+| The same with 94 | 2,111,808 | 2,121,648 |
+| The same with 510 | 2,121,792 | 2,121,648 |
+
+- The logical charge did not change: `4112 I + 64 T + 24 D + 24,576`. It
+  still counts 64 bytes for a transaction, so the last ring charges exactly
+  the limit and takes less.
 - Every part is reserved fallibly before recovery starts, and recovery grows
-  nothing. A request that the allocator interface rejects is a typed error
-  and keeps the pages already held.
-- One page, image record, transaction record or byte less than either of the
-  first two rings needs is refused before the fence.
-- **Limit of a fixed split.** More than 93 damaged blocks refuse with a
-  resource error for the damage table. The caller may retry with another
-  split. The third row uses 505 pages and image records, 210 transactions
-  and 510 reports. A retry is a new classification with its own reads. No
-  single fixed split covers every combination inside the limit.
+  nothing. A request that the allocator interface rejects is a typed error.
+- One page, slot, damage record or byte less than the last ring needs is
+  refused before the fence with no write.
+- The page store is one contiguous block. A store of separate pages would
+  add 8 bytes of pointer each. That and the allocator's own overhead are
+  outside these numbers.
+
+**The gap before.** Separate tables needed a choice. Of the two splits shown
+earlier, the one for any ring stopped at damage report 94, and the one for
+any damage had 505 image records for 507 images. The last ring above is
+inside the logical limit, yet fitted neither. The refusal was typed and kept
+the journal. Commit `419ba7b` keeps the test of it.
+
+**The mixed ring** is a resource stress case, far outside the single-fault
+guarantee. Two `DATA_CHECK` transactions write 256 and 254 blocks and a
+metadata-only one follows. Fixture images in free space pad them to 250, 250
+and 7. All external data is damaged after the last commit is durable. The
+scan reads 510 ring blocks, 510 data blocks and 2 tails, and no end probe.
+Phase 2 reads one summary home and nothing of the ring. It installs 507
+homes in ring order. All 510 blocks are reported and fail their reads.
 
 ## Costs
 
@@ -383,10 +431,22 @@ The scan for summary pages also walked the image list once for every page
 of the group. It now walks it once to find the first touched page, and
 twice for each touched page.
 
-Three points need the owner's eye. None is approved.
+The second review found two more:
+
+- The summary page of an installed bitmap block was decided after a cast to
+  `usize`. With 32-bit addresses, block `2^32 + 1` became entry 1 of page 0
+  and could also suppress a required home read. The test for membership now
+  runs in 64 bits. The old expression, built for `i686`, returned entry 1.
+  No image of that size was built.
+- No fixed split of separate tables held every legal ring. One
+  [reservation](#fixed-reservation) now does.
+
+Three points need the owner's eye. The second review accepts the behavior of
+the first two. The owner has confirmed none of them.
 
 1. **The overlap rule** is a [proposal](format1.md#descriptor-past-the-free-ring).
-   The specification did not name this case.
+   The specification did not name this case. The text now defines the offset
+   `U` that the rule uses.
 2. **The summary read count** in the specification is a
    [proposed correction](format1.md#recovery-bounds). The old text left out
    the rebuild.

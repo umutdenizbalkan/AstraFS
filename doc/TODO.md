@@ -342,12 +342,20 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   features and a shared failure at the entry of recovery, root times before
   any `mkfs` I/O, the ring overlap before any charge, and summary work
   driven by the installed bitmap blocks
-  ([before and after](format2-journal.md#findings-for-review)). Show a
-  [reservation](format2-journal.md#fixed-reservation) inside the Q8 limit by
-  measured capacities. Allocator overhead stays unmeasured.
-- [ ] Review the proposed
+  ([before and after](format2-journal.md#findings-for-review)).
+- [x] Hold every legal ring with one
+  [reservation](format2-journal.md#fixed-reservation) inside the Q8 limit,
+  chosen from the ring length alone. Verify it with
+  [measured capacities and the mixed ring](../platform/simulator/tests/format2/reservation.rs)
+  of 507 images and 510 damage reports. Allocator overhead stays unmeasured.
+- [x] Decide the [summary page](../core/src/format2/journal/install.rs) of an
+  installed bitmap block in 64 bits, so that a distant one cannot alias an
+  entry on a 32-bit target. Verify it with a pure test.
+- [x] Review the proposed
   [ring overlap rule](format1.md#descriptor-past-the-free-ring) and the
-  proposed [summary read count](format1.md#recovery-bounds). Neither is an
+  proposed [summary read count](format1.md#recovery-bounds). The second
+  PR #44 review accepts both.
+- [ ] Obtain the owner's confirmation of these two proposals. Neither is an
   owner decision yet.
 - [ ] Commit a golden image of a whole format 2 volume with its expected
   check output.

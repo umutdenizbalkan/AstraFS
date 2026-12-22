@@ -9,9 +9,7 @@ use astrafs_core::format2::{
     Context,
     journal::{
         recover::recover,
-        storage::{
-            Buffers, Damage as DamageRecord, ImageRecord, Limits, Storage, TransactionRecord,
-        },
+        storage::{Buffers, Damage as DamageRecord, Limits, Record, Storage},
     },
     mkfs::{self, Integrity, MkfsConfig, MkfsError},
 };
@@ -62,8 +60,7 @@ fn format_and_first_open_on_a_file() {
         let mut pages = [[0; B]; 1];
         let mut storage = Storage {
             pages: &mut pages[..],
-            images: &mut [ImageRecord::default(); 1],
-            transactions: &mut [TransactionRecord::default(); 1],
+            records: &mut [Record::default(); 2],
             damage: &mut [DamageRecord::default(); 1],
             buffers: &mut Buffers::default(),
             limits: Limits::for_group(&context),

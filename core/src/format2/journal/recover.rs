@@ -138,7 +138,7 @@ pub fn recover<D: BlockDevice, P: Pages + ?Sized>(
     if classification.transactions != 0 {
         summaries_rebuilt = io.install(
             context,
-            &storage.images[..classification.images],
+            &storage.records[..classification.images],
             storage.pages,
             storage.buffers,
             classification.newest,

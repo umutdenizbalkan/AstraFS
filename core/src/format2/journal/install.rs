@@ -6,7 +6,7 @@
 //! and issues nothing after it.
 
 use super::{
-    storage::{Buffers, ImageRecord, Pages},
+    storage::{Buffers, ImageRecord, Pages, Record},
     tail::Tail,
 };
 use crate::{
@@ -113,22 +113,22 @@ impl<D: BlockDevice> Io<'_, D> {
     pub fn install<P: Pages + ?Sized>(
         &mut self,
         context: &Context,
-        images: &[ImageRecord],
+        images: &[Record],
         pages: &P,
         buffers: &mut Buffers,
         sequence: u64,
     ) -> Done<u64, D> {
-        for (i, record) in images.iter().enumerate() {
-            if !record.superseded {
-                let page = pages.page(i).ok_or(lost(record.home))?;
-                self.write(Step::Homes, record.home, page)?;
-            }
+        // Every slot in range holds an image. Another kind must not be skipped.
+        if let Some(i) = images.iter().position(|r| r.image().is_none()) {
+            return Err(lost(i as u64));
+        }
+        for (i, record) in installed(images) {
+            let page = pages.page(i).ok_or(lost(record.home))?;
+            self.write(Step::Homes, record.home, page)?;
         }
         let touched = |after: Option<u64>| {
-            images
-                .iter()
-                .filter(|r| !r.superseded)
-                .filter_map(|r| context.group.bitmap_index(r.home))
+            installed(images)
+                .filter_map(|(_, r)| context.group.bitmap_index(r.home))
                 .map(|k| k / SUMMARY_ENTRIES_PER_BLOCK)
                 .filter(|&j| after.is_none_or(|last| j > last))
                 .min()
@@ -152,7 +152,7 @@ impl<D: BlockDevice> Io<'_, D> {
     fn summarize<P: Pages + ?Sized>(
         &mut self,
         context: &Context,
-        images: &[ImageRecord],
+        images: &[Record],
         pages: &P,
         buffers: &mut Buffers,
         sequence: u64,
@@ -176,10 +176,9 @@ impl<D: BlockDevice> Io<'_, D> {
             Summary::blank(address, context, page).map_err(structure)?;
         }
         // Newest first: the first version found of a bitmap block counts.
-        for (i, record) in images.iter().enumerate().rev() {
+        for (i, record) in installed(images).rev() {
             let entry = group
                 .bitmap_index(record.home)
-                .filter(|_| !record.superseded)
                 .and_then(|k| page_entry(k, first, count));
             let Some(e) = entry.filter(|e| seen[e / 8] & 1 << (e % 8) == 0) else {
                 continue;
@@ -202,6 +201,15 @@ impl<D: BlockDevice> Io<'_, D> {
         self.write(step, address, page)?;
         Ok(damaged)
     }
+}
+
+/// The images that reach their homes, with their page numbers.
+fn installed(images: &[Record]) -> impl DoubleEndedIterator<Item = (usize, ImageRecord)> + '_ {
+    images
+        .iter()
+        .enumerate()
+        .filter_map(|(i, record)| Some((i, record.image()?)))
+        .filter(|(_, image)| !image.superseded)
 }
 
 /// The entry of bitmap block `k` in the summary page that starts at bitmap

@@ -3,17 +3,22 @@
 
 //! Caller-owned memory for recovery, diagnostics and the writer.
 //!
-//! The core allocates nothing. The caller supplies record tables and a
+//! The core allocates nothing. The caller supplies two record tables and a
 //! [`Pages`] store, and every growth is a fallible request made before the
 //! first device write. [`Usage`] charges the sizes of `doc/format1.md`
 //! (recovery bounds): 4,112 bytes per retained image, 64 per transaction, 24
-//! per damaged data block and six fixed pages.
+//! per damaged data block and six fixed pages. [`Reservation`] gives the
+//! capacities that hold any ring.
 
 use super::{
     descriptor::{Entry, Kind, MAX_DATA_CHECK, MAX_IMAGES},
     image::DataBlock,
+    tail::Tail,
 };
-use crate::{BLOCK_SIZE, Block, format2::envelope::Context};
+use crate::{
+    BLOCK_SIZE, Block,
+    format2::{envelope::Context, layout::GroupLayout},
+};
 
 /// A page store that grows on request. Pages keep their content until the
 /// caller drops the store.
@@ -48,8 +53,8 @@ impl Pages for [Block] {
     }
 }
 
-/// Where a retained image goes: 16 bytes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// A retained image of the report: where it goes and its checksum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImageRecord {
     pub home: u64,
     pub checksum: u32,
@@ -74,19 +79,156 @@ impl ImageRecord {
     }
 }
 
-/// One accepted or live transaction: at most 64 bytes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// One accepted or live transaction of the report. Its record keeps what the
+/// tail and the image counts cannot give back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TransactionRecord {
     pub sequence: u64,
     /// The ring position of the descriptor.
     pub position: u64,
     /// The checksum of the descriptor (C2).
     pub checksum: u32,
-    pub first_image: u32,
-    pub images: u16,
-    pub data_count: u16,
-    pub first_damage: u32,
-    pub damage: u32,
+    pub first_image: usize,
+    pub images: usize,
+    pub data_count: usize,
+    pub first_damage: usize,
+    pub damage: usize,
+}
+
+/// One 16-byte slot of the record table, for an image or a transaction.
+///
+/// Images fill the table from the front, in ring order. Transactions fill it
+/// from the back. Every image and every descriptor takes one ring position,
+/// so `R = J - 2` slots hold any ring, whatever its mixture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Record {
+    /// An image's home, or `first_image`, `images`, `data_count` and
+    /// `first_damage` in 16 bits each, the first one lowest.
+    wide: u64,
+    checksum: u32,
+    /// An image's kind byte, or a transaction's `damage`.
+    narrow: u16,
+    tag: Tag,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+enum Tag {
+    #[default]
+    Empty,
+    Image,
+    /// An image whose home a later one of the live ring also has.
+    Superseded,
+    Transaction,
+}
+
+impl Record {
+    pub(crate) const fn from_image(image: &ImageRecord) -> Self {
+        Self {
+            wide: image.home,
+            checksum: image.checksum,
+            narrow: image.kind as u16,
+            tag: if image.superseded {
+                Tag::Superseded
+            } else {
+                Tag::Image
+            },
+        }
+    }
+
+    /// The image in this slot, if it holds one.
+    pub const fn image(&self) -> Option<ImageRecord> {
+        let superseded = match self.tag {
+            Tag::Image => false,
+            Tag::Superseded => true,
+            Tag::Empty | Tag::Transaction => return None,
+        };
+        Some(ImageRecord {
+            home: self.wide,
+            checksum: self.checksum,
+            kind: self.narrow.to_le_bytes()[0],
+            superseded,
+        })
+    }
+
+    pub(crate) fn supersede(&mut self) {
+        if self.tag == Tag::Image {
+            self.tag = Tag::Superseded;
+        }
+    }
+
+    /// `None` when a count or an offset needs more than 16 bits. No ring of
+    /// the format has one: it is at most 65,534 blocks long.
+    fn from_transaction(t: &TransactionRecord) -> Option<Self> {
+        let mut wide = 0;
+        for field in [t.first_damage, t.data_count, t.images, t.first_image] {
+            wide = wide << 16 | u64::from(u16::try_from(field).ok()?);
+        }
+        Some(Self {
+            wide,
+            checksum: t.checksum,
+            narrow: u16::try_from(t.damage).ok()?,
+            tag: Tag::Transaction,
+        })
+    }
+}
+
+/// The slot of zero-based transaction `ordinal`, counted from the back.
+fn transaction_slot(len: usize, ordinal: usize) -> Option<usize> {
+    len.checked_sub(1)?.checked_sub(ordinal)
+}
+
+/// Keep transaction `ordinal`. The caller charged its slot.
+pub(crate) fn put_transaction(
+    records: &mut [Record],
+    ordinal: usize,
+    transaction: &TransactionRecord,
+) -> Result<(), ResourceError> {
+    let len = records.len();
+    let slot = transaction_slot(len, ordinal).and_then(|i| records.get_mut(i));
+    match (slot, Record::from_transaction(transaction)) {
+        (Some(slot), Some(record)) => {
+            *slot = record;
+            Ok(())
+        }
+        _ => Err(ResourceError {
+            resource: Resource::Records,
+            limit: len as u64,
+            needed: ordinal as u64 + 1,
+        }),
+    }
+}
+
+/// Transaction `ordinal` after `tail`, from the same table that recovery or
+/// the writer filled. The sequence and the position follow from the tail and
+/// the images before it.
+pub(crate) fn transaction(
+    records: &[Record],
+    ordinal: usize,
+    tail: &Tail,
+    group: &GroupLayout,
+) -> Option<TransactionRecord> {
+    let record = records.get(transaction_slot(records.len(), ordinal)?)?;
+    if record.tag != Tag::Transaction {
+        return None;
+    }
+    let field = |i: u32| usize::from((record.wide >> (16 * i)) as u16);
+    let first_image = field(0);
+    let q = ordinal as u64;
+    let index = group
+        .ring_index(tail.next)?
+        .checked_add(q)?
+        .checked_add(first_image as u64)?;
+    Some(TransactionRecord {
+        sequence: tail.c.checked_add(q)?.checked_add(1)?,
+        position: group.ring_address(index),
+        checksum: record.checksum,
+        first_image,
+        images: field(1),
+        data_count: field(2),
+        first_damage: field(3),
+        damage: record.narrow.into(),
+    })
 }
 
 /// One damaged external data block: 24 bytes. The transaction record names
@@ -114,13 +256,18 @@ pub struct Buffers {
     pub(crate) data: Block,
 }
 
+/// The size of one [`Record`].
+pub const RECORD_BYTES: u64 = 16;
+
+/// The size of one [`Damage`].
+pub const DAMAGE_BYTES: u64 = 24;
+
 /// The size of [`Buffers`].
 pub const FIXED_BYTES: u64 = 24_576;
 const _: () = assert!(size_of::<Buffers>() as u64 == FIXED_BYTES);
 const _: () = assert!(3 * BLOCK_SIZE == MAX_DATA_CHECK as usize * PENDING_BYTES);
-const _: () = assert!(size_of::<ImageRecord>() == 16);
-const _: () = assert!(size_of::<TransactionRecord>() <= 64);
-const _: () = assert!(size_of::<Damage>() == 24);
+const _: () = assert!(size_of::<Record>() == RECORD_BYTES as usize);
+const _: () = assert!(size_of::<Damage>() == DAMAGE_BYTES as usize);
 
 impl Default for Buffers {
     fn default() -> Self {
@@ -173,8 +320,8 @@ pub enum Resource {
     Pages,
     /// The image ceiling in [`Limits::images`].
     Images,
-    ImageRecords,
-    TransactionRecords,
+    /// The table that image and transaction records share.
+    Records,
     DamageRecords,
     /// The writer's table of blocks that wait for a checkpoint.
     HeldExtents,
@@ -213,6 +360,42 @@ impl Limits {
     }
 }
 
+/// What one group's recovery may need at once, whatever its ring holds. It
+/// follows from the ring length alone, so a caller can reserve it before the
+/// scan and never has to retry with another mixture.
+///
+/// These are capacities. [`Usage`] charges the live records at the sizes of
+/// the specification, and stays the measure for [`Limits`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reservation {
+    /// Image pages: `R - K`.
+    pub pages: u64,
+    /// [`Record`] slots: `R`.
+    pub records: u64,
+    /// [`Damage`] records: `R`.
+    pub damage: u64,
+}
+
+impl Reservation {
+    pub const fn for_group(context: &Context) -> Self {
+        let r = context.group.ring_len();
+        Self {
+            pages: Limits::for_group(context).images,
+            records: r,
+            damage: r,
+        }
+    }
+
+    /// The bytes of these capacities and the fixed pages, which is `48 K`
+    /// less than [`Limits::bytes`]. An allocator may add its own.
+    pub const fn bytes(&self) -> u64 {
+        BLOCK_SIZE as u64 * self.pages
+            + RECORD_BYTES * self.records
+            + DAMAGE_BYTES * self.damage
+            + FIXED_BYTES
+    }
+}
+
 /// Peak records and bytes in use, staged images of a transaction that is
 /// later discarded included.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -230,8 +413,7 @@ pub struct Usage {
 #[derive(Debug)]
 pub struct Storage<'a, P: Pages + ?Sized> {
     pub pages: &'a mut P,
-    pub images: &'a mut [ImageRecord],
-    pub transactions: &'a mut [TransactionRecord],
+    pub records: &'a mut [Record],
     pub damage: &'a mut [Damage],
     pub buffers: &'a mut Buffers,
     pub limits: Limits,
@@ -251,11 +433,10 @@ impl<P: Pages + ?Sized> Storage<'_, P> {
         let bytes =
             BLOCK_SIZE as u64 * pages + 16 * images + 64 * transactions + 24 * damage + FIXED_BYTES;
         let checks = [
-            (Resource::ImageRecords, self.images.len() as u64, images),
             (
-                Resource::TransactionRecords,
-                self.transactions.len() as u64,
-                transactions,
+                Resource::Records,
+                self.records.len() as u64,
+                images.saturating_add(transactions),
             ),
             (Resource::DamageRecords, self.damage.len() as u64, damage),
             (Resource::Images, self.limits.images, pages),
@@ -283,5 +464,93 @@ impl<P: Pages + ?Sized> Storage<'_, P> {
         peak.pages = peak.pages.max(pages);
         peak.bytes = peak.bytes.max(bytes);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::format2::layout::Layout;
+
+    /// Every field at its limits, against values that the slot did not make.
+    #[test]
+    fn records_round_trip() {
+        assert_eq!(size_of::<Record>(), 16);
+        for (home, checksum, superseded) in [
+            (0, 0, false),
+            (u64::MAX, u32::MAX, true),
+            (0x0123_4567_89ab_cdef, 0x8000_0001, false),
+        ] {
+            let image = ImageRecord {
+                home,
+                checksum,
+                kind: 1,
+                superseded,
+            };
+            let mut record = Record::from_image(&image);
+            let seen = record.image().unwrap();
+            assert_eq!((seen.home, seen.checksum), (home, checksum));
+            assert!(seen.is_metadata());
+            assert_eq!(seen.superseded, superseded);
+            record.supersede();
+            assert!(record.image().unwrap().superseded);
+        }
+        assert_eq!(Record::default().image(), None);
+
+        // The largest ring, from its last position on.
+        let layout = Layout::new(2 + 65_536 + 200, 1, 65_536).unwrap();
+        let group = layout.group_by_id(1).unwrap();
+        let start = group.ring_start();
+        let tail = Tail {
+            k: 1,
+            c: u64::MAX - 2,
+            next: start + 65_533,
+            chain: 0,
+            flags: 0,
+            epoch: 1,
+            floor: 0,
+        };
+        let most = 65_534;
+        let mut records = [Record::default(); 4];
+        // Distinct values, so that no two fields can be exchanged.
+        let cases = [
+            (0, 0, 1, 2, 3, 4, u64::MAX - 1, start + 65_533),
+            (1, 65_000, 250, 256, most, 255, u64::MAX, start + 65_000),
+        ];
+        for (q, first_image, images, data_count, first_damage, damage, sequence, position) in cases
+        {
+            let t = TransactionRecord {
+                sequence,
+                position,
+                checksum: 0xfeed_beef,
+                first_image,
+                images,
+                data_count,
+                first_damage,
+                damage,
+            };
+            put_transaction(&mut records, q, &t).unwrap();
+            assert_eq!(transaction(&records, q, &tail, &group), Some(t));
+            assert_eq!(records[3 - q].image(), None);
+        }
+        // Not a transaction, past the table, past the last sequence.
+        assert_eq!(transaction(&records, 2, &tail, &group), None);
+        assert_eq!(transaction(&records, 4, &tail, &group), None);
+        let t = transaction(&records, 0, &tail, &group).unwrap();
+        put_transaction(&mut records, 2, &t).unwrap();
+        assert_eq!(transaction(&records, 2, &tail, &group), None);
+        assert!(put_transaction(&mut records, 4, &t).is_err());
+        for i in 0..5 {
+            let mut wide = t;
+            let field = [
+                &mut wide.first_image,
+                &mut wide.images,
+                &mut wide.data_count,
+                &mut wide.first_damage,
+                &mut wide.damage,
+            ];
+            *field.into_iter().nth(i).unwrap() = 65_536;
+            assert!(put_transaction(&mut records, 0, &wide).is_err());
+        }
     }
 }
