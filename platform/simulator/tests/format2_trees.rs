@@ -17,6 +17,8 @@ mod allocate;
 mod claims;
 #[path = "format2_trees/desk.rs"]
 mod desk;
+#[path = "format2_trees/floor.rs"]
+mod floor;
 #[path = "format2_trees/grove.rs"]
 mod grove;
 #[path = "format2_trees/moves.rs"]

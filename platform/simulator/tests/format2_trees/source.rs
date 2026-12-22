@@ -34,20 +34,20 @@ use astrafs_core::{
 };
 use astrafs_simulator::{Edge, Fault, Image, SimError, Simulator};
 
-type Failure = PlanError<SimError>;
-type Failed = (Option<u64>, Field, Problem);
+pub type Failure = PlanError<SimError>;
+pub type Failed = (Option<u64>, Field, Problem);
 
 /// The inode tree: a node over a leaf with inode 1 and one with 77.
-const TOP: u64 = 550;
+pub const TOP: u64 = 550;
 const LOW: u64 = 551;
-const HIGH: u64 = 552;
+pub const HIGH: u64 = 552;
 /// The mapping tree of inode 77.
 const NODE: u64 = 560;
 const FIRST: u64 = 561;
 const SECOND: u64 = 562;
 
 /// An inode leaf with any records.
-fn inodes(ctx: &Context, address: u64, generation: u64, records: &[InodeRecord]) -> Block {
+pub fn inodes(ctx: &Context, address: u64, generation: u64, records: &[InodeRecord]) -> Block {
     let envelope = Envelope {
         magic: Magic::Inode,
         address,
@@ -77,7 +77,7 @@ fn put64(block: &mut Block, at: usize, value: u64) {
 
 /// A volume whose homes hold both trees. The mapping leaves end with the
 /// extents of `left` and start with those of `right`.
-fn planted(left: &[u64], right: &[u64]) -> (Image, Context) {
+pub fn planted(left: &[u64], right: &[u64]) -> (Image, Context) {
     let (image, ctx) = volume(1_200, Integrity::Off);
     let mut sim = Simulator::reopen(image);
     session(&mut sim, &ctx, |sim, writer, _| {
@@ -127,7 +127,7 @@ fn planted(left: &[u64], right: &[u64]) -> (Image, Context) {
     (sim.into_durable(), ctx)
 }
 
-fn failure(e: TreeError<SimError>) -> Failed {
+pub fn failure(e: TreeError<SimError>) -> Failed {
     match e {
         TreeError::View(ViewError::Structure(e)) => (e.address, e.field, e.problem),
         e => panic!("{e:?}"),
@@ -148,7 +148,7 @@ fn scan(view: &mut View<'_, Simulator>) -> Result<Vec<u64>, Failed> {
     let FileMap::Tree(root) = extent_root(&record).unwrap() else {
         panic!("no tree")
     };
-    let mut pages = [[0; 4096]; 2];
+    let mut pages = [[0; 4096]; 3];
     let mut cursor = Cursor::seek(view, &root, 0, &mut pages).unwrap();
     let mut keys = Vec::new();
     let walked = cursor.take(view, 99, |i| keys.push(Extents::raw(&i)));
@@ -156,7 +156,7 @@ fn scan(view: &mut View<'_, Simulator>) -> Result<Vec<u64>, Failed> {
 }
 
 /// The claim of the block at `depth` on the way to `key`.
-fn claim<K: Kind>(
+pub fn claim<K: Kind>(
     sim: &mut Simulator,
     writer: &Writer<'_>,
     root: u64,
@@ -233,12 +233,12 @@ fn edit(
     }
 }
 
-fn need() -> Need {
+pub fn need() -> Need {
     Need::images(8).with(Purpose::Ordinary, 4)
 }
 
 /// Nothing is written any more.
-fn stopped(sim: &mut Simulator, writer: &mut Writer<'_>, ledger: &mut Allocator<'_>) {
+pub fn stopped(sim: &mut Simulator, writer: &mut Writer<'_>, ledger: &mut Allocator<'_>) {
     assert!(writer.is_stopped());
     let from = sim.trace().len();
     let mut sheets = Sheets::new(8, 1);
@@ -259,7 +259,7 @@ fn stopped(sim: &mut Simulator, writer: &mut Writer<'_>, ledger: &mut Allocator<
 }
 
 /// A fresh transaction and a checkpoint succeed, and the trees are whole.
-fn usable(
+pub fn usable(
     sim: &mut Simulator,
     writer: &mut Writer<'_>,
     ledger: &mut Allocator<'_>,
@@ -703,7 +703,7 @@ fn a_failed_read_leaves_the_source_open() {
 }
 
 /// Part of an extent, with the physical blocks that belong to it.
-fn piece(key: u64, offset: u32, blocks: u32, ctx: &Context) -> Item {
+pub fn piece(key: u64, offset: u32, blocks: u32, ctx: &Context) -> Item {
     let whole = extent(key, ctx);
     Item {
         logical: whole.logical + u64::from(offset),
@@ -741,7 +741,7 @@ fn planned_extent(view: &mut View<'_, Simulator>, ctx: &Context, key: u64) -> Ex
 }
 
 /// The release found the block free and changed nothing.
-fn refused(result: Result<(), Failure>, plan: &Plan<'_, Heap>) {
+pub fn refused(result: Result<(), Failure>, plan: &Plan<'_, Heap>) {
     assert!(
         matches!(
             result,

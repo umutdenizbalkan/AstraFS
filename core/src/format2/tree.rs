@@ -753,37 +753,60 @@ pub fn lookup<'p, K: Tree, D: ReadBlocks>(
     Ok(Lookup { item: None, path })
 }
 
+/// Find the last item whose key is at most `key`. One working page, at most 15
+/// blocks, and no more than [`lookup`] when the leaf for `key` has one.
+pub fn lookup_floor<'p, K: Tree, D: ReadBlocks>(
+    view: &mut View<'_, D>,
+    root: &Root<K>,
+    key: u64,
+    page: &'p mut Block,
+) -> Result<Option<K::Item<'p>>, TreeError<D::Error>> {
+    let found = floor(view, root, key, page)?;
+    let context = *view.context();
+    let page: &'p Block = page;
+    Ok(found.and_then(|(envelope, index)| K::item(page, &envelope, index, &context)))
+}
+
 /// The leaf, now in `page`, and the index of the last item whose key is at
-/// most `key`. At most two paths, because no leaf below a node is empty.
+/// most `key`.
+///
+/// Every key of a subtree is at least its separator and below the next one.
+/// So if the path to `key` ends without such an item, the item is the last one
+/// of the subtree left of the deepest turn that had one. The separators below
+/// that turn say nothing: a parent can name a block by a lower key than the
+/// block's own first one, at any number of levels in a row.
+///
+/// The second path starts below the first one's root and always ends at an
+/// item, because `load` accepts no empty block below a root and no key outside
+/// its interval. That gives at most 8 and 7 blocks.
 fn floor<K: Tree, D: ReadBlocks>(
     view: &mut View<'_, D>,
     root: &Root<K>,
-    mut key: u64,
+    key: u64,
     page: &mut Block,
 ) -> Result<Option<(Envelope, usize)>, ViewError<D::Error>> {
-    for _ in 0..2 {
-        let mut step = Step::root(root);
-        loop {
-            let envelope = load::<K, D>(view, root, &mut step, page)?;
-            let count = usize::from(envelope.count);
-            let leaf = step.level == 0;
-            let stride = if leaf { K::STRIDE } else { NODE_STRIDE };
-            let steps = &mut view.counts.steps;
-            let Some(i) = rank(page, stride, count, key, true, steps).checked_sub(1) else {
-                break;
-            };
-            if leaf {
-                return Ok(Some((envelope, i)));
+    let mut step = Step::root(root);
+    let mut left = None;
+    loop {
+        let envelope = load::<K, D>(view, root, &mut step, page)?;
+        let count = usize::from(envelope.count);
+        let leaf = step.level == 0;
+        let stride = if leaf { K::STRIDE } else { NODE_STRIDE };
+        let steps = &mut view.counts.steps;
+        step = match rank(page, stride, count, key, true, steps).checked_sub(1) {
+            Some(i) if leaf => return Ok(Some((envelope, i))),
+            Some(i) => {
+                if let Some(before) = i.checked_sub(1) {
+                    left = Some(step.child(page, count, before));
+                }
+                step.child(page, count, i)
             }
-            step = step.child(page, count, i);
-        }
-        // Everything here is higher. The item before is left of this block.
-        let Some(before) = step.low.checked_sub(1) else {
-            break;
+            None => match left.take() {
+                Some(left) => left,
+                None => return Ok(None),
+            },
         };
-        key = before;
     }
-    Ok(None)
 }
 
 /// The first key and the end of the last item that starts at `key` or before.
