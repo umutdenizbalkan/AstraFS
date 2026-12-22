@@ -184,14 +184,14 @@ fn a_group_empties_exactly_once() {
 fn hints_that_say_too_little() {
     let (image, ctx) = volume(581, Integrity::Off);
     let right = entry(63, 63);
-    for (hint, least, recounts, fallbacks) in [
-        (right, 20, 0, 0),
-        (entry(0, 0), 20, 1, 1),
-        (entry(63, 0), 20, 0, 1),
+    for (hint, least, fallbacks) in [
+        (right, 20, 0),
+        (entry(0, 0), 20, 1),
+        (entry(63, 0), 20, 1),
         // Named as the best of the short ones, if a short run would do.
-        (entry(63, 5), 5, 0, 0),
-        (entry(63, 5), 6, 0, 1),
-        (entry(20, 20), 20, 1, 0),
+        (entry(63, 5), 5, 0),
+        (entry(63, 5), 6, 1),
+        (entry(20, 20), 20, 0),
     ] {
         let wanted = 20;
         let bent = bend(&image, &ctx, 0, hint);
@@ -204,8 +204,8 @@ fn hints_that_say_too_little() {
             assert_eq!((got.start(), got.blocks()), (530, wanted), "{hint:?}");
             let s = ledger.stats;
             assert_eq!(
-                (s.recount_reads, s.fallback_reads),
-                (recounts, fallbacks),
+                (s.count_reads, s.fallback_reads),
+                (1, fallbacks),
                 "{hint:?}"
             );
             assert_eq!(s.summary_reads, 1);
@@ -258,35 +258,113 @@ fn hints_that_say_too_much() {
             }
             ledger.abort(plan);
         });
-        // A promise that rests on the entry alone: the search finds the end,
-        // and the next promise counts the bitmap.
+        // Whatever the entry says, the promise counts the bitmap.
         on(&bent, &ctx, |sim, writer, ledger| {
             let mut sheets = Sheets::new(1, 0);
-            let first = begin(sim, writer, ledger, &mut sheets, Purpose::Deletion, 11);
-            let refused = |e| match e {
-                PlanError::NoSpace { free, .. } => assert_eq!(free, 10),
-                e => panic!("{e:?}"),
-            };
-            match first {
-                Err(e) => {
-                    assert_eq!(hint.free, 10);
-                    refused(e);
-                }
-                Ok(mut plan) => {
-                    for _ in 0..10 {
-                        ledger
-                            .allocate(sim, writer, &mut plan, &ask(0, 1, 1))
-                            .unwrap();
-                    }
-                    assert_eq!(
-                        ledger.allocate(sim, writer, &mut plan, &ask(0, 1, 1)),
-                        Err(PlanError::Exhausted)
-                    );
-                    ledger.abort(plan);
-                }
-            }
+            let refused = begin(sim, writer, ledger, &mut sheets, Purpose::Deletion, 11).err();
+            assert!(matches!(refused, Some(PlanError::NoSpace { free: 10, .. })));
+            assert_eq!(ledger.stats.count_reads, 1);
         });
     }
+}
+
+/// The reserve holds against an entry that says too much: 10 blocks are
+/// free, 32 are reserved and the summary says 63.
+#[test]
+fn a_wrong_summary_cannot_open_the_reserve() {
+    let (image, ctx) = volume(581, Integrity::Off);
+    let full = poke(&image, 515, |b| {
+        for i in 515..569 {
+            b[64 + i / 8] |= 1 << (i % 8);
+        }
+        seal(b);
+    });
+    let (_, entries) = bitmap(&ctx, 1, |b| full.block(b).unwrap());
+    assert_eq!(entries[0], entry(10, 10));
+    let bent = bend(&full, &ctx, 0, entry(63, 63));
+    on(&bent, &ctx, |sim, writer, ledger| {
+        let from = sim.trace().len();
+        let [mut a, mut b] = [Sheets::new(3, 0), Sheets::new(3, 0)];
+        let short = |purpose, needed, promised, withheld| PlanError::NoSpace {
+            purpose,
+            needed,
+            free: 10,
+            promised,
+            withheld,
+        };
+        let one = Need::images(1).with(Purpose::Ordinary, 1);
+        let refused = ledger.begin(sim, writer, a.storage(), &one).err();
+        assert_eq!(refused, Some(short(Purpose::Ordinary, 1, 0, 32)));
+        assert_eq!(
+            (ledger.promised(Purpose::Ordinary), a.heap.pages.len()),
+            (0, 0)
+        );
+
+        // Deletion may use the reserve.
+        let need = Need::images(1).with(Purpose::Deletion, 6);
+        let mut plan = ledger.begin(sim, writer, a.storage(), &need).unwrap();
+        let first = ledger
+            .allocate(sim, writer, &mut plan, &ask(0, 2, 2))
+            .unwrap();
+        // A join that fails changes nothing, for each purpose and the mix.
+        for (need, error) in [
+            (one, short(Purpose::Ordinary, 1, 6, 32)),
+            (
+                Need::images(1).with(Purpose::TreeGrowth, 1),
+                short(Purpose::TreeGrowth, 1, 6, 8),
+            ),
+            (
+                Need::images(1).with(Purpose::Deletion, 5),
+                short(Purpose::Deletion, 5, 6, 0),
+            ),
+            (
+                one.with(Purpose::Deletion, 1),
+                short(Purpose::Ordinary, 2, 6, 32),
+            ),
+        ] {
+            assert_eq!(ledger.join(sim, writer, &mut plan, &need), Err(error));
+            assert_eq!(plan.drawn(Purpose::Deletion), (2, 6));
+            assert_eq!(plan.drawn(Purpose::Ordinary), (0, 0));
+            assert_eq!(ledger.promised(Purpose::Deletion), 6);
+            assert_eq!((plan.images(), plan.limit()), (1, 1));
+        }
+        // Promises compete, used or not.
+        let refused = begin(sim, writer, ledger, &mut b, Purpose::Deletion, 5).err();
+        assert_eq!(refused, Some(short(Purpose::Deletion, 5, 6, 0)));
+        let mut other = begin(sim, writer, ledger, &mut b, Purpose::Deletion, 4).unwrap();
+        let rest = ledger
+            .allocate(sim, writer, &mut plan, &ask(0, 4, 4))
+            .unwrap();
+        let last = ledger
+            .allocate(sim, writer, &mut other, &ask(0, 4, 4))
+            .unwrap();
+        assert_eq!((first.end(), rest.end()), (rest.start(), last.start()));
+        assert_eq!(last.end(), 581);
+        assert_eq!(ledger.stats.count_reads, 1, "one count serves all");
+        ledger.abort(plan);
+        ledger.abort(other);
+        assert_eq!(mutations(&sim.trace()[from..]), 0);
+        assert!(ledger.take_report().is_some());
+        // A committed plan moves the count along.
+        let mut plan = begin(sim, writer, ledger, &mut a, Purpose::Deletion, 10).unwrap();
+        ledger
+            .allocate(sim, writer, &mut plan, &ask(0, 7, 7))
+            .unwrap();
+        ledger
+            .commit(sim, writer, &mut plan, &[], CommitOrder::TwoFlush)
+            .unwrap();
+        let refused = begin(sim, writer, ledger, &mut b, Purpose::Deletion, 4).err();
+        assert!(matches!(
+            refused,
+            Some(PlanError::NoSpace {
+                free: 3,
+                promised: 0,
+                ..
+            })
+        ));
+        begin(sim, writer, ledger, &mut b, Purpose::Deletion, 3).unwrap();
+        assert_eq!(ledger.stats.count_reads, 1);
+    });
 }
 
 /// A summary block that fails its checks gives no hints, is reported once
@@ -300,7 +378,7 @@ fn a_damaged_summary_block_only_costs_reads() {
         assert_eq!(move_root(sim, writer, ledger, 540), Ok(540));
         let s = ledger.stats;
         assert_eq!(
-            (s.summary_reads, s.recount_reads, s.fallback_reads),
+            (s.summary_reads, s.count_reads, s.fallback_reads),
             (1, 1, 1)
         );
         assert!(matches!(
@@ -339,10 +417,10 @@ fn lag_is_not_damage() {
     }
 }
 
-/// The boundary of repair, as the smallest reproducer. A wrong entry of a
-/// bitmap block that no transaction changes survives a checkpoint of its
-/// neighbour on the same summary block. The allocator reports it, and only
-/// a new rule could write it.
+/// The boundary of repair. A wrong entry of a bitmap block that no
+/// transaction changes survives a checkpoint of its neighbour on the same
+/// summary block. Online checks report it without a write or a flush.
+/// Offline FSCK repairs it (META2c.5).
 #[test]
 fn untouched_entries_stay_wrong() {
     let (image, ctx) = volume(2 + 32_224 + 100, Integrity::Off);
@@ -350,8 +428,16 @@ fn untouched_entries_stay_wrong() {
     let (_, end) = on(&bent, &ctx, |sim, writer, ledger| {
         move_root(sim, writer, ledger, 600).unwrap();
         writer.checkpoint(sim, Clean::Never).unwrap();
+        let from = sim.trace().len();
         assert_eq!(ledger.audit(sim, writer, 0), Ok(true));
         assert_eq!(ledger.audit(sim, writer, 1), Ok(false));
+        // The check only reads: one bitmap block each and the summary once.
+        let summary = ctx.group.summary_start();
+        let bitmap = ctx.group.bitmap_start();
+        assert_eq!(
+            sim.trace()[from..],
+            [bitmap, summary, bitmap + 1].map(Operation::Read)
+        );
         assert_eq!(
             ledger.take_report(),
             Some(Report::Entry {
@@ -395,15 +481,13 @@ fn refusals_are_distinct() {
     on(&bent, &ctx, |sim, writer, ledger| {
         ledger.set_budget(1);
         let mut sheets = Sheets::new(2, 0);
-        let refused = begin(sim, writer, ledger, &mut sheets, Purpose::Ordinary, 1).err();
+        // The first block has 31,709 free, so this promise needs both.
+        let refused = begin(sim, writer, ledger, &mut sheets, Purpose::Deletion, 31_800).err();
         let resume = g.start() + 32_224;
         assert_eq!(refused, Some(PlanError::Budget { resume }));
         // The count goes on where it stopped.
-        let mut plan = begin(sim, writer, ledger, &mut sheets, Purpose::Ordinary, 200).unwrap();
-        assert_eq!(ledger.stats.recount_reads, 2);
-        // One block is enough here.
-        let request = data(g.data_start(), 200, 1);
-        ledger.allocate(sim, writer, &mut plan, &request).unwrap();
+        let plan = begin(sim, writer, ledger, &mut sheets, Purpose::Deletion, 31_800).unwrap();
+        assert_eq!(ledger.stats.count_reads, 2);
         ledger.abort(plan);
         // The second block has 100 at most, so the search must go on.
         let mut plan = begin(sim, writer, ledger, &mut sheets, Purpose::Ordinary, 200).unwrap();
@@ -411,7 +495,6 @@ fn refusals_are_distinct() {
         let refused = ledger.allocate(sim, writer, &mut plan, &request);
         let resume = g.data_start();
         assert_eq!(refused, Err(PlanError::Budget { resume }));
-        let request = data(resume, 200, 200);
         let got = ledger.allocate(sim, writer, &mut plan, &request).unwrap();
         assert_eq!(got.start(), g.data_start() + 1);
         ledger.abort(plan);
@@ -1298,6 +1381,56 @@ impl BlockDevice for Far {
     }
 }
 
+/// What promises read on the large group: the summaries once, and bitmap
+/// blocks until the promise and its floor are covered.
+#[test]
+fn promises_read_little_of_a_large_group() {
+    // Fixed blocks fill the first eight bitmap blocks and part of the ninth.
+    for (purpose, count) in [
+        (Purpose::Ordinary, 17),
+        (Purpose::Overwrite, 13),
+        (Purpose::TreeGrowth, 11),
+        (Purpose::Deletion, 9),
+    ] {
+        let mut far = Far::new();
+        let ctx = far.ctx;
+        let s = ctx.group.summary_blocks();
+        session(&mut far, &ctx, |far, writer, ledger| {
+            let mut sheets: [Sheets; 3] = core::array::from_fn(|_| Sheets::new(4, 1));
+            let [a, b, c] = &mut sheets;
+            let need = Need::images(1).with(purpose, 1);
+            let from = far.trace.len();
+            let mut first = ledger.begin(far, writer, a.storage(), &need).unwrap();
+            // The anchor comes on top. The first summary block is read again
+            // to compare its entries with the counted blocks.
+            let s = s + 1;
+            assert_eq!(far.trace.len() - from, 1 + (s + count) as usize);
+            assert_eq!(
+                (ledger.stats.summary_reads, ledger.stats.count_reads),
+                (s, count)
+            );
+            println!("COST,large group,{purpose:?},first promise,{s} summary,{count} bitmap");
+            let from = far.trace.len();
+            let second = ledger.begin(far, writer, b.storage(), &need).unwrap();
+            assert_eq!(far.trace.len() - from, 1, "only the anchor");
+            ledger.join(far, writer, &mut first, &need).unwrap();
+            assert_eq!(far.trace.len() - from, 1);
+            ledger.abort(first);
+            ledger.abort(second);
+            // A commit and a checkpoint keep the count.
+            move_root(far, writer, ledger, 0).unwrap();
+            let counted = ledger.stats.count_reads;
+            assert_eq!(counted, count.max(11));
+            writer.checkpoint(far, Clean::Never).unwrap();
+            let summaries = ledger.stats.summary_reads;
+            ledger.begin(far, writer, c.storage(), &need).unwrap();
+            assert_eq!(ledger.stats.count_reads, counted);
+            assert_eq!(ledger.stats.summary_reads, summaries);
+        })
+        .unwrap();
+    }
+}
+
 /// Addresses beyond 2^32, 266,570 bitmap blocks, and the step from summary
 /// block 0 to 1 between bitmap blocks 1,006 and 1,007.
 #[test]
@@ -1318,16 +1451,20 @@ fn a_large_group() {
         // The first promise adds up all summary blocks, as a mount does. The
         // search reads its summary block again if another one is in memory.
         assert_eq!((stats.summary_reads, stats.bitmap_reads), (s + 1, 2));
-        assert_eq!((stats.fallback_reads, stats.recount_reads), (0, 0));
+        // The promise also counts the bitmap up to the block, the floor of
+        // tree growth and no further. Fixed blocks fill the first eight.
+        assert_eq!((stats.fallback_reads, stats.count_reads), (0, 11));
         println!("COST,{m} bitmap blocks,first plan,{stats:?}");
         // Also the anchor for the promise and for the walk, and the leaf.
         let reads = far.trace[from..]
             .iter()
             .filter(|op| matches!(op, Operation::Read(_)))
             .count();
-        assert_eq!(reads as u64, s + 1 + 2 + 3);
+        assert_eq!(reads as u64, s + 1 + 2 + 11 + 3);
         assert_eq!(move_root(far, writer, ledger, goals[1]), Ok(goals[1]));
         assert_eq!(ledger.stats.summary_reads, s + 2);
+        // Later promises go on from the same count.
+        assert_eq!(ledger.stats.count_reads, 11);
         assert_eq!(move_root(far, writer, ledger, goals[0]), Ok(goals[0]));
         assert_eq!(move_root(far, writer, ledger, g.end() - 1), Ok(g.end() - 1));
         let from = far.trace.len();
@@ -1358,11 +1495,12 @@ fn a_large_group() {
         let need = Need::images(1)
             .with(Purpose::Ordinary, u32::MAX)
             .with(Purpose::Deletion, u32::MAX);
-        let before = ledger.stats.recount_reads;
+        let before = ledger.stats.count_reads;
         let refused = ledger.begin(far, writer, storage, &need).err();
-        let resume = g.start() + 1_024 * 32_224;
+        // One of the 1,024 further blocks has a pin.
+        let resume = g.start() + (11 + 1_024) * 32_224;
         assert_eq!(refused, Some(PlanError::Budget { resume }));
-        assert_eq!(ledger.stats.recount_reads - before, 1_024);
+        assert_eq!(ledger.stats.count_reads - before, 1_024);
     })
     .unwrap();
 }

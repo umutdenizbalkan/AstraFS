@@ -254,7 +254,8 @@ fn fill_move<D: ReadBlocks>(
     plan: &mut Plan<'_, Heap>,
     goal: u64,
 ) -> Result<Allocation, PlanError<D::Error>> {
-    let found = root_leaf(&mut plan.view(device, writer)?);
+    // Claims of the committed state outlive the plan's own edits.
+    let found = root_leaf(&mut View::new(device, writer));
     let (anchor, claim, mut page) = found.map_err(|e| match e {
         TreeError::View(e) => PlanError::View(e),
         _ => panic!("a lookup has no other error"),
@@ -300,7 +301,7 @@ pub fn plant_file<D: BlockDevice>(
     let need = Need::images(4).with(Purpose::TreeGrowth, 1);
     let mut plan = ledger.begin(device, writer, sheets.storage(), &need)?;
     let sequence = plan.sequence();
-    let (anchor, claim, page) = root_leaf(&mut plan.view(device, writer)?).ok().unwrap();
+    let (anchor, claim, page) = root_leaf(&mut View::new(device, writer)).ok().unwrap();
     let request = metadata(claim.address() + 1, Purpose::TreeGrowth);
     let leaf = ledger
         .allocate(device, writer, &mut plan, &request)?
@@ -460,7 +461,7 @@ fn fill_change<D: BlockDevice>(
     change: &Change,
 ) -> Result<(Vec<Allocation>, Data), PlanError<D::Error>> {
     let sequence = plan.sequence();
-    let (leaf, old) = file(&mut plan.view(device, writer)?, ctx).map_err(|e| match e {
+    let (leaf, old) = file(&mut View::new(device, writer), ctx).map_err(|e| match e {
         TreeError::View(e) => PlanError::View(e),
         _ => panic!("the walk is short"),
     })?;

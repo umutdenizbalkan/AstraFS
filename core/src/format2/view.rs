@@ -18,7 +18,7 @@
 
 use super::{
     anchor::Anchor,
-    envelope::{Context, Generation},
+    envelope::{Context, Generation, Owner},
     error::Error,
     journal::{recover::Admission, storage::Pages, tail::Tail, writer::GroupWriter},
 };
@@ -132,6 +132,9 @@ pub(crate) trait Staged {
     /// The plan and how often it changed.
     fn version(&self) -> (u64, u64);
     fn staged(&self, home: u64) -> Option<&Block>;
+    /// Whether the plan may have changed the root of a tree of `owner`: it
+    /// has staged the anchor or, for a tree of an inode, any inode leaf.
+    fn names_root(&self, owner: Owner, context: &Context) -> bool;
 }
 
 /// Which committed state a value belongs to. Every recovery starts a new
@@ -196,7 +199,7 @@ pub enum ViewError<E> {
     /// The device could not read this block. Nothing was judged.
     Read { block: u64, error: E },
     /// The current version of a block breaks a rule. It stops the writer of
-    /// the group, unless the block is the plan's own.
+    /// the group, unless the plan's own edits can be the cause.
     Structure(Error),
 }
 
@@ -266,6 +269,12 @@ impl<'v, D: ReadBlocks> View<'v, D> {
     /// Whether `home` has a staged or pinned version.
     pub(crate) fn in_memory(&self, home: u64) -> bool {
         self.plan.is_some_and(|p| p.staged(home).is_some()) || self.base.pinned(home).is_some()
+    }
+
+    /// Whether this view's plan may have chosen the root of `owner`'s tree.
+    pub(crate) fn names_root(&self, owner: Owner) -> bool {
+        self.plan
+            .is_some_and(|p| p.names_root(owner, self.context()))
     }
 
     /// Copy the current version of `home` into `page`. Unchecked: the caller

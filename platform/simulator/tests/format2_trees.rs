@@ -13,6 +13,8 @@ mod rig;
 
 #[path = "format2_trees/allocate.rs"]
 mod allocate;
+#[path = "format2_trees/claims.rs"]
+mod claims;
 #[path = "format2_trees/desk.rs"]
 mod desk;
 #[path = "format2_trees/grove.rs"]
@@ -23,5 +25,7 @@ mod moves;
 mod pins;
 #[path = "format2_trees/random.rs"]
 mod random;
+#[path = "format2_trees/search.rs"]
+mod search;
 #[path = "format2_trees/walk.rs"]
 mod walk;

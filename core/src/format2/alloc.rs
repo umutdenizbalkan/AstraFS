@@ -14,8 +14,9 @@
 //! The current bitmap is the plan's own version, else the newest pin, else
 //! the home. On top of that, a block chosen by any open plan is busy, and so
 //! is a block that the live ring still depends on. A summary entry only says
-//! where to look first, and the anchor's free count is not used at all. A
-//! refusal for lack of space is always confirmed from the bitmap.
+//! where to look first, and the anchor's free count is not used at all.
+//! Neither a promise nor a refusal of space rests on a summary: both count
+//! clear bits.
 //!
 //! **What a run promises.** An allocation is one contiguous run inside one
 //! bitmap block. It can be shorter than asked, down to the caller's minimum.
@@ -28,7 +29,7 @@
 
 use super::{
     anchor::Anchor,
-    envelope::{self, Context, ENVELOPE, Envelope, Generation},
+    envelope::{self, Context, ENVELOPE, Envelope, Generation, Magic, Owner},
     error::{Error, Field, Problem, Structure},
     free::{Bitmap, Summary, SummaryEntry, assign},
     journal::{
@@ -39,7 +40,7 @@ use super::{
     },
     layout::{BITS_PER_BITMAP_BLOCK as BITS, SUMMARY_ENTRIES_PER_BLOCK as PER_SUMMARY},
     tree::{BlockClaim, ExtentClaim},
-    view::{Staged, Stamp, View, ViewError},
+    view::{Staged, Stamp, View, ViewError, ViewStamp},
 };
 use crate::{Block, BlockDevice, ReadBlocks};
 
@@ -232,8 +233,8 @@ pub struct Stats {
     pub bitmap_reads: u64,
     /// Bitmap homes read although the hints said that they do not help.
     pub fallback_reads: u64,
-    /// Bitmap homes read to confirm a lack of space.
-    pub recount_reads: u64,
+    /// Bitmap homes read to count free blocks for a promise.
+    pub count_reads: u64,
     /// Bitmap blocks searched, in memory or not.
     pub searched: u64,
     /// Differences reported.
@@ -274,14 +275,18 @@ pub enum PlanError<E> {
         /// Kept from this purpose.
         withheld: u64,
     },
-    /// The whole bitmap was searched and no block is free.
+    /// The whole bitmap was searched and no block is free. A promise has
+    /// counted its blocks before, so this means that the bitmap changed
+    /// behind the group's writer. Real exhaustion is [`PlanError::NoSpace`].
     Exhausted,
     /// The whole bitmap was searched and every free run is shorter.
     Fragmented {
         longest: u32,
     },
-    /// The search budget ended first. This says nothing about free space.
-    /// Continue with the goal `resume`.
+    /// The work limit of one call ended first. This says nothing about free
+    /// space. Repeat the call to go on: the count of a promise continues in
+    /// the ledger, and a search continues in its plan, with the same goal or
+    /// with `resume` as the goal.
     Budget {
         resume: u64,
     },
@@ -358,6 +363,46 @@ pub struct Plan<'a, P: Pages + ?Sized> {
     promised: [u64; PURPOSES],
     used: [u64; PURPOSES],
     anchor: Anchor,
+    search: Option<Search>,
+}
+
+/// An unfinished search. It continues only while nothing that it has seen
+/// can have changed.
+#[derive(Debug, Clone, Copy)]
+struct Search {
+    request: Request,
+    /// The goal named by the last refusal.
+    resume: u64,
+    state: SearchState,
+    pass: Pass,
+    /// Bitmap blocks finished in this pass, from the goal's block on.
+    done: u64,
+    /// The longest too short run that a summary names, and its block.
+    best: Option<(u16, u64)>,
+    kept: Option<u64>,
+    /// The longest too short run found by the last pass.
+    longest: u32,
+}
+
+/// What decides which blocks are free for a plan, and what the entries say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SearchState {
+    /// The plan's version.
+    edits: u64,
+    /// The ledger's version: runs of all plans.
+    runs: u64,
+    /// The tail's `k`. A checkpoint ends holds and rewrites entries.
+    tail: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    /// Blocks whose entries promise the whole run.
+    Hinted,
+    /// The longest shorter run that an entry names.
+    Best,
+    /// Every block, whatever the entries say.
+    All,
 }
 
 impl<P: Pages + ?Sized> Staged for Plan<'_, P> {
@@ -367,6 +412,16 @@ impl<P: Pages + ?Sized> Staged for Plan<'_, P> {
     fn staged(&self, home: u64) -> Option<&Block> {
         let i = self.slot(home)?;
         self.storage.pages.page(i)
+    }
+    fn names_root(&self, owner: Owner, context: &Context) -> bool {
+        if self.slot(context.group.start()).is_some() {
+            return true;
+        }
+        let inodes = |i| {
+            let page = self.storage.pages.page(i);
+            page.is_some_and(|p| p[..8] == Magic::Inode.bytes())
+        };
+        owner != Owner::Group && (0..self.images).any(inodes)
     }
 }
 
@@ -384,6 +439,11 @@ impl<P: Pages + ?Sized> Plan<'_, P> {
     /// Distinct images staged so far.
     pub const fn images(&self) -> usize {
         self.images
+    }
+
+    /// Distinct images promised.
+    pub const fn limit(&self) -> usize {
+        self.limit
     }
 
     /// The extents to be freed at the commit.
@@ -415,6 +475,16 @@ impl<P: Pages + ?Sized> Plan<'_, P> {
             return Err(PlanError::Closed);
         }
         if self.stamp != Stamp::of(writer) {
+            return Err(PlanError::Stale);
+        }
+        Ok(())
+    }
+
+    /// A claim holds in the committed state that the plan started from, or
+    /// in this plan's own view while the plan does not change.
+    fn accepts<E>(&self, claim: &ViewStamp) -> Result<(), PlanError<E>> {
+        let own = claim.plan.is_none_or(|p| p == self.version());
+        if claim.base != self.stamp || !own {
             return Err(PlanError::Stale);
         }
         Ok(())
@@ -521,12 +591,14 @@ struct Hints {
     valid: bool,
 }
 
-/// Free blocks of the acknowledged state, without promises.
-#[derive(Debug, Clone, Copy)]
-struct Free {
+/// Clear bits of the acknowledged bitmap, counted in its first blocks. The
+/// only ground for a promise. Commits of this ledger carry it along, and a
+/// checkpoint does not change it.
+#[derive(Debug, Clone, Copy, Default)]
+struct Counted {
+    /// The first bitmap block that is not counted.
+    next: u64,
     blocks: u64,
-    /// Counted from the bitmap, not from summaries.
-    exact: bool,
 }
 
 /// What one bitmap block offers.
@@ -549,15 +621,21 @@ pub struct Allocator<'a> {
     promised: [u64; PURPOSES],
     next_plan: u64,
     hints: Option<Hints>,
-    free: Option<Free>,
-    /// A recount in progress: the next bitmap block and the sum before it.
-    recount: (u64, u64),
+    /// Free blocks by the summaries, or exact once all blocks are counted.
+    /// Only the anchor's advisory count uses it.
+    free: Option<u64>,
+    counted: Counted,
+    /// Changes whenever a run is chosen or given up.
+    runs: u64,
+    /// Work units of the current search call.
+    work: u64,
     budget: u64,
     report: Option<Report>,
     pub stats: Stats,
 }
 
-/// Bitmap blocks that one call may search by default.
+/// Units of work of one call by default. One unit is a bitmap block examined
+/// or counted, or a summary home read during a search.
 pub const SEARCH_BUDGET: u64 = 1_024;
 
 impl<'a> Allocator<'a> {
@@ -577,14 +655,17 @@ impl<'a> Allocator<'a> {
             next_plan: 1,
             hints: None,
             free: None,
-            recount: (0, 0),
+            counted: Counted::default(),
+            runs: 0,
+            work: 0,
             budget: SEARCH_BUDGET,
             report: None,
             stats: Stats::default(),
         })
     }
 
-    /// How many bitmap blocks one call may search, at least 1.
+    /// The work limit of one call, at least 1. See [`SEARCH_BUDGET`]. The last
+    /// bitmap block of a call may need one more summary read.
     pub fn set_budget(&mut self, blocks: u64) {
         self.budget = blocks.max(1);
     }
@@ -615,17 +696,18 @@ impl<'a> Allocator<'a> {
             return Err(PlanError::Closed);
         }
         if now != self.stamp {
-            self.settle(now, None);
+            self.settle(now, None, Counted::default());
         }
         Ok(())
     }
 
-    fn settle(&mut self, now: Stamp, free: Option<Free>) {
+    fn settle(&mut self, now: Stamp, free: Option<u64>, counted: Counted) {
         self.stamp = now;
         self.count = 0;
         self.promised = [0; PURPOSES];
         self.free = free;
-        self.recount = (0, 0);
+        self.counted = counted;
+        self.runs += 1;
     }
 
     /// Start a plan with its worst case. Refuses before anything changes if
@@ -662,6 +744,7 @@ impl<'a> Allocator<'a> {
             promised: [0; PURPOSES],
             used: [0; PURPOSES],
             anchor,
+            search: None,
         };
         self.join(device, writer, &mut plan, need)?;
         self.next_plan += 1;
@@ -716,40 +799,36 @@ impl<'a> Allocator<'a> {
             return Ok(());
         }
         let promised: u64 = self.promised.iter().sum();
-        let short = |free: u64| {
-            Purpose::ALL.into_iter().find(|p| {
-                let withheld = p.withheld(anchor.reserve_blocks);
-                // Both sums stay far below 2^64: they count group blocks.
-                need.blocks[*p as usize] != 0
-                    && free < promised.saturating_add(needed).saturating_add(withheld)
-            })
+        let floor = |p: Purpose| p.withheld(anchor.reserve_blocks);
+        let bound = |p| promised.saturating_add(needed).saturating_add(floor(p));
+        let asked = || {
+            let all = Purpose::ALL.into_iter();
+            all.filter(|p| need.blocks[*p as usize] != 0)
         };
-        let mut free = match self.free {
-            Some(free) => free,
-            None => self.sum(device, writer)?,
-        };
-        if !free.exact && short(free.blocks).is_some() {
-            free = self.recount(device, writer)?;
+        if self.free.is_none() {
+            self.sum(device, writer)?;
         }
-        match short(free.blocks) {
+        let enough = asked().map(bound).max().unwrap_or(0);
+        let free = self.count_to(device, writer, enough)?;
+        match asked().find(|p| free < bound(*p)) {
             None => Ok(()),
             Some(purpose) => Err(PlanError::NoSpace {
                 purpose,
                 needed,
-                free: free.blocks,
+                free,
                 promised,
-                withheld: purpose.withheld(anchor.reserve_blocks),
+                withheld: floor(purpose),
             }),
         }
     }
 
-    /// Add up the summaries, as a mount does. A bitmap block with a pin
-    /// counts by its pin.
+    /// Add up the summaries, as a mount does, for the anchor's count. A
+    /// bitmap block with a pin counts by its pin.
     fn sum<D: ReadBlocks, P: Pages + ?Sized>(
         &mut self,
         device: &mut D,
         writer: &GroupWriter<'_, '_, P>,
-    ) -> Result<Free, PlanError<D::Error>> {
+    ) -> Result<(), PlanError<D::Error>> {
         let mut view = View::new(device, writer);
         let mut blocks = 0;
         for k in 0..view.context().group.bitmap_blocks() {
@@ -757,55 +836,50 @@ impl<'a> Allocator<'a> {
             let entry = if view.in_memory(home) {
                 self.load(&mut view, k)?
             } else {
-                // Without a usable summary block the bitmap is confirmed later.
                 self.hint(&mut view, writer.tail().k, k)?
                     .unwrap_or_default()
             };
             blocks += u64::from(entry.free);
         }
-        let free = Free {
-            blocks,
-            exact: false,
-        };
-        self.free = Some(free);
-        Ok(free)
+        self.free = Some(blocks);
+        Ok(())
     }
 
-    /// Count the clear bits of the acknowledged bitmap. Keeps its position
-    /// when the budget ends.
-    fn recount<D: ReadBlocks, P: Pages + ?Sized>(
+    /// Count clear bits of the acknowledged bitmap until there are `enough`
+    /// or no bitmap block is left. Earlier counts are kept, also when the
+    /// budget ends.
+    fn count_to<D: ReadBlocks, P: Pages + ?Sized>(
         &mut self,
         device: &mut D,
         writer: &GroupWriter<'_, '_, P>,
-    ) -> Result<Free, PlanError<D::Error>> {
+        enough: u64,
+    ) -> Result<u64, PlanError<D::Error>> {
         let mut view = View::new(device, writer);
         let group = view.context().group;
-        for _ in 0..self.budget {
-            let (k, sum) = self.recount;
-            if k == group.bitmap_blocks() {
-                break;
+        let mut work = 0;
+        while self.counted.blocks < enough && self.counted.next < group.bitmap_blocks() {
+            let k = self.counted.next;
+            if work == self.budget {
+                return Err(PlanError::Budget {
+                    resume: (group.start() + k * BITS).max(group.data_start()),
+                });
             }
+            work += 1;
             let reads = view.counts.reads;
             let current = self.load(&mut view, k)?;
-            self.stats.recount_reads += view.counts.reads - reads;
             if view.counts.reads != reads {
+                self.stats.count_reads += 1;
                 self.compare(&mut view, writer.tail().k, k, current)?;
             }
-            self.recount = (k + 1, sum + u64::from(current.free));
+            self.counted = Counted {
+                next: k + 1,
+                blocks: self.counted.blocks + u64::from(current.free),
+            };
         }
-        let (k, blocks) = self.recount;
-        if k < group.bitmap_blocks() {
-            return Err(PlanError::Budget {
-                resume: (group.start() + k * BITS).max(group.data_start()),
-            });
+        if self.counted.next == group.bitmap_blocks() {
+            self.free = Some(self.counted.blocks);
         }
-        self.recount = (0, 0);
-        let free = Free {
-            blocks,
-            exact: true,
-        };
-        self.free = Some(free);
-        Ok(free)
+        Ok(self.counted.blocks)
     }
 
     /// Bring the current bitmap block `k` into its buffer and check it.
@@ -823,6 +897,13 @@ impl<'a> Allocator<'a> {
             .map_err(|e| view.reject(origin, e))
     }
 
+    /// Whether the page in memory covers bitmap block `k`, and if it is valid.
+    fn holds(&self, tail: u64, k: u64) -> Option<bool> {
+        self.hints
+            .filter(|h| h.index == k / PER_SUMMARY && h.tail == tail)
+            .map(|h| h.valid)
+    }
+
     /// The summary entry of bitmap block `k`, or `None` without a usable
     /// summary block.
     fn hint<D: ReadBlocks>(
@@ -833,18 +914,15 @@ impl<'a> Allocator<'a> {
     ) -> Result<Option<SummaryEntry>, ViewError<D::Error>> {
         let index = k / PER_SUMMARY;
         let address = view.context().group.summary_start() + index;
-        let page = &mut self.buffers.summary;
         let limit = Generation::AtMost(self.stamp.newest());
-        let held = self
-            .hints
-            .filter(|h| h.index == index && h.tail == tail)
-            .map(|h| h.valid);
-        let valid = match held {
+        let valid = match self.holds(tail, k) {
             Some(valid) => valid,
             None => {
                 self.hints = None;
+                let page = &mut self.buffers.summary;
                 view.read_home(address, page)?;
                 self.stats.summary_reads += 1;
+                self.work += 1;
                 let checked = Summary::decode(page, address, limit, view.context()).err();
                 self.hints = Some(Hints {
                     index,
@@ -953,9 +1031,28 @@ impl<'a> Allocator<'a> {
         }
         // Every table must have room before the bits change.
         check_table(Resource::Records, self.reserved.len(), self.count + 1)?;
-        let (k, bit, blocks) = {
+        let state = SearchState {
+            edits: plan.edits,
+            runs: self.runs,
+            tail: writer.tail().k,
+        };
+        let mut search = Search::resume(plan.search.take(), request, state);
+        let found = {
             let mut view = View::planned(device, writer, &*plan);
-            self.search(&mut view, writer, request)?
+            self.search(&mut view, writer, &mut search)
+        };
+        let (k, bit, blocks) = match found {
+            Ok(found) => found,
+            Err(error) => {
+                // A definite answer ends the search. The others only pause it.
+                if let PlanError::Budget { resume } = error {
+                    search.resume = resume;
+                }
+                if matches!(error, PlanError::Budget { .. } | PlanError::View(_)) {
+                    plan.search = Some(search);
+                }
+                return Err(error);
+            }
         };
         let group = writer.context().group;
         let start = group.start() + k * BITS + bit;
@@ -973,6 +1070,7 @@ impl<'a> Allocator<'a> {
             content: request.content,
         };
         self.count += 1;
+        self.runs += 1;
         Ok(Allocation { start, blocks })
     }
 
@@ -982,8 +1080,9 @@ impl<'a> Allocator<'a> {
         &mut self,
         view: &mut View<'_, D>,
         writer: &GroupWriter<'_, '_, P>,
-        request: &Request,
+        search: &mut Search,
     ) -> Result<(u64, u64, u32), PlanError<D::Error>> {
+        let request = &{ search.request };
         let group = view.context().group;
         let total = group.bitmap_blocks();
         let goal = if group.is_dynamic(request.goal) {
@@ -1002,79 +1101,90 @@ impl<'a> Allocator<'a> {
         // A run cannot be longer than one bitmap block.
         let wanted = u64::from(request.blocks).min(BITS) as u32;
         let least = request.least.min(wanted);
-        let mut searched = 0;
-        let mut kept = None;
+        self.work = 0;
 
         // First, the blocks whose entries promise the whole run, nearest
         // first. Remember the best of the others.
-        let mut best: Option<(u16, u64)> = None;
-        for k in (0..total).map(around) {
-            let entry = if view.in_memory(group.bitmap_start() + k) {
+        while search.pass == Pass::Hinted {
+            if search.done == total {
+                search.pass = Pass::Best;
+                search.done = 0;
+                break;
+            }
+            let k = around(search.done);
+            let in_memory = view.in_memory(group.bitmap_start() + k);
+            // An entry of the summary page at hand is no work.
+            let costs = in_memory || self.holds(tail, k).is_none();
+            if costs {
+                self.go_on(block_of(k))?;
+            }
+            let entry = if in_memory {
+                self.work += 1;
                 Some(self.load(view, k)?)
             } else {
                 self.hint(view, tail, k)?
             };
             let longest = entry.map_or(0, |e| e.longest);
             if u32::from(longest) >= wanted {
-                if searched == self.budget {
-                    return Err(PlanError::Budget {
-                        resume: block_of(k),
-                    });
+                // Work that this block has begun may exceed the limit by one.
+                if !costs {
+                    self.go_on(block_of(k))?;
                 }
-                searched += 1;
                 let found = self.examine(view, writer, request, k, from(k), wanted, false)?;
-                kept = kept.or(found.kept);
+                search.kept = search.kept.or(found.kept);
                 if let Some((bit, blocks)) = found.run.filter(|r| r.1 >= wanted) {
                     return Ok((k, bit, blocks));
                 }
-            } else if longest != 0 && best.is_none_or(|(l, _)| longest > l) {
-                best = Some((longest, k));
+            } else if longest != 0 && search.best.is_none_or(|(l, _)| longest > l) {
+                search.best = Some((longest, k));
             }
+            search.done += 1;
         }
         // Then the longest shorter one that the entries name.
-        if let Some((longest, k)) = best
-            && u32::from(longest) >= least
-            && searched < self.budget
-        {
-            searched += 1;
-            let found = self.examine(view, writer, request, k, from(k), wanted, false)?;
-            kept = kept.or(found.kept);
-            if let Some((bit, blocks)) = found.run.filter(|r| r.1 >= least) {
-                return Ok((k, bit, blocks));
+        if search.pass == Pass::Best {
+            if let Some((_, k)) = search.best.filter(|b| u32::from(b.0) >= least) {
+                self.go_on(block_of(k))?;
+                let found = self.examine(view, writer, request, k, from(k), wanted, false)?;
+                search.kept = search.kept.or(found.kept);
+                if let Some((bit, blocks)) = found.run.filter(|r| r.1 >= least) {
+                    return Ok((k, bit, blocks));
+                }
             }
+            search.pass = Pass::All;
         }
         // No entry helps. Only the bitmap can say that nothing is left.
-        let mut longest = 0;
-        for k in (0..total).map(around) {
-            if searched == self.budget {
-                return Err(PlanError::Budget {
-                    resume: block_of(k),
-                });
-            }
-            searched += 1;
+        while search.done < total {
+            let k = around(search.done);
+            self.go_on(block_of(k))?;
             let found = self.examine(view, writer, request, k, from(k), wanted, true)?;
-            kept = kept.or(found.kept);
+            search.kept = search.kept.or(found.kept);
             if let Some((bit, blocks)) = found.run {
                 if blocks >= least {
                     return Ok((k, bit, blocks));
                 }
-                longest = longest.max(blocks);
+                search.longest = search.longest.max(blocks);
             }
+            search.done += 1;
         }
-        if let Some(block) = kept {
+        if let Some(block) = search.kept {
             return Err(PlanError::CheckpointRequired(Trigger::Reuse { block }));
         }
-        if longest != 0 {
-            return Err(PlanError::Fragmented { longest });
-        }
-        if self.count == 0 {
-            // The count promised space that the bitmap does not have.
-            self.free = Some(Free {
-                blocks: 0,
-                exact: false,
+        if search.longest != 0 {
+            return Err(PlanError::Fragmented {
+                longest: search.longest,
             });
         }
+        // The counted blocks are gone, so the next promise counts again.
+        self.counted = Counted::default();
         Err(PlanError::Exhausted)
+    }
+
+    /// Stop before more work if this call has done its share.
+    const fn go_on<E>(&self, resume: u64) -> Result<(), PlanError<E>> {
+        if self.work >= self.budget {
+            return Err(PlanError::Budget { resume });
+        }
+        Ok(())
     }
 
     /// Search one bitmap block with everything that keeps a free block busy.
@@ -1092,6 +1202,7 @@ impl<'a> Allocator<'a> {
         let reads = view.counts.reads;
         let current = self.load(view, k)?;
         self.stats.searched += 1;
+        self.work += 1;
         if view.counts.reads != reads {
             if fallback {
                 self.stats.fallback_reads += 1;
@@ -1125,7 +1236,8 @@ impl<'a> Allocator<'a> {
         plan: &mut Plan<'_, Q>,
         claim: &BlockClaim,
     ) -> Result<(), PlanError<D::Error>> {
-        self.release(device, writer, plan, &claim.stamp, claim.address(), 1)
+        let (start, stamp) = (claim.address(), &claim.stamp);
+        self.release(device, writer, plan, stamp, claim.local, start, 1)
     }
 
     /// Release an extent, or a part of it, that a mapping item names. That
@@ -1142,25 +1254,27 @@ impl<'a> Allocator<'a> {
             writer,
             plan,
             &claim.stamp,
+            claim.local,
             claim.start(),
             claim.blocks(),
         )
     }
 
-    /// Not public: the bits alone cannot say who owns a block.
+    /// Not public: the bits alone cannot say who owns a block. `local` says
+    /// that the plan's own edits led to the claim.
+    #[allow(clippy::too_many_arguments)]
     fn release<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized>(
         &mut self,
         device: &mut D,
         writer: &GroupWriter<'_, '_, P>,
         plan: &mut Plan<'_, Q>,
-        stamp: &Stamp,
+        stamp: &ViewStamp,
+        local: bool,
         start: u64,
         blocks: u32,
     ) -> Result<(), PlanError<D::Error>> {
         self.open(writer, plan)?;
-        if *stamp != plan.stamp {
-            return Err(PlanError::Stale);
-        }
+        plan.accepts(stamp)?;
         let group = writer.context().group;
         let refuse = |block, reason| Err(PlanError::Release { block, reason });
         let end = start
@@ -1209,7 +1323,8 @@ impl<'a> Allocator<'a> {
             self.stats.bitmap_reads += view.counts.reads;
             let clear = (bit..bit + count).find(|i| !is_set(&self.buffers.bitmap, *i));
             if let Some(i) = clear {
-                // A tree names a block that the bitmap calls free.
+                // A tree names a block that the bitmap calls free. If the
+                // plan's own edit names it, only the plan is wrong.
                 let error = Error::new(
                     Structure::Bitmap,
                     Field::Bits,
@@ -1218,7 +1333,9 @@ impl<'a> Allocator<'a> {
                         actual: 0,
                     },
                 );
-                writer.fault();
+                if !local {
+                    writer.fault();
+                }
                 return Err(ViewError::Structure(error.item(i as usize).at(home)).into());
             }
             plan.stage_bitmap(home, &self.buffers.bitmap)?;
@@ -1260,9 +1377,7 @@ impl<'a> Allocator<'a> {
         image: &Block,
     ) -> Result<(), PlanError<E>> {
         self.open(writer, plan)?;
-        if claim.stamp != plan.stamp {
-            return Err(PlanError::Stale);
-        }
+        plan.accepts(&claim.stamp)?;
         let block = claim.address();
         let freed = |&(s, b): &(u64, u32)| overlap(s, b, block, 1);
         if plan.released().iter().any(freed) {
@@ -1339,10 +1454,22 @@ impl<'a> Allocator<'a> {
         let given: u64 = plan.released().iter().map(|f| u64::from(f.1)).sum();
         // A plan that took or gave blocks went through `require` or not at
         // all. Without a count there is nothing to carry over.
-        let free = self.free.map(|f| Free {
-            blocks: f.blocks.saturating_sub(taken).saturating_add(given),
-            ..f
-        });
+        let free = self
+            .free
+            .map(|f| f.saturating_sub(taken).saturating_add(given));
+        // The same for the counted part of the bitmap.
+        let end = writer.context().group.start() + self.counted.next * BITS;
+        let inside = |start: u64, blocks: u32| {
+            let last = (start + u64::from(blocks)).min(end);
+            last.saturating_sub(start)
+        };
+        let runs = self.reserved[..self.count].iter().filter(own);
+        let taken: u64 = runs.map(|r| inside(r.start, r.blocks)).sum();
+        let given: u64 = plan.released().iter().map(|f| inside(f.0, f.1)).sum();
+        let counted = Counted {
+            blocks: self.counted.blocks.saturating_sub(taken) + given,
+            ..self.counted
+        };
         if plan.state == State::Open {
             seal(plan, writer.context(), free)?;
         }
@@ -1364,7 +1491,7 @@ impl<'a> Allocator<'a> {
         match writer.commit(device, &transaction) {
             Ok(done) => {
                 plan.state = State::Done;
-                self.settle(Stamp::of(writer), free);
+                self.settle(Stamp::of(writer), free, counted);
                 Ok(done)
             }
             Err(WriteError::CheckpointRequired(trigger)) => {
@@ -1397,6 +1524,32 @@ impl<'a> Allocator<'a> {
             }
         }
         self.count = kept;
+        self.runs += 1;
+    }
+}
+
+impl Search {
+    /// Go on with `old` if it is the same search in the same state, else
+    /// start anew.
+    fn resume(old: Option<Self>, request: &Request, state: SearchState) -> Self {
+        let same = |s: &Self| {
+            let goal = request.goal == s.request.goal || request.goal == s.resume;
+            let request = Request {
+                goal: s.request.goal,
+                ..*request
+            };
+            goal && request == s.request && state == s.state
+        };
+        old.filter(same).unwrap_or(Self {
+            request: *request,
+            resume: request.goal,
+            state,
+            pass: Pass::Hinted,
+            done: 0,
+            best: None,
+            kept: None,
+            longest: 0,
+        })
     }
 }
 
@@ -1435,7 +1588,7 @@ fn stage_image<E, P: Pages + ?Sized, Q: Pages + ?Sized>(
 fn seal<E, Q: Pages + ?Sized>(
     plan: &mut Plan<'_, Q>,
     context: &Context,
-    free: Option<Free>,
+    free: Option<u64>,
 ) -> Result<(), PlanError<E>> {
     let group = &context.group;
     let sequence = plan.sequence;
@@ -1454,7 +1607,7 @@ fn seal<E, Q: Pages + ?Sized>(
     }
     if plan.slot(group.start()).is_some() {
         if let Some(free) = free {
-            plan.anchor.free_blocks = free.blocks;
+            plan.anchor.free_blocks = free;
         }
         plan.stage_anchor(context)?;
     }
