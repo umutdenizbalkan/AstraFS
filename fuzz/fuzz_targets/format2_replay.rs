@@ -17,6 +17,7 @@ mod rig;
 use astrafs_core::format2::{
     Context,
     journal::{
+        Step,
         recover::{RecoverError, recover},
         scan::{Retention, ScanError},
         writer::CommitOrder,
@@ -37,13 +38,19 @@ struct Base {
     live: Vec<u64>,
 }
 
-/// Both orders, each before and after the floor record of a checkpoint.
+/// Both orders, with one and two bitmap blocks, each before and after the
+/// floor record of a checkpoint. A rebuild reads the second bitmap block.
 fn bases() -> &'static [Base] {
     static BASES: OnceLock<Vec<Base>> = OnceLock::new();
     BASES.get_or_init(|| {
         let mut out = Vec::new();
-        for order in [CommitOrder::TwoFlush, CommitOrder::DataCheck] {
-            let (image, ctx, mut v) = rig::formatted(order, 64);
+        for (order, dynamic) in [
+            (CommitOrder::TwoFlush, 64),
+            (CommitOrder::DataCheck, 64),
+            (CommitOrder::TwoFlush, 32_224 + 100),
+            (CommitOrder::DataCheck, 32_224 + 100),
+        ] {
+            let (image, ctx, mut v) = rig::formatted(order, dynamic);
             let setup = v.apply(&[Op::Create("a"), Op::Create("b"), Op::Reserve("b", 0, 3)]);
             let mut plan = vec![Do::Commit(setup), Do::Checkpoint];
             let g = ctx.group;
@@ -52,6 +59,7 @@ fn bases() -> &'static [Base] {
                 g.tail_address(TailSlot::A),
                 g.tail_address(TailSlot::B),
                 g.bitmap_start(),
+                g.summary_start() - 1,
                 g.summary_start(),
             ];
             live.extend(g.ring_start()..g.ring_start() + 24);
@@ -119,18 +127,7 @@ fuzz_target!(|input: &[u8]| {
     let mut sim = Simulator::reopen(image.clone());
     let result = recover(&mut sim, ctx, &mut Memory::new(ctx).storage());
     let g = &ctx.group;
-    let mut ring: Vec<_> = sim
-        .trace()
-        .iter()
-        .filter_map(|op| match op {
-            Operation::Read(b) if (g.ring_start()..g.bitmap_start()).contains(b) => Some(*b),
-            _ => None,
-        })
-        .collect();
-    let reads = ring.len();
-    ring.sort_unstable();
-    ring.dedup();
-    assert_eq!(ring.len(), reads, "a ring position was read twice");
+    rig::ring_reads(sim.trace(), ctx);
     match (kept, released, result) {
         (Err(a), Err(b), Err(RecoverError::Scan(c))) => {
             assert!(matches!(a, ScanError::Refused(_)));
@@ -150,8 +147,30 @@ fuzz_target!(|input: &[u8]| {
                     assert_eq!(again.classification.newest, tail.c);
                 }
                 Err(RecoverError::Counter(_)) => assert_eq!(rig::mutations(sim.trace()), 0),
-                // A damaged bitmap home under a damaged summary.
-                Err(RecoverError::Structure { .. }) => {}
+                // A damaged bitmap home that no accepted transaction installs,
+                // under a damaged summary. The last operation reads it, the
+                // floor is durable, and every reopen stops there again.
+                Err(RecoverError::Structure {
+                    step: Step::Homes,
+                    error,
+                }) => {
+                    let at = error.address.unwrap();
+                    assert!((g.bitmap_start()..g.summary_start()).contains(&at));
+                    assert_eq!(sim.trace().last(), Some(&Operation::Read(at)));
+                    let flushes = sim.trace().iter().filter(|o| **o == Operation::Flush);
+                    assert_eq!(flushes.count(), 1 + usize::from(a.needs_floor()));
+                    let dropped = sim.into_durable();
+                    let tail = rig::selected(&dropped, ctx);
+                    assert_eq!((tail.floor, tail.epoch), (a.newest, a.tail.epoch));
+                    let again = rig::reopen(&dropped, ctx).unwrap_err();
+                    assert_eq!(
+                        again,
+                        RecoverError::Structure {
+                            step: Step::Homes,
+                            error
+                        }
+                    );
+                }
                 Err(other) => panic!("{other:?}"),
             }
         }
