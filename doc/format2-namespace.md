@@ -7,8 +7,8 @@ the [view, claims and allocator](format2-trees.md) of META2c.1 and commit
 through [journal 5](format2-journal.md). Everything runs in the simulator. No
 mount, CLI, probe or default uses it, and the layout is unchanged.
 
-**Limits first.** Files stay empty: no operation writes, truncates or frees
-file data. The last name of an open file, or of a file with blocks, is refused
+**Limits first.** Files stay empty in this part: no operation writes, truncates
+or frees file data. [META2c.3](format2-mappings.md) adds that. The last name of an open file, or of a file with blocks, is refused
 with a typed error until META2c.4. There is no format 2 FSCK, no mount and no
 operation across groups. The known [Q6 and Q7
 outcomes](format2-journal.md#known-limits) apply unchanged. META1, META2, the
@@ -31,8 +31,8 @@ All three modules are `no_std`, forbid unsafe code and allocate nothing.
 
 The engine sees a block as a list of items and rebuilds it from the items of
 at most two old blocks. Fixed records count against slots, slotted entries
-against bytes. The mapping and orphan trees can use the same engine later.
-Here only inodes and directories do.
+against bytes. The mapping trees of [META2c.3](format2-mappings.md) use the same engine,
+and the orphan tree can later.
 
 **Insertion.**
 

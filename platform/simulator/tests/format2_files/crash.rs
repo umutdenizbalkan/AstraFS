@@ -6,10 +6,11 @@
 //! the new one only with all file contents.
 
 use crate::{
-    bench::{Bench, MODES, Mode, started, with, with_device},
+    bench::{Bench, DATA_CHECK, DIGESTS, MODES, Mode, started, with, with_device},
+    desk::session,
     generated::bytes,
     model::{BLOCK, FileOp, Model},
-    rig::{Coverage, History, Kind, Recorder, Rng, run, survivors},
+    rig::{Coverage, Event, History, Kind, Recorder, Rng, poke, run, survivors},
     world::{State, recovered},
 };
 use astrafs_core::{
@@ -292,6 +293,103 @@ fn every_device_error_digests() {
 #[test]
 fn every_device_error_data_check() {
     device_errors(MODES[2]);
+}
+
+/// The durable images of a log after each flush.
+fn after_flushes(start: &Image, log: &[Event]) -> Vec<Image> {
+    let mut sim = Simulator::reopen(start.clone());
+    let mut images = vec![start.clone()];
+    for event in log {
+        match event {
+            Event::Read => {}
+            Event::Write(block, bytes) => sim.write(*block, bytes).unwrap(),
+            Event::Flush => {
+                sim.flush().unwrap();
+                let image = sim.into_durable();
+                images.push(image.clone());
+                sim = Simulator::reopen(image);
+            }
+        }
+    }
+    images
+}
+
+/// A new file block loses its contents after the commit that wrote it. The
+/// data-check order discards that transaction while it is the newest and not
+/// covered by a durable floor. With a successor or a floor it is installed, and
+/// so it always is in the other order. Then the block fails alone, and a new
+/// write of it makes the file whole.
+#[test]
+fn a_lost_file_block_follows_the_decision_table() {
+    let mut seen = std::collections::BTreeMap::new();
+    for mode in [DIGESTS, DATA_CHECK] {
+        for conversion in [false, true] {
+            let (image, ctx) = started(300, mode, 1);
+            let base = if conversion {
+                FileOp::Preallocate(0, 12 * BLOCK, false)
+            } else {
+                write(0, 1, 12 * 4096)
+            };
+            let ((), image) = with(&image, &ctx, mode, |b| {
+                b.run(2, &base).unwrap();
+                b.w.checkpoint();
+            });
+            for followed in [false, true] {
+                let mut device = Recorder::new(Simulator::reopen(image.clone()));
+                let (states, model, from) = with_device(&mut device, &ctx, mode, |b| {
+                    b.learn(2);
+                    let mut states = vec![b.w.state()];
+                    b.checked(2, &write(3 * BLOCK, 2, 3 * 4096));
+                    states.push(b.w.state());
+                    if followed {
+                        b.checked(2, &write(9 * BLOCK, 3, 4096));
+                        states.push(b.w.state());
+                    }
+                    let from = b.w.device.log.len();
+                    b.w.checkpoint();
+                    (states, b.models[&2].clone(), from)
+                });
+                let bad = states[1].files[&2].cells[&4].physical;
+                let committed = after_flushes(&image, &device.log[..from]).pop().unwrap();
+                let mut installed = false;
+                for crashed in after_flushes(&committed, &device.log[from..]) {
+                    let broken = poke(&crashed, bad, |b| b[77] ^= 4);
+                    let mut sim = Simulator::reopen(broken);
+                    let (class, ()) = session(&mut sim, &ctx, |_, _, _| ()).unwrap();
+                    let end = sim.into_durable();
+                    let what = (mode.order, followed, class.discarded.is_some());
+                    *seen.entry(format!("{what:?}")).or_insert(0) += 1;
+                    if class.discarded.is_some() {
+                        assert!(mode == DATA_CHECK && !followed);
+                        assert!(!installed, "a durable floor allows no discard");
+                        assert!(recovered(&end, &ctx).0 == states[0]);
+                        continue;
+                    }
+                    installed = true;
+                    let last = states.last().unwrap();
+                    with(&end, &ctx, mode, |b| {
+                        b.models.insert(2, model.clone());
+                        let error = b.read(2, 4 * BLOCK, 9).unwrap_err();
+                        let damaged = FileError::Damaged {
+                            inode: 2,
+                            logical: 4,
+                            physical: bad,
+                        };
+                        assert_eq!(error, damaged);
+                        for (at, n) in [(0, 4), (5, 7)] {
+                            let bytes = b.read(2, at * BLOCK, n * 4096).unwrap();
+                            assert!(bytes == model.bytes(at * BLOCK, n * 4096));
+                        }
+                        assert!(!b.w.writer.is_stopped());
+                        b.chunk(2, &write(4 * BLOCK, 5, 4096)).unwrap();
+                        b.check(last);
+                    });
+                }
+                assert!(installed);
+            }
+        }
+    }
+    println!("DECISION,(order, followed, discarded)={seen:?}");
 }
 
 /// Part of the cache is lost when a flush of the commit fails.
