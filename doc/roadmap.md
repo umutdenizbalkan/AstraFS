@@ -33,8 +33,10 @@ on 2026-12-18 and accepted the coverage correction and amendment A1 on
 2026-12-21 ([A1 decisions](format1.md#a1-decisions)). The format freezes
 only when META2a's codecs and golden vectors confirm the layout, a reviewed
 mechanism meets the Q6 damage policy, and a tail-fallback policy is
-documented with restart evidence. It changes no code. See the
-[mainline track](#mainline-track) for its place in the order.
+documented with restart evidence. The specification itself changes no code.
+META2a's [provisional codecs](format2-codecs.md) now encode and decode its
+blocks without a mount path. See the [mainline track](#mainline-track) for
+its place in the order.
 
 [AFS-TOOLS1 · #28](https://github.com/umutdenizbalkan/AstraFS/pull/28) adds the [unified image CLI](management.md). It shares the
 Linux operations with `astrafs-linux` and preserves the legacy command grammar.
@@ -49,7 +51,9 @@ changing publication, drain or sync boundaries.
 
 **AFS-LINUX2, the [FORMAT1](format1.md) specification and the
 [FSTESTS1 baseline](fstests1.md) are complete. The FORMAT1 implementation
-stages are next, starting with META2a's provisional codecs. The owner
+stages have begun: META2a's [provisional codecs](format2-codecs.md) await
+review, with three readings for the owner, and META2b waits for that
+review. The owner
 accepted the [checksum coverage correction](format1.md#checksum-coverage)
 and [amendment A1](format1.md#a1-review-follow-up) on 2026-12-21 and chose
 R2 and F1 ([A1 decisions](format1.md#a1-decisions)). The Q6 mechanism and
@@ -225,10 +229,12 @@ These observations date from 2026-12-17.
    refusal of current-epoch chain conflicts, an epoch that retires
    discarded history (R2) and an install floor that covers installation
    (F1), with [tail vectors](format1-crc.md#epoch-and-install-floor-vectors)
-   and a [restart model](format1-model.md). META2a's codecs may start and
-   stay provisional. The format freezes only when the codecs and golden
-   vectors confirm the layout, a reviewed mechanism meets the
-   [Q6 policy](format1.md#journal-damage-after-acknowledgement), and a
+   and a [restart model](format1-model.md). META2a's
+   [codecs](format2-codecs.md) are written and stay provisional; the
+   owner confirmed their three [rules](format2-codecs.md#confirmed-rules) on
+   2026-12-22. The format
+   freezes only when the codecs and golden vectors confirm the layout, a
+   reviewed mechanism meets the [Q6 policy](format1.md#journal-damage-after-acknowledgement), and a
    [tail-fallback](format1.md#tail-fallback) policy is documented with
    restart evidence. The [Q6 and Q7 decision paper](q6-q7-decision.md)
    evaluates the mechanisms and leaves the choice to the owner.

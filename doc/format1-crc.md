@@ -3,9 +3,11 @@
 **Correction proposed and accepted 2026-12-21.** This page supports the
 [checksum coverage](format1.md#checksum-coverage) section of the format 2
 design. The owner accepted the correction on 2026-12-21
-([A1 decisions](format1.md#a1-decisions)). The layout is not frozen. No
-encoder, decoder, replay or FSCK implements these rules yet. The checks
-below are arithmetic only, and no calculation can establish crash safety.
+([A1 decisions](format1.md#a1-decisions)). The layout is not frozen.
+META2a's [provisional codecs](format2-codecs.md) now encode and decode
+these fixtures ([codec check](#codec-check)). No replay or FSCK implements
+these rules yet. The checks below are arithmetic and codec checks only, and
+no calculation can establish crash safety.
 
 **Review follow-up, accepted 2026-12-21.**
 [Amendment A1](format1.md#a1-review-follow-up) keeps CRC32C for metadata
@@ -434,8 +436,11 @@ the checkout:
    The five values requested in review matched without adjustment. Python's
    `struct` packing and a hand-written byte list gave the same item bytes.
 
-These checks confirm values only. The format still has no XXH64 code, and
-INTEGRITY1 chooses the implementation under the
+These checks confirm values only. When they ran the format had no XXH64
+code. META2a later added a provisional
+[XXH64 in the core](../core/src/format2/xxh64.rs), which reproduces these
+values ([codec check](#codec-check)). INTEGRITY1 still measures it and
+chooses the implementation under the
 [dependency rules](format1.md#implementation-plan).
 
 The PR #40 review corrections (see the [model note](format1-model.md#pr-40-review-corrections))
@@ -461,10 +466,48 @@ programs outside the checkout:
 
 The required outcomes follow from the rules, applied by hand. The
 [restart model](format1-model.md#decided-rules-2026-12-21) applies the same
-rules to abstract states, not to these bytes. No codec decodes these
-fixtures yet.
+rules to abstract states, not to these bytes. When these checks ran no
+codec decoded the fixtures; the [codec check](#codec-check) below now does.
 
 These checks confirm checksum values only. They do not show that a codec
 selects the right coverage, that replay follows the chain, or that FSCK
 reports these cases. The [verification plan](format1.md#verification-plan)
 assigns those tests to META2a, META2b and META2c.
+
+### Codec check
+
+META2a's [provisional codecs](format2-codecs.md) rebuild every fixture on
+this page through the real encoders, with no change to any byte, checksum
+or hash above:
+
+- The 14 hashed fixtures and the 9 epoch and floor fixtures match their
+  published SHA-256 values, checksums and listed bytes
+  ([fixture tests](../core/tests/format2/fixtures.rs),
+  [journal tests](../core/tests/format2/journal.rs)). The tests hold the
+  published values as constants.
+- Each negative case N1 to N11, N4b and N6b decodes to its required outcome
+  with a typed error. N9 is a chain conflict at position 7, sequence 6,
+  expected `0x5c4ed587`, stored `0x78b72612`
+  ([negative cases](format2-codecs.md#published-fixtures)).
+- Every outcome in the
+  [required outcomes](#epoch-and-install-floor-vectors) table is reproduced
+  by the tail selection and the successor classification, including the
+  contradictory pair of the discard tail in B and the recovery tail in A
+  ([pair outcomes](format2-codecs.md#pair-outcomes)).
+- The six XXH64 digests of the [XXH64 vectors](#xxh64-data-digests), with
+  their stored bytes, every row of the binding-change table and the CRC32C
+  regression controls of
+  [codeword-shaped file data](#codeword-shaped-file-data) are reproduced by
+  the core's XXH64 and CRC32C.
+- An [independent Python encoder](../tools/format2_vectors.py), outside the
+  Rust dependency graph, rebuilds the same 23 fixtures, the N9 successor
+  and 11 goldens, and CI compares them byte for byte with the blocks the
+  Rust tests write. It adds 36
+  [further cases](format2-codecs.md#independent-checker) apart from these.
+
+The fixtures stay isolated arithmetic: several pairs are not reachable
+histories ([which pairs can occur](#epoch-and-install-floor-vectors)). The
+codec tests add one reachable history from format through a recovery
+([arithmetic and reachable history](format2-codecs.md#arithmetic-fixtures-and-reachable-history)).
+Nothing here shows that replay follows the chain or that FSCK reports these
+cases; META2b and META2c own those tests.

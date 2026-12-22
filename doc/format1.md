@@ -1,6 +1,7 @@
 # AFS-FORMAT1 · Format 2 design candidate
 
-**This is a design only.** No encoder, decoder, mount path or test
+**This is a design.** META2a's [provisional codecs](format2-codecs.md)
+encode and decode its blocks in isolation. No mount path, replay or FSCK
 implements it. Existing images keep their current formats and behavior.
 The owner recorded the [decisions](#decisions) on 2026-12-18, so this
 specification is the freeze candidate. The [FSTESTS1 baseline](fstests1.md)
@@ -10,10 +11,15 @@ is recorded. On 2026-12-21 the owner accepted the
 clarifications. The owner also chose an epoch to retire discarded history
 and an install floor to cover installation, and set the policy for journal
 damage after acknowledgement ([A1 decisions](#a1-decisions)). META2a's
-provisional codecs may now be written and reviewed. The format is frozen
-only after codecs and golden vectors confirm the layout, a reviewed
-mechanism meets the damage policy (Q6), and a tail-fallback policy is
-documented with restart evidence (Q7). Until then a review may still
+provisional codecs are written and await review. They follow three rules
+that the owner confirmed on 2026-12-22 for the provisional codecs
+([codec rules](#open-review-items)): the [summary count](#free-space) (S1), the
+[clean flag](#the-clean-flag) (T1) and a
+[sealed descriptor with an invalid body](#sealed-descriptor-with-an-invalid-body)
+(D1).
+The format is frozen only after codecs and golden vectors confirm the
+layout, a reviewed mechanism meets the damage policy (Q6), and a
+tail-fallback policy is documented with restart evidence (Q7). Until then a review may still
 change the layout ([implementation plan](#implementation-plan)).
 
 Format 2 stores metadata in on-disk trees that are loaded on demand. It
@@ -496,7 +502,7 @@ Offset  Size  Field               Rule
 96      8     next inode number   2 ..= 2^56; above every inode in the tree
 104     8     inodes              exact count of inode records
 112     8     directories         exact count of directory inodes
-120     8     free blocks         advisory; exact after a clean unmount
+120     8     free blocks         advisory; exact at c when CLEAN is set (T1)
 128     8     reserve blocks      withheld from ordinary allocation; < G
 136     3956  reserved            zero
 4092    4     CRC32C              C2
@@ -832,6 +838,30 @@ Offset  Size  Field                Rule
 2       2     longest free run     <= free blocks
 ```
 
+**Envelope count (S1, confirmed 2026-12-22).** A summary block's count is
+the exact number of bitmap blocks it covers. For the zero-based summary
+block `j` of a group with `M` bitmap blocks:
+
+```text
+S = ceil(M / 1,007)                 summary blocks in the group
+j < S                               checked first
+count = min(1,007, M - 1,007 * j)
+```
+
+The index check comes first, so the subtraction never goes below zero. Any
+other count is refused, and every byte from `64 + 4 * count` to the checksum
+is zero. The count comes from the geometry and is not a choice of the
+writer. The bitmap envelope keeps count 0.
+
+| `M` | Counts of the summary blocks |
+| --- | --- |
+| 1 | 1 |
+| 1,006 | 1,006 |
+| 1,007 | 1,007 |
+| 1,008 | 1,007 and 1 |
+| 2,014 | 1,007 and 1,007 |
+| 2,015 | 1,007, 1,007 and 1 |
+
 Summary blocks are derived data and are never logged. A checkpoint
 writes them with the homes. Replay recomputes the entries of every bitmap
 block it installs. A summary that disagrees with its bitmap block is
@@ -879,7 +909,8 @@ Offset  Size  Field              Rule
 64      8     publication count  k >= 1; A holds even k, B holds odd k
 72      8     next position      ring position of descriptor c + 1
 80      4     chain              C5: checksum of descriptor c; 0 when c = 1
-84      4     flags              bit 0 clean: summaries and free count exact
+84      4     flags              bit 0 clean, under the T1 rules below;
+                                 all other bits reserved
 88      8     epoch e            0 at format; only a final recovery tail
                                  advances it, by exactly 1
 96      8     install floor a    0: no installation pending; otherwise
@@ -895,6 +926,12 @@ both at zero has the same bytes as before, so the
 both fields, as it covers every byte before the checksum. A floor above the
 bound cannot be valid: every transaction takes at least two ring blocks.
 
+A decoder tests a nonzero floor as `a > c` and
+`a - c <= floor((J - 2) / 2)`. It never computes `c` plus the bound, which can
+exceed `2^64 - 1` while the floor itself is valid. With `J = 1,024` and
+`c = 2^64 - 101`, the floor `2^64 - 51` is valid. When `c` is `2^64 - 1`, no
+nonzero floor is valid.
+
 **Publications.** Every tail write is a publication. It takes `k + 1`,
 where `k` is the selected tail's count, and goes to the slot whose parity
 `k + 1` names. That slot never holds the selected tail. Each publication is
@@ -907,21 +944,63 @@ flushed before the next one starts. There are three kinds:
 | Final recovery tail | Every writable recovery, last | The newest accepted transaction, or unchanged | `e + 1` | 0 |
 
 Format writes B with `k = 1`, `c = 1`, next position `s + 3`, chain 0,
-epoch 0 and floor 0, and zeroes A. All transactions up to `c` are installed
+epoch 0, floor 0 and flags 0, and zeroes A. All transactions up to `c` are installed
 at their homes. The parity of the sequence `c` cannot select the slot: a
 floor record keeps `c`, and two checkpoints in a row may both end on an
 even sequence. Only `k` selects.
 
+#### The clean flag
+
+**T1, confirmed 2026-12-22.** Bit 0 of the flags, CLEAN, describes the
+checkpointed homes at `c`. A set bit asserts that the summaries and the
+anchor's free count are durable and exact for the state installed through
+`c`. A clear bit gives no assurance. Neither value shows that the tail is
+fresh, that the ring is empty or that the last shutdown was clean, and
+neither lets a writable open skip recovery.
+
+| Publication | CLEAN |
+| --- | --- |
+| Format | 0 |
+| Floor record, including a raised floor | 0, whatever the selected tail holds |
+| Checkpoint tail that completes an installation at the same epoch | 0 or 1 |
+| Final recovery tail, with or without installation | 0, whatever the selected tail holds |
+
+- A writer may set the bit only after the exact summary and anchor values
+  for `c` are durable. Without that evidence it writes 0.
+- A codec checks only which tails and publications may carry the bit. The
+  writer's proof belongs to META2b.
+- The bit causes no transition of its own, no extra publication and no extra
+  flush. The rules for `k`, the epoch, the chain and the floor do not change.
+- A later commit leaves the tail as it is. The bit keeps describing the
+  homes at `c`, and the ring then holds newer transactions.
+- **Local condition.** CLEAN set implies floor 0 and `c > 1`. The checkpoint
+  that may set it clears a floor `a`, so its `c` is `a`, and `a` is above an
+  older `c >= 1`.
+- **Clean contradiction.** A slot that passes every other check and breaks
+  this condition contradicts itself, either because its floor is active or
+  because no checkpoint has completed at `c = 1`. Replay refuses, even if the
+  other slot is blank, invalid or valid, and even if this slot is the stale
+  one. It does not treat the slot as missing, because that could expose an
+  older tail. A slot that also fails another check is invalid as before.
+- **Limits.** The condition is necessary, not sufficient. The pair rules still
+  refuse a final recovery tail with CLEAN set at any `c`. A sole tail with
+  `c > 1`, floor 0 and CLEAN set stays a valid candidate, because nothing
+  shows which publication wrote it. The fallback policy for sole or older
+  tails stays open ([Q7](#open-review-items)).
+
 #### Selecting a tail
 
-Each slot is in one of three states:
+Each slot is in one of four states:
 
 | State | Test | Treatment |
 | --- | --- | --- |
 | Blank | All 4,096 bytes are zero | Absent |
 | Invalid | Not blank, and fails C2, the envelope, the parity of `k`, a reserved byte or the floor bound | Absent and reported |
+| Clean contradiction (T1) | Passes every other check, with CLEAN set and either a nonzero floor or `c = 1` | Replay refuses, whatever the other slot holds |
 | Valid | Passes every check | Candidate |
 
+- **A clean contradiction in either slot.** Replay refuses before it applies any row
+  below ([the clean flag](#the-clean-flag)).
 - **No valid slot.** If both slots are blank the group is not formatted.
   Otherwise replay refuses.
 - **One valid slot.** Replay uses it. This is the state after format, with
@@ -947,7 +1026,10 @@ give valid and contradictory pairs.
 Two valid slots are acceptable only if the selected slot `N`, with count
 `k`, is the next publication after the stale slot `S`, with count `k - 1`,
 in the protocol. Three transitions exist. Each lists every field that
-changes, and every other field is equal:
+changes, and every other field is equal, except CLEAN. Under T1,
+`N` has CLEAN clear in every row but one: a completion at the same epoch may
+carry 0 or 1 ([the clean flag](#the-clean-flag)). `S` may hold either value
+where its floor is 0 and its `c` is above 1.
 
 | Transition | `S` | `N` | Relation | Written by |
 | --- | --- | --- | --- | --- |
@@ -967,7 +1049,9 @@ include:
 - a floor record that changes `c`, the next position, the chain or the
   epoch, or whose floor does not exceed the stale floor;
 - a floor-clearing slot with `c` other than `a`, or an epoch advanced by
-  more than 1.
+  more than 1;
+- a final recovery tail with CLEAN set. A floor record, or a tail with
+  `c = 1`, that has CLEAN set never reaches the pair rules (T1).
 
 **Clearing a floor.** The floor `a` is the newest sequence the installation
 will reach, and the tail that clears it names the newest installed
@@ -1071,6 +1155,9 @@ transaction, so replay refuses.
 **Order of evaluation for a hybrid transaction.** The checks run in two
 steps, and the [decision table](#decision-for-a-transaction) applies to each.
 
+The outcome never depends on the order of the entries in the descriptor or
+of the items in a leaf.
+
 1. **Every image first.** A kind-1 image passes C6, the envelope and its
    body. A kind-2 image passes C7. A failure, including a kind-2 image that
    is missing, torn or stale because the commit did not complete, is an
@@ -1083,6 +1170,13 @@ steps, and the [decision table](#decision-for-a-transaction) applies to each.
    image failure like step 1. Missing or duplicate items in a *complete*
    validated set contradict the transaction's own binding, and every
    column of the table refuses.
+
+   A checker therefore compares the digest of *every* kind-2 image that has
+   exactly one item before it reports a contradiction. A failed C8 anywhere
+   in the set is an image failure and outranks a missing or duplicate item of
+   another image, as the rows of the decision table already order them. An
+   image without exactly one item has no digest to compare. It is never
+   reported as verified.
 
 A torn newest image set therefore is not a contradiction. A descriptor may
 persist while its matching mapping image does not, and the mapping image
@@ -1181,6 +1275,7 @@ Other blocks at the expected position keep their own rules:
 | --- | --- |
 | Zero, an empty slot | End of the ring. The previous descriptor is the newest |
 | Fails C2 or the envelope check, a recognizable incomplete end | End of the ring |
+| Passes C2 and the whole descriptor envelope, and fails a check of the body (META2a D1) | Refuse: [invalid body](#sealed-descriptor-with-an-invalid-body) |
 | Valid descriptor from an earlier epoch | End of the ring: retired history or an earlier lap |
 | Valid descriptor from a later epoch | Refuse: future epoch. A newer tail existed and is gone, or the ring was altered. With hybrid images a raw image may resemble it ([qualification](#predecessor-chain)) |
 | Valid current-epoch descriptor with a smaller sequence, an earlier lap | End of the ring |
@@ -1188,6 +1283,48 @@ Other blocks at the expected position keep their own rules:
 | Read I/O error | Recovery stops with a typed I/O error, writes nothing and may be retried. It is neither an end of the ring nor a failed check |
 | Valid successor whose own images or data later fail | It still proves that its predecessor was followed. The successor is then judged independently under the [decision table](#decision-for-a-transaction): by its own coverage, successor and evidence, and not by the outcome of its predecessor. Example: `t` and `t + 1` are durable, the floor covers `t + 1`, and only `t + 1`'s external `DATA_CHECK` data is damaged. Then `t + 1` installs with the affected reads returning `EIO`. A failed journal image of `t + 1` refuses. If `t + 2` follows `t + 1`, external damage to `t + 1` still installs it with `EIO` |
 | Current-epoch chain conflict | Refuse |
+
+The table applies at a valid ring position. A cursor outside
+`[s + 3, s + 1 + J)`, the `R = J - 2` ring positions, or outside the group is an error of the caller. It is
+reported as such before the block is judged, even when the block is zero.
+With `s = 2` and `J = 1024` the valid positions are 5 to 1026. The bitmap at
+1027 and the summary at 1028 are outside.
+A covered gap keeps its own rule: a scan that ends before the floor refuses
+([decision table](#decision-for-a-transaction)).
+
+#### Sealed descriptor with an invalid body
+
+**META2a D1, confirmed 2026-12-22.** This is a codec rule and unrelated to
+the decision [D1](#d1-inode-storage) on inode storage. It covers a
+metadata-only journal. A
+block at the expected position may pass C2 and every envelope check for a
+descriptor there, and still fail a check of its
+[body](#descriptor): an unknown kind, a duplicate or prohibited home, an
+invalid flag or data count, or a nonzero reserved byte. Replay refuses the
+group. The refusal is typed and keeps the position, the failing field, the
+entry index when there is one and the underlying error.
+
+- Such a block is not a valid successor. It is no evidence that its
+  predecessor was followed, and it permits no discard, no installation and no
+  scan past it.
+- Its epoch, sequence and chain are not compared with the expected values.
+  The sequence is the envelope's generation, and the epoch and chain are body
+  fields, but all three comparisons wait for a valid body. A valid descriptor of an earlier epoch still retires.
+- The refusal writes nothing and flushes nothing, like the other refusals of
+  phase 1.
+- It is distinct from a chain conflict, a future epoch, an incomplete end and
+  a read I/O error.
+- A zero block, a failed C2 and a failed envelope keep their rows above.
+
+The rule assumes that a torn descriptor is recognizable: a write that did not
+complete fails C2, except for a chance match. A sealed block with an invalid
+body then points to a writer fault, damage that
+kept the checksum valid, or modification. A matching CRC alone does not
+prove where the bytes came from, so the refusal names the evidence and not a
+cause.
+
+The rule has no authority over raw hybrid data at the cursor, which the next
+section leaves open. Hybrid stays disabled.
 
 #### Raw hybrid images at the expected cursor
 
@@ -1250,8 +1387,8 @@ read-only check, the repair preview and FSCK run only the first phase.
 1. Select the tail ([selecting a tail](#selecting-a-tail)).
 2. From the next position, read descriptors in order and classify the
    block at each expected position ([predecessor chain](#predecessor-chain)),
-   by epoch, then sequence and chain. Each accepted descriptor is a valid
-   successor of the previous one, or of the tail for the first. Every
+   by its envelope and body, then epoch, then sequence and chain. Each
+   accepted descriptor is a valid successor of the previous one, or of the tail for the first. Every
    image must pass its [image check](#journal-checksums) and its own
    checks. For a data-check transaction, verify its new data blocks
    ([data-check commits](#data-check-commits)).
@@ -1264,20 +1401,26 @@ read-only check, the repair preview and FSCK run only the first phase.
    judged by the same table: install with the damaged blocks reported if
    the transaction is followed or covered, discard it otherwise.
 5. Stop after `J - 2` ring blocks in any case. Refuse if the data counts of
-   the transactions read so far exceed `J - 2`. Refuse on a chain conflict
-   or a descriptor from a later epoch.
+   the transactions read so far exceed `J - 2`. Refuse on a chain conflict,
+   a descriptor from a later epoch or a sealed descriptor with an
+   [invalid body](#sealed-descriptor-with-an-invalid-body).
 6. If the selected tail has floor `a`, the accepted transactions must reach
    `a`. A scan that ends before `a` refuses: covered history is missing.
 
 #### Decision for a transaction
 
 This table is the only statement of the outcome for a transaction `t` whose
-descriptor is otherwise valid: it passes C2, the envelope, the epoch, the
-sequence and the chain at the expected position. A missing descriptor is
+descriptor is otherwise valid: at the expected position it passes C2, the
+envelope and every body check, and then matches the epoch, the sequence and
+the chain. The sequence is an envelope field, but its comparison, like those
+of the epoch and the chain, waits for a valid body. A missing descriptor is
 not such a case, because there is nothing to judge. The missing-descriptor
-row below gives the outcome for a gap separately.
+row below gives the outcome for a gap separately. It applies only when the
+[expected-position table](#predecessor-chain) ends the ring there. A typed
+refusal, such as an invalid body, a future epoch or a chain conflict, refuses
+the group and never becomes a gap, covered or uncovered.
 Errors that do not concern a transaction stay distinct: a chain conflict, a
-future epoch and a read error each have their own typed response
+future epoch, an invalid body and a read error each have their own typed response
 ([predecessor chain](#predecessor-chain)). `t` is *followed* when a
 valid successor descriptor follows it ([predecessor chain](#predecessor-chain)),
 and *covered* when the selected tail's install floor `a` satisfies `t <= a`.
@@ -1288,7 +1431,7 @@ in this order, and the first failing row decides:
 | Evidence about `t` | Covered, with or without a successor | Followed, not covered | Neither: the newest `t` |
 | --- | --- | --- | --- |
 | Descriptor, images and new data all pass | Accept | Accept | Accept |
-| *Missing descriptor.* No valid descriptor at the expected position for `t` | A covered gap (`t <= a`): refuse, covered history missing | Not applicable: a successor needs the descriptor | An uncovered gap: the scan ends before `t`, and nothing after it is replayed, under the known Q6 limitation. Gap evidence is reported ([journal damage](#journal-damage-after-acknowledgement)) |
+| *Missing descriptor.* The scan ends at the expected position for `t` | A covered gap (`t <= a`): refuse, covered history missing | Not applicable: a successor needs the descriptor | An uncovered gap: the scan ends before `t`, and nothing after it is replayed, under the known Q6 limitation. Gap evidence is reported ([journal damage](#journal-damage-after-acknowledgement)) |
 | A journal image fails: a kind-1 image, or a kind-2 image failing C7 or C8 | Refuse: covered image failure | Refuse: image failure with a valid successor | Discard `t` and report it. A torn commit cannot be told from damage here, which is the Q6 limit |
 | Every image passes but the set contradicts its hybrid binding ([descriptor](#descriptor)) | Refuse: binding contradiction | Refuse: binding contradiction | Refuse: binding contradiction |
 | Metadata valid, and a new external data block fails its digest (`DATA_CHECK`) | Install `t`, report each damaged block, and fail reads of it with `EIO` | Install `t`, report each damaged block, and fail reads of it with `EIO` | Discard `t` and report it. This is the data-check window |
@@ -3123,6 +3266,20 @@ the dated notes, until the owner decides otherwise.
   typed resource error with zero writes and zero flushes for that group's
   recovery. There is no automatic fallback to rereading. No limit was
   raised. Q6, Q7, hybrid eligibility and the freeze stay open.
+- **S1, T1 and META2a D1 Codec rules.** Writing META2a's codecs raised three
+  readings that this page did not settle, and a review recommended a rule for
+  each. **Confirmed 2026-12-22, by the owner's instruction**, for the
+  provisional codecs:
+  - S1, the exact [summary count](#free-space) from the geometry;
+  - T1, the [clean flag](#the-clean-flag), with the owner's addition that a
+    tail with CLEAN set must have floor 0 and `c > 1`;
+  - META2a D1, the refusal of a
+    [sealed descriptor with an invalid body](#sealed-descriptor-with-an-invalid-body).
+    It is unrelated to [D1 on inode storage](#d1-inode-storage).
+
+  The [codecs](format2-codecs.md#confirmed-rules) follow them. The rules are
+  approved. The format stays provisional: they decide neither Q6 nor Q7,
+  enable no hybrid and freeze nothing.
 
 ## Verification plan
 
@@ -3395,7 +3552,9 @@ tests. No stage changes the default format until its guardrails pass.
    [A1](#a1-review-follow-up), with R2 and F1, on 2026-12-21
    ([A1 decisions](#a1-decisions)). META2a's codecs are provisional until
    the freeze: they may be written and reviewed now, but a later review may
-   still change the layout. The format freezes only when all three hold:
+   still change the layout. The [codec notes](format2-codecs.md) map each
+   structure to its tests and name the checks left to META2b and META2c.
+   The format freezes only when all three hold:
    - the codecs and golden vectors confirm the layout;
    - a reviewed mechanism meets the Q6 policy;
    - a tail-fallback policy is documented with restart evidence (Q7).
