@@ -190,6 +190,7 @@ pub struct Reserved {
     start: u64,
     blocks: u32,
     content: Content,
+    purpose: Purpose,
 }
 
 impl Default for Reserved {
@@ -199,6 +200,7 @@ impl Default for Reserved {
             start: 0,
             blocks: 0,
             content: Content::Metadata,
+            purpose: Purpose::Ordinary,
         }
     }
 }
@@ -262,6 +264,9 @@ pub enum PlanError<E> {
     Stale,
     /// The plan is sealed or finished, or the allocator is not this group's.
     Closed,
+    /// An operation failed after its first change. The plan holds a part of it
+    /// and can only be dropped.
+    Unfinished,
     /// A checkpoint must come first. Nothing was issued, and the plan stays
     /// usable.
     CheckpointRequired(Trigger),
@@ -343,6 +348,8 @@ pub struct PlanStorage<'a, P: Pages + ?Sized> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
     Open,
+    /// Holds a part of an operation. Only an abort can follow.
+    Unfinished,
     /// The final images are built. Only a commit or an abort can follow.
     Sealed,
     Done,
@@ -364,6 +371,18 @@ pub struct Plan<'a, P: Pages + ?Sized> {
     used: [u64; PURPOSES],
     anchor: Anchor,
     search: Option<Search>,
+    /// Changed through the public staging calls, which know no operation.
+    foreign: bool,
+}
+
+/// A plan before an operation joins it, to undo a refusal.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Mark {
+    images: usize,
+    limit: usize,
+    promised: [u64; PURPOSES],
+    used: [u64; PURPOSES],
+    runs: usize,
 }
 
 /// An unfinished search. It continues only while nothing that it has seen
@@ -449,6 +468,31 @@ impl<P: Pages + ?Sized> Plan<'_, P> {
     /// The extents to be freed at the commit.
     pub fn released(&self) -> &[(u64, u32)] {
         &self.storage.freed[..self.freed]
+    }
+
+    /// Free slots for released extents.
+    pub(crate) fn release_slots(&self) -> usize {
+        self.storage.freed.len() - self.freed
+    }
+
+    /// An operation failed between its changes.
+    pub(crate) const fn spoil(&mut self) {
+        self.state = State::Unfinished;
+    }
+
+    /// Whether only whole operations have changed the plan. They keep every
+    /// rule between blocks, so one that fails now failed in the committed
+    /// state before. Otherwise only the committed state can tell.
+    pub(crate) const fn consistent(&self) -> bool {
+        !self.foreign
+    }
+
+    /// The stamp of a view of this plan.
+    pub(crate) fn stamp(&self) -> ViewStamp {
+        ViewStamp {
+            base: self.stamp,
+            plan: Some(self.version()),
+        }
     }
 
     /// Blocks allocated for `purpose`, and the promise for it.
@@ -745,6 +789,7 @@ impl<'a> Allocator<'a> {
             used: [0; PURPOSES],
             anchor,
             search: None,
+            foreign: false,
         };
         self.join(device, writer, &mut plan, need)?;
         self.next_plan += 1;
@@ -1002,8 +1047,175 @@ impl<'a> Allocator<'a> {
         if writer.is_stopped() {
             return Err(ViewError::Stopped.into());
         }
-        if plan.state != State::Open {
-            return Err(PlanError::Closed);
+        match plan.state {
+            State::Open => Ok(()),
+            State::Unfinished => Err(PlanError::Unfinished),
+            State::Sealed | State::Done => Err(PlanError::Closed),
+        }
+    }
+
+    /// Whether an operation can start on `plan`.
+    pub(crate) fn ready<E, P: Pages + ?Sized, Q: Pages + ?Sized>(
+        &mut self,
+        writer: &GroupWriter<'_, '_, P>,
+        plan: &Plan<'_, Q>,
+    ) -> Result<(), PlanError<E>> {
+        self.open(writer, plan)
+    }
+
+    /// The state to return to if the next operation is refused.
+    pub(crate) const fn mark<Q: Pages + ?Sized>(&self, plan: &Plan<'_, Q>) -> Mark {
+        Mark {
+            images: plan.images,
+            limit: plan.limit,
+            promised: plan.promised,
+            used: plan.used,
+            runs: self.count,
+        }
+    }
+
+    /// Undo a promise and the allocations made since `mark`. Nothing else may
+    /// have changed the plan, and nobody else the ledger. Earlier operations
+    /// of the plan stay.
+    pub(crate) fn rewind<P: Pages + ?Sized, Q: Pages + ?Sized>(
+        &mut self,
+        writer: &GroupWriter<'_, '_, P>,
+        plan: &mut Plan<'_, Q>,
+        mark: &Mark,
+    ) {
+        let group = writer.context().group;
+        // New bitmap images are dropped with their bits. In an older one the
+        // bits are cleared again.
+        plan.images = mark.images;
+        let sequence = plan.sequence;
+        for r in &self.reserved[mark.runs..self.count] {
+            let first = r.start - group.start();
+            let end = first + u64::from(r.blocks);
+            for (k, bit, blocks) in (Spans { next: first, end }) {
+                let slot = plan.slot(group.bitmap_start() + k);
+                if let Some(page) = slot.and_then(|i| plan.storage.pages.page_mut(i)) {
+                    assign(page, bit, blocks, false);
+                    restamp(page, sequence);
+                }
+            }
+        }
+        self.runs += u64::from(self.count != mark.runs);
+        self.count = mark.runs;
+        for i in 0..PURPOSES {
+            self.promised[i] = self.promised[i].saturating_sub(plan.promised[i] - mark.promised[i]);
+        }
+        plan.promised = mark.promised;
+        plan.used = mark.used;
+        plan.limit = mark.limit;
+        plan.search = None;
+        plan.edits += 1;
+    }
+
+    /// The operation since `mark` is complete. The plan keeps what it uses
+    /// and what was promised and unused before the operation, for images and
+    /// for each purpose. So an operation that leaves less behind also gives
+    /// back the promises for it.
+    pub(crate) fn complete<Q: Pages + ?Sized>(&mut self, plan: &mut Plan<'_, Q>, mark: &Mark) {
+        plan.limit = plan.images + (mark.limit - mark.images);
+        for i in 0..PURPOSES {
+            let promised = plan.used[i] + (mark.promised[i] - mark.used[i]);
+            self.promised[i] = (self.promised[i] + promised).saturating_sub(plan.promised[i]);
+            plan.promised[i] = promised;
+        }
+    }
+
+    /// Stage a version of a tree block that the caller has walked to in this
+    /// plan, or that this plan has allocated.
+    pub(crate) fn stage<E, P: Pages + ?Sized, Q: Pages + ?Sized>(
+        &mut self,
+        writer: &GroupWriter<'_, '_, P>,
+        plan: &mut Plan<'_, Q>,
+        block: u64,
+        image: &Block,
+    ) -> Result<(), PlanError<E>> {
+        self.open(writer, plan)?;
+        stage_image(writer, plan, block, image, None)
+    }
+
+    /// Take a tree block out of the tree, whatever this plan did to it. A
+    /// block that the plan has allocated is free again at once, any other one
+    /// at the commit. A staged version is dropped.
+    pub(crate) fn retire<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized>(
+        &mut self,
+        device: &mut D,
+        writer: &GroupWriter<'_, '_, P>,
+        plan: &mut Plan<'_, Q>,
+        claim: &BlockClaim,
+    ) -> Result<(), PlanError<D::Error>> {
+        self.open(writer, plan)?;
+        plan.accepts(&claim.stamp)?;
+        let block = claim.address();
+        let own = |r: &Reserved| r.plan == plan.id && overlap(r.start, r.blocks, block, 1);
+        let run = self.reserved[..self.count].iter().position(own);
+        if let Some(i) = run {
+            self.give_back(writer, plan, i, block)?;
+        }
+        if let Some(i) = plan.slot(block) {
+            let last = plan.images - 1;
+            let page = plan.storage.pages.page(last);
+            self.buffers.mask = *page.ok_or(lost(last, plan.limit))?;
+            *plan.page(i)? = self.buffers.mask;
+            plan.storage.homes[i] = plan.storage.homes[last];
+            plan.images = last;
+            plan.edits += 1;
+        }
+        if run.is_some() {
+            return Ok(());
+        }
+        let claim = BlockClaim {
+            stamp: plan.stamp(),
+            ..*claim
+        };
+        self.release(device, writer, plan, Evidence::Block(&claim))
+    }
+
+    /// Free one block of run `i`, which `plan` has allocated.
+    fn give_back<E, P: Pages + ?Sized, Q: Pages + ?Sized>(
+        &mut self,
+        writer: &GroupWriter<'_, '_, P>,
+        plan: &mut Plan<'_, Q>,
+        i: usize,
+        block: u64,
+    ) -> Result<(), PlanError<E>> {
+        let run = self.reserved[i];
+        let (before, after) = (
+            block - run.start,
+            run.start + u64::from(run.blocks) - block - 1,
+        );
+        if before != 0 && after != 0 {
+            check_table(Resource::Records, self.reserved.len(), self.count + 1)?;
+            self.reserved[self.count] = Reserved {
+                start: block + 1,
+                blocks: after as u32,
+                ..run
+            };
+            self.count += 1;
+            self.reserved[i].blocks = before as u32;
+        } else if before != 0 {
+            self.reserved[i].blocks = before as u32;
+        } else if after != 0 {
+            self.reserved[i].start = block + 1;
+            self.reserved[i].blocks = after as u32;
+        } else {
+            self.reserved.copy_within(i + 1..self.count, i);
+            self.count -= 1;
+        }
+        self.runs += 1;
+        plan.used[run.purpose as usize] -= 1;
+        plan.edits += 1;
+        let group = writer.context().group;
+        let at = block - group.start();
+        let slot = plan.slot(group.bitmap_start() + at / BITS);
+        let sequence = plan.sequence;
+        if let Some(i) = slot {
+            let page = plan.page(i)?;
+            assign(page, at % BITS, 1, false);
+            restamp(page, sequence);
         }
         Ok(())
     }
@@ -1068,6 +1280,7 @@ impl<'a> Allocator<'a> {
             start,
             blocks,
             content: request.content,
+            purpose,
         };
         self.count += 1;
         self.runs += 1;
@@ -1236,7 +1449,9 @@ impl<'a> Allocator<'a> {
         plan: &mut Plan<'_, Q>,
         claim: &BlockClaim,
     ) -> Result<(), PlanError<D::Error>> {
-        self.release(device, writer, plan, Evidence::Block(claim))
+        self.release(device, writer, plan, Evidence::Block(claim))?;
+        plan.foreign = true;
+        Ok(())
     }
 
     /// Release an extent, or a part of it, that a mapping item names. That
@@ -1248,7 +1463,9 @@ impl<'a> Allocator<'a> {
         plan: &mut Plan<'_, Q>,
         claim: &ExtentClaim,
     ) -> Result<(), PlanError<D::Error>> {
-        self.release(device, writer, plan, Evidence::Extent(claim))
+        self.release(device, writer, plan, Evidence::Extent(claim))?;
+        plan.foreign = true;
+        Ok(())
     }
 
     /// Not public: the bits alone cannot say who owns a block.
@@ -1303,36 +1520,74 @@ impl<'a> Allocator<'a> {
         // Check the bits and stage the bitmap block. Its bits change only
         // when the plan is sealed, so a failure at the second block leaves an
         // equal copy of the first and no release.
-        for (k, bit, count) in spans {
-            let home = group.bitmap_start() + k;
-            let mut view = View::planned(device, writer, &*plan);
-            self.load(&mut view, k)?;
-            self.stats.bitmap_reads += view.counts.reads;
-            let clear = (bit..bit + count).find(|i| !is_set(&self.buffers.bitmap, *i));
-            if let Some(i) = clear {
-                // A tree names a block that the bitmap calls free. That is
-                // damage unless only the plan's own edit names it.
-                let error = Error::new(
-                    Structure::Bitmap,
-                    Field::Bits,
-                    Problem::Expected {
-                        expected: 1,
-                        actual: 0,
-                    },
-                );
-                let block = group.start() + k * BITS + i;
-                let own = claim.stamp().plan.is_some();
-                if !own || names_committed(&mut view, &claim, block, &mut self.buffers.mask)? {
-                    writer.fault();
-                }
-                return Err(ViewError::Structure(error.item(i as usize).at(home)).into());
-            }
-            plan.stage_bitmap(home, &self.buffers.bitmap)?;
+        for span in spans {
+            self.check_set(device, writer, plan, &claim, span)?;
+            plan.stage_bitmap(group.bitmap_start() + span.0, &self.buffers.bitmap)?;
         }
         plan.storage.freed[plan.freed] = (start, blocks);
         plan.freed += 1;
         plan.edits += 1;
         Ok(())
+    }
+
+    /// Check that the bitmap has the claimed blocks of one span, and leave
+    /// that bitmap block in its buffer.
+    fn check_set<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized>(
+        &mut self,
+        device: &mut D,
+        writer: &GroupWriter<'_, '_, P>,
+        plan: &Plan<'_, Q>,
+        claim: &Evidence<'_>,
+        (k, bit, count): (u64, u64, u64),
+    ) -> Result<(), PlanError<D::Error>> {
+        let group = writer.context().group;
+        let mut view = View::planned(device, writer, plan);
+        self.load(&mut view, k)?;
+        self.stats.bitmap_reads += view.counts.reads;
+        let clear = (bit..bit + count).find(|i| !is_set(&self.buffers.bitmap, *i));
+        let Some(i) = clear else {
+            return Ok(());
+        };
+        // A tree names a block that the bitmap calls free. That is damage
+        // unless only the plan's own edit names it.
+        let error = Error::new(
+            Structure::Bitmap,
+            Field::Bits,
+            Problem::Expected {
+                expected: 1,
+                actual: 0,
+            },
+        );
+        let block = group.start() + k * BITS + i;
+        let own = claim.stamp().plan.is_some();
+        if !own || names_committed(&mut view, claim, block, &mut self.buffers.mask)? {
+            writer.fault();
+        }
+        let home = group.bitmap_start() + k;
+        Err(ViewError::Structure(error.item(i as usize).at(home)).into())
+    }
+
+    /// Check that a block which gets a new place in its tree stays allocated:
+    /// its bit is set, and this plan does not release it.
+    pub(crate) fn keep<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized>(
+        &mut self,
+        device: &mut D,
+        writer: &GroupWriter<'_, '_, P>,
+        plan: &Plan<'_, Q>,
+        claim: &BlockClaim,
+    ) -> Result<(), PlanError<D::Error>> {
+        self.open(writer, plan)?;
+        plan.accepts(&claim.stamp)?;
+        let block = claim.address();
+        if plan.released().iter().any(|f| overlap(f.0, f.1, block, 1)) {
+            // Blocks of disjoint key intervals differ, so the caller has
+            // released it.
+            let reason = ReleaseError::Twice;
+            return Err(PlanError::Release { block, reason });
+        }
+        let at = block - writer.context().group.start();
+        let span = (at / BITS, at % BITS, 1);
+        self.check_set(device, writer, plan, &Evidence::Block(claim), span)
     }
 
     /// Stage the first version of a tree block that this plan allocated.
@@ -1353,6 +1608,7 @@ impl<'a> Allocator<'a> {
         if !own {
             return Err(PlanError::Home { block });
         }
+        plan.foreign = true;
         stage_image(writer, plan, block, image, None)
     }
 
@@ -1372,12 +1628,25 @@ impl<'a> Allocator<'a> {
         if plan.released().iter().any(freed) {
             return Err(PlanError::Home { block });
         }
+        plan.foreign = true;
         stage_image(writer, plan, block, image, Some(claim.envelope()))
     }
 
     /// Change the anchor: roots, their levels and the inode counters. The
     /// free count follows the allocator, and the other fields are fixed.
     pub fn set_anchor<E, P: Pages + ?Sized, Q: Pages + ?Sized>(
+        &mut self,
+        writer: &GroupWriter<'_, '_, P>,
+        plan: &mut Plan<'_, Q>,
+        anchor: &Anchor,
+    ) -> Result<(), PlanError<E>> {
+        self.change_anchor(writer, plan, anchor)?;
+        plan.foreign = true;
+        Ok(())
+    }
+
+    /// The anchor of a complete operation.
+    pub(crate) fn change_anchor<E, P: Pages + ?Sized, Q: Pages + ?Sized>(
         &mut self,
         writer: &GroupWriter<'_, '_, P>,
         plan: &mut Plan<'_, Q>,
@@ -1420,6 +1689,9 @@ impl<'a> Allocator<'a> {
         plan.current(writer)?;
         if writer.is_stopped() {
             return Err(ViewError::Stopped.into());
+        }
+        if plan.state == State::Unfinished {
+            return Err(PlanError::Unfinished);
         }
         let own = |r: &&Reserved| r.plan == plan.id;
         for r in self.reserved[..self.count].iter().filter(own) {

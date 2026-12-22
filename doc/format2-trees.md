@@ -6,7 +6,7 @@ trees, the transaction-local block allocator and their connection to the
 [journal 5 writer](format2-journal.md). Everything runs in the simulator.
 No mount, CLI, probe or default uses it, and the layout is unchanged.
 
-**Limits first.** No inode or directory operation exists yet. The
+**Limits first.** This stage has no inode or directory operation. The
 transactions here move a root block and change one file with one mapping
 leaf. The known [Q6 and Q7 outcomes](format2-journal.md#known-limits) apply
 unchanged. META1, META2, the rest of META2c and the freeze stay open. The
@@ -17,7 +17,7 @@ results are bounded simulator runs, not a proof, and nothing was timed.
 | Part | Contents | State |
 | --- | --- | --- |
 | META2c.1 | Traversal, allocation, journal integration | This page |
-| META2c.2 | Inode and directory changes, split and merge, names, parents | Open |
+| META2c.2 | Inode and directory changes, split and merge, names, parents | [Done in the simulator](format2-namespace.md) |
 | META2c.3 | File mappings, copy on write, unwritten blocks, tails, merging queries | Open |
 | META2c.4 | Orphans, multi-step truncate, reclamation | Open |
 | META2c.5 | Format 2 FSCK, ownership, whole-volume golden images | Open |
@@ -92,11 +92,19 @@ the committed root:
 | --- | ---: |
 | A tree block | 50 |
 | An overlap of two extents, three predecessor searches | 66 |
-| A claimed tree block is free | 26 |
+| A claimed tree block is free | 26, or 27 if the plan has staged it |
 | A claimed extent has a free block, one predecessor search | 34 |
 
-It uses the caller's page and scans no tree. A failed read during the search decides nothing: the error is
-the read error, and the same cursor or a repeated lookup asks again.
+It uses the caller's page and scans no tree. A failed read during the search
+decides nothing: the error is the read error, and the same cursor or a repeated
+lookup asks again.
+
+META2c.2 releases blocks that the plan has staged. Such a block can start with
+another key in the committed tree, so its committed version is read first. That
+is the 27th block. The check of a
+[new root](format2-namespace.md#changing-a-tree) uses the first line for each
+block on the way and the third for the bitmap. A rename that has just made a
+new root looks in the tree that the committed record names, also at most 50.
 
 **Claims on free blocks.** A release refuses a tree block or an extent that
 the bitmap calls free. The plan may have restructured the tree since the last
@@ -220,7 +228,8 @@ leaves free is a policy in memory, not part of the format:
 
 The shares are a first choice without workload evidence. The tests show only
 that a group whose ordinary space is gone can still overwrite, grow a tree
-and delete. META2c.2 to META2c.4 must supply measured needs before tuning.
+and delete. META2c.2 [measured](format2-namespace.md#reserve) names and trees.
+META2c.3 and META2c.4 must add their needs before tuning.
 
 **Images.** A plan holds at most 250 distinct homes. A second version of a
 home takes no second place. `Operation` carries the
@@ -403,15 +412,15 @@ There is no index of blocks and no copy of the bitmap. The
 separators, children, headers and whole blocks and usually seals them again.
 The target checks that a walk ends, accepts no block twice and returns
 ascending keys, and that lookups and seeks agree with an accepted scan.
-Allocation is covered by the model tests. Parent walks and names stay open
-for META2c.2.
+Allocation is covered by the model tests. META2c.2 adds [names, listings and
+parent walks](format2-namespace.md#fuzzing).
 
 ## Open points
 
 - Offline repair of untouched summary entries, in META2c.5.
 - The shares of the reserve, once later stages supply needs.
-- A plan cannot give back a single fresh block. Only an abort does. META2c.2
-  decides whether splits need more.
+- A caller cannot give back a single fresh block. Only an abort does. The
+  [tree engine](format2-namespace.md#changing-a-tree) of META2c.2 can.
 - Data into existing unwritten blocks is refused until META2c.3.
 - One serialized writer per group. Concurrent plans are supported only as
   promises: the first commit makes the others stale.

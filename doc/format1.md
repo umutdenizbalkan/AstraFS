@@ -2278,7 +2278,10 @@ transaction.
 An operation reserves its worst case before it changes anything. The
 reservations assume a height of `h = 8`. A tree insertion changes at most
 `2h + 1` blocks and allocates at most `h + 1`. A deletion changes at most
-`2h` blocks and frees at most `h`. Each new or freed range touches at most two
+`2h` blocks and frees at most `max(1, 2h - 2)`: a chain of `h - 1` blocks, the
+root, and `h - 2` nodes of the chain that remains
+([worst case](format2-namespace.md#budgets)). Freed tree blocks are not logged,
+so the limits below hold with it. Each new or freed range touches at most two
 bitmap blocks. These are bounds, not measurements.
 
 | Operation | Logged blocks at most |
@@ -3660,9 +3663,10 @@ tests. No stage changes the default format until its guardrails pass.
    loaded on demand. Copy on write, unwritten blocks and the merging
    mapping query. FSCK for format 2. Linux mount behind an option. Remove
    the fixed tables on that path. Check the deterministic limits in both
-   orders. The work has seven parts. The first,
-   [traversal and allocation](format2-trees.md), runs in the simulator. It
-   has no namespace or file operation, no FSCK and no mount.
+   orders. The work has seven parts. The first two,
+   [traversal and allocation](format2-trees.md) and
+   [inode and directory trees](format2-namespace.md), run in the simulator.
+   They have no file data, no FSCK and no mount.
 4. **INTEGRITY1.** Digests and binding on the Linux path, verification on
    read, `check --data`, damage reporting, the integrity flag and
    `mkfs --no-integrity`. Implement XXH64 in safe Rust, usable without

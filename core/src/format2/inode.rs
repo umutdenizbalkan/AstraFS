@@ -80,6 +80,19 @@ impl FileType {
             _ => return None,
         })
     }
+
+    /// The Linux `d_type` that a directory entry stores for this type.
+    pub const fn entry_kind(self) -> u8 {
+        match self {
+            Self::Fifo => 1,
+            Self::CharDevice => 2,
+            Self::Directory => 4,
+            Self::BlockDevice => 6,
+            Self::Regular => 8,
+            Self::Symlink => 10,
+            Self::Socket => 12,
+        }
+    }
 }
 
 /// Data fork formats.
@@ -169,9 +182,22 @@ impl InodeRecord {
         FileType::from_mode(self.mode)
     }
 
+    /// Name the root of a tree in the data fork, or empty it.
+    pub(crate) fn set_tree(&mut self, root: Option<(u64, u8)>) {
+        self.fork = [0; FORK];
+        self.data_format = fork::EMPTY;
+        self.data_bytes = 0;
+        if let Some((address, level)) = root {
+            self.data_format = fork::TREE;
+            self.data_bytes = 16;
+            self.fork[..8].copy_from_slice(&address.to_le_bytes());
+            self.fork[8] = level;
+        }
+    }
+
     /// Write the record and its C4. Field validity is checked when the leaf
     /// that holds it is encoded or decoded.
-    fn write(&self, out: &mut [u8; RECORD]) {
+    pub(crate) fn write(&self, out: &mut [u8; RECORD]) {
         out.fill(0);
         out[0..8].copy_from_slice(&self.number.to_le_bytes());
         out[8..16].copy_from_slice(&self.generation.to_le_bytes());

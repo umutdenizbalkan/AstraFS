@@ -56,6 +56,11 @@ pub trait Tree: sealed::Sealed {
     const LEAF: Structure;
     /// Bytes between the keys of a leaf.
     const STRIDE: usize;
+    /// Records in a leaf of fixed records. `None` for a slotted leaf.
+    const SLOTS: Option<usize>;
+    /// Whether new keys mostly follow all others. Then a full block at the
+    /// right edge stays full when it splits.
+    const APPEND: bool;
     type Item<'a>;
 
     /// Every codec check of a leaf.
@@ -87,6 +92,8 @@ impl Tree for Inodes {
     const MAGIC: Magic = Magic::Inode;
     const LEAF: Structure = Structure::InodeLeaf;
     const STRIDE: usize = 256;
+    const SLOTS: Option<usize> = Some(15);
+    const APPEND: bool = true;
     type Item<'a> = InodeRecord;
     fn check(block: &Block, expected: &Expect, context: &Context) -> Result<Envelope, Error> {
         InodeLeaf::decode(block, expected, context).map(|l| *l.envelope())
@@ -101,6 +108,8 @@ impl Tree for Orphans {
     const MAGIC: Magic = Magic::Orphan;
     const LEAF: Structure = Structure::OrphanLeaf;
     const STRIDE: usize = 32;
+    const SLOTS: Option<usize> = Some(125);
+    const APPEND: bool = false;
     type Item<'a> = OrphanRecord;
     fn check(block: &Block, expected: &Expect, context: &Context) -> Result<Envelope, Error> {
         OrphanLeaf::decode(block, expected, context).map(|l| *l.envelope())
@@ -115,6 +124,8 @@ impl Tree for Directory {
     const MAGIC: Magic = Magic::Directory;
     const LEAF: Structure = Structure::SlottedLeaf;
     const STRIDE: usize = 12;
+    const SLOTS: Option<usize> = None;
+    const APPEND: bool = false;
     type Item<'a> = DirEntry<'a>;
     fn check(block: &Block, expected: &Expect, context: &Context) -> Result<Envelope, Error> {
         DirLeaf::decode(block, expected, context).map(|l| *l.envelope())
@@ -134,6 +145,8 @@ impl Tree for Extents {
     const MAGIC: Magic = Magic::Extent;
     const LEAF: Structure = Structure::SlottedLeaf;
     const STRIDE: usize = 12;
+    const SLOTS: Option<usize> = None;
+    const APPEND: bool = true;
     type Item<'a> = ItemRef<'a>;
     fn check(block: &Block, expected: &Expect, context: &Context) -> Result<Envelope, Error> {
         ExtentLeaf::decode(block, expected, context).map(|l| *l.envelope())
@@ -158,6 +171,9 @@ pub struct Root<K> {
     address: u64,
     level: u8,
     owner: Owner,
+    /// A running operation has put this root in place, and the anchor or inode
+    /// that names it does not follow yet.
+    moved: bool,
     kind: PhantomData<K>,
 }
 
@@ -167,6 +183,7 @@ impl<K> Root<K> {
             address,
             level,
             owner,
+            moved: false,
             kind: PhantomData,
         }
     }
@@ -175,6 +192,28 @@ impl<K> Root<K> {
     }
     pub const fn level(&self) -> u8 {
         self.level
+    }
+    pub(crate) const fn owner(&self) -> Owner {
+        self.owner
+    }
+    /// A tree without a block. Only its owner counts.
+    pub(crate) const fn empty(owner: Owner) -> Self {
+        Self::new(0, 0, owner)
+    }
+    /// The root block of the same tree after a change that no record names yet.
+    pub(crate) const fn moved(&self, address: u64, level: u8) -> Self {
+        Self {
+            moved: true,
+            ..Self::new(address, level, self.owner)
+        }
+    }
+}
+
+/// The owner of the trees of an inode.
+pub(crate) const fn owner_of(record: &InodeRecord) -> Owner {
+    Owner::Inode {
+        number: record.number,
+        generation: record.generation,
     }
 }
 
@@ -196,10 +235,7 @@ pub const fn orphan_root(anchor: &Anchor) -> Option<Root<Orphans>> {
 }
 
 fn fork_root<K>(record: &InodeRecord) -> Root<K> {
-    let owner = Owner::Inode {
-        number: record.number,
-        generation: record.generation,
-    };
+    let owner = owner_of(record);
     let address = u64_at(&record.fork, 0).unwrap_or(0);
     Root::new(address, record.fork[8], owner)
 }
@@ -298,6 +334,8 @@ pub struct BlockClaim {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Trail {
     root: (u64, u8),
+    /// See [`Root::moved`].
+    moved: bool,
     owner: Owner,
     /// The first key of the block, or the first logical block of the extent.
     /// Not a separator, which a plan can move without touching the block.
@@ -411,6 +449,7 @@ impl Step {
         };
         Trail {
             root: (root.address, root.level),
+            moved: root.moved,
             owner: root.owner,
             key: if count > 0 {
                 key_at(page, stride, 0)
@@ -547,8 +586,9 @@ fn source<K: Tree, D: ReadBlocks>(
         return Ok(true);
     }
     let mut base = Some((root.address, root.level));
-    if view.names_root(root.owner) {
+    if root.moved || view.names_root(root.owner) {
         // The plan has staged a block that names roots. Did this one change?
+        // It has if the running operation has moved it.
         let old = view.quietly(false, |v| named::<K, D>(v, root.owner, page));
         let old = match old {
             Err(ViewError::Structure(_)) => return Ok(true),
@@ -557,7 +597,7 @@ fn source<K: Tree, D: ReadBlocks>(
         let new = view.quietly(true, |v| named::<K, D>(v, root.owner, page));
         let same = match new {
             Err(ViewError::Structure(_)) => false,
-            new => new? == old,
+            new => new? == old && !root.moved,
         };
         if !same {
             base = old;
@@ -648,9 +688,179 @@ fn names_block<K: Tree, D: ReadBlocks>(
     page: &mut Block,
 ) -> Result<bool, ViewError<D::Error>> {
     let root = claim.trail.root::<K>();
+    // A claimed block that the plan has staged can start with another key in
+    // the committed tree. Its committed version tells.
+    let edited = claim.envelope.generation > claim.stamp.base.newest();
     source(view, &root, claim.trail.staged, page, |view, root, page| {
-        let found = lookup(view, root, claim.trail.key, page)?;
+        let mut key = claim.trail.key;
+        if edited {
+            view.fetch(claim.address(), page)?;
+            key = u64_at(page, ENVELOPE).unwrap_or(0);
+        }
+        let found = lookup(view, root, key, page)?;
         Ok(found.path().any(|c| c.address() == claim.address()))
+    })
+}
+
+/// One checked block of a path, and where the path leaves it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Stop {
+    step: Step,
+    pub(crate) envelope: Envelope,
+    /// The child taken or, in a leaf, the first key that is not below the
+    /// wanted one.
+    pub(crate) index: usize,
+    /// The key lies below every separator of this node, so that the path
+    /// follows its first child without covering the key.
+    pub(crate) below: bool,
+    /// The leaf has the key at `index`.
+    pub(crate) exact: bool,
+}
+
+impl Stop {
+    pub(crate) fn count(&self) -> usize {
+        usize::from(self.envelope.count)
+    }
+    /// Nothing in the tree lies right of this block.
+    pub(crate) const fn at_right_edge(&self) -> bool {
+        self.step.high.is_none()
+    }
+    /// The wanted key lies after every item of the tree.
+    pub(crate) fn is_end(&self) -> bool {
+        self.at_right_edge() && !self.exact && self.index == self.count()
+    }
+    /// Ownership evidence for this block, whose checked bytes are `page`.
+    pub(crate) fn claim<K: Tree>(
+        &self,
+        root: &Root<K>,
+        page: &Block,
+        stamp: ViewStamp,
+    ) -> BlockClaim {
+        BlockClaim {
+            stamp,
+            trail: self.step.trail(root, page, self.envelope.count),
+            envelope: self.envelope,
+        }
+    }
+}
+
+/// The checked blocks from the root to a leaf, root first. The level of the
+/// root bounds the length.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Path {
+    stops: [Option<Stop>; MAX_HEIGHT],
+    pub(crate) depth: usize,
+}
+
+impl Path {
+    pub(crate) const EMPTY: Self = Self {
+        stops: [None; MAX_HEIGHT],
+        depth: 0,
+    };
+    pub(crate) fn stop(&self, at: usize) -> Option<&Stop> {
+        self.stops.get(at)?.as_ref()
+    }
+    pub(crate) fn leaf(&self) -> Option<&Stop> {
+        self.stop(self.depth.checked_sub(1)?)
+    }
+}
+
+/// Walk to the leaf where `key` is or belongs, and keep every block of the
+/// path in `pages`. Unlike [`lookup`] it goes on where no separator covers the
+/// key.
+pub(crate) fn descend<K: Tree, D: ReadBlocks>(
+    view: &mut View<'_, D>,
+    root: &Root<K>,
+    key: u64,
+    pages: &mut [Block; MAX_HEIGHT],
+) -> Result<Path, ViewError<D::Error>> {
+    let mut path = Path::EMPTY;
+    let mut step = Step::root(root);
+    for (page, stop) in pages.iter_mut().zip(&mut path.stops) {
+        let envelope = load::<K, D>(view, root, &mut step, page)?;
+        let count = usize::from(envelope.count);
+        let leaf = step.level == 0;
+        let steps = &mut view.counts.steps;
+        let (index, below, exact) = if leaf {
+            let i = rank(page, K::STRIDE, count, key, false, steps);
+            (i, false, i < count && key_at(page, K::STRIDE, i) == key)
+        } else {
+            let i = rank(page, NODE_STRIDE, count, key, true, steps);
+            (i.saturating_sub(1), i == 0, false)
+        };
+        *stop = Some(Stop {
+            step,
+            envelope,
+            index,
+            below,
+            exact,
+        });
+        path.depth += 1;
+        if leaf {
+            break;
+        }
+        step = step.child(page, count, index);
+    }
+    Ok(path)
+}
+
+/// Read and check child `index` of the node `parent`, whose bytes are `node`.
+pub(crate) fn child<K: Tree, D: ReadBlocks>(
+    view: &mut View<'_, D>,
+    root: &Root<K>,
+    parent: &Stop,
+    node: &Block,
+    index: usize,
+    page: &mut Block,
+) -> Result<Stop, ViewError<D::Error>> {
+    let step = parent.step.child(node, parent.count(), index);
+    arrive(view, root, step, page)
+}
+
+/// Check the only child that the root `parent` keeps, before it takes the
+/// root's place. `node` holds the root as the walk found it, with both of its
+/// children. A child that has just taken in the other one covers the interval
+/// of both.
+pub(crate) fn heir<K: Tree, D: ReadBlocks>(
+    view: &mut View<'_, D>,
+    root: &Root<K>,
+    parent: &Stop,
+    node: &Block,
+    index: usize,
+    joined: bool,
+    page: &mut Block,
+) -> Result<Stop, ViewError<D::Error>> {
+    let mut step = parent.step.child(node, parent.count(), index);
+    if joined {
+        step.high = parent.step.high;
+    }
+    arrive(view, root, step, page)
+}
+
+/// Check the only child of the node `parent`, whose bytes `page` holds before.
+pub(crate) fn only_child<K: Tree, D: ReadBlocks>(
+    view: &mut View<'_, D>,
+    root: &Root<K>,
+    parent: &Stop,
+    page: &mut Block,
+) -> Result<Stop, ViewError<D::Error>> {
+    let step = parent.step.child(page, parent.count(), 0);
+    arrive(view, root, step, page)
+}
+
+fn arrive<K: Tree, D: ReadBlocks>(
+    view: &mut View<'_, D>,
+    root: &Root<K>,
+    mut step: Step,
+    page: &mut Block,
+) -> Result<Stop, ViewError<D::Error>> {
+    let envelope = load::<K, D>(view, root, &mut step, page)?;
+    Ok(Stop {
+        step,
+        envelope,
+        index: 0,
+        below: false,
+        exact: false,
     })
 }
 
@@ -679,7 +889,10 @@ impl Evidence<'_> {
 
 impl Trail {
     const fn root<K>(&self) -> Root<K> {
-        Root::new(self.root.0, self.root.1, self.owner)
+        Root {
+            moved: self.moved,
+            ..Root::new(self.root.0, self.root.1, self.owner)
+        }
     }
 }
 
@@ -853,6 +1066,8 @@ pub struct Cursor<'b, K> {
     frames: [Option<Frame>; MAX_HEIGHT],
     depth: usize,
     start: u64,
+    /// The first key that is no longer wanted.
+    end: Option<u64>,
     /// The previous item's key and end, across leaves, and whether the plan
     /// has staged a block of the path to it.
     covered: Option<(u64, u64, bool)>,
@@ -888,6 +1103,7 @@ impl<'b, K: Tree> Cursor<'b, K> {
             frames: [None; MAX_HEIGHT],
             depth: 0,
             start,
+            end: None,
             covered: None,
             overlap: None,
             visits: 0,
@@ -902,6 +1118,12 @@ impl<'b, K: Tree> Cursor<'b, K> {
     /// raised to continue.
     pub fn limit_visits(&mut self, limit: u64) {
         self.limit = limit;
+    }
+
+    /// End before the first key at or above `end`, without a visit to a block
+    /// that has only such keys.
+    pub fn end_before(&mut self, end: u64) {
+        self.end = Some(end);
     }
 
     /// Tree blocks visited so far.
@@ -960,10 +1182,19 @@ impl<'b, K: Tree> Cursor<'b, K> {
                     None => self.done = true,
                 }
             } else if frame.step.level == 0 {
+                let key = key_at(&self.pages[at], K::STRIDE, frame.index);
+                if self.end.is_some_and(|end| key >= end) {
+                    self.done = true;
+                    continue;
+                }
                 frame.index += 1;
                 break (at, frame.envelope, frame.index - 1, frame.step.staged);
             } else {
                 let step = frame.step.child(&self.pages[at], count, frame.index);
+                if self.end.is_some_and(|end| step.low >= end) {
+                    self.done = true;
+                    continue;
+                }
                 self.push(view, step)?;
             }
         };
@@ -1099,6 +1330,7 @@ impl Cursor<'_, Extents> {
             stamp: self.stamp,
             trail: Trail {
                 root: (self.root.address, self.root.level),
+                moved: self.root.moved,
                 owner: self.root.owner,
                 key: item.logical,
                 staged: frame.step.staged,

@@ -34,7 +34,9 @@ track](roadmap.md#mainline-track) adds the [kernel entry gates](#mainline-entry)
   short fuzz targets. META2b's simulator [recovery](format2-journal.md)
   uses them and checks the ring limit before journal I/O, with one more fuzz
   target. META2c.1 adds bounded [tree walks](format2-trees.md) with typed
-  errors and a fuzz target. No probe or mount uses them. FSCK cases, golden images
+  errors and a fuzz target. META2c.2 adds [checks between
+  trees](format2-namespace.md#operations) and bounded parent walks to it. No
+  probe or mount uses them. FSCK cases, golden images
   of whole volumes and the freeze remain open, so this gate stays open.
 - [ ] Demonstrate atomic publication, restart and safe block reuse for
   multi-page metadata and incremental transactions. [CORE8](core8.md#verification)
@@ -42,7 +44,9 @@ track](roadmap.md#mainline-track) adds the [kernel entry gates](#mainline-entry)
   [CORE9](core9.md#verification) covers incremental publication and fixed
   page reuse in an exclusive session. [CONC1](conc1.md#verification)
   exercises reuse after all active read guards drain. Dynamic metadata
-  allocation and cross-group reclamation remain open.
+  allocation and cross-group reclamation remain open. Format 2's
+  [simulated operations](format2-namespace.md#tests) publish trees of any
+  height atomically. They are not mounted.
 - [ ] Qualify durability and failure reporting on each supported backing
   stack. Include physical power interruption, delayed errors, mixed writes
   and repeated recovery. [HARDEN2](harden2.md#backing-errors) controls the
