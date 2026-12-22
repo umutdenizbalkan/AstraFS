@@ -2278,10 +2278,11 @@ transaction.
 An operation reserves its worst case before it changes anything. The
 reservations assume a height of `h = 8`. A tree insertion changes at most
 `2h + 1` blocks and allocates at most `h + 1`. A deletion changes at most
-`2h` blocks and frees at most `h`. Each new or freed range touches at most two
-bitmap blocks. These are bounds, not measurements. META2c.2 found that a
-deletion can free `2h - 2` blocks, within the same image limits
-([for review](format2-namespace.md#budgets)).
+`2h` blocks and frees at most `max(1, 2h - 2)`: a chain of `h - 1` blocks, the
+root, and `h - 2` nodes of the chain that remains
+([worst case](format2-namespace.md#budgets)). Freed tree blocks are not logged,
+so the limits below hold with it. Each new or freed range touches at most two
+bitmap blocks. These are bounds, not measurements.
 
 | Operation | Logged blocks at most |
 | --- | ---: |

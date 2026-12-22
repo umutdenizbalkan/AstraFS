@@ -234,7 +234,7 @@ cargo test --workspace
   tests, costs and limits, and the open points for review.
 - [Format 2 inode and directory trees](format2-namespace.md) record
   META2c.2: splits and merges, the namespace operations, their budgets,
-  tests, costs and the points for review.
+  tests, costs and the owner's decisions.
 - [Format 2 restart model](format1-model.md) gives the assumptions,
   transitions, results and counterexamples of the small state model behind
   the replay rules of amendment A1, and its extension to the decided rules

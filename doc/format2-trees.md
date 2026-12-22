@@ -92,11 +92,19 @@ the committed root:
 | --- | ---: |
 | A tree block | 50 |
 | An overlap of two extents, three predecessor searches | 66 |
-| A claimed tree block is free | 26 |
+| A claimed tree block is free | 26, or 27 if the plan has staged it |
 | A claimed extent has a free block, one predecessor search | 34 |
 
-It uses the caller's page and scans no tree. A failed read during the search decides nothing: the error is
-the read error, and the same cursor or a repeated lookup asks again.
+It uses the caller's page and scans no tree. A failed read during the search
+decides nothing: the error is the read error, and the same cursor or a repeated
+lookup asks again.
+
+META2c.2 releases blocks that the plan has staged. Such a block can start with
+another key in the committed tree, so its committed version is read first. That
+is the 27th block. The check of a
+[new root](format2-namespace.md#changing-a-tree) uses the first line for each
+block on the way and the third for the bitmap. A rename that has just made a
+new root looks in the tree that the committed record names, also at most 50.
 
 **Claims on free blocks.** A release refuses a tree block or an extent that
 the bitmap calls free. The plan may have restructured the tree since the last

@@ -224,6 +224,9 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   marked up to date. Verifies a build with the kernel's Rust toolchain,
   the fuzz corpus on hostile images and a design for both digest needs.
   Excludes the module and VFS glue.
+  - [ ] Reduce the stack of the namespace operations. META2c.2 measured
+    [13 KiB](format2-namespace.md#memory) in a release build. Set a limit
+    that fits a kernel thread and test it.
 - [ ] **AFS-FUSEIOMAP1** — Serve format-2 mappings through fuse-iomap
   where the kernel offers it. Compare it with classic FUSE. Verifies the
   data path, mapping invalidation and the [integrity gap](format1.md#risks),
@@ -405,7 +408,7 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
 - [ ] Tune the [shares of the reserve](format2-trees.md#allocation) with the
   needs that META2c.2 to META2c.4 measure. META2c.2
   [measured](format2-namespace.md#reserve) names and trees. The shares are
-  unchanged.
+  unchanged and accepted provisionally.
 - [x] **AFS-META2c.2** — Add [tree changes](../core/src/format2/mutate.rs) with
   splits, merges and root changes, [names](../core/src/format2/names.rs) with
   buckets, cookies and parent walks, and the
@@ -418,9 +421,16 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   the device alone after power loss and device errors in representative
   operations. It excludes file data, open files without a name, FSCK, a mount,
   operations across groups and timing.
-- [ ] Review the [bound on freed blocks](format2-namespace.md#budgets) of a
-  deletion. `format1.md` says `h`, and a counterexample frees `2h - 2`. The
-  image limits hold.
+- [x] Owner decisions on META2c.2, given on 2026-12-22: a deletion frees at
+  most [`max(1, 2h - 2)`](format1.md#budgets) blocks, the shares of the
+  reserve hold provisionally, and three
+  [policies](format2-namespace.md#owner-decisions) are accepted.
+- [x] Close the findings of the first PR #48 review: checks before a promotion
+  to root, promises of a plan that shrinks, committed damage beside other
+  edits, a rename in a full leaf at the greatest height, and a rename between
+  two names of one inode
+  ([record](format2-namespace.md#tests),
+  [tests](../platform/simulator/tests/format2_names/review.rs)).
 - [ ] Reuse the first walk of a name and a record inside one operation
   ([repeated work](format2-namespace.md#costs)), if the Linux path shows a need.
 - [ ] META2c.3: file mappings, copy on write, unwritten blocks, tails and

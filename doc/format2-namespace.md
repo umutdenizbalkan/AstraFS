@@ -51,7 +51,9 @@ would never fill.
 
 **Replacement.** The same path with one item left out. A longer entry can
 split its leaf. In a rename inside one leaf the old entry's space counts as
-free.
+free. This way is tried before a new level is refused, so a full tree of eight
+levels does not hinder it. If the new name comes first in a gap, the separators
+above are lowered in place.
 
 **Removal.** From the leaf up:
 
@@ -61,6 +63,11 @@ free.
   the left address. Else they share their items evenly and one separator moves.
 - A root with one child gives way to it, repeatedly if the child has one child
   too. The last entry of a directory frees the whole tree.
+- Each block from the surviving child down to the new root, also a leaf, is
+  read and checked first. It has to keep the key range that it had below the
+  old root. A child that has just taken in its neighbor covers both ranges. The
+  new root must be allocated in the bitmap and must not be in the plan's list
+  of released blocks.
 
 **Separators** stay lower bounds. A removal changes none, so gaps can appear.
 A key that falls into a gap lowers the first separator of each node that it
@@ -77,6 +84,13 @@ earlier ones through the plan's view. A block that is staged twice takes one
 image. A block that the plan allocated and no longer needs is free again at
 once, and a staged block that leaves the tree drops its image. After 27
 creations and 40 removals in one plan, 3 images are left.
+
+**Promises of a plan.** After an operation the plan keeps what it uses, plus
+what was promised and unused before the operation. This holds for images and
+for the blocks of each purpose. An operation that leaves less behind also gives
+back the promise for it, so a plan's promises follow its present use and not
+its past peak. The caller's own unused promises, other plans and the
+allocator's search are not touched.
 
 ## Names
 
@@ -130,7 +144,9 @@ commit nor another operation. Nothing is visible before the commit.
 | `View` | `EIO` |
 
 A rename between two names of one inode changes nothing and reports
-`Unchanged`. Without permission to replace it is `Exists`.
+`Unchanged`, without a write or a flush. Without permission to replace it is
+`Exists`. The new name is checked against the inode first, as for any other
+target. Two names of a directory, or of a file with one link, are damage.
 
 **Damage between trees.** A walk cannot see that an entry names a missing
 inode, that types differ, that a subdirectory names another parent, that
@@ -138,8 +154,27 @@ parents do not reach the root, or that a counter is wrong. The operations
 check these where they pass. The rule of
 [META2c.1](format2-trees.md#source-of-a-failed-check) holds: the same question
 is put to the committed state. If that fails too, the group stops. If only the
-plan is wrong, the group goes on. A failed read decides nothing. The counts of
-links and inodes are not recomputed online. That is FSCK's work.
+plan is wrong, the group goes on. A failed read decides nothing.
+
+**Counters.** An operation stops if a counter does not allow its change: the
+links or blocks of a directory, the anchor's inodes or directories, or
+`next_inode`. If only whole operations have changed the plan, they have kept
+the counters in step, so the committed state is wrong and the group stops. If
+the caller has staged something itself, the committed state is asked:
+
+| Counter | Question to the committed state | Blocks at most |
+| --- | --- | ---: |
+| `next_inode` | Does its place in the inode tree lie behind the last inode? | 9 |
+| Links and blocks of a directory | Do they fit its tree? The first 24 blocks are counted. If they are not all, the counts are lower bounds. The subdirectory that is moved or removed counts as one | 42 |
+| Inodes and directories in the anchor | The same with the inode tree | 34 |
+| An inode or name that vanished | The same lookup, or the directory's tree | 42 |
+
+These reads happen only after a failed check. They scan no whole tree, except
+one of at most 24 blocks. **Limit:** a wrong counter of a larger tree can need
+several operations in one plan to show. If the caller has also staged blocks
+itself, and the bounded count finds nothing wrong, the operation fails and the
+plan has to be dropped, but the group goes on. The next plan without own edits
+stops it. Recounting everything is FSCK's work.
 
 ## Budgets
 
@@ -165,15 +200,15 @@ All documented limits hold and stay as they are. An operation promises the
 documented number and gives back what it does not use. The code refuses to go
 past the promise.
 
-**One documented bound is too low.** [Budgets](format1.md#budgets) says that a
-deletion frees at most `h` blocks. Counterexample: a tree of height 8 whose root
-has two children, each a chain of seven blocks with one entry. Removing the item
-of one chain frees its 7 blocks and the root. The other chain then has one
-child at every level, so 6 more nodes go and its leaf becomes the root: 14
-blocks. The revised bound is `max(1, 2h - 2)`. It fits the image limits, because
-these blocks are freed and not written. The caller's list of released extents
-needs 28 slots for an unlink. The code checks this before the first change. The
-text of `format1.md` keeps its number until review.
+**Freed blocks.** One deletion from a tree frees at most `max(1, 2h - 2)`
+blocks. The specification said `h` before, which was too low. The worst case is
+a tree of height 8 whose root has two children, each a chain of seven blocks
+with one entry. Removing the item of one chain frees its 7 blocks and the root.
+The other chain then has one child at every level, so 6 more nodes go and its
+leaf becomes the root: 14 blocks. The image limits hold as they are, because
+these blocks are freed and not written. An unlink that affects two trees of the
+greatest height needs 28 slots in the caller's list of released extents. The
+code checks this before the first change.
 
 ## Memory
 
@@ -188,7 +223,7 @@ of the volume. There is no table of inodes or names.
 
 ## Tests
 
-[format2_names.rs](../platform/simulator/tests/format2_names.rs) has 45 tests.
+[format2_names.rs](../platform/simulator/tests/format2_names.rs) has 64 tests.
 Its checker parses raw blocks with its own code. It compares reachable blocks
 with the bitmap, and recomputes counters, link counts, parents, sizes and
 types. The [model](../platform/simulator/tests/format2_names/model.rs) is a pair
@@ -209,6 +244,12 @@ of ordered maps and knows nothing of blocks.
 | Several operations in one plan, dropped and stale plans, undo of a refusal | [shared](../platform/simulator/tests/format2_names/shared.rs) |
 | Power loss in commit, checkpoint and recovery; each device error; failed flushes; half-done operations | [crash](../platform/simulator/tests/format2_names/crash.rs) |
 | Work, memory, stack, almost full groups | [costs](../platform/simulator/tests/format2_names/costs.rs) |
+| Checks before a promotion to root: 112 damaged survivors at heights 2, 3, 5 and 8 on both sides, in pins and in the plan, released blocks, each failing read | [review](../platform/simulator/tests/format2_names/review.rs): `a_damaged_survivor_does_not_become_the_root`, `a_damaged_pin_does_not_become_the_root`, `a_staged_survivor_is_judged_in_the_plan`, `a_released_block_does_not_become_the_root`, `failed_reads_of_a_survivor_decide_nothing` |
+| Source of a failed check below a root that the running rename has made | review: `a_new_root_does_not_hide_the_source` |
+| Promises after a plan shrinks: one block above the reserve, 57 images, 600 cycles, refusal, abort, commit, a competing plan, the caller's promises | review: `a_returned_block_can_be_promised_again`, `returned_images_can_be_promised_again`, `promises_do_not_pile_up`, `a_shrinking_plan_leaves_other_promises_alone` |
+| Committed damage beside four kinds of unrelated edits, the same damage only in the plan, each failing read, trees larger than a recount, the stated limit | review: `unrelated_edits_do_not_hide_committed_damage`, `contradictions_of_a_plan_stay_in_the_plan`, `a_failed_read_leaves_a_contradiction_open`, `a_recount_of_a_large_tree_is_bounded`, `a_wrong_count_shows_after_several_operations`, `whole_operations_need_no_recount` |
+| Rename inside a full leaf at eight levels: equal, shorter and longer names, a real need for a ninth level, other cookies, the first place of the tree | review: `a_rename_inside_a_full_leaf_needs_no_ninth_level`, `a_rename_to_the_first_place_of_a_full_leaf` |
+| Two names of one inode, sound and damaged, committed and in the plan | review: `a_rename_between_two_names_checks_both` |
 
 **First acceptance test.** The fifteenth file of 255-byte names turns two full
 leaves into two trees of three blocks with 8 images. Sixteen inodes, one
@@ -286,6 +327,29 @@ special case for a rename inside a full bucket. No test can reach that case
 without 128 colliding hashes, so it was removed: such a rename is
 `BucketFull`.
 
+**First review of PR #48.** Five findings and one that turned up during the
+corrections. The tests in
+[review](../platform/simulator/tests/format2_names/review.rs) were first run
+against the unchanged core of `aaf07cd`. There 17 of the 19 fail, in each
+finding's part, and the two controls pass
+(`contradictions_of_a_plan_stay_in_the_plan`, `whole_operations_need_no_recount`):
+
+| Finding | On the reviewed revision | Now |
+| --- | --- | --- |
+| A surviving leaf became the root unread, and a chain lost its key range | `Changed` for a leaf with a foreign key, for a released leaf and for a bad staged one | Refused, with the source found |
+| A returned block or image stayed promised | `NoSpace` for the third step with one block above the reserve. A limit of 4 with 3 images in use | Both succeed |
+| Any edit of the caller hid committed damage between trees | The group went on beside an unchanged anchor | It stops |
+| A ninth level was refused before the same leaf was tried | `Height` | Done with 3 images and no new block |
+| Two names of one inode were not compared with it | `Unchanged` for an entry with a wrong type | Refused, and the group stops |
+| A failed check below a root made by the running rename was looked up from that root in the committed state | A mistake of the plan stopped a sound group | Only the plan fails |
+
+24 more faults were put into scratch copies of the corrected code: each new
+check, bound, promise and question left out or changed. Every one fails at
+least one test. Two of them passed at first, and the test of failed reads was
+sharpened and `whole_operations_need_no_recount` added for them. A 25th, asking
+the committed state again when there is no plan, changes nothing but the number
+of reads.
+
 ## Costs
 
 Counts from the tests, not times. The group has 4,000 files in one directory,
@@ -331,6 +395,13 @@ still in memory.
 | Name exists, or does not | 5 | 7 |
 | Directory below itself | 15 | 21 |
 | Damage between trees, with the search for its source | 3 to 10 | 5 to 31 |
+| The same beside the caller's own edits, including the reads of those edits | | At most 33 |
+| Counters of trees with more than 40 blocks, beside an unchanged anchor | | 35 and 41 |
+
+A rename between two names of one file visits 7 or 8 blocks with 11 to 13 reads
+in a group of a few blocks. It has one lookup more than before the review. The
+check before a collapse reads the new root, if it is a leaf, and at most one
+bitmap block. These are the only changes to the counts above. No budget changes.
 
 **Repeated work.** An operation walks the same path more than once: a create
 looks up the parent, reads the bucket, finds the place of the inode and of the
@@ -369,21 +440,29 @@ line, and asks for ancestors. The target checks that each question ends within
 its bound, that a found inode is live and has the type of its entry, that both
 listings agree, and that an ancestor of a directory is also one of its parent.
 
-## Points for review
+## Owner decisions
 
-1. The [bound on freed blocks](#budgets) in `format1.md`.
-2. Create, mkdir and link use the purpose `Ordinary`, also for tree blocks. So
-   new names cannot use up the space that overwrites need. A rename uses
-   `TreeGrowth`, because it adds no name. Removal needs no space.
+Given on 2026-12-22 in the first review of PR #48:
+
+1. One tree deletion frees at most `max(1, 2h - 2)` blocks. The
+   [image limits](#budgets) stay, and an unlink keeps 28 release slots for two
+   trees of the greatest height.
+2. The shares of the reserve are accepted provisionally. Create, mkdir and link
+   use `Ordinary` space, also for tree blocks, so new names cannot use up what
+   overwrites need. A rename may use `TreeGrowth`, because it adds no name.
+   Deletion needs no new block.
 3. The merge threshold of a third and the full leaves at the right edge of the
-   inode tree. Both are policy, not format.
-4. An operation stops the group when it meets committed damage between trees,
-   such as a wrong parent. META2c.1 did this only within a tree.
-5. An unused inode number is skipped if its creation is removed in the same
-   plan. The committed counter moves past it.
+   inode tree are accepted. Both are policy, not format.
+4. Confirmed committed damage between trees stops the group.
+5. An inode number is skipped if its creation is removed in the same plan and
+   the plan commits.
 
 ## Open
 
+- KCORE1: 13 KiB of stack in a release build is close to the 16 KiB that many
+  kernel configurations give a thread. A kernel build needs less.
+- The [limit](#operations) for counters of large trees beside the caller's own
+  edits.
 - META2c.3: file mappings, and the owner of an extent moved to another logical
   address.
 - META2c.4: orphans, open files without a name, files with blocks.
