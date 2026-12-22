@@ -6,6 +6,10 @@
 //! the observed outcome only so that a change of behavior is noticed. None
 //! of them is evidence of durability, and Q6 and Q7 stay open.
 //!
+//! Three of the four Q6 cases lose acknowledged transactions. The fourth
+//! refuses, which the Q6 policy allows where safe recovery is impossible: it
+//! keeps the evidence and loses availability.
+//!
 //! Each history has one fault, a write that the device acknowledged and lost
 //! or reverted, after honest flushes.
 
@@ -160,8 +164,8 @@ fn q6_latest_tail_lost_after_reuse() {
         report(
             "Q6 latest tail after reuse",
             order,
-            "transaction 3",
-            "refusal: future epoch, the group stays unavailable",
+            "transaction 3 or a refusal",
+            "refusal: future epoch, evidence kept, group unavailable",
         );
     }
 }

@@ -68,10 +68,11 @@ pub fn formatted_with(
     (sim.into_durable(), ctx, Volume::formatted(ctx, order))
 }
 
-/// A page store that allocates one page at a time and fails on request.
+/// One contiguous page store without page pointers. All of its growth is
+/// fallible, and it also fails on request.
 #[derive(Default)]
 pub struct Heap {
-    pub pages: Vec<Box<Block>>,
+    pub pages: Vec<Block>,
     /// Refuse to grow past this many pages.
     pub cap: Option<usize>,
 }
@@ -81,22 +82,43 @@ impl Pages for Heap {
         if self.cap.is_some_and(|cap| count > cap) {
             return Err(Exhausted);
         }
-        self.pages
-            .try_reserve_exact(count.saturating_sub(self.pages.len()))
-            .map_err(|_| Exhausted)?;
-        while self.pages.len() < count {
-            self.pages.push(Box::new([0xa5; 4096]));
+        if count > self.pages.len() {
+            self.pages
+                .try_reserve_exact(count - self.pages.len())
+                .map_err(|_| Exhausted)?;
+            // Within the capacity, so this allocates nothing.
+            self.pages.resize(count, [0xa5; 4096]);
         }
         Ok(())
     }
 
     fn page(&self, index: usize) -> Option<&Block> {
-        self.pages.get(index).map(|b| &**b)
+        self.pages.get(index)
     }
 
     fn page_mut(&mut self, index: usize) -> Option<&mut Block> {
-        self.pages.get_mut(index).map(|b| &mut **b)
+        self.pages.get_mut(index)
     }
+}
+
+/// How many entries of each kind a fixed reservation holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Split {
+    pub pages: usize,
+    pub images: usize,
+    pub transactions: usize,
+    pub damage: usize,
+}
+
+fn table<T: Clone + Default>(count: usize) -> Result<Vec<T>, Exhausted> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(count).map_err(|_| Exhausted)?;
+    out.resize(count, T::default());
+    Ok(out)
+}
+
+fn backing<T>(v: &Vec<T>) -> u64 {
+    (v.capacity() * size_of::<T>()) as u64
 }
 
 /// All caller-owned memory of one group.
@@ -105,7 +127,8 @@ pub struct Memory {
     pub images: Vec<ImageRecord>,
     pub transactions: Vec<TransactionRecord>,
     pub damage: Vec<Damage>,
-    pub buffers: Box<Buffers>,
+    /// One entry, in a vector because that can be reserved fallibly.
+    pub buffers: Vec<Buffers>,
     pub held: Vec<Held>,
     pub limits: Limits,
 }
@@ -118,10 +141,41 @@ impl Memory {
             images: vec![ImageRecord::default(); ring],
             transactions: vec![TransactionRecord::default(); ring / 2],
             damage: vec![Damage::default(); ring],
-            buffers: Box::default(),
+            buffers: vec![Buffers::default()],
             held: vec![Held::default(); ring],
             limits: Limits::for_group(ctx),
         }
+    }
+
+    /// Everything that a recovery uses, reserved before it starts. The store
+    /// never grows past it. Every allocation here is fallible.
+    pub fn reserved(ctx: &Context, split: Split) -> Result<Self, Exhausted> {
+        let mut heap = Heap {
+            pages: Vec::new(),
+            cap: Some(split.pages),
+        };
+        heap.pages
+            .try_reserve_exact(split.pages)
+            .map_err(|_| Exhausted)?;
+        Ok(Self {
+            heap,
+            images: table(split.images)?,
+            transactions: table(split.transactions)?,
+            damage: table(split.damage)?,
+            buffers: table(1)?,
+            held: Vec::new(),
+            limits: Limits::for_group(ctx),
+        })
+    }
+
+    /// The bytes behind a recovery, from the real capacities: used or not,
+    /// without what the allocator adds.
+    pub fn backing(&self) -> u64 {
+        backing(&self.heap.pages)
+            + backing(&self.images)
+            + backing(&self.transactions)
+            + backing(&self.damage)
+            + backing(&self.buffers)
     }
 
     pub fn storage(&mut self) -> Storage<'_, Heap> {
@@ -135,11 +189,40 @@ impl Memory {
                 images: &mut self.images,
                 transactions: &mut self.transactions,
                 damage: &mut self.damage,
-                buffers: &mut self.buffers,
+                buffers: &mut self.buffers[0],
                 limits: self.limits,
             },
             &mut self.held,
         )
+    }
+}
+
+/// A device that shares a failure with other users: from operation
+/// `fails_from` on it reports that it must be reopened, and still works.
+pub struct Shared {
+    pub sim: Simulator,
+    pub fails_from: usize,
+}
+
+impl ReadBlocks for Shared {
+    type Error = SimError;
+    fn requires_reopen(&self) -> bool {
+        self.sim.trace().len() >= self.fails_from
+    }
+    fn capacity(&mut self) -> Result<u64, SimError> {
+        self.sim.capacity()
+    }
+    fn read(&mut self, block: u64, out: &mut Block) -> Result<(), SimError> {
+        self.sim.read(block, out)
+    }
+}
+
+impl BlockDevice for Shared {
+    fn write(&mut self, block: u64, data: &Block) -> Result<(), SimError> {
+        self.sim.write(block, data)
+    }
+    fn flush(&mut self) -> Result<(), SimError> {
+        self.sim.flush()
     }
 }
 
@@ -249,6 +332,23 @@ pub fn reopen(
     let recovery = recover(&mut sim, ctx, &mut memory.storage())?;
     let damage = memory.damage[..recovery.classification.damage].to_vec();
     Ok((recovery, sim.into_durable(), damage))
+}
+
+/// How many ring blocks a trace reads. No position may be read twice.
+pub fn ring_reads(trace: &[Operation], ctx: &Context) -> usize {
+    let ring = ctx.group.ring_start()..ctx.group.bitmap_start();
+    let mut seen: Vec<_> = trace
+        .iter()
+        .filter_map(|op| match op {
+            Operation::Read(b) if ring.contains(b) => Some(*b),
+            _ => None,
+        })
+        .collect();
+    let total = seen.len();
+    seen.sort_unstable();
+    seen.dedup();
+    assert_eq!(seen.len(), total, "a ring position was read twice");
+    total
 }
 
 /// Phase 1 alone, with its damage reports. It must not write or flush.

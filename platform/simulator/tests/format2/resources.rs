@@ -5,21 +5,24 @@
 
 use crate::{
     fixture::{Bytes, Op, Txn, Volume, content},
+    overlap::largest,
     rig::{
-        Memory, commit, config, diagnose, formatted, mutations, peek, poke, reader, reopen, reseal,
-        selected, session, sole_tail,
+        Heap, Memory, Split, commit, config, diagnose, formatted, mutations, peek, poke, reader,
+        reopen, reseal, ring_reads, selected, session, sole_tail,
     },
 };
 use astrafs_core::{
     Block,
     format2::{
         Context,
-        free::Bitmap,
         journal::{
             recover::{RecoverError, recover},
             scan::{Retention, ScanError, StopReason, classify},
-            storage::{FIXED_BYTES, Limits, PENDING_BYTES, Resource},
-            writer::{Clean, CommitOrder},
+            storage::{
+                Exhausted, FIXED_BYTES, Limits, PENDING_BYTES, Pages, Resource, ResourceError,
+                TransactionRecord, Usage,
+            },
+            writer::{Clean, CommitOrder, GroupWriter},
         },
         mkfs::{Integrity, format},
     },
@@ -29,7 +32,7 @@ use std::sync::Arc;
 
 /// `count` copies of one real leaf at distinct homes. Fixture-supplied
 /// metadata: each block is valid by itself, and no tree points at the copies.
-fn copies(leaf: &Block, homes: std::ops::Range<u64>, sequence: u64) -> Vec<(u64, Bytes)> {
+pub fn copies(leaf: &Block, homes: std::ops::Range<u64>, sequence: u64) -> Vec<(u64, Bytes)> {
     homes
         .map(|home| {
             let mut block = *leaf;
@@ -41,7 +44,7 @@ fn copies(leaf: &Block, homes: std::ops::Range<u64>, sequence: u64) -> Vec<(u64,
         .collect()
 }
 
-fn metadata(images: Vec<(u64, Bytes)>) -> Txn {
+pub fn metadata(images: Vec<(u64, Bytes)>) -> Txn {
     Txn {
         images,
         data: vec![],
@@ -51,7 +54,15 @@ fn metadata(images: Vec<(u64, Bytes)>) -> Txn {
 }
 
 /// Two live transactions of 250 images. `repeated` gives both the same homes.
-fn full(repeated: bool) -> (Image, Context, [Txn; 2]) {
+pub fn full(repeated: bool) -> (Image, Context, [Txn; 2]) {
+    full_then(repeated, |_, _, _| {})
+}
+
+/// [`full`], then more work in the same session.
+pub fn full_then(
+    repeated: bool,
+    more: impl FnOnce(&mut GroupWriter<'_, '_, Heap>, &mut Simulator, &[Txn; 2]),
+) -> (Image, Context, [Txn; 2]) {
     let (image, ctx, mut v) = formatted(CommitOrder::TwoFlush, 700);
     let setup = v.apply(&[Op::Mkdir("d"), Op::Create("a")]);
     let root = setup
@@ -72,6 +83,7 @@ fn full(repeated: bool) -> (Image, Context, [Txn; 2]) {
             commit(w, sim, t).unwrap();
         }
         assert_eq!((w.usage().images, w.ring_used()), (500, 502));
+        more(w, sim, &txns);
     });
     (image, ctx, txns)
 }
@@ -127,14 +139,10 @@ fn five_hundred_retained_images() {
             assert_eq!(peek(&end, *home), **bytes);
         }
         println!(
-            "MEMORY,repeated={repeated},image bytes={},charged={},limit={},page pointers={},tables reserved={}",
+            "MEMORY,repeated={repeated},image bytes={},charged={},limit={}",
             500 * 4096,
             u.bytes,
-            memory.limits.bytes,
-            memory.heap.pages.capacity() * size_of::<Box<Block>>(),
-            size_of_val(&memory.images[..])
-                + size_of_val(&memory.transactions[..])
-                + size_of_val(&memory.damage[..])
+            memory.limits.bytes
         );
 
         // The diagnostic needs one image page for the same answer.
@@ -288,6 +296,20 @@ fn the_largest_damage_report() {
     for retention in [Retention::Retain, Retention::Release] {
         assert_eq!(diagnose(&image, &ctx, retention).unwrap().1, damage);
     }
+    // The split for any ring has room for 93 reports. It refuses before the
+    // fence, and the split for any damage then recovers, also in the limit.
+    let mut memory = Memory::reserved(&ctx, ANY_RING).unwrap();
+    let e = resource(&image, &ctx, &mut memory);
+    assert_eq!(
+        (e.resource, e.limit, e.needed),
+        (Resource::DamageRecords, 93, 94)
+    );
+    let mut memory = Memory::reserved(&ctx, ANY_DAMAGE).unwrap();
+    let mut sim = Simulator::reopen(image.clone());
+    let again = recover(&mut sim, &ctx, &mut memory.storage()).unwrap();
+    assert_eq!(again.classification, c);
+    let backing = account("510 damaged blocks", &memory, &c.usage);
+    assert!(backing <= memory.limits.bytes);
     // A damage table that is one short refuses before the fence.
     let mut memory = Memory::new(&ctx);
     memory.damage.truncate(509);
@@ -363,70 +385,147 @@ fn a_second_group_fails_alone() {
     }
 }
 
-/// Summary I/O apart: 250 bitmap images spread over one summary block, then
-/// over two, and what a torn summary costs on top.
-#[test]
-fn summary_reads_and_writes() {
-    let blocks = 2 + 1008 * 32_224;
-    let mut sim = Simulator::new(blocks).unwrap();
-    let decoded = format(&mut sim, &config(blocks, 1, 512, Integrity::Off)).unwrap();
-    let ctx = Context::new(&decoded, 1).unwrap();
-    let g = ctx.group;
-    assert_eq!((g.bitmap_blocks(), g.summary_blocks()), (1008, 2));
-    let image = sim.into_durable();
-    // Fixture-supplied: the formatted bitmaps with a new generation.
-    let bitmaps = |ks: std::ops::Range<u64>| {
-        let images = ks
-            .map(|k| {
-                let home = g.bitmap_start() + k;
-                let mut block = peek(&image, home);
-                block[48..56].copy_from_slice(&2u64.to_le_bytes());
-                reseal(&mut block);
-                (home, Arc::new(block))
-            })
-            .collect();
-        metadata(images)
-    };
-    for (ks, summaries) in [(500..750, 1), (800..1008, 2)] {
-        let count = ks.end - ks.start;
-        let txn = bitmaps(ks);
-        let (_, cut) = session(&image, &ctx, |w, sim| commit(w, sim, &txn).unwrap());
-        let (r, end, _) = reopen(&cut, &ctx).unwrap();
-        assert_eq!(r.traffic.reads, summaries);
-        assert_eq!(r.traffic.writes, count + summaries + 2);
-        println!("SUMMARY,bitmaps={count},reads={summaries},writes={summaries}");
-        let limit = astrafs_core::format2::envelope::Generation::AtMost(2);
-        for i in 0..g.summary_blocks() {
-            let at = g.summary_start() + i;
-            let block = peek(&end, at);
-            let s = astrafs_core::format2::free::Summary::decode(&block, at, limit, &ctx).unwrap();
-            for k in 1007 * i..(1007 * (i + 1)).min(1008) {
-                let home = g.bitmap_start() + k;
-                let block = peek(&end, home);
-                s.compare(&Bitmap::decode(&block, home, limit, &ctx).unwrap())
-                    .unwrap();
-            }
-        }
-        // A torn summary needs its other bitmap homes. The specification's
-        // bound of min(bitmap images, S) reads does not cover this.
-        let torn = poke(&cut, g.summary_start(), |b| b[600] ^= 1);
-        let (r, repaired, _) = reopen(&torn, &ctx).unwrap();
-        assert_eq!(r.summaries_rebuilt, 1);
-        assert_eq!(
-            peek(&repaired, g.summary_start()),
-            peek(&end, g.summary_start())
-        );
-        println!("SUMMARY,torn,reads={}", r.traffic.reads);
-        assert!(r.traffic.reads <= summaries + 1007);
-        // A damaged bitmap home in that group stops after the floor.
-        let bad = poke(&torn, g.bitmap_start() + 3, |b| b[99] ^= 1);
-        let error = reopen(&bad, &ctx).unwrap_err();
-        assert!(matches!(error, RecoverError::Structure { .. }), "{error:?}");
+/// The backing of one fixed reservation, split by what it is for.
+fn account(name: &str, memory: &Memory, usage: &Usage) -> u64 {
+    let (pages, images) = (memory.heap.pages.capacity(), memory.images.capacity());
+    let transactions = memory.transactions.capacity();
+    let record = size_of::<TransactionRecord>() as u64;
+    let unused = (pages as u64 - usage.images) * 4096
+        + (images as u64 - usage.images) * 16
+        + (transactions as u64 - usage.transactions) * record
+        + (memory.damage.capacity() as u64 - usage.damage) * 24;
+    // The charge counts 64 bytes for each transaction record.
+    let padding = (64 - record) * usage.transactions;
+    let backing = memory.backing();
+    assert_eq!(backing, usage.bytes - padding + unused);
+    println!(
+        "RESERVED,{name},charged={},record padding={padding},unused={unused},backing={backing},page pointers=0,limit={}",
+        usage.bytes, memory.limits.bytes
+    );
+    backing
+}
+
+/// Any number of transactions, and up to 93 damaged blocks. Chosen from the
+/// limit and the ring length alone.
+const ANY_RING: Split = Split {
+    pages: 507,
+    images: 507,
+    transactions: 255,
+    damage: 93,
+};
+
+/// The other end: every damage report, and up to 210 transactions.
+const ANY_DAMAGE: Split = Split {
+    pages: 505,
+    images: 505,
+    transactions: 210,
+    damage: 510,
+};
+
+fn resource(image: &Image, ctx: &Context, memory: &mut Memory) -> ResourceError {
+    let mut sim = Simulator::reopen(image.clone());
+    let result = recover(&mut sim, ctx, &mut memory.storage());
+    ring_reads(sim.trace(), ctx);
+    assert_eq!(mutations(sim.trace()), 0);
+    assert!(sim.into_durable() == *image);
+    match result {
+        Err(RecoverError::Scan(ScanError::Resource(e))) => e,
+        other => panic!("{other:?}"),
     }
 }
 
-/// The largest ring of the format, full of the smallest transactions: the
-/// scan reads each position once and stops without a probe.
+/// One fixed reservation inside the Q8 limit, by its real capacities, holds
+/// the largest ring and also the ring with the most transactions. Recovery
+/// is not told which one it gets.
+#[test]
+fn a_fixed_reservation_fits_the_limit() {
+    let (large, ctx) = largest();
+    assert_eq!(size_of::<TransactionRecord>(), 40);
+
+    let (image, small, mut v) = formatted(CommitOrder::TwoFlush, 64);
+    let create = v.apply(&[Op::Create("a")]);
+    let touches: Vec<_> = (0..255).map(|_| v.apply(&[Op::Touch("a")])).collect();
+    let ((), many) = session(&image, &small, |w, sim| {
+        commit(w, sim, &create).unwrap();
+        w.checkpoint(sim, Clean::Never).unwrap();
+        for t in &touches {
+            commit(w, sim, t).unwrap();
+        }
+        assert_eq!(w.ring_used(), 510);
+    });
+
+    for (name, image, ctx, images, transactions) in [
+        ("507 images", &large, &ctx, 507, 3),
+        ("255 transactions", &many, &small, 255, 255),
+    ] {
+        let mut memory = Memory::reserved(ctx, ANY_RING).unwrap();
+        let before = memory.backing();
+        let mut sim = Simulator::reopen(image.clone());
+        let r = recover(&mut sim, ctx, &mut memory.storage()).unwrap();
+        let u = r.classification.usage;
+        assert_eq!(
+            (u.images, u.transactions, u.damage),
+            (images, transactions, 0)
+        );
+        assert_eq!(u.bytes, 4112 * images + 64 * transactions + FIXED_BYTES);
+        // Recovery grew nothing.
+        assert_eq!(account(name, &memory, &u), before);
+        assert_eq!(before, 2_121_792);
+        assert!(before <= memory.limits.bytes);
+
+        // One short of what this ring needs refuses before the fence.
+        let exact = Split {
+            pages: images as usize,
+            images: images as usize,
+            transactions: transactions as usize,
+            damage: 0,
+        };
+        let mut memory = Memory::reserved(ctx, exact).unwrap();
+        memory.limits.bytes = u.bytes;
+        let mut sim = Simulator::reopen(image.clone());
+        recover(&mut sim, ctx, &mut memory.storage()).unwrap();
+        type Shrink = fn(&mut Split);
+        let cases: [(Resource, Shrink, u64); 4] = [
+            (Resource::Pages, |s| s.pages -= 1, 0),
+            (Resource::ImageRecords, |s| s.images -= 1, 0),
+            (Resource::TransactionRecords, |s| s.transactions -= 1, 0),
+            (Resource::Bytes, |_| {}, 1),
+        ];
+        for (kind, shrink, less) in cases {
+            let mut split = exact;
+            shrink(&mut split);
+            let mut memory = Memory::reserved(ctx, split).unwrap();
+            memory.limits.bytes = u.bytes - less;
+            assert_eq!(resource(image, ctx, &mut memory).resource, kind);
+        }
+    }
+    let u = 507 * 4112 + 3 * 64 + FIXED_BYTES;
+    assert_eq!(u, 2_109_552);
+    // Worst-case tables for everything at once do not fit.
+    let ring = 510;
+    let all = 507 * 4096 + ring * 16 + ring / 2 * 40 + ring * 24 + FIXED_BYTES;
+    assert_eq!((all, all - 2_121_792), (2_131_848, 10_056));
+}
+
+/// The allocator interface itself refuses. Nothing already held is lost.
+#[test]
+fn a_failed_page_allocation_is_an_error() {
+    let mut heap = Heap::default();
+    heap.reserve(2).unwrap();
+    heap.page_mut(1).unwrap()[9] = 7;
+    // More bytes than an allocation may have, without any injection.
+    assert_eq!(heap.reserve(usize::MAX / 4096), Err(Exhausted));
+    assert_eq!((heap.pages.len(), heap.page(1).unwrap()[9]), (2, 7));
+    let (_, ctx, _) = formatted(CommitOrder::TwoFlush, 64);
+    let split = Split {
+        pages: usize::MAX / 4096,
+        ..ANY_RING
+    };
+    assert!(Memory::reserved(&ctx, split).is_err());
+}
+
+/// The largest ring of the format, mostly empty: a short history of 501
+/// transactions wraps its end, and the scan stops at an end probe.
 #[test]
 fn the_largest_ring() {
     let blocks = 2 + 65_536 + 200;

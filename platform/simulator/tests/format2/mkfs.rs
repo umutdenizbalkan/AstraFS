@@ -4,15 +4,20 @@
 //! `mkfs` and the first writable open.
 
 use crate::{
-    fixture::Volume,
-    rig::{MIN_GROUP, Recorder, config, mutations, peek, poke, reader, reopen, selected, store},
+    fixture::{Op, Volume},
+    rig::{
+        MIN_GROUP, Memory, Recorder, commit, config, diagnose, formatted, mutations, peek, poke,
+        reader, reopen, reseal, selected, session, store,
+    },
 };
 use astrafs_core::{
     BlockDevice, ReadBlocks,
     format2::{
-        Context, Field,
+        Context, Field, Problem, Structure,
         header::{CopiesError, Damage, HeaderChoice, feature},
         journal::{
+            recover::{RecoverError, recover},
+            scan::Retention,
             tail::{TailSelection, Transition},
             writer::CommitOrder,
         },
@@ -22,6 +27,7 @@ use astrafs_core::{
 };
 use astrafs_simulator::{Edge, Fault, Operation, SimError, Simulator};
 
+const R: Structure = Structure::InodeRecord;
 const EXPERIMENT: Integrity = Integrity::Experimental { data_check: true };
 
 /// Format, check every group against the independent fixture state, open
@@ -136,6 +142,28 @@ fn bad_configurations_issue_no_io() {
         assert!(astrafs_core::FreshImage::claim_fresh(&mut sim).unwrap());
     }
     let ok = config(2 + MIN_GROUP, 1, 512, Integrity::Off);
+    // The caller's root times, on the smallest volume.
+    for nanoseconds in [1_000_000_000, u32::MAX] {
+        let mut bad = ok;
+        bad.time.nanoseconds = nanoseconds;
+        let mut sim = Simulator::new(ok.blocks).unwrap();
+        match format(&mut sim, &bad) {
+            Err(MkfsError::Config(e)) => {
+                assert_eq!((e.structure, e.field), (R, Field::Nanoseconds));
+                let problem = Problem::Range {
+                    min: 0,
+                    max: 999_999_999,
+                    actual: nanoseconds.into(),
+                };
+                assert_eq!(e.problem, problem);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(sim.trace().is_empty());
+        // The same device still formats, with the largest valid value.
+        bad.time.nanoseconds = 999_999_999;
+        format(&mut sim, &bad).unwrap();
+    }
     let mut small = Simulator::new(MIN_GROUP).unwrap();
     assert!(matches!(
         format(&mut small, &ok),
@@ -195,6 +223,7 @@ fn open_refuses_before_journal_io() {
         open_writable(&mut Simulator::reopen(quota)),
         Err(OpenError::ReadOnly { unsupported: 1 })
     );
+    read_only_features_refuse_recovery();
     // One damaged copy is reported and not repaired.
     let torn = poke(&image, 0, |b| b[200] ^= 1);
     assert!(matches!(
@@ -211,6 +240,46 @@ fn open_refuses_before_journal_io() {
         short.write(b, &peek(&image, b)).unwrap();
     }
     assert!(matches!(open(&mut short), Err(OpenError::Geometry(_))));
+}
+
+/// `open` serves inspection, so it accepts these volumes and a group context
+/// follows. The public recovery must refuse them itself, before any I/O.
+fn read_only_features_refuse_recovery() {
+    let (empty, ctx, mut v) = formatted(CommitOrder::TwoFlush, 64);
+    let txn = v.apply(&[Op::Create("a")]);
+    let ((), live) = session(&empty, &ctx, |w, sim| {
+        commit(w, sim, &txn).unwrap();
+    });
+    for (image, transactions) in [(&empty, 0), (&live, 1)] {
+        for bit in [None, Some(0), Some(63)] {
+            let mask = bit.map_or(0, |b| 1u64 << b);
+            let mut sealed = image.clone();
+            for copy in 0..2 {
+                sealed = poke(&sealed, copy, |b| {
+                    b[56..64].copy_from_slice(&mask.to_le_bytes());
+                    reseal(b);
+                });
+            }
+            let mut sim = Simulator::reopen(sealed.clone());
+            let choice = open(&mut sim).unwrap();
+            let ctx = Context::new(choice.decoded(), 1).unwrap();
+            // Diagnostics work on the same bytes.
+            for retention in [Retention::Retain, Retention::Release] {
+                let (c, _) = diagnose(&sealed, &ctx, retention).unwrap();
+                assert_eq!(c.transactions, transactions);
+            }
+            let from = sim.trace().len();
+            let result = recover(&mut sim, &ctx, &mut Memory::new(&ctx).storage());
+            let after = &sim.trace()[from..];
+            if bit.is_none() {
+                assert_eq!(result.unwrap().classification.transactions, transactions);
+                continue;
+            }
+            assert_eq!(result, Err(RecoverError::ReadOnly { unsupported: mask }));
+            assert!(after.is_empty());
+            assert!(sim.into_durable() == sealed);
+        }
+    }
 }
 
 /// A format stops at the first error. No cut before the header barrier

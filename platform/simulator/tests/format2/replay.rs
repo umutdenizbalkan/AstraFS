@@ -138,7 +138,7 @@ fn redo(block: &Block, live: &Live, change: impl FnOnce(&mut Header, &mut Vec<En
     redo_in(block, &live.ctx, change)
 }
 
-fn redo_in(
+pub fn redo_in(
     block: &Block,
     ctx: &Context,
     change: impl FnOnce(&mut Header, &mut Vec<Entry>),
@@ -331,15 +331,13 @@ fn cumulative_data_count() {
     assert_eq!(data_reads(&image, &ctx), 256);
 }
 
-/// A sealed successor whose images would reach past the free ring. Those
-/// positions belong to live transactions, so that image fails without a
-/// second read of any position. Every image that does fit passes.
+/// A sealed successor with more images than free ring positions, after 253
+/// small transactions. It refuses and is never a discard.
 #[test]
 fn a_descriptor_cannot_overlap_the_live_ring() {
     let (image, ctx, mut v) = formatted(CommitOrder::TwoFlush, 64);
     let first = v.apply(&[Op::Create("a")]);
     let touches: Vec<_> = (0..251).map(|_| v.apply(&[Op::Touch("a")])).collect();
-    let want = v.clone();
     let last = v.clone().apply(&[Op::Touch("a")]);
     let large = v.apply(&[Op::Create("b")]);
     assert_eq!(large.images.len(), 3);
@@ -376,21 +374,13 @@ fn a_descriptor_cannot_overlap_the_live_ring() {
             (at + 2, *large.images[1].1),
         ],
     );
-    let (r, end, _) = reopen(&image, &ctx).unwrap();
-    let c = r.classification;
-    assert_eq!((c.transactions, c.reads.ring), (252, 510));
-    let home = large.images[2].0;
-    match c.discarded.unwrap().cause {
-        DiscardCause::Image {
-            entry: 2,
-            home: h,
-            error,
-        } => {
-            assert_eq!((h, error.field), (home, Field::Position));
-        }
-        other => panic!("{other:?}"),
-    }
-    want.check(&mut reader(&end), &[]).unwrap();
+    let overlap = Refusal::RingOverlap {
+        position: at,
+        sequence: 254,
+        required: 4,
+        remaining: 3,
+    };
+    assert_eq!(refusal(&image, &ctx), overlap);
 }
 
 /// Tail selection before any ring read.

@@ -10,15 +10,18 @@
 
 use crate::{
     fixture::{Op, Txn, Volume},
-    rig::{Memory, commit, formatted, peek, poke, reader, reopen, selected, session, store},
+    rig::{
+        Memory, commit, formatted, mutations, peek, poke, reader, reopen, selected, session, store,
+    },
 };
 use astrafs_core::{
     BLOCK_SIZE,
     format2::{
         Context,
         journal::{
+            Step,
             recover::{RecoverError, recover},
-            scan::{Refusal, StopReason},
+            scan::{Refusal, ScanError, StopReason},
             writer::{Clean, CommitOrder, GroupWriter},
         },
         layout::TailSlot,
@@ -40,7 +43,11 @@ struct Workload {
 const CHECKPOINT_AFTER: usize = 2;
 
 fn workload(order: CommitOrder) -> Workload {
-    let (image, ctx, mut v) = formatted(order, 64);
+    workload_in(order, 64)
+}
+
+fn workload_in(order: CommitOrder, dynamic: u64) -> Workload {
+    let (image, ctx, mut v) = formatted(order, dynamic);
     let setup = v.apply(&[
         Op::Create("a"),
         Op::Create("b"),
@@ -80,8 +87,11 @@ enum Verdict {
     Exact,
     /// The acknowledged state, except blocks whose reads fail with `EIO`.
     ReadError,
-    /// A typed refusal, with the bytes unchanged.
+    /// A typed refusal of phase 1. No write, no flush, the bytes unchanged.
     Refused,
+    /// Phase 2 stopped on a damaged bitmap home that a rebuild needed. The
+    /// floor is durable and homes may be written. No writer is admitted.
+    Stopped,
     /// An earlier complete state: acknowledged transactions are gone.
     Lost,
     /// Recovery succeeded and overwrote nothing wrong, but a home holds
@@ -93,11 +103,26 @@ enum Verdict {
 }
 
 fn verdict(image: &Image, w: &Workload, acknowledged: usize) -> Verdict {
-    let (r, end, _) = match reopen(image, &w.ctx) {
-        Ok(found) => found,
-        Err(RecoverError::Scan(_)) => return Verdict::Refused,
-        // A damaged bitmap home under a torn summary, after the floor.
-        Err(RecoverError::Structure { .. }) => return Verdict::Refused,
+    let mut sim = Simulator::reopen(image.clone());
+    let result = recover(&mut sim, &w.ctx, &mut Memory::new(&w.ctx).storage());
+    let mutations = mutations(sim.trace());
+    let end = sim.into_durable();
+    let r = match result {
+        Ok(r) => r,
+        Err(RecoverError::Scan(ScanError::Refused(_))) => {
+            assert_eq!(mutations, 0);
+            assert!(end == *image);
+            return Verdict::Refused;
+        }
+        Err(RecoverError::Structure {
+            step: Step::Homes, ..
+        }) => {
+            assert!(mutations > 0);
+            let tail = selected(&end, &w.ctx);
+            assert!(tail.floor > tail.c);
+            return Verdict::Stopped;
+        }
+        // The device has no fault here and the memory is the full budget.
         Err(e) => panic!("{e:?}"),
     };
     let n = (r.classification.newest - 2) as usize;
@@ -168,13 +193,14 @@ fn play(w: &Workload, stop: usize, arm: &dyn Fn(&mut Simulator)) -> (Image, usiz
 const STEPS: usize = 5;
 
 /// The region of a written block, for the tallies.
-fn region(ctx: &Context, block: u64) -> &'static str {
-    let g = &ctx.group;
+fn region(w: &Workload, block: u64) -> &'static str {
+    let g = &w.ctx.group;
     match block {
         b if b == g.tail_address(TailSlot::A) || b == g.tail_address(TailSlot::B) => "tail",
         b if b >= g.ring_start() && b < g.bitmap_start() => "ring",
         b if b >= g.summary_start() && b < g.data_start() => "summary",
-        _ => "home or data",
+        b if w.txns.iter().flat_map(|t| &t.data).any(|d| d.0 == b) => "external data",
+        _ => "home",
     }
 }
 
@@ -210,7 +236,7 @@ fn dropped_and_misdirected_writes() {
                     // The fault must lie inside the part that was played.
                     if seen.len() > flush {
                         let v = verdict(&image, &w, done);
-                        *tally.entry((region(&w.ctx, block), fault, v)).or_default() += 1;
+                        *tally.entry((region(&w, block), fault, v)).or_default() += 1;
                     }
                 };
                 let dropped = play(&w, stop, &|sim| {
@@ -235,7 +261,17 @@ fn dropped_and_misdirected_writes() {
         for (region, fault, v) in tally.keys() {
             match v {
                 Verdict::DamagedHome => assert_eq!(*fault, "anchor"),
-                Verdict::StaleHome => assert!(!["ring", "tail"].contains(region)),
+                Verdict::StaleHome => assert!(["home", "summary"].contains(region)),
+                // Q6: the write belongs to the ring or landed on a live
+                // descriptor. Lost external data is another matter: the
+                // data-check window of the newest transaction.
+                Verdict::Lost if *fault == "oldest live descriptor" => {}
+                Verdict::Lost if *region == "external data" => {
+                    assert_eq!(order, CommitOrder::DataCheck);
+                }
+                Verdict::Lost => assert_eq!(*region, "ring"),
+                // One bitmap block, which every transaction here installs.
+                Verdict::Stopped => panic!("{region} {fault}"),
                 _ => {}
             }
         }
@@ -293,13 +329,14 @@ fn bit_flips() {
         all("stale tail", Verdict::Exact);
         all("selected tail", Verdict::Exact);
         all("image of 5", Verdict::Refused);
-        // Q6: these two look like a torn commit or an empty slot.
+        // Q6: these look like a torn commit or an empty slot.
         all("image of 6", Verdict::Lost);
         all("descriptor 5", Verdict::Lost);
         all("descriptor 6", Verdict::Lost);
         all("data of 5", Verdict::ReadError);
         let newest = match order {
             CommitOrder::TwoFlush => Verdict::ReadError,
+            // The data-check window, not a ring fault.
             CommitOrder::DataCheck => Verdict::Lost,
         };
         all("data of 6", newest);
@@ -419,8 +456,9 @@ fn stale_ring_blocks() {
     }
 }
 
-/// A torn summary home is rebuilt from the bitmap homes, whichever sector
-/// survives, and a damaged bitmap home there stops recovery with an error.
+/// A torn summary home is rebuilt from the bitmap blocks, whichever sector
+/// survives. With a damaged bitmap home that was not installed, recovery
+/// stops after its floor, which is no refusal.
 #[test]
 fn torn_summary_homes() {
     let w = workload(CommitOrder::TwoFlush);
@@ -438,4 +476,16 @@ fn torn_summary_homes() {
         assert_eq!(r.summaries_rebuilt, u64::from(mask != 0));
         w.states[1].check(&mut reader(&end), &[]).unwrap();
     }
+
+    let w = workload_in(CommitOrder::TwoFlush, 32_224 + 100);
+    let g = w.ctx.group;
+    let ((), cut) = session(&w.image, &w.ctx, |writer, sim| {
+        commit(writer, sim, &w.txns[0]).unwrap();
+    });
+    let torn = poke(&cut, g.summary_start(), |b| b[600] ^= 1);
+    let bad = |image| poke(image, g.bitmap_start() + 1, |b| b[99] ^= 1);
+    assert_eq!(verdict(&torn, &w, 1), Verdict::Exact);
+    assert_eq!(verdict(&bad(&torn), &w, 1), Verdict::Stopped);
+    // An intact summary needs no other bitmap home, so nothing reads it.
+    assert_eq!(verdict(&bad(&cut), &w, 1), Verdict::DamagedHome);
 }

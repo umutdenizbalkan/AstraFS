@@ -7,23 +7,20 @@
 use crate::{
     fixture::{Op, Txn, content},
     rig::{
-        Memory, commit, formatted, mutations, reader, reopen, selected, session, session_in,
-        sole_tail,
+        Memory, Shared, commit, formatted, mutations, reader, reopen, selected, session,
+        session_in, sole_tail,
     },
 };
-use astrafs_core::{
-    BlockDevice,
-    format2::{
-        Field,
-        journal::{
-            Step, Traffic,
-            descriptor::End,
-            recover::{RecoverError, recover},
-            scan::StopReason,
-            storage::Resource,
-            tail::{CLEAN, Tail},
-            writer::{Clean, CommitOrder, GroupWriter, Invalid, Proof, Trigger, WriteError},
-        },
+use astrafs_core::format2::{
+    Field,
+    journal::{
+        Step, Traffic,
+        descriptor::End,
+        recover::{RecoverError, recover},
+        scan::StopReason,
+        storage::Resource,
+        tail::{CLEAN, Tail},
+        writer::{Clean, CommitOrder, GroupWriter, Invalid, Proof, Trigger, WriteError},
     },
 };
 use astrafs_simulator::{Edge, Fault, Operation, SimError, Simulator};
@@ -696,38 +693,20 @@ fn clean_flag_is_proved_and_never_trusted() {
 /// A sticky device failure stops the writer before it issues anything.
 #[test]
 fn a_shared_failure_stops_the_writer() {
-    struct Shared(Simulator, bool);
-    impl astrafs_core::ReadBlocks for Shared {
-        type Error = SimError;
-        fn requires_reopen(&self) -> bool {
-            self.1
-        }
-        fn capacity(&mut self) -> Result<u64, SimError> {
-            self.0.capacity()
-        }
-        fn read(&mut self, b: u64, out: &mut astrafs_core::Block) -> Result<(), SimError> {
-            self.0.read(b, out)
-        }
-    }
-    impl BlockDevice for Shared {
-        fn write(&mut self, b: u64, data: &astrafs_core::Block) -> Result<(), SimError> {
-            self.0.write(b, data)
-        }
-        fn flush(&mut self) -> Result<(), SimError> {
-            self.0.flush()
-        }
-    }
     let (image, ctx, mut v) = formatted(CommitOrder::TwoFlush, 64);
     let txn = v.apply(&[Op::Create("a")]);
-    let mut device = Shared(Simulator::reopen(image), false);
+    let mut device = Shared {
+        sim: Simulator::reopen(image),
+        fails_from: usize::MAX,
+    };
     let mut memory = Memory::new(&ctx);
     let r = recover(&mut device, &ctx, &mut memory.storage()).unwrap();
     let (storage, held) = memory.split();
     let mut w = GroupWriter::new(r.admission, storage, held);
-    device.1 = true;
-    let before = device.0.trace().len();
+    device.fails_from = 0;
+    let before = device.sim.trace().len();
     assert_eq!(commit(&mut w, &mut device, &txn), Err(WriteError::Stopped));
-    device.1 = false;
+    device.fails_from = usize::MAX;
     assert_eq!(commit(&mut w, &mut device, &txn), Err(WriteError::Stopped));
-    assert_eq!(device.0.trace().len(), before);
+    assert_eq!(device.sim.trace().len(), before);
 }

@@ -21,11 +21,17 @@ mod history;
 mod limits;
 #[path = "format2/mkfs.rs"]
 mod mkfs;
+#[path = "format2/overlap.rs"]
+mod overlap;
+#[path = "format2/preflight.rs"]
+mod preflight;
 #[path = "format2/replay.rs"]
 mod replay;
 #[path = "format2/resources.rs"]
 mod resources;
 #[path = "format2/restart.rs"]
 mod restart;
+#[path = "format2/summaries.rs"]
+mod summaries;
 #[path = "format2/writer.rs"]
 mod writer;
