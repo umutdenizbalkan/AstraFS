@@ -5,7 +5,7 @@
 //!
 //! Each operation joins a caller's [`Plan`] as a whole and becomes visible
 //! with the plan's commit. Start the plan with an empty
-//! [`Need`](super::alloc::Need): every operation adds its own.
+//! [`Need`]: every operation adds its own.
 //!
 //! 1. **Check.** All refusals that depend on names and inodes, in the plan's
 //!    view. Several operations of one plan see each other.
@@ -222,10 +222,10 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editing<'_, '_, '_, '_
         })
     }
 
-    fn probe(&mut self, dir: &InodeRecord, name: &[u8], leaving: Option<u64>) -> Outcome<Slot, D> {
+    fn probe(&mut self, dir: &InodeRecord, name: &[u8]) -> Outcome<Slot, D> {
         let (root, exists) = tree_of(dir);
         let root = exists.then_some(&root);
-        self.look(|view, work| probe(view, root, name, leaving, &mut work.paths[1]))
+        self.look(|view, work| probe(view, root, name, &mut work.paths[1]))
     }
 
     /// Promise an operation and allocate the blocks of its two insertions.
@@ -422,7 +422,7 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
         let mut e = self.edit(plan)?;
         let parent = e.here(parent)?;
         let dir = e.directory(parent)?;
-        let key = match e.probe(&dir, name, None)? {
+        let key = match e.probe(&dir, name)? {
             Slot::Found(_) => return Err(NameError::Exists),
             Slot::Full => return Err(NameError::BucketFull),
             Slot::Free(key) => key,
@@ -517,7 +517,7 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
         let mut e = self.edit(plan)?;
         let (parent, file) = (e.here(parent)?, e.here(file)?);
         let dir = e.directory(parent)?;
-        let slot = e.probe(&dir, name, None)?;
+        let slot = e.probe(&dir, name)?;
         if let Slot::Found(_) = slot {
             return Err(NameError::Exists);
         }
@@ -681,7 +681,7 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
         if moved.number == ROOT_INODE {
             return Err(NameError::Root);
         }
-        let slot = e.probe(&into, new, same.then_some(entry.key))?;
+        let slot = e.probe(&into, new)?;
         let is_dir = moved.file_type() == Some(FileType::Directory);
         let taken = matches!(slot, Slot::Found(_));
         if taken && !replace {
@@ -769,13 +769,11 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
                 e.exchange(1, &new_root, &ready, gone, key, body)?;
             } else {
                 arrived = e.insert(1, &new_root, &ready, key, body, &mut pools[1])?;
-                if key != entry.key || !same {
-                    let root = match arrived.root {
-                        Some((address, level)) if same => old_root.moved(address, level),
-                        _ => old_root,
-                    };
-                    left = Some(e.remove_entry(&root, entry.key)?);
-                }
+                let root = match arrived.root {
+                    Some((address, level)) if same => old_root.moved(address, level),
+                    _ => old_root,
+                };
+                left = Some(e.remove_entry(&root, entry.key)?);
             }
             if same {
                 let all = Change {

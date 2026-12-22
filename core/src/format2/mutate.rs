@@ -9,10 +9,10 @@
 //! slotted items against its bytes, and internal nodes are fixed records of
 //! 16 bytes.
 //!
-//! **Insertion** has two steps. [`Editor::prepare`] walks to the leaf once,
+//! **Insertion** has two steps. `Editor::prepare` walks to the leaf once,
 //! keeps the path and says how many new blocks the change needs, or that the
 //! tree would need a ninth level. It changes nothing. After the caller has
-//! allocated those blocks, [`Editor::insert`] works from the kept path without
+//! allocated those blocks, `Editor::insert` works from the kept path without
 //! any read. A full block splits in the middle of its bytes. At the right edge
 //! of a tree whose keys arrive in order it stays full instead, and the new item
 //! opens the next block.

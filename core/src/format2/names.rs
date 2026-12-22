@@ -151,6 +151,9 @@ pub struct Entry {
     pub kind: u8,
 }
 
+/// The entry of a name, which `.` and `..` do not have, and its inode.
+pub type NamedInode = (Option<Entry>, InodeRecord);
+
 /// The answer of one bucket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Slot {
@@ -247,13 +250,11 @@ pub fn directory<D: ReadBlocks>(
     judge(view, |view| live_directory(view, number, page))
 }
 
-/// Search the whole bucket of `name`, across leaves and past holes. The key
-/// `leaving` counts as free.
+/// Search the whole bucket of `name`, across leaves and past holes.
 pub(crate) fn probe<D: ReadBlocks>(
     view: &mut View<'_, D>,
     root: Option<&Root<Directory>>,
     name: &[u8],
-    leaving: Option<u64>,
     pages: &mut [Block; MAX_HEIGHT],
 ) -> Result<Slot, NameError<D::Error>> {
     let first = entry_key(&view.context().hash_key, name, 0).unwrap_or(0);
@@ -273,9 +274,6 @@ pub(crate) fn probe<D: ReadBlocks>(
                 kind: entry.kind,
             }));
         }
-        if leaving == Some(entry.key) {
-            continue;
-        }
         if entry.key == next {
             next += 1;
         } else {
@@ -294,7 +292,7 @@ pub(crate) fn find<D: ReadBlocks>(
     pages: &mut [Block; MAX_HEIGHT],
 ) -> Result<Option<Entry>, NameError<D::Error>> {
     let root = directory_root(record).map_err(ViewError::Structure)?;
-    match probe(view, root.as_ref(), name, None, pages)? {
+    match probe(view, root.as_ref(), name, pages)? {
         Slot::Found(entry) => Ok(Some(entry)),
         Slot::Free(_) | Slot::Full => Ok(None),
     }
@@ -341,7 +339,7 @@ pub fn lookup_name<D: ReadBlocks>(
     parent: u64,
     name: &[u8],
     work: &mut Workspace,
-) -> Result<Option<(Option<Entry>, InodeRecord)>, NameError<D::Error>> {
+) -> Result<Option<NamedInode>, NameError<D::Error>> {
     let up = name == b"..";
     if !up && name != b"." {
         check_name(name).map_err(NameError::Name)?;

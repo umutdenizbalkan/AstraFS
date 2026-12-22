@@ -2,17 +2,19 @@
 // Copyright 2026 Umut Deniz Balkan
 
 //! **Provisional** format 2: the codecs of META2a, the formatter and
-//! journal engine of META2b, and the first part of META2c: a coherent view of
-//! one group, traversal of its trees and transaction-local allocation.
+//! journal engine of META2b, and the first two parts of META2c: a coherent
+//! view of one group, traversal of its trees, transaction-local allocation,
+//! and inode and directory trees that change through namespace operations.
 //!
 //! Everything here follows the format 2 design candidate in
 //! `doc/format1.md`. The layout is not frozen and a later review may change
 //! it. The codecs judge bytes that the caller supplies and touch no device.
-//! [`mkfs`] and the [`journal`] engine write, and [`view`], [`tree`] and
-//! [`alloc`] read, on a device that the caller names explicitly. A plan of the
-//! allocator commits through the journal's writer. Nothing here changes the
-//! shape of a tree, knows a name or mounts a volume. The legacy formats, their probe and every existing path
-//! are unchanged.
+//! [`mkfs`] and the [`journal`] engine write, and [`view`], [`tree`],
+//! [`alloc`] and [`names`] read, on a device that the caller names explicitly.
+//! The operations of [`namespace`] change trees in a plan of the allocator,
+//! which commits through the journal's writer. Nothing here changes file data
+//! or mounts a volume. The legacy formats, their probe and every existing
+//! path are unchanged.
 //!
 //! Each codec separates three kinds of check:
 //!
@@ -24,11 +26,13 @@
 //! - **deferred** checks need other blocks, such as parent key ranges, tree
 //!   reachability, link counts and ownership. No decoder reports them as
 //!   verified. [`tree`] checks key ranges, owners and levels on the paths it
-//!   visits. The rest is later META2c work.
+//!   visits, and [`names`] checks types, parents and links there. The rest is
+//!   later META2c work.
 //!
 //! `doc/format2-codecs.md` maps each structure to its tests,
 //! `doc/format2-journal.md` does the same for the formatter and the journal,
-//! and `doc/format2-trees.md` for views, trees and allocation.
+//! `doc/format2-trees.md` for views, trees and allocation, and
+//! `doc/format2-namespace.md` for changes, names and operations.
 
 pub mod alloc;
 pub mod anchor;
