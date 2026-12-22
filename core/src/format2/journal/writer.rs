@@ -1,0 +1,780 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+// Copyright 2026 Umut Deniz Balkan
+
+//! The ring writer and the checkpoint of one group.
+//!
+//! A writer exists only for a group whose recovery finished: it consumes the
+//! [`Admission`]. Every rule is checked before the first device write of an
+//! operation, so an invalid transaction leaves the ring and the writer as
+//! they were. The first failed write or flush stops the writer for good, and
+//! the next open decides from the durable bytes.
+//!
+//! The writer judges complete images. It cannot know whether an image is the
+//! right change, or whether a data block was free before: the caller's trees
+//! and allocator answer for that (META2c). It does enforce the reuse rules
+//! that depend on the live ring.
+
+use super::{
+    descriptor::{Descriptor, Entry, Header, Kind, MAX_DATA_CHECK, MAX_IMAGES},
+    image,
+    install::{Done, Halt, Io, Step, Traffic},
+    recover::Admission,
+    scan::missing_page,
+    storage::{ImageRecord, Pages, Resource, ResourceError, Storage, TransactionRecord, Usage},
+    tail::{CLEAN, Tail},
+};
+use crate::{
+    Block, BlockDevice,
+    format2::{
+        anchor::Anchor,
+        envelope::{self, Context, Generation},
+        error::{Error, Field, Problem, Structure},
+        free::{Bitmap, Summary},
+        layout::SUMMARY_ENTRIES_PER_BLOCK,
+    },
+};
+
+/// The most new data blocks in one two-flush transaction: one bit each in a
+/// scratch page.
+pub const MAX_DATA: usize = 8 * 4096;
+
+/// Where the data flush goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommitOrder {
+    /// Data, flush, descriptor and images, flush.
+    TwoFlush,
+    /// Data, descriptor and images, one flush. Needs the `DATA_CHECK` feature.
+    DataCheck,
+}
+
+/// A complete set of block changes. A transaction without data takes one
+/// flush in either order.
+#[derive(Debug, Clone, Copy)]
+pub struct Transaction<'a> {
+    /// Kind-1 images with their homes, stamped with
+    /// [`GroupWriter::next_sequence`].
+    pub images: &'a [(u64, &'a Block)],
+    /// New data blocks by address, strictly ascending. They must be exactly
+    /// the blocks that this transaction's items name as new.
+    pub data: &'a [(u64, &'a Block)],
+    /// Extents that this transaction frees, first block and length.
+    pub freed: &'a [(u64, u32)],
+    pub order: CommitOrder,
+}
+
+/// Blocks that a live data-check transaction wrote or freed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Held {
+    pub start: u64,
+    pub blocks: u32,
+}
+
+impl Held {
+    const fn contains(&self, block: u64) -> bool {
+        block >= self.start && block - self.start < self.blocks as u64
+    }
+}
+
+/// Why a checkpoint is due or must come first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trigger {
+    /// More than half of the ring is in use.
+    RingHalf,
+    /// The transaction does not fit in the free part of the ring.
+    RingSpace,
+    /// The data counts after the tail would exceed `J - 2`.
+    DataCount,
+    /// A memory limit of the pinned images is reached.
+    Pins(Resource),
+    /// The table of held extents is full.
+    Held,
+    /// The live ring still depends on this block's content.
+    Reuse { block: u64 },
+}
+
+/// A transaction that breaks a rule. The writer stays usable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Invalid {
+    /// A codec rule: a count, a duplicate or prohibited home, an image that
+    /// fails its check, a digest or a data count.
+    Codec(Error),
+    /// The data blocks are not strictly ascending, or too many.
+    DataOrder,
+    /// Data that no new item names, or a new item without its data.
+    DataSet { block: u64 },
+    /// This transaction both frees the block and gives it new content, or
+    /// logs it and writes it as data.
+    Conflict { block: u64 },
+    /// An extent outside the dynamic area, or an empty one.
+    Extent { block: u64 },
+    /// The volume lacks the `DATA_CHECK` feature.
+    NoDataCheck,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteError<E> {
+    /// An earlier failure stopped this writer. Reopen the group.
+    Stopped,
+    /// Nothing was issued. Checkpoint, then try again.
+    CheckpointRequired(Trigger),
+    /// Nothing was issued.
+    Invalid(Invalid),
+    /// A counter cannot advance far enough for this operation. Nothing was
+    /// issued. No later commit can succeed.
+    Exhausted(Error),
+    /// The storage cannot hold the transaction even with an empty ring.
+    Resource(ResourceError),
+    /// The writer stopped. The transaction is not acknowledged and may or
+    /// may not be durable.
+    Io { step: Step, error: E },
+    /// The writer stopped because a home it had to read is damaged.
+    Structure { step: Step, error: Error },
+}
+
+impl<E> From<Halt<E>> for WriteError<E> {
+    fn from(halt: Halt<E>) -> Self {
+        match halt {
+            Halt::Io { step, error } => Self::Io { step, error },
+            Halt::Structure { step, error } => Self::Structure { step, error },
+        }
+    }
+}
+
+impl<E> From<Invalid> for WriteError<E> {
+    fn from(invalid: Invalid) -> Self {
+        Self::Invalid(invalid)
+    }
+}
+
+impl<E> From<Error> for WriteError<E> {
+    fn from(error: Error) -> Self {
+        Self::Invalid(Invalid::Codec(error))
+    }
+}
+
+/// An acknowledged commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Commit {
+    pub sequence: u64,
+    pub traffic: Traffic,
+}
+
+/// Whether a checkpoint may set the clean flag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Clean {
+    /// Leave it clear.
+    #[default]
+    Never,
+    /// After the homes are durable, read the anchor and every bitmap and
+    /// summary block of the group. Set the flag only if the free counts and
+    /// runs agree exactly. This adds reads and no write or flush.
+    Prove,
+}
+
+/// The result of a clean-flag proof.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Proof {
+    NotAsked,
+    Exact {
+        free: u64,
+    },
+    /// A summary or anchor disagrees, or a home fails its checks.
+    Inexact(Error),
+}
+
+/// A finished checkpoint. With nothing to install, the traffic is zero and
+/// the tail did not move.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Checkpoint {
+    /// The newest installed sequence.
+    pub sequence: u64,
+    pub transactions: u64,
+    pub traffic: Traffic,
+    pub summaries_rebuilt: u64,
+    pub proof: Proof,
+}
+
+/// The single writer of one group.
+#[derive(Debug)]
+pub struct GroupWriter<'a, 's, P: Pages + ?Sized> {
+    context: Context,
+    storage: Storage<'s, P>,
+    held: &'a mut [Held],
+    /// The newest published tail.
+    tail: Tail,
+    /// The newest acknowledged sequence, its checksum and what follows it.
+    newest: u64,
+    chain: u32,
+    position: u64,
+    /// Ring blocks after the tail's next position.
+    used: u64,
+    data_count: u64,
+    transactions: usize,
+    images: usize,
+    held_count: usize,
+    usage: Usage,
+    stopped: bool,
+}
+
+impl<'a, 's, P: Pages + ?Sized> GroupWriter<'a, 's, P> {
+    /// Admit the writer. Recovery's retained images are no longer needed, so
+    /// the same storage serves both.
+    pub fn new(admission: Admission, storage: Storage<'s, P>, held: &'a mut [Held]) -> Self {
+        let Admission { context, tail } = admission;
+        Self {
+            context,
+            storage,
+            held,
+            tail,
+            newest: tail.c,
+            chain: tail.chain,
+            position: tail.next,
+            used: 0,
+            data_count: 0,
+            transactions: 0,
+            images: 0,
+            held_count: 0,
+            usage: Usage::default(),
+            stopped: false,
+        }
+    }
+
+    /// The sequence that the next transaction's images must carry. `None`
+    /// when no sequence is left.
+    pub const fn next_sequence(&self) -> Option<u64> {
+        self.newest.checked_add(1)
+    }
+
+    /// The newest acknowledged sequence.
+    pub const fn newest(&self) -> u64 {
+        self.newest
+    }
+
+    /// The newest published tail.
+    pub const fn tail(&self) -> &Tail {
+        &self.tail
+    }
+
+    /// Ring blocks in use after the tail.
+    pub const fn ring_used(&self) -> u64 {
+        self.used
+    }
+
+    /// Peak pinned images and records since admission.
+    pub const fn usage(&self) -> &Usage {
+        &self.usage
+    }
+
+    pub const fn is_stopped(&self) -> bool {
+        self.stopped
+    }
+
+    /// The newest pinned image of `home`. The home itself is stale while
+    /// this is `Some`.
+    pub fn pinned(&self, home: u64) -> Option<&Block> {
+        let live = &self.storage.images[..self.images];
+        let i = live.iter().position(|r| r.home == home && !r.superseded)?;
+        self.storage.pages.page(i)
+    }
+
+    /// The checkpoint that the ring's fill level or the pin limit asks for.
+    pub fn checkpoint_due(&self) -> Option<Trigger> {
+        if self.used > self.context.group.ring_len() / 2 {
+            return Some(Trigger::RingHalf);
+        }
+        let full = self.images != 0 && self.images as u64 >= self.storage.limits.images;
+        full.then_some(Trigger::Pins(Resource::Images))
+    }
+
+    /// Commit one transaction, or refuse it before any device write. Success
+    /// is the acknowledgement: the commit flush has returned.
+    pub fn commit<D: BlockDevice>(
+        &mut self,
+        device: &mut D,
+        transaction: &Transaction<'_>,
+    ) -> Result<Commit, WriteError<D::Error>> {
+        if self.stopped || device.requires_reopen() {
+            self.stopped = true;
+            return Err(WriteError::Stopped);
+        }
+        let sequence = self
+            .next_sequence()
+            .ok_or(WriteError::Exhausted(Error::new(
+                Structure::Descriptor,
+                Field::Generation,
+                Problem::Overflow,
+            )))?;
+        // Every commit must leave room for the checkpoint that installs it.
+        self.tail
+            .require_publications(2, false)
+            .map_err(WriteError::Exhausted)?;
+        let data_check = self.check(transaction, sequence)?;
+        self.fits(transaction, data_check)?;
+        let next = self.stage(transaction, sequence, data_check)?;
+
+        let mut io = Io {
+            device,
+            traffic: Traffic::default(),
+        };
+        if let Err(halt) = self.issue(&mut io, transaction, data_check) {
+            self.stopped = true;
+            return Err(halt.into());
+        }
+
+        let count = transaction.images.len();
+        for record in &mut self.storage.images[..self.images] {
+            record.superseded |= transaction.images.iter().any(|(h, _)| *h == record.home);
+        }
+        self.storage.transactions[self.transactions] = next;
+        self.transactions += 1;
+        self.images += count;
+        self.used += 1 + count as u64;
+        self.data_count += u64::from(next.data_count);
+        if data_check {
+            for &(block, _) in transaction.data {
+                self.hold(block, 1);
+            }
+            for &(start, blocks) in transaction.freed {
+                self.hold(start, blocks);
+            }
+        }
+        self.newest = sequence;
+        self.chain = next.checksum;
+        self.position = self
+            .context
+            .group
+            .next_descriptor(next.position, count as u64)
+            .unwrap_or(self.position);
+        Ok(Commit {
+            sequence,
+            traffic: io.traffic,
+        })
+    }
+
+    /// Extend the newest held extent, or add one. [`Self::fits`] made room.
+    fn hold(&mut self, start: u64, blocks: u32) {
+        if let Some(last) = self.held[..self.held_count].last_mut()
+            && last.start + u64::from(last.blocks) == start
+            && let Some(sum) = last.blocks.checked_add(blocks)
+        {
+            last.blocks = sum;
+        } else {
+            self.held[self.held_count] = Held { start, blocks };
+            self.held_count += 1;
+        }
+    }
+
+    /// Every rule that depends on the transaction alone. Returns whether it
+    /// is a data-check transaction: that order, with new data.
+    fn check(&mut self, t: &Transaction<'_>, sequence: u64) -> Result<bool, Invalid> {
+        let group = &self.context.group;
+        let data_check = t.order == CommitOrder::DataCheck && !t.data.is_empty();
+        if data_check && !self.context.features.data_check() {
+            return Err(Invalid::NoDataCheck);
+        }
+        let range = |field, max: usize, actual: usize| {
+            let problem = Problem::Range {
+                min: 1,
+                max: max as u64,
+                actual: actual as u64,
+            };
+            Invalid::Codec(Error::new(Structure::Descriptor, field, problem))
+        };
+        if !(1..=MAX_IMAGES).contains(&t.images.len()) {
+            return Err(range(Field::Count, MAX_IMAGES, t.images.len()));
+        }
+        if data_check && t.data.len() > MAX_DATA_CHECK.into() {
+            return Err(range(Field::DataCount, MAX_DATA_CHECK.into(), t.data.len()));
+        }
+        if t.data.len() > MAX_DATA || !t.data.is_sorted_by(|a, b| a.0 < b.0) {
+            return Err(Invalid::DataOrder);
+        }
+        for &(start, blocks) in t.freed {
+            let inside = start
+                .checked_add(blocks.into())
+                .is_some_and(|end| end <= group.end());
+            if blocks == 0 || !group.is_dynamic(start) || !inside {
+                return Err(Invalid::Extent { block: start });
+            }
+        }
+        let freed = |block| {
+            t.freed
+                .iter()
+                .any(|&(start, blocks)| Held { start, blocks }.contains(block))
+        };
+        for &(block, _) in t.data {
+            if !group.is_dynamic(block) {
+                return Err(Invalid::Extent { block });
+            }
+            if freed(block) || t.images.iter().any(|(home, _)| *home == block) {
+                return Err(Invalid::Conflict { block });
+            }
+        }
+        if let Some(&(block, _)) = t.images.iter().find(|(home, _)| freed(*home)) {
+            return Err(Invalid::Conflict { block });
+        }
+        self.check_items(t, sequence)?;
+        Ok(data_check)
+    }
+
+    /// Check every image, and match the new items with the data: each block
+    /// that an item names as new must be supplied once, and with digests its
+    /// bytes must verify.
+    fn check_items(&mut self, t: &Transaction<'_>, sequence: u64) -> Result<(), Invalid> {
+        let context = &self.context;
+        let seen = &mut self.storage.buffers.data;
+        seen.fill(0);
+        let mut matched = 0;
+        let mut bad = None;
+        for &(home, block) in t.images {
+            let entry = Entry {
+                home,
+                checksum: envelope::stored(block),
+                kind: Kind::Metadata,
+            };
+            image::check_metadata_image(&entry, block, sequence, context)
+                .map_err(Invalid::Codec)?;
+            image::for_each_item_in(&entry, block, sequence, context, &mut |found| {
+                for j in 0..found.item.item().blocks {
+                    let new = found.block(j);
+                    let slot = t.data.binary_search_by_key(&new.physical, |(b, _)| *b);
+                    let i = match slot {
+                        Ok(i) if seen[i / 8] & 1 << (i % 8) == 0 => i,
+                        _ => {
+                            bad.get_or_insert(new.physical);
+                            return Ok(());
+                        }
+                    };
+                    seen[i / 8] |= 1 << (i % 8);
+                    matched += 1;
+                    if context.features.integrity() {
+                        new.verify(context, t.data[i].1)?;
+                    }
+                }
+                Ok(())
+            })
+            .map_err(Invalid::Codec)?;
+        }
+        if let Some(block) = bad {
+            return Err(Invalid::DataSet { block });
+        }
+        if matched != t.data.len() {
+            let unused = (0..t.data.len()).find(|i| seen[i / 8] & 1 << (i % 8) == 0);
+            let block = unused.map_or(0, |i| t.data[i].0);
+            return Err(Invalid::DataSet { block });
+        }
+        Ok(())
+    }
+
+    /// Every rule that depends on the live ring. A checkpoint empties the
+    /// ring, so what still fails then is a resource error.
+    fn fits<E>(&mut self, t: &Transaction<'_>, data_check: bool) -> Result<(), WriteError<E>> {
+        use WriteError::CheckpointRequired as Required;
+        let ring = self.context.group.ring_len();
+        if self.used + 1 + t.images.len() as u64 > ring {
+            return Err(Required(Trigger::RingSpace));
+        }
+        if data_check && self.data_count + t.data.len() as u64 > ring {
+            return Err(Required(Trigger::DataCount));
+        }
+        let held = &self.held[..self.held_count];
+        let live = &self.storage.images[..self.images];
+        let kept = |block: u64| held.iter().any(|h| h.contains(block));
+        for &(block, _) in t.images {
+            if kept(block) {
+                return Err(Required(Trigger::Reuse { block }));
+            }
+        }
+        for &(block, _) in t.data {
+            if kept(block) || live.iter().any(|r| r.home == block) {
+                return Err(Required(Trigger::Reuse { block }));
+            }
+        }
+        if data_check {
+            let runs = t
+                .data
+                .iter()
+                .enumerate()
+                .filter(|&(i, d)| i == 0 || t.data[i - 1].0 + 1 != d.0)
+                .count();
+            let needed = self.held_count + runs + t.freed.len();
+            if needed > self.held.len() {
+                if self.held_count != 0 {
+                    return Err(Required(Trigger::Held));
+                }
+                return Err(WriteError::Resource(ResourceError {
+                    resource: Resource::HeldExtents,
+                    limit: self.held.len() as u64,
+                    needed: needed as u64,
+                }));
+            }
+        }
+        let images = (self.images + t.images.len()) as u64;
+        let charged = self.storage.charge(
+            &mut self.usage,
+            images,
+            self.transactions as u64 + 1,
+            0,
+            images,
+        );
+        match charged {
+            Ok(()) => Ok(()),
+            Err(e) if self.transactions != 0 => Err(Required(Trigger::Pins(e.resource))),
+            Err(e) => Err(WriteError::Resource(e)),
+        }
+    }
+
+    /// Pin the images and encode the descriptor. No device access yet, and
+    /// nothing counts as live until the commit flush returns.
+    fn stage<E>(
+        &mut self,
+        t: &Transaction<'_>,
+        sequence: u64,
+        data_check: bool,
+    ) -> Result<TransactionRecord, WriteError<E>> {
+        let mut entries = [Entry {
+            home: 0,
+            checksum: 0,
+            kind: Kind::Metadata,
+        }; MAX_IMAGES];
+        for (i, &(home, block)) in t.images.iter().enumerate() {
+            let slot = self.images + i;
+            let page = self
+                .storage
+                .pages
+                .page_mut(slot)
+                .ok_or(WriteError::Resource(missing_page(slot)))?;
+            page.copy_from_slice(block);
+            entries[i].home = home;
+            entries[i].checksum = envelope::stored(block);
+            self.storage.images[slot] = ImageRecord::new(&entries[i]);
+        }
+        let data_count = if data_check { t.data.len() as u16 } else { 0 };
+        let header = Header {
+            position: self.position,
+            sequence,
+            chain: self.chain,
+            data_check,
+            data_count,
+            epoch: self.tail.epoch,
+        };
+        let page = &mut self.storage.buffers.descriptors[0];
+        Descriptor::encode(&header, &entries[..t.images.len()], &self.context, page)?;
+        Ok(TransactionRecord {
+            sequence,
+            position: self.position,
+            checksum: envelope::stored(page),
+            first_image: self.images as u32,
+            images: t.images.len() as u16,
+            data_count,
+            first_damage: 0,
+            damage: 0,
+        })
+    }
+
+    fn issue<D: BlockDevice>(
+        &self,
+        io: &mut Io<'_, D>,
+        t: &Transaction<'_>,
+        data_check: bool,
+    ) -> Done<(), D> {
+        let step = if data_check { Step::Commit } else { Step::Data };
+        for &(block, data) in t.data {
+            io.write(step, block, data)?;
+        }
+        if !data_check && !t.data.is_empty() {
+            io.flush(Step::DataFlush)?;
+        }
+        io.write(
+            Step::Commit,
+            self.position,
+            &self.storage.buffers.descriptors[0],
+        )?;
+        let group = &self.context.group;
+        for (i, &(home, block)) in (0..).zip(t.images) {
+            let address = group.image_address(self.position, i);
+            io.write(Step::Commit, address.unwrap_or(home), block)?;
+        }
+        io.flush(Step::CommitFlush)
+    }
+
+    /// [`GroupWriter::commit`] under the checkpoint policy: first run a
+    /// checkpoint that is due or that the transaction requires. The two costs
+    /// stay separate.
+    pub fn submit<D: BlockDevice>(
+        &mut self,
+        device: &mut D,
+        transaction: &Transaction<'_>,
+        clean: Clean,
+    ) -> Result<(Option<Checkpoint>, Commit), WriteError<D::Error>> {
+        if self.checkpoint_due().is_none() {
+            match self.commit(device, transaction) {
+                Err(WriteError::CheckpointRequired(_)) => {}
+                other => return Ok((None, other?)),
+            }
+        }
+        let checkpoint = self.checkpoint(device, clean)?;
+        Ok((Some(checkpoint), self.commit(device, transaction)?))
+    }
+
+    /// Install every acknowledged transaction and move the tail past them:
+    /// floor record, homes and summaries, checkpoint tail, each flushed.
+    /// Ring space and held blocks become free only after the last flush.
+    /// `syncfs` and unmount each run one checkpoint.
+    pub fn checkpoint<D: BlockDevice>(
+        &mut self,
+        device: &mut D,
+        clean: Clean,
+    ) -> Result<Checkpoint, WriteError<D::Error>> {
+        if self.stopped || device.requires_reopen() {
+            self.stopped = true;
+            return Err(WriteError::Stopped);
+        }
+        let mut done = Checkpoint {
+            sequence: self.newest,
+            transactions: self.transactions as u64,
+            traffic: Traffic::default(),
+            summaries_rebuilt: 0,
+            proof: Proof::NotAsked,
+        };
+        if self.transactions == 0 {
+            return Ok(done);
+        }
+        self.tail
+            .require_publications(2, false)
+            .map_err(WriteError::Exhausted)?;
+        let mut io = Io {
+            device,
+            traffic: Traffic::default(),
+        };
+        let result = self.advance(&mut io, clean, &mut done);
+        done.traffic = io.traffic;
+        match result {
+            Ok(tail) => {
+                self.tail = tail;
+                self.used = 0;
+                self.data_count = 0;
+                self.transactions = 0;
+                self.images = 0;
+                self.held_count = 0;
+                Ok(done)
+            }
+            Err(halt) => {
+                self.stopped = true;
+                Err(halt.into())
+            }
+        }
+    }
+
+    fn advance<D: BlockDevice>(
+        &mut self,
+        io: &mut Io<'_, D>,
+        clean: Clean,
+        done: &mut Checkpoint,
+    ) -> Done<Tail, D> {
+        let floor = Tail {
+            k: self.tail.k + 1,
+            flags: 0,
+            floor: self.newest,
+            ..self.tail
+        };
+        let context = &self.context;
+        let buffers = &mut *self.storage.buffers;
+        io.publish(
+            [Step::FloorRecord, Step::FloorFlush],
+            &floor,
+            context,
+            &mut buffers.shared[1],
+        )?;
+        done.summaries_rebuilt = io.install(
+            context,
+            &self.storage.images[..self.images],
+            self.storage.pages,
+            buffers,
+            self.newest,
+        )?;
+        if clean == Clean::Prove {
+            done.proof = prove(io, context, buffers, self.newest)?;
+        }
+        let exact = matches!(done.proof, Proof::Exact { .. });
+        let tail = Tail {
+            k: floor.k + 1,
+            c: self.newest,
+            next: self.position,
+            chain: self.chain,
+            flags: if exact { CLEAN } else { 0 },
+            epoch: floor.epoch,
+            floor: 0,
+        };
+        io.publish(
+            [Step::Tail, Step::TailFlush],
+            &tail,
+            context,
+            &mut buffers.shared[1],
+        )?;
+        Ok(tail)
+    }
+
+    /// Checkpoint and end the writer. The next open still runs recovery.
+    pub fn unmount<D: BlockDevice>(
+        mut self,
+        device: &mut D,
+        clean: Clean,
+    ) -> Result<Checkpoint, WriteError<D::Error>> {
+        self.checkpoint(device, clean)
+    }
+}
+
+/// Compare the durable homes with each other: every summary entry with its
+/// bitmap block, and the anchor's free count with their sum. `M + S + 1`
+/// reads. Only an I/O error stops the checkpoint.
+fn prove<D: BlockDevice>(
+    io: &mut Io<'_, D>,
+    context: &Context,
+    buffers: &mut super::storage::Buffers,
+    sequence: u64,
+) -> Done<Proof, D> {
+    let group = &context.group;
+    let limit = Generation::AtMost(sequence);
+    let step = Step::Proof;
+    let mut free = 0;
+    for j in 0..group.summary_blocks() {
+        let address = group.summary_start() + j;
+        let page = &mut buffers.shared[0];
+        io.read(step, address, page)?;
+        let summary = match Summary::decode(page, address, limit, context) {
+            Ok(summary) => summary,
+            Err(error) => return Ok(Proof::Inexact(error)),
+        };
+        let first = j * SUMMARY_ENTRIES_PER_BLOCK;
+        let last = (first + SUMMARY_ENTRIES_PER_BLOCK).min(group.bitmap_blocks());
+        for k in first..last {
+            let home = group.bitmap_start() + k;
+            io.read(step, home, &mut buffers.data)?;
+            let compared = Bitmap::decode(&buffers.data, home, limit, context)
+                .and_then(|bitmap| summary.compare(&bitmap));
+            if let Err(error) = compared {
+                return Ok(Proof::Inexact(error));
+            }
+            free += summary
+                .entry((k - first) as usize)
+                .map_or(0, |e| u64::from(e.free));
+        }
+    }
+    io.read(step, group.start(), &mut buffers.data)?;
+    Ok(match Anchor::decode(&buffers.data, limit, context) {
+        Ok(anchor) if anchor.free_blocks == free => Proof::Exact { free },
+        Ok(anchor) => Proof::Inexact(
+            Error::new(
+                Structure::Anchor,
+                Field::FreeBlocks,
+                Problem::Recomputed {
+                    stored: anchor.free_blocks,
+                    computed: free,
+                },
+            )
+            .at(group.start()),
+        ),
+        Err(error) => Proof::Inexact(error),
+    })
+}

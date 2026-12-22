@@ -457,6 +457,15 @@ pub enum HeaderChoice {
     },
 }
 
+impl HeaderChoice {
+    /// The header in use.
+    pub const fn decoded(&self) -> &Decoded {
+        match self {
+            Self::Both(decoded) | Self::Degraded { decoded, .. } => decoded,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CopiesError {
     /// A copy passed its checksum and failed a field check.

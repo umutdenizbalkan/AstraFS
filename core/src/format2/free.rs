@@ -300,6 +300,45 @@ impl<'a> Summary<'a> {
         })
     }
 
+    /// Replace entries of a checked summary page in place and seal it at
+    /// `generation`. `next` yields each bitmap block index and its value, in
+    /// order, so the last value given for a block stays. Indexes of another
+    /// summary block are skipped. On error the page is zero.
+    pub(crate) fn patch(
+        page: &mut Block,
+        address: u64,
+        generation: u64,
+        context: &Context,
+        entries: impl Iterator<Item = (u64, SummaryEntry)>,
+    ) -> Result<()> {
+        let index = context.group.summary_index(address).unwrap_or(u64::MAX);
+        let count = u64::from(Self::required(index, context)?);
+        for (k, e) in entries {
+            let Some(i) = k
+                .checked_sub(index * SUMMARY_ENTRIES_PER_BLOCK)
+                .filter(|&i| i < count)
+            else {
+                continue;
+            };
+            let at = ENVELOPE + 4 * i as usize;
+            page[at..at + 2].copy_from_slice(&e.free.to_le_bytes());
+            page[at + 2..at + 4].copy_from_slice(&e.longest.to_le_bytes());
+        }
+        page[48..56].copy_from_slice(&generation.to_le_bytes());
+        finish(page, |block| {
+            Summary::decode(block, address, Generation::Exactly(generation), context).map(|_| ())
+        })
+    }
+
+    /// A page with the right envelope and all entries zero, to rebuild into.
+    pub(crate) fn blank(address: u64, context: &Context, page: &mut Block) -> Result<()> {
+        page.fill(0);
+        let index = context.group.summary_index(address).unwrap_or(u64::MAX);
+        let count = Self::required(index, context)?;
+        envelope_for(Magic::Summary, address, count, 1, context).write(page);
+        Ok(())
+    }
+
     /// The checked envelope.
     pub const fn envelope(&self) -> &Envelope {
         &self.envelope
