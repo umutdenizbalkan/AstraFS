@@ -284,3 +284,90 @@ fn invalid_sector_schedule_cannot_partially_persist() {
     dev.read(0, &mut buf).unwrap();
     assert_eq!(buf, ZERO);
 }
+
+fn filled(blocks: &[(u64, u8)]) -> Simulator {
+    let mut dev = Simulator::new(8).unwrap();
+    for (block, value) in blocks {
+        dev.write(*block, &[*value; BLOCK_SIZE]).unwrap();
+    }
+    dev
+}
+
+fn first(dev: &mut Simulator, block: u64) -> u8 {
+    let mut buf = ZERO;
+    dev.read(block, &mut buf).unwrap();
+    buf[0]
+}
+
+#[test]
+fn a_restart_keeps_the_cache_and_a_power_cut_does_not() {
+    let mut dev = filled(&[(1, 1), (2, 2)]);
+    dev.inject_at(2, Fault::Halt(Edge::Before)).unwrap();
+    assert_eq!(dev.flush(), Err(SimError::Halted));
+    assert_eq!(dev.capacity(), Err(SimError::Halted));
+    assert_eq!(dev.trace().len(), 3);
+    let mut dev = dev.restart();
+    assert!(dev.trace().is_empty());
+    assert_eq!(dev.pending().collect::<Vec<_>>(), [1, 2]);
+    assert_eq!((first(&mut dev, 1), first(&mut dev, 2)), (1, 2));
+    // The cache was never durable.
+    let image = dev.into_durable();
+    assert_eq!(image.block(1), Ok(ZERO));
+    assert!(matches!(image.block(8), Err(SimError::Geometry(_))));
+    // A device without power does not come back with a restart.
+    let mut dev = filled(&[(1, 1)]);
+    dev.inject_at(1, Fault::PowerCut(Edge::Before)).unwrap();
+    assert_eq!(dev.flush(), Err(SimError::PowerLoss));
+    assert_eq!(dev.restart().capacity(), Err(SimError::PoweredOff));
+}
+
+#[test]
+fn a_cut_can_keep_any_sectors_before_any_operation() {
+    let mut dev = filled(&[(1, 1), (2, 2)]);
+    dev.inject_cut_at(2, &[(1, 0b10)]).unwrap();
+    assert_eq!(dev.write(1, &[9; BLOCK_SIZE]), Err(SimError::PowerLoss));
+    let block = dev.into_durable().block(1).unwrap();
+    assert_eq!((block[0], block[512], block[1024]), (0, 1, 0));
+}
+
+#[test]
+fn a_failed_flush_loses_the_cache_and_keeps_the_power() {
+    let mut dev = filled(&[(1, 1), (2, 2)]);
+    dev.inject_flush_failure_at(2, &[(2, 255)]).unwrap();
+    assert_eq!(dev.flush(), Err(SimError::InjectedIo));
+    assert_eq!((first(&mut dev, 1), first(&mut dev, 2)), (0, 2));
+    assert_eq!(dev.pending().count(), 0);
+}
+
+#[test]
+fn a_lying_flush_shows_its_loss_only_after_the_power_cut() {
+    let mut dev = filled(&[(1, 1), (2, 2)]);
+    dev.inject_lying_flush_at(2, &[1]).unwrap();
+    dev.flush().unwrap();
+    assert_eq!((first(&mut dev, 1), first(&mut dev, 2)), (1, 2));
+    // A later honest flush does not save it.
+    dev.flush().unwrap();
+    let image = dev.into_durable();
+    assert_eq!(image.block(1), Ok(ZERO));
+    assert_eq!(image.block(2), Ok([2; BLOCK_SIZE]));
+    // A new write of the block is saved again.
+    let mut dev = filled(&[(1, 1)]);
+    dev.inject_lying_flush_at(1, &[1]).unwrap();
+    dev.flush().unwrap();
+    dev.write(1, &[3; BLOCK_SIZE]).unwrap();
+    dev.flush().unwrap();
+    assert_eq!(dev.into_durable().block(1), Ok([3; BLOCK_SIZE]));
+}
+
+#[test]
+fn a_misdirected_write_lands_elsewhere() {
+    let mut dev = filled(&[(1, 1)]);
+    dev.inject_at(1, Fault::Misdirect(5)).unwrap();
+    dev.write(1, &[7; BLOCK_SIZE]).unwrap();
+    assert_eq!((first(&mut dev, 1), first(&mut dev, 5)), (1, 7));
+    dev.flush().unwrap();
+    assert_eq!(dev.into_durable().block(5), Ok([7; BLOCK_SIZE]));
+    let mut dev = filled(&[]);
+    dev.inject_at(0, Fault::Misdirect(5)).unwrap();
+    assert_eq!(dev.flush(), Err(SimError::MisdirectNeedsWrite));
+}
