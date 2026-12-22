@@ -8,8 +8,9 @@
 //! generations against the leaf generation, payload length, the logical
 //! bound and item order. Context checks: physical ranges in the group's
 //! dynamic area, `INTEGRITY` for digests, and the owner. Verifying a digest
-//! needs the data block, which the caller supplies. Deferred: the mapping
-//! query, merges across leaves, ownership and the bitmap.
+//! needs the data block, which the caller supplies. Queries across items and
+//! leaves are in [`query`](super::query), changes in [`files`](super::files).
+//! Deferred: ownership and the bitmap for a whole tree.
 
 use super::{
     bytes::{u8_at, u32_at, u64_at},

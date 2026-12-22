@@ -432,8 +432,8 @@ pub fn xxh64(message: &[u8]) -> u64 {
     // Every message here is a multiple of 32 bytes.
     assert!(message.len().is_multiple_of(32) && !message.is_empty());
     for stripe in message.chunks(32) {
-        for i in 0..4 {
-            v[i] = round(v[i], u64_at(stripe, 8 * i));
+        for (i, v) in v.iter_mut().enumerate() {
+            *v = round(*v, u64_at(stripe, 8 * i));
         }
     }
     let mut h = v[0]

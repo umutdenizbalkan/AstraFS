@@ -2,18 +2,19 @@
 // Copyright 2026 Umut Deniz Balkan
 
 //! **Provisional** format 2: the codecs of META2a, the formatter and
-//! journal engine of META2b, and the first two parts of META2c: a coherent
+//! journal engine of META2b, and the first three parts of META2c: a coherent
 //! view of one group, traversal of its trees, transaction-local allocation,
-//! and inode and directory trees that change through namespace operations.
+//! inode and directory trees that change through namespace operations, and the
+//! mappings and contents of regular files.
 //!
 //! Everything here follows the format 2 design candidate in
 //! `doc/format1.md`. The layout is not frozen and a later review may change
 //! it. The codecs judge bytes that the caller supplies and touch no device.
 //! [`mkfs`] and the [`journal`] engine write, and [`view`], [`tree`],
-//! [`alloc`] and [`names`] read, on a device that the caller names explicitly.
-//! The operations of [`namespace`] change trees in a plan of the allocator,
-//! which commits through the journal's writer. Nothing here changes file data
-//! or mounts a volume. The legacy formats, their probe and every existing
+//! [`alloc`], [`names`] and [`query`] read, on a device that the caller names
+//! explicitly. The operations of [`namespace`] and [`files`] change trees and
+//! file contents in a plan of the allocator, which commits through the
+//! journal's writer. Nothing here mounts a volume. The legacy formats, their probe and every existing
 //! path are unchanged.
 //!
 //! Each codec separates three kinds of check:

@@ -507,6 +507,9 @@ format 2 codecs.
 - **META2c.2** (done in the simulator, see [its record](format2-namespace.md)):
   link counts, directory sizes and parents kept by real operations, and the
   checks between trees on their way.
+- **META2c.3** (done in the simulator, see [its record](format2-mappings.md)):
+  file contents, digests written and checked by real operations, changes of
+  the mapping's form, and the mapping query.
 - **Rest of META2c:** a full check of the same rules and of reachability; orphan
   processing; ownership of every block against the bitmap; summary rebuild;
   FSCK for format 2.

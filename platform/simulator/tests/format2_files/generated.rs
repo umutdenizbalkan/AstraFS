@@ -124,8 +124,7 @@ fn joined(mode: Mode, blocks: u64, rounds: u64, seed: u64) {
     let (mut operations, mut most) = (0, 0);
     let (state, image) = with(&image, &ctx, mode, |b| {
         let mut state = b.w.state();
-        let mut next = 0;
-        for _ in 0..rounds {
+        for next in 0..rounds {
             let drop = rng.below(3) == 0;
             let start = Rng(rng.next() | 1);
             let old = b.models.clone();
@@ -195,7 +194,6 @@ fn joined(mode: Mode, blocks: u64, rounds: u64, seed: u64) {
                 }
                 Ok(())
             });
-            next += 1;
             assert_eq!(result.is_err(), drop, "{result:?}");
             if !drop {
                 b.models = done.0;

@@ -225,7 +225,8 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   the fuzz corpus on hostile images and a design for both digest needs.
   Excludes the module and VFS glue.
   - [ ] Reduce the stack of the namespace operations. META2c.2 measured
-    [13 KiB](format2-namespace.md#memory) in a release build. Set a limit
+    [13 KiB](format2-namespace.md#memory) in a release build, and META2c.3 the
+    [same for file operations](format2-mappings.md#memory). Set a limit
     that fits a kernel thread and test it.
 - [ ] **AFS-FUSEIOMAP1** — Serve format-2 mappings through fuse-iomap
   where the kernel offers it. Compare it with classic FUSE. Verifies the
@@ -441,12 +442,23 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   work.
 - [ ] Reuse the first walk of a name and a record inside one operation
   ([repeated work](format2-namespace.md#costs)), if the Linux path shows a need.
-- [ ] META2c.3: file mappings, copy on write, unwritten blocks, tails and
-  merging queries.
-- [ ] META2c.3: find the committed owner of an extent that a plan has moved to
-  another logical address. Until then a claim on its free block blames the
-  plan and the group goes on
-  ([limit](format2-trees.md#source-of-a-failed-check)).
+- [x] META2c.3: file mappings, copy on write, unwritten blocks, tails and
+  merging queries in the simulator
+  ([record](format2-mappings.md),
+  [tests](../platform/simulator/tests/format2_files.rs)). Verifies all bytes,
+  mappings, generations, digests, blocks and the bitmap with an independent
+  model in three modes, recovery at each barrier of the chosen cases, the
+  chunk budgets, and queries of at most 17 leaves. Excludes truncates of more
+  than one transaction, orphans, the full crash matrix, FSCK, a mount and any
+  timing.
+- [x] META2c.3: find the committed owner of an extent that a plan has moved to
+  another logical address
+  ([rules](format2-mappings.md#owners-of-moved-extents),
+  [tests](../platform/simulator/tests/format2_trees/relocate.rs)). Verifies
+  moves, swaps, parts, both forms, a full table and each failed read. No
+  operation moves an extent inside a file yet, so hand-built plans test it.
+- [ ] Decide the [points for review](format2-mappings.md#points-for-review) of
+  META2c.3.
 - [ ] META2c.4: orphans, multi-step truncate and reclamation.
 - [ ] META2c.5: format 2 FSCK with ownership, and whole-volume golden
   images.

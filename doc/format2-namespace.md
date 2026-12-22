@@ -476,8 +476,9 @@ names grow to 255 bytes until a rename is refused. Then everything is removed.
 - The derived worst case is 16 new blocks for a creation and 8 for a rename.
   In the smallest group, 24 blocks between the two floors are open to renames
   alone, which covers three of the worst case.
-- The shares are unchanged. META2c.3 and META2c.4 have to add the needs of file
-  data and reclamation.
+- The shares are unchanged. META2c.3 has [measured file
+  data](format2-mappings.md#near-full-groups). META2c.4 has to add the needs of
+  reclamation.
 
 ## Fuzzing
 
@@ -509,11 +510,10 @@ Given on 2026-12-22 in the first review of PR #48:
 ## Open
 
 - KCORE1: 13 KiB of stack in a release build is close to the 16 KiB that many
-  kernel configurations give a thread. A kernel build needs less.
+  kernel configurations give a thread. A kernel build needs less. File
+  operations also [take 13 KiB](format2-mappings.md#memory).
 - The [limit](#operations) for counters of large trees beside the caller's own
   edits.
-- META2c.3: file mappings, and the owner of an extent moved to another logical
-  address.
 - META2c.4: orphans, open files without a name, files with blocks.
 - META2c.5: FSCK, which recounts links, sizes, parents and buckets.
 - META2c.6: the full crash matrix with real operations.

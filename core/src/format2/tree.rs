@@ -764,7 +764,7 @@ fn committed_item<D: ReadBlocks>(
                 inline_of(&record, view.horizon(), context).map_err(ViewError::Structure)?;
             let all = (0..items.len()).filter_map(|i| items.item(i, context));
             let all = all.map(|i| *i.item());
-            Ok(all.filter(|i| i.logical <= logical).last())
+            Ok(all.rev().find(|i| i.logical <= logical))
         }
         _ => Ok(None),
     }
