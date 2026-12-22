@@ -46,8 +46,9 @@ results and [LINUX2](linux2.md) is complete. [FSTESTS1](fstests1.md)
 set the fstests baseline. META2a's [provisional codecs](format2-codecs.md)
 are merged. The owner confirmed their three
 [codec rules](format2-codecs.md#confirmed-rules) on 2026-12-22. META2b's
-[formatter and journal 5](format2-journal.md) run in the simulator and
-await review. META2c has not started. The owner accepted the
+[formatter and journal 5](format2-journal.md) are merged and run in the
+simulator. The owner confirmed their ring overlap and summary read rules on
+the same day. META2c has not started. The owner accepted the
 [checksum coverage correction](format1.md#checksum-coverage) and
 [amendment A1](format1.md#a1-review-follow-up) on 2026-12-21, with R2 and
 F1 ([A1 decisions](format1.md#a1-decisions)). The format freeze still
@@ -355,8 +356,10 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   [ring overlap rule](format1.md#descriptor-past-the-free-ring) and the
   proposed [summary read count](format1.md#recovery-bounds). The second
   PR #44 review accepts both.
-- [ ] Obtain the owner's confirmation of these two proposals. Neither is an
-  owner decision yet.
+- [x] Owner confirmation of both rules, given on 2026-12-22 for provisional
+  format 2 as reviewed at `6ebd213`
+  ([record](format2-journal.md#findings-for-review)). The dropped floor
+  record stays open under Q7.
 - [ ] Commit a golden image of a whole format 2 volume with its expected
   check output.
 - [ ] META2c repeats the META2b crash matrix and costs with transactions

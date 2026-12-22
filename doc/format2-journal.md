@@ -441,16 +441,15 @@ The second review found two more:
 - No fixed split of separate tables held every legal ring. One
   [reservation](#fixed-reservation) now does.
 
-Three points need the owner's eye. The second review accepts the behavior of
-the first two. The owner has confirmed none of them.
+The owner confirmed two rules on 2026-12-22 for provisional format 2, as
+reviewed at `6ebd213`. The third point stays open.
 
-1. **The overlap rule** is a [proposal](format1.md#descriptor-past-the-free-ring).
-   The specification did not name this case. The text now defines the offset
-   `U` that the rule uses.
-2. **The summary read count** in the specification is a
-   [proposed correction](format1.md#recovery-bounds). The old text left out
-   the rebuild.
-3. **A dropped floor record** followed by the checkpoint tail refuses,
+1. **The [overlap rule](format1.md#descriptor-past-the-free-ring)**,
+   confirmed. The specification did not name this case. The text now defines
+   the offset `U` that the rule uses.
+2. **The [summary read count](format1.md#recovery-bounds)**, confirmed. The
+   old text left out the rebuild.
+3. **Open: a dropped floor record** followed by the checkpoint tail refuses,
    although the newest tail is intact. This is the strict pair rule, kept
    as it is and part of Q7.
 

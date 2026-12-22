@@ -53,8 +53,8 @@ changing publication, drain or sync boundaries.
 **AFS-LINUX2, the [FORMAT1](format1.md) specification and the
 [FSTESTS1 baseline](fstests1.md) are complete. The FORMAT1 implementation
 stages have begun: META2a's [provisional codecs](format2-codecs.md) are
-merged, and META2b's [formatter and journal 5](format2-journal.md) await
-review. META2c has not started. The owner
+merged, and so are META2b's [formatter and journal 5](format2-journal.md).
+META2c has not started. The owner
 accepted the [checksum coverage correction](format1.md#checksum-coverage)
 and [amendment A1](format1.md#a1-review-follow-up) on 2026-12-21 and chose
 R2 and F1 ([A1 decisions](format1.md#a1-decisions)). The Q6 mechanism and
