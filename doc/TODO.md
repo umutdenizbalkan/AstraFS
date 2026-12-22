@@ -48,7 +48,8 @@ are merged. The owner confirmed their three
 [codec rules](format2-codecs.md#confirmed-rules) on 2026-12-22. META2b's
 [formatter and journal 5](format2-journal.md) are merged and run in the
 simulator. The owner confirmed their ring overlap and summary read rules on
-the same day. META2c has not started. The owner accepted the
+the same day. META2c.1 adds [tree traversal and group
+allocation](format2-trees.md) in the simulator. The owner accepted the
 [checksum coverage correction](format1.md#checksum-coverage) and
 [amendment A1](format1.md#a1-review-follow-up) on 2026-12-21, with R2 and
 F1 ([A1 decisions](format1.md#a1-decisions)). The format freeze still
@@ -362,13 +363,61 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   record stays open under Q7.
 - [ ] Commit a golden image of a whole format 2 volume with its expected
   check output.
-- [ ] META2c repeats the META2b crash matrix and costs with transactions
-  from the real tree code, and adds the FSCK cases in the
+- [x] **AFS-META2c.1** — Add a [coherent view](../core/src/format2/view.rs)
+  of one group, [on-demand traversal](../core/src/format2/tree.rs) of the
+  inode, orphan, directory and mapping trees, and a
+  [transaction-local allocator](../core/src/format2/alloc.rs) that commits
+  through journal 5. The [record](format2-trees.md) maps each requirement to
+  its [test](../platform/simulator/tests/format2_trees.rs). It verifies that
+  a root change is visible after its commit, before the checkpoint and after
+  recovery from the device alone, that readers use committed pins before
+  homes, and that wrong summaries decide neither a promise nor a refusal. All results
+  are bounded simulator runs. It excludes every namespace and file
+  operation, FSCK, a mount and timing.
+- [x] Add the [`format2_tree_walk`](../fuzz/fuzz_targets/format2_tree_walk.rs)
+  fuzz target for lookups, seeks and scans, and run it in CI.
+- [ ] Extend `format2_tree_walk` to names and parent walks with META2c.2.
+- [x] Close the four findings of the first PR #46 review: promises rest on
+  [counted bits](format2-trees.md#allocation), claims belong to
+  [their view](../platform/simulator/tests/format2_trees/claims.rs), cut
+  searches [go on](../platform/simulator/tests/format2_trees/search.rs) where
+  they stopped, and damage that only a plan has staged does not stop the
+  group.
+- [x] Close the three findings of the second PR #46 review: the
+  [source of a failed check](format2-trees.md#source-of-a-failed-check) is
+  looked up in the committed tree instead of guessed from the error
+  ([tests](../platform/simulator/tests/format2_trees/source.rs)), and a plan
+  that ends without a run leaves the searches of other plans alone.
+- [x] Close the finding of the third PR #46 review: a claim on a free block
+  finds its [committed owner](format2-trees.md#source-of-a-failed-check) also
+  after a plan has moved separators or split extents
+  ([tests](../platform/simulator/tests/format2_trees/source.rs)).
+- [x] Close the finding of the fourth PR #46 review: the search for the
+  extent before a key crosses [gaps between separators](format2-trees.md#source-of-a-failed-check)
+  at any number of levels
+  ([tests](../platform/simulator/tests/format2_trees/floor.rs)).
+- [x] Owner decision on summary repair, given on 2026-12-22: online checking
+  is read-only ([rule](format2-trees.md#summary-damage)).
+- [ ] META2c.5: repair summary entries of untouched bitmap blocks offline,
+  with a preview by default and an explicit apply.
+- [ ] Tune the [shares of the reserve](format2-trees.md#allocation) with the
+  needs that META2c.2 to META2c.4 measure.
+- [ ] META2c.2: inode and directory changes, split and merge, names and
+  parents.
+- [ ] META2c.3: file mappings, copy on write, unwritten blocks, tails and
+  merging queries.
+- [ ] META2c.4: orphans, multi-step truncate and reclamation.
+- [ ] META2c.5: format 2 FSCK with ownership, and whole-volume golden
+  images.
+- [ ] META2c.7: an opt-in Linux mount without the fixed tables, with
+  end-to-end tests.
+- [ ] META2c.6 repeats the META2b crash matrix and costs with transactions
+  from the real tree code. The FSCK cases in the
   [verification plan](format1.md#verification-plan) and the checks that the
   META2a codecs
-  [defer](format2-codecs.md#what-meta2b-and-meta2c-still-need), with the
-  `format2_tree_walk` fuzz target. `format2_xattr` waits for POSIX2 and
-  `format2_migrate` for migration.
+  [defer](format2-codecs.md#what-meta2b-and-meta2c-still-need) belong to
+  META2c.5. `format2_xattr` waits for POSIX2 and `format2_migrate` for
+  migration.
 - [x] **AFS-CORE4** — Implement [volatile inode records](../core/src/metadata.rs),
   nonzero 64-bit identities and B+ tree lookup. Evaluate fixed and variable
   records in the [metadata guide](metadata.md#representation-choices).

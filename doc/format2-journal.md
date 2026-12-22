@@ -27,7 +27,8 @@ proof, and they say nothing about real devices.
 therefore build complete before and after images in
 [fixture.rs](../platform/simulator/tests/format2/fixture.rs), a small model
 with one leaf per tree. Its blocks come from the codecs and pass them, but
-no production tree code made them. The 250-image and bitmap transactions
+no production tree code made them. [META2c.1](format2-trees.md) has its own
+tests with allocator-backed transactions. The 250-image and bitmap transactions
 in [resources.rs](../platform/simulator/tests/format2/resources.rs) are
 copies of valid blocks at other homes, and no tree points at them. All ring
 blocks, tails, homes and summaries come from the real engine.
@@ -487,7 +488,9 @@ inputs reach that branch 8 times. CI runs 4,096 inputs with seed 13.
 
 ## Left for later
 
-META2c: tree walks, FSCK across blocks, the Linux mount, and the crash
+[META2c.1](format2-trees.md) adds tree walks and allocation. It also lets a
+metadata error found by a reader stop the writer, which `is_stopped` now
+reports. The rest of META2c: FSCK across blocks, the Linux mount, and the crash
 matrix with transactions from real tree code. INTEGRITY1: timing and the
 default. Before the freeze: a Q6 mechanism and a Q7 policy. A committed
 golden image of a whole volume also stays open.

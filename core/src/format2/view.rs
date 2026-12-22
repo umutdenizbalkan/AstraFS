@@ -1,0 +1,367 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+// Copyright 2026 Umut Deniz Balkan
+
+//! A coherent view of one group's metadata (META2c.1).
+//!
+//! Between a commit and its checkpoint, a home on the device can pass every
+//! check and still be old. A [`View`] therefore takes each block from the
+//! newest committed pin first and from the device home only without one. A
+//! view of a running [`Plan`](super::alloc::Plan) looks at that plan's own
+//! staged blocks before both; no other view can see them. The chosen bytes
+//! are the only ones judged: a bad current image is an error and never
+//! falls back to an older version.
+//!
+//! The base of a view is a [`Committed`] state: the group writer, the
+//! admission of a finished recovery, or an explicit [`Offline`] statement
+//! about an image without live transactions. There is no way to read the
+//! homes of a group and call the result recovered.
+
+use super::{
+    anchor::Anchor,
+    envelope::{Context, Generation, Owner},
+    error::Error,
+    journal::{recover::Admission, storage::Pages, tail::Tail, writer::GroupWriter},
+};
+use crate::{Block, ReadBlocks};
+
+mod sealed {
+    pub trait Sealed {}
+}
+
+/// The acknowledged state of one group. Sealed: only the states below exist.
+pub trait Committed: sealed::Sealed {
+    fn context(&self) -> &Context;
+    /// The newest acknowledged sequence, which bounds every committed
+    /// generation. This is not the checkpoint sequence `c`.
+    fn newest(&self) -> u64;
+    /// The epoch of the recovery that admitted this state.
+    fn epoch(&self) -> u64;
+    /// The newest committed image of `home`, while its home is stale.
+    fn pinned(&self, home: u64) -> Option<&Block>;
+    /// An earlier device failure ended this state. Reopen the group.
+    fn stopped(&self) -> bool;
+    /// Stop further writes to the group after a metadata error.
+    fn fault(&self);
+}
+
+impl<P: Pages + ?Sized> sealed::Sealed for GroupWriter<'_, '_, P> {}
+impl<P: Pages + ?Sized> Committed for GroupWriter<'_, '_, P> {
+    fn context(&self) -> &Context {
+        self.context()
+    }
+    fn newest(&self) -> u64 {
+        self.newest()
+    }
+    fn epoch(&self) -> u64 {
+        self.tail().epoch
+    }
+    fn pinned(&self, home: u64) -> Option<&Block> {
+        self.pinned(home)
+    }
+    fn stopped(&self) -> bool {
+        self.device_stopped()
+    }
+    fn fault(&self) {
+        self.fault();
+    }
+}
+
+/// A finished recovery has installed every accepted transaction.
+impl sealed::Sealed for Admission {}
+impl Committed for Admission {
+    fn context(&self) -> &Context {
+        &self.context
+    }
+    fn newest(&self) -> u64 {
+        self.tail().c
+    }
+    fn epoch(&self) -> u64 {
+        self.tail().epoch
+    }
+    fn pinned(&self, _: u64) -> Option<&Block> {
+        None
+    }
+    fn stopped(&self) -> bool {
+        false
+    }
+    fn fault(&self) {}
+}
+
+/// An image whose homes are complete through a tail's `c`. The caller states
+/// that no transaction follows the tail and that no floor is active; nothing
+/// here can check it. For offline tools and tests of images at rest.
+#[derive(Debug, Clone, Copy)]
+pub struct Offline {
+    context: Context,
+    newest: u64,
+    epoch: u64,
+}
+
+impl Offline {
+    pub const fn at(context: Context, tail: &Tail) -> Self {
+        Self {
+            context,
+            newest: tail.c,
+            epoch: tail.epoch,
+        }
+    }
+}
+
+impl sealed::Sealed for Offline {}
+impl Committed for Offline {
+    fn context(&self) -> &Context {
+        &self.context
+    }
+    fn newest(&self) -> u64 {
+        self.newest
+    }
+    fn epoch(&self) -> u64 {
+        self.epoch
+    }
+    fn pinned(&self, _: u64) -> Option<&Block> {
+        None
+    }
+    fn stopped(&self) -> bool {
+        false
+    }
+    fn fault(&self) {}
+}
+
+/// The staged blocks of a plan, for its own view.
+pub(crate) trait Staged {
+    /// The plan and how often it changed.
+    fn version(&self) -> (u64, u64);
+    fn staged(&self, home: u64) -> Option<&Block>;
+    /// Whether the plan may have changed the root of a tree of `owner`: it
+    /// has staged the anchor or, for a tree of an inode, any inode leaf.
+    fn names_root(&self, owner: Owner, context: &Context) -> bool;
+}
+
+/// Which committed state a value belongs to. Every recovery starts a new
+/// epoch and every commit a new sequence, so two states with equal stamps
+/// hold the same metadata. A checkpoint moves images home and keeps it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stamp {
+    volume_id: [u8; 16],
+    group: u32,
+    epoch: u64,
+    newest: u64,
+}
+
+impl Stamp {
+    pub(crate) fn of(base: &dyn Committed) -> Self {
+        Self {
+            volume_id: base.context().volume_id,
+            group: base.context().group.id(),
+            epoch: base.epoch(),
+            newest: base.newest(),
+        }
+    }
+
+    /// The newest acknowledged sequence of the state.
+    pub const fn newest(&self) -> u64 {
+        self.newest
+    }
+
+    /// Whether both belong to one admission of one group.
+    pub(crate) fn same_admission(&self, other: &Self) -> bool {
+        Self { newest: 0, ..*self }
+            == Self {
+                newest: 0,
+                ..*other
+            }
+    }
+}
+
+/// The stamp of a view: its base, and the plan and plan version it sees.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ViewStamp {
+    pub(crate) base: Stamp,
+    pub(crate) plan: Option<(u64, u64)>,
+}
+
+/// Where a block came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// This plan's own, unacknowledged version.
+    Staged,
+    /// A committed image that waits for a checkpoint.
+    Pinned,
+    /// The device home.
+    Home,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewError<E> {
+    /// The device or the writer reports an earlier failure. Also returned
+    /// for blocks that need no device read.
+    Stopped,
+    /// The device could not read this block. Nothing was judged.
+    Read { block: u64, error: E },
+    /// The current version of a block breaks a rule. It stops the writer of
+    /// the group, unless the plan's own edits can be the cause.
+    Structure(Error),
+}
+
+/// What a view did since it was made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Counts {
+    /// Tree blocks judged.
+    pub visits: u64,
+    /// Device reads of homes.
+    pub reads: u64,
+    pub pin_hits: u64,
+    pub staged_hits: u64,
+    /// Keys compared while searching a node or a leaf.
+    pub steps: u64,
+}
+
+/// A stable view. It borrows its base, so no commit and no checkpoint can
+/// run while it lives.
+pub struct View<'v, D> {
+    device: &'v mut D,
+    base: &'v dyn Committed,
+    plan: Option<&'v dyn Staged>,
+    /// Part of the search for the source of an error, which judges for
+    /// itself. Failed checks here stop nothing.
+    quiet: bool,
+    pub counts: Counts,
+}
+
+impl<'v, D: ReadBlocks> View<'v, D> {
+    /// The acknowledged state, as every reader but the planner sees it.
+    pub fn new(device: &'v mut D, base: &'v dyn Committed) -> Self {
+        Self {
+            device,
+            base,
+            plan: None,
+            quiet: false,
+            counts: Counts::default(),
+        }
+    }
+
+    pub(crate) fn planned(
+        device: &'v mut D,
+        base: &'v dyn Committed,
+        plan: &'v dyn Staged,
+    ) -> Self {
+        Self {
+            plan: Some(plan),
+            ..Self::new(device, base)
+        }
+    }
+
+    pub fn context(&self) -> &Context {
+        self.base.context()
+    }
+
+    pub fn stamp(&self) -> ViewStamp {
+        ViewStamp {
+            base: Stamp::of(self.base),
+            plan: self.plan.map(|p| p.version()),
+        }
+    }
+
+    /// Refuse work after a failure, whether or not it would read the device.
+    pub(crate) fn admit(&self) -> Result<(), ViewError<D::Error>> {
+        if self.base.stopped() || self.device.requires_reopen() {
+            return Err(ViewError::Stopped);
+        }
+        Ok(())
+    }
+
+    /// Whether `home` has a staged or pinned version.
+    pub(crate) fn in_memory(&self, home: u64) -> bool {
+        self.plan.is_some_and(|p| p.staged(home).is_some()) || self.base.pinned(home).is_some()
+    }
+
+    /// Whether this view's plan may have chosen the root of `owner`'s tree.
+    pub(crate) fn names_root(&self, owner: Owner) -> bool {
+        self.plan
+            .is_some_and(|p| p.names_root(owner, self.context()))
+    }
+
+    /// Copy the current version of `home` into `page`. Unchecked: the caller
+    /// judges it with the generation rule that comes with it.
+    pub(crate) fn fetch(
+        &mut self,
+        home: u64,
+        page: &mut Block,
+    ) -> Result<(Origin, Generation), ViewError<D::Error>> {
+        self.admit()?;
+        let newest = self.base.newest();
+        if let Some(block) = self.plan.and_then(|p| p.staged(home)) {
+            page.copy_from_slice(block);
+            self.counts.staged_hits += 1;
+            // A plan exists only with a next sequence.
+            return Ok((
+                Origin::Staged,
+                Generation::Exactly(newest.saturating_add(1)),
+            ));
+        }
+        let limit = Generation::AtMost(newest);
+        if let Some(block) = self.base.pinned(home) {
+            page.copy_from_slice(block);
+            self.counts.pin_hits += 1;
+            return Ok((Origin::Pinned, limit));
+        }
+        self.read_home(home, page)?;
+        Ok((Origin::Home, limit))
+    }
+
+    /// The device home, even if a newer version exists. Only the summary
+    /// check compares homes with each other.
+    pub(crate) fn read_home(
+        &mut self,
+        home: u64,
+        page: &mut Block,
+    ) -> Result<(), ViewError<D::Error>> {
+        self.admit()?;
+        self.counts.reads += 1;
+        self.device
+            .read(home, page)
+            .map_err(|error| ViewError::Read { block: home, error })
+    }
+
+    /// Run `f` on a quiet view of the same state, with the plan's edits or
+    /// without them. Its reads count here, its visits and steps do not.
+    pub(crate) fn quietly<R>(&mut self, edits: bool, f: impl FnOnce(&mut View<'_, D>) -> R) -> R {
+        let mut view = View {
+            device: &mut *self.device,
+            base: self.base,
+            plan: self.plan.filter(|_| edits),
+            quiet: true,
+            counts: Counts::default(),
+        };
+        let result = f(&mut view);
+        let Counts {
+            reads,
+            pin_hits,
+            staged_hits,
+            ..
+        } = view.counts;
+        self.counts.reads += reads;
+        self.counts.pin_hits += pin_hits;
+        self.counts.staged_hits += staged_hits;
+        result
+    }
+
+    /// Whether a failed check needs [`View::quietly`] to find its source.
+    pub(crate) const fn edited(&self) -> bool {
+        self.plan.is_some() && !self.quiet
+    }
+
+    /// Turn a failed check into an error, and stop the group's writer.
+    pub(crate) fn reject(&self, origin: Origin, error: Error) -> ViewError<D::Error> {
+        if origin != Origin::Staged && !self.quiet {
+            self.base.fault();
+        }
+        ViewError::Structure(error)
+    }
+
+    /// The current anchor. `page` is working space.
+    pub fn anchor(&mut self, page: &mut Block) -> Result<Anchor, ViewError<D::Error>> {
+        let (origin, generation) = self.fetch(self.context().group.start(), page)?;
+        Anchor::decode(page, generation, self.context()).map_err(|e| self.reject(origin, e))
+    }
+}

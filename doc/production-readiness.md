@@ -33,7 +33,8 @@ track](roadmap.md#mainline-track) adds the [kernel entry gates](#mainline-entry)
   and the two header copies, with typed errors, golden blocks and nine
   short fuzz targets. META2b's simulator [recovery](format2-journal.md)
   uses them and checks the ring limit before journal I/O, with one more fuzz
-  target. No probe or mount uses either. Tree walks, FSCK cases, golden images
+  target. META2c.1 adds bounded [tree walks](format2-trees.md) with typed
+  errors and a fuzz target. No probe or mount uses them. FSCK cases, golden images
   of whole volumes and the freeze remain open, so this gate stays open.
 - [ ] Demonstrate atomic publication, restart and safe block reuse for
   multi-page metadata and incremental transactions. [CORE8](core8.md#verification)

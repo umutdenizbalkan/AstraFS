@@ -135,3 +135,10 @@ path = "fuzz_targets/format2_replay.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "format2_tree_walk"
+path = "fuzz_targets/format2_tree_walk.rs"
+test = false
+doc = false
+bench = false

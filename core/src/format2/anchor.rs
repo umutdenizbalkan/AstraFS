@@ -3,7 +3,7 @@
 
 //! The group anchor at the first block of each group.
 //!
-//! Deferred to META2c: the next inode number lies above every inode in the
+//! Deferred to FSCK (META2c.5): the next inode number lies above every inode in the
 //! tree, the inode and directory counts are exact, and the advisory free
 //! count agrees with the summaries.
 

@@ -153,6 +153,14 @@ impl<'a> OrphanLeaf<'a> {
         })
     }
 
+    /// The view of a page that passed [`Self::decode`] and did not change.
+    pub(crate) const fn checked(block: &'a Block, envelope: &Envelope) -> Self {
+        Self {
+            block,
+            envelope: *envelope,
+        }
+    }
+
     /// The checked envelope.
     pub const fn envelope(&self) -> &Envelope {
         &self.envelope

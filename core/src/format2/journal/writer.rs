@@ -11,8 +11,8 @@
 //!
 //! The writer judges complete images. It cannot know whether an image is the
 //! right change, or whether a data block was free before: the caller's trees
-//! and allocator answer for that (META2c). It does enforce the reuse rules
-//! that depend on the live ring.
+//! and the [allocator](crate::format2::alloc) answer for that. It does
+//! enforce the reuse rules that depend on the live ring.
 
 use super::{
     descriptor::{Descriptor, Entry, Header, Kind, MAX_DATA_CHECK, MAX_IMAGES},
@@ -36,6 +36,7 @@ use crate::{
         layout::SUMMARY_ENTRIES_PER_BLOCK,
     },
 };
+use core::sync::atomic::{AtomicBool, Ordering};
 
 /// The most new data blocks in one two-flush transaction: one bit each in a
 /// scratch page.
@@ -217,6 +218,10 @@ pub struct GroupWriter<'a, 's, P: Pages + ?Sized> {
     held_count: usize,
     usage: Usage,
     stopped: bool,
+    /// A reader found damaged metadata. Set through shared references.
+    faulted: AtomicBool,
+    /// An allocator already keeps this group's ledger.
+    has_allocator: bool,
 }
 
 impl<'a, 's, P: Pages + ?Sized> GroupWriter<'a, 's, P> {
@@ -239,6 +244,8 @@ impl<'a, 's, P: Pages + ?Sized> GroupWriter<'a, 's, P> {
             held_count: 0,
             usage: Usage::default(),
             stopped: false,
+            faulted: AtomicBool::new(false),
+            has_allocator: false,
         }
     }
 
@@ -268,8 +275,59 @@ impl<'a, 's, P: Pages + ?Sized> GroupWriter<'a, 's, P> {
         &self.usage
     }
 
-    pub const fn is_stopped(&self) -> bool {
+    /// Whether the group takes no more writes.
+    pub fn is_stopped(&self) -> bool {
+        self.stopped || self.faulted.load(Ordering::Relaxed)
+    }
+
+    /// Whether a device failure stopped the writer. What it acknowledged
+    /// cannot be read through it any more. After a metadata error alone, the
+    /// other blocks stay readable.
+    pub(crate) const fn device_stopped(&self) -> bool {
         self.stopped
+    }
+
+    /// A metadata error in the group: refuse every later commit and
+    /// checkpoint. Acknowledged transactions stay in the ring.
+    pub(crate) fn fault(&self) {
+        self.faulted.store(true, Ordering::Relaxed);
+    }
+
+    /// One ledger per writer. Returns whether this call took it.
+    pub(crate) fn claim_allocator(&mut self) -> bool {
+        !core::mem::replace(&mut self.has_allocator, true)
+    }
+
+    pub(crate) const fn context(&self) -> &Context {
+        &self.context
+    }
+
+    /// Visit the extents that must keep their content until the next
+    /// checkpoint tail is durable: the held ones for every use and, for
+    /// direct file data, also each home with an image in the live ring.
+    pub(crate) fn each_restricted(&self, data: bool, visit: &mut dyn FnMut(u64, u32)) {
+        for held in &self.held[..self.held_count] {
+            visit(held.start, held.blocks);
+        }
+        if data {
+            let live = &self.storage.records[..self.images];
+            for image in live.iter().filter_map(Record::image) {
+                visit(image.home, 1);
+            }
+        }
+    }
+
+    /// Why a transaction of `images` images cannot be committed before a
+    /// checkpoint. [`Self::commit`] decides again with the real one.
+    pub(crate) fn room(&self, images: usize) -> Option<Trigger> {
+        if self.transactions == 0 {
+            return None;
+        }
+        if self.used + 1 + images as u64 > self.context.group.ring_len() {
+            return Some(Trigger::RingSpace);
+        }
+        let pins = (self.images + images) as u64;
+        (pins > self.storage.limits.images).then_some(Trigger::Pins(Resource::Images))
     }
 
     /// The newest pinned image of `home`. The home itself is stale while
@@ -291,6 +349,16 @@ impl<'a, 's, P: Pages + ?Sized> GroupWriter<'a, 's, P> {
         full.then_some(Trigger::Pins(Resource::Images))
     }
 
+    /// Refuse work after a failure. A failed device ends the writer's view as
+    /// well. A metadata error only ends its writes.
+    fn admit<D: BlockDevice>(&mut self, device: &D) -> Result<(), WriteError<D::Error>> {
+        self.stopped |= device.requires_reopen();
+        if self.is_stopped() {
+            return Err(WriteError::Stopped);
+        }
+        Ok(())
+    }
+
     /// Commit one transaction, or refuse it before any device write. Success
     /// is the acknowledgement: the commit flush has returned.
     pub fn commit<D: BlockDevice>(
@@ -298,10 +366,7 @@ impl<'a, 's, P: Pages + ?Sized> GroupWriter<'a, 's, P> {
         device: &mut D,
         transaction: &Transaction<'_>,
     ) -> Result<Commit, WriteError<D::Error>> {
-        if self.stopped || device.requires_reopen() {
-            self.stopped = true;
-            return Err(WriteError::Stopped);
-        }
+        self.admit(device)?;
         let sequence = self
             .next_sequence()
             .ok_or(WriteError::Exhausted(Error::new(
@@ -640,10 +705,7 @@ impl<'a, 's, P: Pages + ?Sized> GroupWriter<'a, 's, P> {
         device: &mut D,
         clean: Clean,
     ) -> Result<Checkpoint, WriteError<D::Error>> {
-        if self.stopped || device.requires_reopen() {
-            self.stopped = true;
-            return Err(WriteError::Stopped);
-        }
+        self.admit(device)?;
         let mut done = Checkpoint {
             sequence: self.newest,
             transactions: self.transactions as u64,

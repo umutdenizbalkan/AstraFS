@@ -36,7 +36,8 @@ mechanism meets the Q6 damage policy, and a tail-fallback policy is
 documented with restart evidence. The specification itself changes no code.
 META2a's [provisional codecs](format2-codecs.md) now encode and decode its
 blocks without a mount path, and META2b runs its
-[formatter and journal](format2-journal.md) in the simulator. See the [mainline track](#mainline-track) for
+[formatter and journal](format2-journal.md) in the simulator. META2c.1 adds
+[tree traversal and allocation](format2-trees.md) there. See the [mainline track](#mainline-track) for
 its place in the order.
 
 [AFS-TOOLS1 · #28](https://github.com/umutdenizbalkan/AstraFS/pull/28) adds the [unified image CLI](management.md). It shares the
@@ -54,7 +55,8 @@ changing publication, drain or sync boundaries.
 [FSTESTS1 baseline](fstests1.md) are complete. The FORMAT1 implementation
 stages have begun: META2a's [provisional codecs](format2-codecs.md) are
 merged, and so are META2b's [formatter and journal 5](format2-journal.md).
-META2c has not started. The owner
+META2c.1 adds [tree traversal and group allocation](format2-trees.md). Its
+six later parts have not started. The owner
 accepted the [checksum coverage correction](format1.md#checksum-coverage)
 and [amendment A1](format1.md#a1-review-follow-up) on 2026-12-21 and chose
 R2 and F1 ([A1 decisions](format1.md#a1-decisions)). The Q6 mechanism and
