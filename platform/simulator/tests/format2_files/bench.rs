@@ -327,10 +327,7 @@ where
     /// Hold the acknowledged state and the answers of all files against the
     /// models. `before` is the state before the last plan.
     pub fn check(&mut self, before: &State) -> State {
-        let state = self.w.state();
-        for (number, model) in &mut self.models {
-            model.check(&state.inodes[number], &state.files[number], &before.used);
-        }
+        let state = self.check_state(before);
         let numbers: Vec<_> = self.models.keys().copied().collect();
         for number in numbers {
             self.check_answers(number, state.files[&number].leaves <= 17);
@@ -338,34 +335,59 @@ where
         state
     }
 
-    /// Read the whole file in unaligned pieces, and walk its mapping.
-    pub fn check_answers(&mut self, number: u64, whole: bool) {
-        let model = self.models[&number].clone();
-        if model.size < 1 << 26 {
-            let mut offset = 0;
-            while offset < model.size {
-                let length = 40_000 + (offset % 7) as usize;
-                let bytes = self.read(number, offset, length).unwrap();
-                assert!(bytes == model.bytes(offset, length), "bytes at {offset}");
-                offset += bytes.len() as u64;
-            }
-            assert!(self.read(number, model.size, 9).unwrap().is_empty());
+    /// The first half of [`Self::check`].
+    pub fn check_state(&mut self, before: &State) -> State {
+        let state = self.w.state();
+        for (number, model) in &mut self.models {
+            model.check(&state.inodes[number], &state.files[number], &before.used);
         }
-        for (intent, limit) in [
-            (Intent::Read, model.size),
-            (Intent::Write, MAX_SIZE),
-            (Intent::Zero, MAX_SIZE),
-            (Intent::Report, MAX_SIZE),
-        ] {
-            let mut offset = 0;
-            loop {
-                let answer = self.map(number, offset, 1, intent).unwrap();
-                model.check_answer(offset, limit, &answer, whole);
-                if answer.kind == Kind::Eof {
+        state
+    }
+
+    /// Read the file and walk its mapping with each intent.
+    pub fn check_answers(&mut self, number: u64, whole: bool) {
+        self.check_reads(number);
+        for intent in [Intent::Read, Intent::Write, Intent::Zero, Intent::Report] {
+            self.check_map(number, whole, intent);
+        }
+    }
+
+    /// Read the file in unaligned pieces, all of it or, if it is mostly holes,
+    /// around its blocks.
+    pub fn check_reads(&mut self, number: u64) {
+        let model = self.models[&number].clone();
+        let sparse = model.size > (1 << 26).min((1 << 20) + ((model.slots.len() as u64) << 18));
+        let mut next = model.slots.keys();
+        let mut offset = 0;
+        while offset < model.size {
+            let length = 40_000 + (offset % 7) as usize;
+            let bytes = self.read(number, offset, length).unwrap();
+            assert!(bytes == model.bytes(offset, length), "bytes at {offset}");
+            offset += bytes.len() as u64;
+            if sparse {
+                let Some(at) = next.find(|at| (**at + 1) * BLOCK > offset) else {
                     break;
-                }
-                offset = answer.offset + answer.length;
+                };
+                offset = offset.max((at * BLOCK).saturating_sub(5_000));
             }
+        }
+        assert!(self.read(number, model.size, 9).unwrap().is_empty());
+    }
+
+    pub fn check_map(&mut self, number: u64, whole: bool, intent: Intent) {
+        let model = self.models[&number].clone();
+        let limit = match intent {
+            Intent::Read => model.size,
+            _ => MAX_SIZE,
+        };
+        let mut offset = 0;
+        loop {
+            let answer = self.map(number, offset, 1, intent).unwrap();
+            model.check_answer(offset, limit, &answer, whole);
+            if answer.kind == Kind::Eof {
+                break;
+            }
+            offset = answer.offset + answer.length;
         }
     }
 

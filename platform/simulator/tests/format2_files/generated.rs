@@ -222,7 +222,7 @@ fn several_operations_in_one_plan() {
 /// A mapping of any legal shape: leaves of one to eight items, nodes with one to
 /// four children, separators anywhere between two items. Items pass the end of
 /// their leaf's keys where a separator allows it.
-fn any_shape(rng: &mut Rng, level: u64, first_block: u64) -> (Shape, u64) {
+pub fn any_shape(rng: &mut Rng, level: u64, first_block: u64) -> (Shape, u64) {
     let mut logical = 0;
     let mut physical = first_block;
     let mut row = Vec::new();

@@ -142,3 +142,10 @@ path = "fuzz_targets/format2_tree_walk.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "format2_files"
+path = "fuzz_targets/format2_files.rs"
+test = false
+doc = false
+bench = false
