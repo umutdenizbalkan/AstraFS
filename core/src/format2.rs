@@ -30,6 +30,7 @@
 //! `doc/format2-journal.md` does the same for the formatter and the journal,
 //! and `doc/format2-trees.md` for views, trees and allocation.
 
+pub mod alloc;
 pub mod anchor;
 mod bytes;
 pub mod dir;
