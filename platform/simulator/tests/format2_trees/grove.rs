@@ -299,6 +299,21 @@ pub fn leaf<K: Kind>(ctx: &Context, address: u64, generation: u64, keys: &[u64])
     out
 }
 
+/// A mapping leaf with any items.
+pub fn mapping(ctx: &Context, address: u64, generation: u64, items: &[Item]) -> Block {
+    let (e, expect) = frame::<Extents>(ctx, address, 0, generation, Position::Unknown);
+    let items: Vec<_> = items
+        .iter()
+        .map(|item| ItemSpec {
+            item: *item,
+            digests: &[],
+        })
+        .collect();
+    let mut out = [0; 4096];
+    ExtentLeaf::encode(&e, &items, &expect, ctx, &mut out).unwrap();
+    out
+}
+
 pub fn node<K: Kind>(
     ctx: &Context,
     address: u64,

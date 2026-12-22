@@ -299,7 +299,8 @@ pub struct BlockClaim {
 pub(crate) struct Trail {
     root: (u64, u8),
     owner: Owner,
-    /// A key that leads to the block or the item.
+    /// The first key of the block, or the first logical block of the extent.
+    /// Not a separator, which a plan can move without touching the block.
     key: u64,
     /// The plan has staged a block of the path.
     staged: bool,
@@ -348,6 +349,10 @@ impl ExtentClaim {
     pub fn part(&self, offset: u32, blocks: u32) -> Option<Self> {
         let end = offset.checked_add(blocks)?;
         (blocks != 0 && end <= self.blocks).then(|| Self {
+            trail: Trail {
+                key: self.trail.key.saturating_add(offset.into()),
+                ..self.trail
+            },
             start: self.start + u64::from(offset),
             blocks,
             ..*self
@@ -397,11 +402,21 @@ impl Step {
         }
     }
 
-    const fn trail<K>(&self, root: &Root<K>) -> Trail {
+    /// Of the checked block in `page` with `count` keys.
+    fn trail<K: Tree>(&self, root: &Root<K>, page: &Block, count: u16) -> Trail {
+        let stride = if self.level > 0 {
+            NODE_STRIDE
+        } else {
+            K::STRIDE
+        };
         Trail {
             root: (root.address, root.level),
             owner: root.owner,
-            key: self.low,
+            key: if count > 0 {
+                key_at(page, stride, 0)
+            } else {
+                self.low
+            },
             staged: self.staged,
         }
     }
@@ -592,6 +607,9 @@ fn named<K: Tree, D: ReadBlocks>(
 }
 
 /// Whether the committed state, too, names `block` where the claim was found.
+/// A claimed block is not staged, so the committed tree has it with the same
+/// first key, if at all. An extent can have been split or joined, so the
+/// committed one that covers the same logical block decides.
 pub(crate) fn names_committed<D: ReadBlocks>(
     view: &mut View<'_, D>,
     claim: &Evidence<'_>,
@@ -603,8 +621,12 @@ pub(crate) fn names_committed<D: ReadBlocks>(
             let root = claim.trail.root::<Extents>();
             let staged = claim.trail.staged;
             source(view, &root, staged, page, |view, root, page| {
-                let found = lookup(view, root, claim.trail.key, page)?.item;
-                Ok(found.is_some_and(|i| {
+                let logical = claim.trail.key.saturating_add(block - claim.start);
+                let Some((envelope, index)) = floor(view, root, logical, page)? else {
+                    return Ok(false);
+                };
+                let item = Extents::item(page, &envelope, index, view.context());
+                Ok(item.is_some_and(|i| {
                     let item = i.item();
                     let end = item.physical + u64::from(item.blocks);
                     (item.physical..end).contains(&block)
@@ -708,7 +730,7 @@ pub fn lookup<'p, K: Tree, D: ReadBlocks>(
         let envelope = load::<K, D>(view, root, &mut step, page)?;
         *claim = Some(BlockClaim {
             stamp,
-            trail: step.trail(root),
+            trail: step.trail(root, page, envelope.count),
             envelope,
         });
         let count = usize::from(envelope.count);
@@ -729,6 +751,55 @@ pub fn lookup<'p, K: Tree, D: ReadBlocks>(
         step = step.child(page, count, i);
     }
     Ok(Lookup { item: None, path })
+}
+
+/// The leaf, now in `page`, and the index of the last item whose key is at
+/// most `key`. At most two paths, because no leaf below a node is empty.
+fn floor<K: Tree, D: ReadBlocks>(
+    view: &mut View<'_, D>,
+    root: &Root<K>,
+    mut key: u64,
+    page: &mut Block,
+) -> Result<Option<(Envelope, usize)>, ViewError<D::Error>> {
+    for _ in 0..2 {
+        let mut step = Step::root(root);
+        loop {
+            let envelope = load::<K, D>(view, root, &mut step, page)?;
+            let count = usize::from(envelope.count);
+            let leaf = step.level == 0;
+            let stride = if leaf { K::STRIDE } else { NODE_STRIDE };
+            let steps = &mut view.counts.steps;
+            let Some(i) = rank(page, stride, count, key, true, steps).checked_sub(1) else {
+                break;
+            };
+            if leaf {
+                return Ok(Some((envelope, i)));
+            }
+            step = step.child(page, count, i);
+        }
+        // Everything here is higher. The item before is left of this block.
+        let Some(before) = step.low.checked_sub(1) else {
+            break;
+        };
+        key = before;
+    }
+    Ok(None)
+}
+
+/// The first key and the end of the last item that starts at `key` or before.
+fn span<K: Tree, D: ReadBlocks>(
+    view: &mut View<'_, D>,
+    root: &Root<K>,
+    key: u64,
+    page: &mut Block,
+) -> Result<Option<(u64, u64)>, ViewError<D::Error>> {
+    let found = floor(view, root, key, page)?;
+    Ok(found.and_then(|(envelope, index)| {
+        let end = K::item(page, &envelope, index, view.context())
+            .as_ref()
+            .and_then(K::end)?;
+        Some((key_at(page, K::STRIDE, index), end))
+    }))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -820,9 +891,10 @@ impl<'b, K: Tree> Cursor<'b, K> {
         self.frames[..self.depth]
             .iter()
             .flatten()
-            .map(|f| BlockClaim {
+            .zip(self.pages.iter())
+            .map(|(f, page)| BlockClaim {
                 stamp: self.stamp,
-                trail: f.step.trail(&self.root),
+                trail: f.step.trail(&self.root, page, f.envelope.count),
                 envelope: f.envelope,
             })
     }
@@ -900,7 +972,7 @@ impl<'b, K: Tree> Cursor<'b, K> {
     }
 
     /// End the walk at an overlap, once its source is known. The committed
-    /// tree has it too if it has both items.
+    /// tree has it too if two of its items hold the first shared key.
     fn settle<D: ReadBlocks>(&mut self, view: &mut View<'_, D>) -> ViewError<D::Error> {
         let Some(Overlap {
             error,
@@ -914,14 +986,18 @@ impl<'b, K: Tree> Cursor<'b, K> {
         self.depth = 0;
         let page = &mut self.pages[0];
         let committed = source::<K, D>(view, &self.root, staged, page, |view, root, page| {
-            let end = lookup(view, root, first, page)?
-                .item
-                .as_ref()
-                .and_then(K::end);
-            if end.is_none_or(|end| end <= second) {
+            // The plan can have split, joined or moved either item, so the
+            // committed ones around their keys count.
+            let Some(b) = span(view, root, second, page)?.filter(|b| b.1 > second) else {
                 return Ok(false);
+            };
+            for key in [Some(first), b.0.checked_sub(1)].into_iter().flatten() {
+                let a = span(view, root, key, page)?;
+                if a.is_some_and(|a| a.0 != b.0 && a.1 > second) {
+                    return Ok(true);
+                }
             }
-            Ok(lookup(view, root, second, page)?.item.is_some())
+            Ok(false)
         });
         match committed {
             Ok(committed) => {
@@ -999,8 +1075,10 @@ impl Cursor<'_, Extents> {
         Some(ExtentClaim {
             stamp: self.stamp,
             trail: Trail {
+                root: (self.root.address, self.root.level),
+                owner: self.root.owner,
                 key: item.logical,
-                ..frame.step.trail(&self.root)
+                staged: frame.step.staged,
             },
             start: item.physical,
             blocks: item.blocks,

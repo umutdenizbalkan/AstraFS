@@ -11,7 +11,7 @@
 
 use crate::{
     desk::{Sheets, Writer, data, move_root, session, volume},
-    grove::{Kind, OWNER, leaf, node, owner, seal},
+    grove::{Kind, OWNER, extent, leaf, mapping, node, owner, seal},
     rig::{Heap, mutations},
 };
 use astrafs_core::{
@@ -23,10 +23,11 @@ use astrafs_core::{
         envelope::{Envelope, Expect, Generation, Magic, MagicRule, Owner, Position},
         inode::{InodeLeaf, InodeRecord, mode},
         journal::writer::{Clean, CommitOrder, Transaction, WriteError},
+        mapping::Item,
         mkfs::Integrity,
         tree::{
-            BlockClaim, Cursor, Extents, FileMap, Inodes, TreeError, extent_root, inode_root,
-            lookup,
+            BlockClaim, Cursor, ExtentClaim, Extents, FileMap, Inodes, TreeError, extent_root,
+            inode_root, lookup,
         },
         view::{View, ViewError},
     },
@@ -699,4 +700,437 @@ fn a_failed_read_leaves_the_source_open() {
         }
     }
     panic!("the search for the source does not end");
+}
+
+/// Part of an extent, with the physical blocks that belong to it.
+fn piece(key: u64, offset: u32, blocks: u32, ctx: &Context) -> Item {
+    let whole = extent(key, ctx);
+    Item {
+        logical: whole.logical + u64::from(offset),
+        physical: whole.physical + u64::from(offset),
+        blocks,
+        ..whole
+    }
+}
+
+/// The claim of the last block on the way to `key` in a plan's own tree.
+fn planned<K: Kind>(
+    view: &mut View<'_, Simulator>,
+    root: u64,
+    key: u64,
+    by_cursor: bool,
+) -> BlockClaim {
+    let root = K::root(root, 1);
+    let mut pages = [[0; 4096]; 2];
+    if by_cursor {
+        let mut cursor = Cursor::seek(view, &root, key, &mut pages).unwrap();
+        assert!(cursor.next(view).unwrap().is_some());
+        return cursor.path().last().unwrap();
+    }
+    let found = lookup(view, &root, key, &mut pages[0]).unwrap();
+    *found.path().last().unwrap()
+}
+
+/// The claim of the extent at or after `key` in a plan's own tree.
+fn planned_extent(view: &mut View<'_, Simulator>, ctx: &Context, key: u64) -> ExtentClaim {
+    let root = Extents::root(NODE, 1);
+    let mut pages = [[0; 4096]; 2];
+    let mut cursor = Cursor::seek(view, &root, key, &mut pages).unwrap();
+    assert_eq!(Extents::raw(&cursor.next(view).unwrap().unwrap()), key);
+    cursor.extent(ctx).unwrap()
+}
+
+/// The release found the block free and changed nothing.
+fn refused(result: Result<(), Failure>, plan: &Plan<'_, Heap>) {
+    assert!(
+        matches!(
+            result,
+            Err(PlanError::View(ViewError::Structure(e))) if e.field == Field::Bits
+        ),
+        "{result:?}"
+    );
+    assert!(plan.released().is_empty());
+}
+
+/// The bitmap calls the fixture's tree blocks free. A staged parent has moved
+/// the separator of a leaf that stays as it is, in either direction. The
+/// committed tree still names the leaf, so that is damage.
+#[test]
+fn moved_separators_do_not_hide_committed_blocks() {
+    let (image, ctx) = planted(&[10, 17], &[24, 40]);
+    for by_cursor in [false, true] {
+        for files in [false, true] {
+            // Committed separators: 50 for the inodes, 20 for the extents.
+            for low in if files { [18, 24] } else { [49, 77] } {
+                let mut sim = Simulator::reopen(image.clone());
+                session(&mut sim, &ctx, |sim, writer, ledger| {
+                    let mut sheets = Sheets::new(8, 1);
+                    let mut plan = ledger
+                        .begin(sim, writer, sheets.storage(), &need())
+                        .unwrap();
+                    let n = plan.sequence();
+                    let (old, parent) = if files {
+                        let entries = [(0, FIRST), (low, SECOND)];
+                        (
+                            claim::<Extents>(sim, writer, NODE, 10, 0),
+                            node::<Extents>(&ctx, NODE, 1, n, &entries),
+                        )
+                    } else {
+                        let entries = [(1, LOW), (low, HIGH)];
+                        (
+                            claim::<Inodes>(sim, writer, TOP, 1, 0),
+                            node::<Inodes>(&ctx, TOP, 1, n, &entries),
+                        )
+                    };
+                    let put: Result<(), Failure> = ledger.put(writer, &mut plan, &old, &parent);
+                    put.unwrap();
+                    let mut view = plan.view(sim, writer).unwrap();
+                    let (leaf, home) = if files {
+                        (planned::<Extents>(&mut view, NODE, 24, by_cursor), SECOND)
+                    } else {
+                        (planned::<Inodes>(&mut view, TOP, 77, by_cursor), HIGH)
+                    };
+                    assert_eq!(leaf.address(), home);
+                    refused(ledger.release_block(sim, writer, &mut plan, &leaf), &plan);
+                    ledger.abort(plan);
+                    stopped(sim, writer, ledger);
+                })
+                .unwrap();
+            }
+        }
+    }
+}
+
+/// A plan links a leaf in a free block, which the committed tree does not
+/// know. Only the plan is wrong, wherever the separator is.
+#[test]
+fn a_free_leaf_of_a_plan_stays_with_the_plan() {
+    let (image, ctx) = planted(&[10, 17], &[20, 40]);
+    for by_cursor in [false, true] {
+        for low in [49, 60, 80] {
+            let mut sim = Simulator::reopen(image.clone());
+            session(&mut sim, &ctx, |sim, writer, ledger| {
+                let record = InodeRecord {
+                    number: 80,
+                    ..find(&mut View::new(sim, writer), 1).unwrap().unwrap()
+                };
+                sim.write(1_100, &inodes(&ctx, 1_100, 2, &[record]))
+                    .unwrap();
+                let mut sheets = Sheets::new(8, 1);
+                let mut plan = ledger
+                    .begin(sim, writer, sheets.storage(), &need())
+                    .unwrap();
+                let old = claim::<Inodes>(sim, writer, TOP, 1, 0);
+                let entries = [(1, LOW), (low, 1_100)];
+                let parent = node::<Inodes>(&ctx, TOP, 1, plan.sequence(), &entries);
+                let put: Result<(), Failure> = ledger.put(writer, &mut plan, &old, &parent);
+                put.unwrap();
+                let mut view = plan.view(sim, writer).unwrap();
+                let leaf = planned::<Inodes>(&mut view, TOP, 80, by_cursor);
+                assert_eq!(leaf.address(), 1_100);
+                refused(ledger.release_block(sim, writer, &mut plan, &leaf), &plan);
+                ledger.abort(plan);
+                usable(sim, writer, ledger, &ctx, &[10, 17, 20, 40]);
+            })
+            .unwrap();
+        }
+    }
+}
+
+/// A plan has split, moved or lengthened extents of the committed tree, whose
+/// blocks the bitmap calls free. The release is damage exactly if a committed
+/// extent holds the first free block of the claim.
+#[test]
+fn split_extents_keep_their_committed_owner() {
+    let (image, ctx) = planted(&[10, 18], &[40]);
+    let p = |key, offset, blocks| piece(key, offset, blocks, &ctx);
+    let split = [p(10, 0, 1), p(10, 1, 2), p(18, 0, 3)];
+    let long = [p(10, 0, 5), p(18, 0, 3)];
+    let own = [p(10, 0, 3), p(14, 0, 3), p(18, 0, 3)];
+    // Leaves, separator, the claim's key, its part, and whose block it is.
+    type Case<'a> = (&'a [Item], &'a [Item], u64, u64, (u32, u32), bool);
+    let cases: [Case<'_>; 12] = [
+        (&split, &[p(40, 0, 3)], 20, 10, (0, 1), true),
+        (&split, &[p(40, 0, 3)], 20, 11, (0, 2), true),
+        (&split, &[p(40, 0, 3)], 20, 11, (0, 1), true),
+        (&split, &[p(40, 0, 3)], 20, 11, (1, 1), true),
+        // The second half has gone to the next leaf.
+        (
+            &split[..1],
+            &[p(10, 1, 2), p(18, 0, 3)],
+            11,
+            11,
+            (1, 1),
+            true,
+        ),
+        // The committed tree looks for 20 in the second leaf, and the extent
+        // that covers it is the last one of the first leaf.
+        (
+            &[p(10, 0, 3), p(18, 0, 2)],
+            &[p(18, 2, 1), p(40, 0, 3)],
+            20,
+            20,
+            (0, 1),
+            true,
+        ),
+        // Longer than at home: only the committed part is damage.
+        (&long, &[p(40, 0, 3)], 20, 10, (0, 5), true),
+        (&long, &[p(40, 0, 3)], 20, 10, (2, 1), true),
+        (&long, &[p(40, 0, 3)], 20, 10, (3, 2), false),
+        (&long, &[p(40, 0, 3)], 20, 10, (4, 1), false),
+        // An extent of the plan alone, whole and in part.
+        (&own, &[p(40, 0, 3)], 20, 14, (0, 3), false),
+        (&own, &[p(40, 0, 3)], 20, 14, (2, 1), false),
+    ];
+    for (n, (left, right, low, key, (offset, blocks), committed)) in cases.iter().enumerate() {
+        let mut sim = Simulator::reopen(image.clone());
+        session(&mut sim, &ctx, |sim, writer, ledger| {
+            let mut sheets = Sheets::new(8, 1);
+            let mut plan = ledger
+                .begin(sim, writer, sheets.storage(), &need())
+                .unwrap();
+            let g = plan.sequence();
+            let old = [
+                claim::<Extents>(sim, writer, NODE, 10, 0),
+                claim::<Extents>(sim, writer, NODE, 10, 1),
+                claim::<Extents>(sim, writer, NODE, 40, 1),
+            ];
+            let new = [
+                node::<Extents>(&ctx, NODE, 1, g, &[(0, FIRST), (*low, SECOND)]),
+                mapping(&ctx, FIRST, g, left),
+                mapping(&ctx, SECOND, g, right),
+            ];
+            for (old, new) in old.iter().zip(&new) {
+                let put: Result<(), Failure> = ledger.put(writer, &mut plan, old, new);
+                put.unwrap();
+            }
+            let mut view = plan.view(sim, writer).unwrap();
+            let whole = planned_extent(&mut view, &ctx, *key);
+            // A part of a part is the same place.
+            let part = whole.part(*offset, whole.blocks() - offset).unwrap();
+            let part = part.part(0, *blocks).unwrap();
+            let free = ledger.release_extent(sim, writer, &mut plan, &part);
+            refused(free, &plan);
+            assert_eq!(writer.is_stopped(), *committed, "case {n}");
+            ledger.abort(plan);
+            if *committed {
+                stopped(sim, writer, ledger);
+            } else {
+                usable(sim, writer, ledger, &ctx, &[10, 18, 40]);
+            }
+        })
+        .unwrap();
+    }
+}
+
+/// Two committed extents overlap, and a plan has split or joined them.
+/// Neither of its keys has to exist in the committed tree.
+#[test]
+fn split_extents_do_not_hide_a_committed_overlap() {
+    let (image, ctx) = planted(&[10, 18], &[20, 40]);
+    let p = |key, offset, blocks| piece(key, offset, blocks, &ctx);
+    let first = [p(10, 0, 3), p(18, 0, 1), p(18, 1, 2)];
+    let whole = [p(10, 0, 3), p(18, 0, 3)];
+    // As if joined with a block before it.
+    let earlier = Item {
+        logical: 17,
+        physical: extent(18, &ctx).physical - 1,
+        blocks: 4,
+        ..extent(18, &ctx)
+    };
+    let joined = [p(10, 0, 3), earlier];
+    let cases: [(&[Item], &[Item]); 4] = [
+        (&joined, &[p(20, 0, 3), p(40, 0, 3)]),
+        (&first, &[p(20, 0, 3), p(40, 0, 3)]),
+        (&whole, &[p(20, 0, 1), p(20, 1, 2), p(40, 0, 3)]),
+        (&first, &[p(20, 0, 1), p(20, 1, 2), p(40, 0, 3)]),
+    ];
+    for (left, right) in cases {
+        let mut sim = Simulator::reopen(image.clone());
+        session(&mut sim, &ctx, |sim, writer, ledger| {
+            let mut sheets = Sheets::new(8, 1);
+            let mut plan = ledger
+                .begin(sim, writer, sheets.storage(), &need())
+                .unwrap();
+            let g = plan.sequence();
+            for (key, home, items) in [(10, FIRST, left), (40, SECOND, right)] {
+                let old = claim::<Extents>(sim, writer, NODE, key, 1);
+                let block = mapping(&ctx, home, g, items);
+                let put: Result<(), Failure> = ledger.put(writer, &mut plan, &old, &block);
+                put.unwrap();
+            }
+            let found = scan(&mut plan.view(sim, writer).unwrap()).unwrap_err();
+            assert!(matches!(found.2, Problem::Overlap { .. }));
+            ledger.abort(plan);
+            stopped(sim, writer, ledger);
+        })
+        .unwrap();
+    }
+}
+
+/// An extent of a plan that starts one block before a committed one, as after
+/// a join. Its own first block is the plan's, the others are committed.
+#[test]
+fn joined_extents_are_judged_block_by_block() {
+    let (image, ctx) = planted(&[10, 18], &[40]);
+    let whole = extent(18, &ctx);
+    let joined = Item {
+        logical: 17,
+        physical: whole.physical - 1,
+        blocks: 4,
+        ..whole
+    };
+    // The claim's part, whether the bitmap has the first block, and whether
+    // the first free block is a committed one.
+    for ((offset, blocks), marked, committed) in [
+        ((0, 4), false, false),
+        ((0, 1), false, false),
+        ((1, 1), false, true),
+        ((3, 1), false, true),
+        ((0, 4), true, true),
+    ] {
+        let mut sim = Simulator::reopen(image.clone());
+        if marked {
+            let home = ctx.group.bitmap_start();
+            let bit = (joined.physical - ctx.group.start()) as usize;
+            let mut page = [0; 4096];
+            sim.read(home, &mut page).unwrap();
+            page[64 + bit / 8] |= 1 << (bit % 8);
+            seal(&mut page);
+            sim.write(home, &page).unwrap();
+        }
+        session(&mut sim, &ctx, |sim, writer, ledger| {
+            let mut sheets = Sheets::new(8, 1);
+            let mut plan = ledger
+                .begin(sim, writer, sheets.storage(), &need())
+                .unwrap();
+            let old = claim::<Extents>(sim, writer, NODE, 10, 1);
+            let block = mapping(
+                &ctx,
+                FIRST,
+                plan.sequence(),
+                &[piece(10, 0, 3, &ctx), joined],
+            );
+            let put: Result<(), Failure> = ledger.put(writer, &mut plan, &old, &block);
+            put.unwrap();
+            let claim = planned_extent(&mut plan.view(sim, writer).unwrap(), &ctx, 17);
+            let part = claim.part(offset, blocks).unwrap();
+            let free = ledger.release_extent(sim, writer, &mut plan, &part);
+            refused(free, &plan);
+            assert_eq!(writer.is_stopped(), committed, "{offset} {blocks} {marked}");
+            ledger.abort(plan);
+            if committed {
+                stopped(sim, writer, ledger);
+            } else {
+                usable(sim, writer, ledger, &ctx, &[10, 18, 40]);
+            }
+        })
+        .unwrap();
+    }
+}
+
+/// A long committed extent overlaps two others. A plan has removed the nearer
+/// one, and the overlap with the other stays damage.
+#[test]
+fn a_long_committed_overlap_is_found_past_a_removed_extent() {
+    let (image, ctx) = planted(&[10], &[20]);
+    let third = 563;
+    let long = Item {
+        blocks: 40,
+        ..extent(10, &ctx)
+    };
+    let mut sim = Simulator::reopen(image);
+    session(&mut sim, &ctx, |sim, writer, ledger| {
+        let n = writer.next_sequence().unwrap();
+        let first = mapping(&ctx, FIRST, n, &[long]);
+        let last = leaf::<Extents>(&ctx, third, n, &[40]);
+        let entries = [(0, FIRST), (20, SECOND), (40, third)];
+        let parent = node::<Extents>(&ctx, NODE, 1, n, &entries);
+        let transaction = Transaction {
+            images: &[(NODE, &parent), (FIRST, &first), (third, &last)],
+            data: &[],
+            freed: &[],
+            order: CommitOrder::TwoFlush,
+        };
+        writer.commit(sim, &transaction).unwrap();
+        let mut sheets = Sheets::new(8, 1);
+        let mut plan = ledger
+            .begin(sim, writer, sheets.storage(), &need())
+            .unwrap();
+        let old = claim::<Extents>(sim, writer, NODE, 10, 0);
+        let entries = [(0, FIRST), (40, third)];
+        let block = node::<Extents>(&ctx, NODE, 1, plan.sequence(), &entries);
+        let put: Result<(), Failure> = ledger.put(writer, &mut plan, &old, &block);
+        put.unwrap();
+        let found = scan(&mut plan.view(sim, writer).unwrap()).unwrap_err();
+        assert_eq!(found.0, Some(third));
+        assert!(matches!(found.2, Problem::Overlap { .. }));
+        ledger.abort(plan);
+        stopped(sim, writer, ledger);
+    })
+    .unwrap();
+}
+
+/// A read that fails while a release looks for the owner decides nothing.
+#[test]
+fn a_failed_read_leaves_the_owner_open() {
+    let (image, ctx) = planted(&[10, 18], &[40]);
+    let p = |key, offset, blocks| piece(key, offset, blocks, &ctx);
+    let left = [p(10, 0, 3), p(18, 0, 2)];
+    let right = [p(18, 2, 1), p(40, 0, 3)];
+    for extents in [false, true] {
+        let mut ended = false;
+        for skip in 0..40 {
+            let mut sim = Simulator::reopen(image.clone());
+            session(&mut sim, &ctx, |sim, writer, ledger| {
+                let mut sheets = Sheets::new(8, 1);
+                let mut plan = ledger
+                    .begin(sim, writer, sheets.storage(), &need())
+                    .unwrap();
+                let g = plan.sequence();
+                edit(sim, writer, ledger, &ctx, &mut plan, Unrelated::SameLeaf);
+                let old = [
+                    claim::<Extents>(sim, writer, NODE, 10, 0),
+                    claim::<Extents>(sim, writer, NODE, 10, 1),
+                    claim::<Extents>(sim, writer, NODE, 40, 1),
+                ];
+                let new = [
+                    node::<Extents>(&ctx, NODE, 1, g, &[(0, FIRST), (19, SECOND)]),
+                    mapping(&ctx, FIRST, g, &left),
+                    mapping(&ctx, SECOND, g, &right),
+                ];
+                for (old, new) in old.iter().zip(&new).take(if extents { 3 } else { 1 }) {
+                    let put: Result<(), Failure> = ledger.put(writer, &mut plan, old, new);
+                    put.unwrap();
+                }
+                let mut view = plan.view(sim, writer).unwrap();
+                let block = planned::<Extents>(&mut view, NODE, 40, true);
+                let extent = extents.then(|| planned_extent(&mut view, &ctx, 20));
+                let mut release = |sim: &mut Simulator, plan: &mut Plan<'_, Heap>| match &extent {
+                    Some(claim) => ledger.release_extent(sim, writer, plan, claim),
+                    None => ledger.release_block(sim, writer, plan, &block),
+                };
+                let from = sim.trace().len();
+                sim.inject_at(from + skip, Fault::Io(Edge::Before)).unwrap();
+                let first = release(sim, &mut plan);
+                if matches!(first, Err(PlanError::View(ViewError::Read { .. }))) {
+                    assert!(!writer.is_stopped() && plan.released().is_empty());
+                    refused(release(sim, &mut plan), &plan);
+                } else {
+                    refused(first, &plan);
+                    // The first read is the bitmap block.
+                    let reads = sim.trace().len() - from - 1;
+                    println!("COST,owner of a free block,extent {extents},{reads} reads");
+                    assert_eq!(skip, reads + 1);
+                    ended = true;
+                }
+                assert!(writer.is_stopped());
+            })
+            .unwrap();
+            if ended {
+                break;
+            }
+        }
+        assert!(ended);
+    }
 }
