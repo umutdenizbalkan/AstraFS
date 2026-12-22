@@ -269,9 +269,10 @@ CLEAN set, floors near `2^64 - 1`, a descriptor and an inode leaf outside
 their areas, empty orphan and extent leaves for the type checks, the kind-2
 sets of the precedence tests, tails at `c = 1` with CLEAN clear and set, and
 the images, descriptors and recovery tail of the history from format. It derives each value itself, including
-the C2 values that the review of these codecs reported: `0x9e11e26b` and `0x434ffad8`
-for the floor pair, `0x794911aa` for position 1027, and `0xd418fb8f`,
-`0x6be2ad1e` and `0x0eacf9bc` for the kind-2 sets. The later cases match
+the values that the review of these codecs reported: `0x9e11e26b` and `0x434ffad8`
+for the floor pair, `0x794911aa` for position 1027, and `0x6be2ad1e` and
+`0x0eacf9bc` for the descriptors of the kind-2 sets. The inode leaf of the
+kind-2 set with the bad digest has the C3 value `0xd418fb8f`. The later cases match
 these reported C2 values:
 
 | Case | C2 |
@@ -493,7 +494,7 @@ format 2 codecs.
 
 ## What META2b and META2c still need
 
-- **META2b:** format-2 `mkfs`; writing descriptors, images and tails in
+- **META2b** (done in the simulator, see [its record](format2-journal.md)): format-2 `mkfs`; writing descriptors, images and tails in
   both commit orders; the scan, the decision table and installation; the
   two recovery phases with the epoch and the floor; reading data-check
   blocks and verifying them with C8; the crash matrix; histories produced

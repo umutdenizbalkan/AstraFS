@@ -3566,7 +3566,9 @@ tests. No stage changes the default format until its guardrails pass.
    INTEGRITY1 constraints below or from a dependency reviewed under the
    [agent rules](AI_AGENT_RULES.md#rust-and-platform-boundaries). Crash
    matrix for metadata-only operations, data-check cases, the A1 restart
-   cases and the restart rules of 2026-12-21. Format-2 `mkfs`.
+   cases and the restart rules of 2026-12-21. Format-2 `mkfs`. The
+   [record](format2-journal.md) gives the results, the known limits and
+   four findings for review.
 3. **META2c: trees and data.** Inode, directory, mapping and orphan trees
    loaded on demand. Copy on write, unwritten blocks and the merging
    mapping query. FSCK for format 2. Linux mount behind an option. Remove

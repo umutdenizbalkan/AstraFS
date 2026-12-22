@@ -157,8 +157,9 @@ shutdown identifies the journal phase and warns about ambiguous commits.
 The [mainline track](roadmap.md#mainline-track) has its [fstests
 baseline](fstests1.md). The FORMAT1 implementation stages have begun:
 META2a's [provisional codecs](format2-codecs.md) encode and decode format 2
-blocks without mounting anything and await review, with three readings
-left for the owner. The owner accepted the
+blocks, and META2b adds a [formatter and journal 5](format2-journal.md) in
+the simulator, which await review. Nothing mounts format 2, and known
+journal damage cases stay open. The owner accepted the
 [checksum coverage](format1.md#checksum-coverage) correction and
 [amendment A1](format1.md#a1-review-follow-up) before this stage began.
 The [production roadmap](roadmap.md#production-roadmap)
@@ -223,6 +224,9 @@ cargo test --workspace
   structure to its tests, fuzz target and deferred checks, and record the
   goldens, the independent checker and three confirmed rules. The codecs
   mount nothing and freeze nothing.
+- [Format 2 mkfs and journal 5](format2-journal.md) record META2b: the
+  formatter, writer, checkpoint and recovery, their test coverage, costs,
+  memory, known Q6 and Q7 limits and findings for review.
 - [Format 2 restart model](format1-model.md) gives the assumptions,
   transitions, results and counterexamples of the small state model behind
   the replay rules of amendment A1, and its extension to the decided rules
