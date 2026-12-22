@@ -49,7 +49,8 @@ are merged. The owner confirmed their three
 [formatter and journal 5](format2-journal.md) are merged and run in the
 simulator. The owner confirmed their ring overlap and summary read rules on
 the same day. META2c.1 adds [tree traversal and group
-allocation](format2-trees.md) in the simulator. The owner accepted the
+allocation](format2-trees.md) in the simulator, and META2c.2 adds
+[inode and directory trees](format2-namespace.md). The owner accepted the
 [checksum coverage correction](format1.md#checksum-coverage) and
 [amendment A1](format1.md#a1-review-follow-up) on 2026-12-21, with R2 and
 F1 ([A1 decisions](format1.md#a1-decisions)). The format freeze still
@@ -376,7 +377,8 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   operation, FSCK, a mount and timing.
 - [x] Add the [`format2_tree_walk`](../fuzz/fuzz_targets/format2_tree_walk.rs)
   fuzz target for lookups, seeks and scans, and run it in CI.
-- [ ] Extend `format2_tree_walk` to names and parent walks with META2c.2.
+- [x] Extend [`format2_tree_walk`](../fuzz/fuzz_targets/format2_tree_walk.rs)
+  to names, listings and parent walks with META2c.2.
 - [x] Close the four findings of the first PR #46 review: promises rest on
   [counted bits](format2-trees.md#allocation), claims belong to
   [their view](../platform/simulator/tests/format2_trees/claims.rs), cut
@@ -401,9 +403,26 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
 - [ ] META2c.5: repair summary entries of untouched bitmap blocks offline,
   with a preview by default and an explicit apply.
 - [ ] Tune the [shares of the reserve](format2-trees.md#allocation) with the
-  needs that META2c.2 to META2c.4 measure.
-- [ ] META2c.2: inode and directory changes, split and merge, names and
-  parents.
+  needs that META2c.2 to META2c.4 measure. META2c.2
+  [measured](format2-namespace.md#reserve) names and trees. The shares are
+  unchanged.
+- [x] **AFS-META2c.2** — Add [tree changes](../core/src/format2/mutate.rs) with
+  splits, merges and root changes, [names](../core/src/format2/names.rs) with
+  buckets, cookies and parent walks, and the
+  [operations](../core/src/format2/namespace.rs) create, mkdir, link, unlink,
+  rmdir and rename inside one group. The [record](format2-namespace.md#tests)
+  maps each requirement to its
+  [test](../platform/simulator/tests/format2_names.rs). It verifies that inode
+  and directory roots split in one transaction, that a directory moves
+  atomically, more than 1,024 live files against a model, and recovery from
+  the device alone after power loss and device errors in representative
+  operations. It excludes file data, open files without a name, FSCK, a mount,
+  operations across groups and timing.
+- [ ] Review the [bound on freed blocks](format2-namespace.md#budgets) of a
+  deletion. `format1.md` says `h`, and a counterexample frees `2h - 2`. The
+  image limits hold.
+- [ ] Reuse the first walk of a name and a record inside one operation
+  ([repeated work](format2-namespace.md#costs)), if the Linux path shows a need.
 - [ ] META2c.3: file mappings, copy on write, unwritten blocks, tails and
   merging queries.
 - [ ] META2c.3: find the committed owner of an extent that a plan has moved to

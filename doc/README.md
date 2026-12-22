@@ -159,7 +159,8 @@ baseline](fstests1.md). The FORMAT1 implementation stages have begun:
 META2a's [provisional codecs](format2-codecs.md) encode and decode format 2
 blocks, and META2b adds a [formatter and journal 5](format2-journal.md) in
 the simulator. META2c.1 adds [tree traversal and group
-allocation](format2-trees.md). Nothing mounts format 2, and known
+allocation](format2-trees.md), and META2c.2 adds [inode and directory
+trees](format2-namespace.md) that grow and shrink. Nothing mounts format 2, and known
 journal damage cases stay open. The owner accepted the
 [checksum coverage](format1.md#checksum-coverage) correction and
 [amendment A1](format1.md#a1-review-follow-up) before this stage began.
@@ -231,6 +232,9 @@ cargo test --workspace
 - [Format 2 tree traversal and allocation](format2-trees.md) records
   META2c.1: the coherent view, the walks, the allocator's rules, their
   tests, costs and limits, and the open points for review.
+- [Format 2 inode and directory trees](format2-namespace.md) record
+  META2c.2: splits and merges, the namespace operations, their budgets,
+  tests, costs and the points for review.
 - [Format 2 restart model](format1-model.md) gives the assumptions,
   transitions, results and counterexamples of the small state model behind
   the replay rules of amendment A1, and its extension to the decided rules
@@ -294,7 +298,7 @@ keeps nightly instrumentation separate.
 | --- | --- | --- |
 | `core/` | device, checksum, header, volume, allocator, btree, inode, directory, file extents, transaction, journal, recovery, header repair, file operations, paged catalog, incremental updates, shared positional reads, storage groups, offline diagnosis and repair; [provisional format 2 codecs](format2-codecs.md) | [format 2](format1.md): dynamic metadata, data digests, POSIX attributes; later snapshots |
 | `platform/` | simulator, Linux file images, FUSE read workers, parallel group writers, [performance experiments](../platform/linux/examples/perf/main.rs), [read handoff comparison](../platform/linux/examples/read1/main.rs) | yarm |
-| `fuzz/` | header, compact and paged catalogs, recovery, incremental publication, grouped repair, format 2 codecs | format 2 tree walks, broader metadata graphs |
+| `fuzz/` | header, compact and paged catalogs, recovery, incremental publication, grouped repair, format 2 codecs, tree walks and names | broader metadata graphs |
 | Management | [Unified image CLI](../platform/linux/src/cli.rs), `astrafs-linux` compatibility and [Linux helpers](management.md#compatibility-gate) | device and boot qualification |
 | `tests/` | File, metadata, tree, allocator, crash, corruption, group isolation and concurrent reader and writer tests | sustained pressure and cancellation |
 

@@ -504,7 +504,10 @@ format 2 codecs.
 - **META2c.1** (done in the simulator, see [its record](format2-trees.md)):
   tree loading and traversal with child levels and key ranges, block
   allocation, and the `format2_tree_walk` fuzz target.
-- **Rest of META2c:** link counts, directory sizes, parents and reachability; orphan
+- **META2c.2** (done in the simulator, see [its record](format2-namespace.md)):
+  link counts, directory sizes and parents kept by real operations, and the
+  checks between trees on their way.
+- **Rest of META2c:** a full check of the same rules and of reachability; orphan
   processing; ownership of every block against the bitmap; summary rebuild;
   FSCK for format 2.
 - **Outside META2:** the Q6 mechanism and the Q7 fallback policy, hybrid
