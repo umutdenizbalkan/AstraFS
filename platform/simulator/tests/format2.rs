@@ -27,6 +27,8 @@ mod overlap;
 mod preflight;
 #[path = "format2/replay.rs"]
 mod replay;
+#[path = "format2/reservation.rs"]
+mod reservation;
 #[path = "format2/resources.rs"]
 mod resources;
 #[path = "format2/restart.rs"]

@@ -407,7 +407,7 @@ fn account(name: &str, memory: &Memory, usage: &Usage) -> u64 {
 
 /// Any number of transactions, and up to 93 damaged blocks. Chosen from the
 /// limit and the ring length alone.
-const ANY_RING: Split = Split {
+pub const ANY_RING: Split = Split {
     pages: 507,
     images: 507,
     transactions: 255,
@@ -415,14 +415,14 @@ const ANY_RING: Split = Split {
 };
 
 /// The other end: every damage report, and up to 210 transactions.
-const ANY_DAMAGE: Split = Split {
+pub const ANY_DAMAGE: Split = Split {
     pages: 505,
     images: 505,
     transactions: 210,
     damage: 510,
 };
 
-fn resource(image: &Image, ctx: &Context, memory: &mut Memory) -> ResourceError {
+pub fn resource(image: &Image, ctx: &Context, memory: &mut Memory) -> ResourceError {
     let mut sim = Simulator::reopen(image.clone());
     let result = recover(&mut sim, ctx, &mut memory.storage());
     ring_reads(sim.trace(), ctx);
