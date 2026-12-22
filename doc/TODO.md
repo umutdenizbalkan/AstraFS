@@ -383,6 +383,11 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   searches [go on](../platform/simulator/tests/format2_trees/search.rs) where
   they stopped, and damage that only a plan has staged does not stop the
   group.
+- [x] Close the three findings of the second PR #46 review: the
+  [source of a failed check](format2-trees.md#source-of-a-failed-check) is
+  looked up in the committed tree instead of guessed from the error
+  ([tests](../platform/simulator/tests/format2_trees/source.rs)), and a plan
+  that ends without a run leaves the searches of other plans alone.
 - [x] Owner decision on summary repair, given on 2026-12-22: online checking
   is read-only ([rule](format2-trees.md#summary-damage)).
 - [ ] META2c.5: repair summary entries of untouched bitmap blocks offline,

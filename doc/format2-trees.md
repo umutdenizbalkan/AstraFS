@@ -55,20 +55,43 @@ A `View` takes each block from the first of these that has it:
   answer. A metadata error on the committed state stops later commits and
   checkpoints of that group and leaves reads and other groups alone.
   `GroupWriter::is_stopped` reports both.
-- Damage that a plan's own edits can explain does not stop the group. This
-  covers a staged block, a block that does not fit below a staged parent, and
-  an overlap with a staged leaf on either side. The plan's walk still
-  returns the error. A broken checksum in a committed block stops the group
-  under any parent. After a plan has staged the anchor, its view blames the
-  plan for the inode and orphan trees. After it has staged an inode leaf, it
-  does so for all directory and mapping trees. A walk of the committed state
-  still judges those trees fully.
+- A failed check in a plan's view stops the group only if the committed
+  state fails without the plan, see [below](#source-of-a-failed-check).
 - A cursor and a claim carry the state they were made in. A claim from the
   committed state holds for every plan on that state until the next commit,
   whatever the plans edit. A claim from a plan's view holds only for that
   plan, and only until its next edit. Elsewhere it is refused as `Stale`, and
   the plan that receives it stays unchanged. The part of an extent claim
   follows the same rule.
+
+### Source of a failed check
+
+A plan's view compares staged blocks with committed ones. The kind of the
+error does not tell which side is wrong: a staged parent with a wrong level
+makes a sound inode leaf fail its checksum, and a damaged inode record fails
+C4 below an unrelated staged anchor. So the committed state is asked:
+
+1. A staged block took part if it is on the path to either side of the
+   comparison, or if the tree's root is no longer the one that the committed
+   anchor or inode names. If none did, the error is damage.
+2. Otherwise the same place is read in the committed tree, from its
+   committed root and without the plan. For a block these are the paths to
+   both ends of its interval and to its first two keys. For an overlap they
+   are the two items. For a claim on a free block it is the path that would
+   name that block.
+3. If the committed tree fails there, or has the same overlap or name, the
+   group stops. If it is sound, only the plan is wrong. The caller gets the
+   same error in both cases and has to abort the plan.
+
+All codec checks and checksum coverages stay as they are. Without a plan
+nothing is read again. With one the search reads at most 50 blocks for a
+block error and 34 for an overlap at the greatest height, and only after a
+failed check. A failed read during the search decides nothing: the error is
+the read error, and the same cursor or a repeated lookup asks again.
+
+This judges the places above, not the whole tree. A damaged block that a plan
+has linked at an unrelated place, and whose own first keys are damaged too,
+is not blamed on the group until a walk of the committed state reaches it.
 
 ## Traversal
 
@@ -135,8 +158,8 @@ block at most three times and checks each pinned bitmap block once more. The
 number of calls is that work divided by the limit, rounded up.
 
 The position is dropped when the request changes, when the plan changes, when
-any plan takes or gives back a run, and at a commit or checkpoint. Searches
-of other plans do not disturb it. A failed read keeps it.
+any plan takes or gives back a run, and at a commit or checkpoint. Other plans
+that begin, search or abort without holding a run do not disturb it. A failed read keeps it.
 
 **Refusals.**
 
@@ -213,8 +236,8 @@ answer.
 
 ## Tests
 
-[format2_trees.rs](../platform/simulator/tests/format2_trees.rs) has 62
-tests in seven modules.
+[format2_trees.rs](../platform/simulator/tests/format2_trees.rs) has 71
+tests in eight modules.
 
 | Requirement | Tests |
 | --- | --- |
@@ -231,7 +254,8 @@ tests in seven modules.
 | Promises against the reserve with a wrong summary, competing plans, failed joins | allocate: `a_wrong_summary_cannot_open_the_reserve`, `promises_read_little_of_a_large_group` |
 | Searches with small work limits against unrestricted ones, and what drops their progress | [search](../platform/simulator/tests/format2_trees/search.rs) |
 | Claims of two plans, after an edit and after a commit | [claims](../platform/simulator/tests/format2_trees/claims.rs): `claims_belong_to_their_view` |
-| Staged and committed damage told apart | claims: `staged_damage_stays_with_the_plan`, `committed_overlaps_stop_the_group`, `a_staged_parent_does_not_hide_broken_homes` |
+| N3, wrong levels, wrong links and overlaps, each with its source | [source](../platform/simulator/tests/format2_trees/source.rs) |
+| Staged and committed damage told apart | claims: `free_extents_are_judged_by_who_names_them`, `staged_damage_stays_with_the_plan`, `committed_overlaps_stop_the_group`, `a_staged_parent_does_not_hide_broken_homes` |
 | Boundaries at 32,224 and 1,007, wrong hints, reserve, limits, releases, holds, memory | [allocate](../platform/simulator/tests/format2_trees/allocate.rs) |
 
 **Fixtures and real operations.** The trees of `walk` are built by
@@ -263,14 +287,22 @@ reduce.
 | Fault | Failing tests |
 | --- | --- |
 | Drop the inherited upper bound | 2: `reference_a_inherited_interval`, `a_bad_pin_does_not_expose_its_home` |
-| Prefer the home over a pin | 22, among them both reference tests with commits and the three model tests |
-| Promise space from the summary | 5 in allocate, among them `a_wrong_summary_cannot_open_the_reserve` |
+| Prefer the home over a pin | 23, among them both reference tests with commits and the three model tests |
+| Promise space from the summary | 6, five of them in allocate, among them `a_wrong_summary_cannot_open_the_reserve` |
 | Do not move the count along with a commit | 4, among them two model tests |
 | Accept a claim from any plan's view | `claims_belong_to_their_view` |
-| Forget the position of a search | 6, five of them in search |
+| Forget the position of a search | 8, seven of them in search |
 | Keep the position when the state changes | `saved_progress_follows_the_state` |
-| Blame every overlap on the group, or look only at its second leaf | `staged_damage_stays_with_the_plan` |
-| Blame no overlap on the group | `committed_overlaps_stop_the_group` |
+| Blame every failed check on the group | 6 in source and claims |
+| Blame none that a staged edit is near | 7 in source and claims |
+| Decide by the kind of error, as before the second review | 3 in source |
+| Look only at the first leaf of an overlap | `an_overlap_from_the_right_leaf_alone_stays_with_the_plan` |
+| Look only at its second leaf | 2, among them `staged_damage_stays_with_the_plan` |
+| Look only at the ends of a block's interval | `a_wider_interval_does_not_hide_damage` |
+| Ignore that the plan names another root | 2 in source |
+| Always blame the group for a claim on a free block | `free_extents_are_judged_by_who_names_them` |
+| Every abort drops the progress of other searches | `empty_plans_do_not_disturb_a_search` |
+| No abort drops it | `saved_progress_follows_the_state` |
 | Ignore a device failure on cached reads | 3 in moves |
 | Ignore live images for file data | 2: `data_check_commits_hold_their_blocks`, `reference_b_views_and_costs` |
 
@@ -287,6 +319,7 @@ Counts from the tests, not times.
 | Later promise there | The anchor for `begin`, nothing for `join`, until more blocks must be counted |
 | Later allocation | At most 1 summary and 1 bitmap read when the nearest hint is right |
 | Entry says 0 free, wrongly | The search read becomes a fallback read |
+| Source of a failed check in a plan's view, two-level trees | 8 reads for an overlap, 9 for a wrong level from the parent. None without a plan |
 | Checkpoint after reference B | 7 writes, 3 flushes, 1 read |
 | Recovery of reference B, six images | 9 writes, 4 flushes |
 | Commit of 250 images | 251 writes, 1 flush |
@@ -342,12 +375,12 @@ for META2c.2.
 | --- | --- |
 | `cargo fmt --check`, workspace and fuzz | Pass |
 | Clippy with `-D warnings`, workspace and fuzz, CI toolchain 1.100.0 | Pass |
-| `cargo test --workspace --locked` | 474 passed, 0 failed, 35 ignored. The last added test ran separately in debug and release. The ignored tests need `/dev/fuse`, host tools or a large disposable image |
-| New tests in release | 62 passed |
+| `cargo test --workspace --locked` | 484 passed, 0 failed, 35 ignored. The ignored tests need `/dev/fuse`, host tools or a large disposable image |
+| New tests in release | 71 passed |
 | Format 2 codec, journal and device tests in release | Pass |
-| i686 in release: codecs, journal, new tests | 77, 78 and 62 passed |
+| i686 in release: codecs, journal, new tests | 77, 78 and 71 passed |
 | Core without default features, three no-OS builds, API docs with `-D warnings` | Pass |
 | Comparison of the 71 dumped blocks | Pass |
 | All 17 fuzz targets, 4,096 runs with the CI flags | Pass |
-| `format2_tree_walk`, 30,000 runs with seed 103 | Pass. Seeds 101 and 102 passed 60,000 runs each before the review fixes |
+| `format2_tree_walk`, 8,000 runs with seed 104 | Pass. Before the second review's fixes seed 103 passed 30,000 runs, and before the first review's seeds 101 and 102 passed 60,000 each |
 | Relative links in `doc/`, `git diff --check` | Pass |
