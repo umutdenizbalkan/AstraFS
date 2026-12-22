@@ -388,6 +388,10 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   looked up in the committed tree instead of guessed from the error
   ([tests](../platform/simulator/tests/format2_trees/source.rs)), and a plan
   that ends without a run leaves the searches of other plans alone.
+- [x] Close the finding of the third PR #46 review: a claim on a free block
+  finds its [committed owner](format2-trees.md#source-of-a-failed-check) also
+  after a plan has moved separators or split extents
+  ([tests](../platform/simulator/tests/format2_trees/source.rs)).
 - [x] Owner decision on summary repair, given on 2026-12-22: online checking
   is read-only ([rule](format2-trees.md#summary-damage)).
 - [ ] META2c.5: repair summary entries of untouched bitmap blocks offline,
