@@ -22,7 +22,7 @@ use super::{
     alloc::{Allocator, Mark, Need, Operation, Plan, PlanError, Purpose},
     anchor::Anchor,
     dir::MAX_NAME,
-    envelope::MAX_INODE,
+    envelope::{MAX_INODE, Owner},
     error::{Error, Field, Problem, Structure},
     inode::{FileType, InodeLeaf, InodeRecord, RECORD, Timestamp, fork, mode},
     journal::{
@@ -31,11 +31,13 @@ use super::{
     },
     mutate::{Change, Editor, Pool, PrepareError, Ready, Workspace, most_released},
     names::{
-        Entry, InodeId, Judged, NameError, ROOT_INODE, Slot, check_name, directory, find, inode,
-        is_below, is_empty, judge, live_directory, probe, record_error, sound_directory, target,
+        Entry, InodeId, Judged, NameError, ROOT_INODE, Slot, blame, check_name, check_next_inode,
+        check_twins, directory, find, inode, is_below, is_empty, judge, live_directory,
+        next_inode_error, probe, record_error, recount_directory, recount_inodes, sound_directory,
+        target,
     },
-    tree::{Directory, Root, descend, directory_root, inode_root, owner_of},
-    view::{Counts, ViewError},
+    tree::{Directory, Root, Stop, descend, directory_root, inode_root, owner_of},
+    view::{Counts, View, ViewError},
 };
 use crate::ReadBlocks;
 
@@ -279,18 +281,35 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editing<'_, '_, '_, '_
     }
 
     /// Two numbers that must agree do not. Operations keep them in step, so
-    /// the committed state is wrong unless the caller has staged blocks itself.
-    fn damaged(&self, error: Error) -> NameError<D::Error> {
+    /// the committed state is wrong, unless the caller has staged something
+    /// itself. Then `ask` has to find the damage in the committed state. It
+    /// may use all working pages.
+    fn damaged(
+        &mut self,
+        error: Error,
+        ask: impl FnOnce(&mut View<'_, D>, &mut Workspace) -> Outcome<Judged<()>, D>,
+    ) -> NameError<D::Error> {
         if self.plan.consistent() {
             self.writer.fault();
+            return ViewError::Structure(error).into();
         }
-        ViewError::Structure(error).into()
+        self.look(|view, work| blame(view, error, |view| ask(view, work)))
     }
 
-    /// Change an inode record in place.
+    /// An inode that was there a moment ago is not.
+    fn lost(&mut self, number: u64) -> NameError<D::Error> {
+        self.damaged(missing(number), |view, work| {
+            Ok(inode(view, number, &mut work.near)?.map_or(Err(missing(number)), |_| Ok(())))
+        })
+    }
+
+    /// Change an inode record in place. A change that a directory's numbers do
+    /// not allow is held against its tree. `child` may be a subdirectory that
+    /// shows a link.
     fn update(
         &mut self,
         number: u64,
+        child: Option<u64>,
         change: impl FnOnce(&mut InodeRecord) -> Judged<()>,
     ) -> Outcome<(), D> {
         let root = inode_root(self.plan.anchor());
@@ -300,12 +319,20 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editing<'_, '_, '_, '_
             InodeLeaf::checked(page, &l.envelope).record(l.index)
         });
         let Some(mut record) = record else {
-            return Err(self.damaged(missing(number)));
+            return Err(self.lost(number));
         };
-        change(&mut record).map_err(|e| self.damaged(e))?;
+        if let Err(error) = change(&mut record) {
+            return Err(self.damaged(error, |view, work| {
+                recount_directory(view, number, child, work)
+            }));
+        }
         let mut body = [0; RECORD];
         record.write(&mut body);
-        let ready = Ready { path, fresh: 0 };
+        let ready = Ready {
+            path,
+            fresh: 0,
+            too_high: false,
+        };
         self.insert(0, &root, &ready, number, &body, &mut Pool::default())?;
         Ok(())
     }
@@ -321,11 +348,11 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editing<'_, '_, '_, '_
     fn remove_inode(&mut self, number: u64, directories: u64) -> Outcome<(), D> {
         let root = inode_root(self.plan.anchor());
         let Some(change) = self.remove(0, &root, number)? else {
-            return Err(self.damaged(missing(number)));
+            return Err(self.lost(number));
         };
         // The root directory never goes, so the tree keeps a block.
         let Some((address, level)) = change.root else {
-            return Err(self.damaged(missing(ROOT_INODE)));
+            return Err(self.lost(ROOT_INODE));
         };
         self.set_anchor(|a| {
             a.inode_root = address;
@@ -335,8 +362,8 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editing<'_, '_, '_, '_
         })
     }
 
-    /// Whether the anchor can count an inode out again.
-    fn check_counts(&self, directories: u64) -> Outcome<(), D> {
+    /// Whether the anchor can count the inode `number` out again.
+    fn check_counts(&mut self, number: u64, directories: u64) -> Outcome<(), D> {
         let anchor = self.plan.anchor();
         if anchor.inodes < 2 || anchor.directories <= directories {
             let problem = Problem::Range {
@@ -345,22 +372,31 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editing<'_, '_, '_, '_
                 actual: anchor.inodes.min(anchor.directories),
             };
             let error = Error::new(Structure::Anchor, Field::Inodes, problem);
-            return Err(self.damaged(error));
+            let ask =
+                |view: &mut View<'_, D>, work: &mut Workspace| recount_inodes(view, number, work);
+            return Err(self.damaged(error, ask));
         }
         Ok(())
     }
 
     fn remove_entry(&mut self, root: &Root<Directory>, key: u64) -> Outcome<Change, D> {
-        self.remove(1, root, key)?.ok_or_else(|| {
-            let problem = Problem::Unknown { value: key };
-            self.damaged(Error::new(Structure::DirEntry, Field::Key, problem))
-        })
+        if let Some(change) = self.remove(1, root, key)? {
+            return Ok(change);
+        }
+        // The bucket search of this operation has found it.
+        let problem = Problem::Unknown { value: key };
+        let error = Error::new(Structure::DirEntry, Field::Key, problem);
+        let owner = root.owner();
+        Err(self.damaged(error, |view, work| match owner {
+            Owner::Inode { number, .. } => recount_directory(view, number, None, work),
+            _ => Ok(Ok(())),
+        }))
     }
 
     /// The end of an unlinked file: one link less, or no inode.
     fn drop_link(&mut self, record: &InodeRecord, now: Timestamp) -> Outcome<(), D> {
         if record.links > 1 {
-            return self.update(record.number, |r| {
+            return self.update(record.number, None, |r| {
                 r.links -= 1;
                 r.stamp(now, false);
                 Ok(())
@@ -440,11 +476,9 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
         let inodes = inode_root(&anchor);
         let of_inode = e.prepare(0, Some(&inodes), number, RECORD)?;
         let place = of_inode.path.leaf();
-        if !place.is_some_and(|l| l.at_right_edge() && !l.exact && l.index == l.count()) {
+        if !place.is_some_and(Stop::is_end) {
             // The counter lies above every inode of the tree.
-            let problem = Problem::Unknown { value: number };
-            let error = Error::new(Structure::Anchor, Field::NextInode, problem);
-            return Err(e.damaged(error));
+            return Err(e.damaged(next_inode_error(number), check_next_inode));
         }
         let (root, exists) = tree_of(&dir);
         let kind = if is_dir {
@@ -488,7 +522,7 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
                 a.directories += u64::from(is_dir);
             })?;
             let named = e.insert(1, &root, &of_name, key, payload.get(), &mut pools[1])?;
-            e.update(parent, |dir| {
+            e.update(parent, None, |dir| {
                 dir.stamp(now, true);
                 dir.relink(i32::from(is_dir))?;
                 dir.follow(&named)
@@ -542,12 +576,12 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
         let (mark, mut pools) = e.reserve(Operation::Link, Purpose::Ordinary, 0, wanted)?;
         let result = (|| {
             let named = e.insert(1, &root, &ready, key, payload.get(), &mut pools[1])?;
-            e.update(file, |r| {
+            e.update(file, None, |r| {
                 r.links += 1;
                 r.stamp(now, false);
                 Ok(())
             })?;
-            e.update(parent, |dir| {
+            e.update(parent, None, |dir| {
                 dir.stamp(now, true);
                 dir.follow(&named)
             })
@@ -615,7 +649,7 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
         let last = is_dir || record.links == 1;
         if last {
             check_disposable(&record, is_open)?;
-            e.check_counts(u64::from(is_dir))?;
+            e.check_counts(record.number, u64::from(is_dir))?;
         }
         let (root, _) = tree_of(&dir);
         let inodes = if last {
@@ -632,7 +666,7 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
         )?;
         let result = (|| {
             let named = e.remove_entry(&root, entry.key)?;
-            e.update(parent, |dir| {
+            e.update(parent, Some(record.number), |dir| {
                 dir.stamp(now, true);
                 dir.relink(-i32::from(is_dir))?;
                 dir.follow(&named)
@@ -687,9 +721,20 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
         if taken && !replace {
             return Err(NameError::Exists);
         }
-        if let Slot::Found(found) = slot
+        // The new name has to fit its inode, also if nothing will change.
+        let target = if taken {
+            Some(e.resolve(to, new)?)
+        } else {
+            None
+        };
+        if let Some(Resolved { entry: found, .. }) = &target
             && found.inode == entry.inode
         {
+            let one = (from, entry.key) == (to, found.key);
+            if !one && (is_dir || moved.links < 2) {
+                let places = [(from, old), (to, new)];
+                e.look(|view, work| judge(view, |view| check_twins(view, places, work)))?;
+            }
             return Ok(Renamed::Unchanged);
         }
         if is_dir && !same && e.look(|v, w| is_below(v, to, moved.number, &mut w.near))? {
@@ -699,12 +744,12 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
         // What gives way.
         let mut victim = None;
         let mut gone = false;
-        if taken {
-            let Resolved {
-                entry: found,
-                inode: record,
-                ..
-            } = e.resolve(to, new)?;
+        if let Some(Resolved {
+            entry: found,
+            inode: record,
+            ..
+        }) = target
+        {
             if record.number == ROOT_INODE {
                 return Err(NameError::Root);
             }
@@ -717,7 +762,7 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
             gone = is_dir || record.links == 1;
             if gone {
                 check_disposable(&record, is_open)?;
-                e.check_counts(u64::from(is_dir))?;
+                e.check_counts(record.number, u64::from(is_dir))?;
             }
             victim = Some((found, record));
         }
@@ -736,14 +781,17 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
         let (old_root, _) = tree_of(&source);
         let (new_root, exists) = tree_of(&into);
         let payload = Payload::new(moved.number, entry.kind, new);
-        let ready = e.prepare(1, exists.then_some(&new_root), key, payload.length);
+        let ready = e.measure(1, exists.then_some(&new_root), key, payload.length)?;
         // In one directory the old entry can leave its place to the new one,
         // even if both together would not fit.
-        let spare = match &ready {
-            Ok(ready) if same => e.spare::<Directory>(1, ready, entry.key, payload.length),
-            _ => None,
+        let spare = if same {
+            e.spare::<Directory>(1, &ready, entry.key, payload.length)
+        } else {
+            None
         };
-        let ready = ready?;
+        if spare.is_none() && ready.too_high {
+            return Err(NameError::Height);
+        }
         let fresh = if spare.is_some() { 0 } else { ready.fresh };
         let near = e.plan.anchor().inode_root;
         let goal = ready.path.leaf().map_or(near, |l| l.envelope.address);
@@ -781,24 +829,24 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
                     added: arrived.added,
                     removed: left.map_or(0, |l| l.removed),
                 };
-                e.update(from, |dir| {
+                e.update(from, Some(moved.number), |dir| {
                     dir.stamp(now, true);
                     dir.relink(loses + wins)?;
                     dir.follow(&all)
                 })?;
             } else {
-                e.update(from, |dir| {
+                e.update(from, Some(moved.number), |dir| {
                     dir.stamp(now, true);
                     dir.relink(loses)?;
                     left.map_or(Ok(()), |left| dir.follow(&left))
                 })?;
-                e.update(to, |dir| {
+                e.update(to, None, |dir| {
                     dir.stamp(now, true);
                     dir.relink(wins)?;
                     dir.follow(&arrived)
                 })?;
             }
-            e.update(moved.number, |r| {
+            e.update(moved.number, None, |r| {
                 r.stamp(now, false);
                 if is_dir {
                     r.type_word = to;
@@ -818,7 +866,7 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
 
 impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editing<'_, '_, '_, '_, '_, D, P, Q> {
     /// A directory without entries that counts no subdirectory either.
-    fn check_empty(&self, record: &InodeRecord) -> Outcome<(), D> {
+    fn check_empty(&mut self, record: &InodeRecord) -> Outcome<(), D> {
         if !is_empty(record) {
             return Err(NameError::NotEmpty);
         }
@@ -827,7 +875,10 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editing<'_, '_, '_, '_
                 expected: 2,
                 actual: record.links.into(),
             };
-            return Err(self.damaged(record_error(Field::LinkCount, problem)));
+            let error = record_error(Field::LinkCount, problem);
+            return Err(self.damaged(error, |view, work| {
+                recount_directory(view, record.number, None, work)
+            }));
         }
         Ok(())
     }

@@ -51,7 +51,7 @@ fn files(plant: &Plant, names: Vec<Vec<u8>>, inode: impl Fn(usize) -> u64) -> Ve
 
 /// Both trees have `level` levels of nodes, and every block on the way of the
 /// next creation is full.
-fn full_paths(level: u8) -> (astrafs_simulator::Image, Context, Vec<u8>) {
+pub fn full_paths(level: u8) -> (astrafs_simulator::Image, Context, Vec<u8>) {
     let count = 250 * usize::from(level) + 14;
     let (new, ctx) = fresh(20_000, ORDERS[0]);
     let mut plant = Plant::new(&ctx, count as u64);

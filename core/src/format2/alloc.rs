@@ -480,8 +480,9 @@ impl<P: Pages + ?Sized> Plan<'_, P> {
         self.state = State::Unfinished;
     }
 
-    /// Whether only whole operations have changed the plan. Then what holds
-    /// between its blocks held in the committed state before.
+    /// Whether only whole operations have changed the plan. They keep every
+    /// rule between blocks, so one that fails now failed in the committed
+    /// state before. Otherwise only the committed state can tell.
     pub(crate) const fn consistent(&self) -> bool {
         !self.foreign
     }
@@ -1110,10 +1111,17 @@ impl<'a> Allocator<'a> {
         plan.edits += 1;
     }
 
-    /// The operation since `mark` is complete. Its unused images may serve
-    /// the next one.
-    pub(crate) fn complete<Q: Pages + ?Sized>(&self, plan: &mut Plan<'_, Q>, mark: &Mark) {
-        plan.limit = mark.limit + plan.images.saturating_sub(mark.images);
+    /// The operation since `mark` is complete. The plan keeps what it uses
+    /// and what was promised and unused before the operation, for images and
+    /// for each purpose. So an operation that leaves less behind also gives
+    /// back the promises for it.
+    pub(crate) fn complete<Q: Pages + ?Sized>(&mut self, plan: &mut Plan<'_, Q>, mark: &Mark) {
+        plan.limit = plan.images + (mark.limit - mark.images);
+        for i in 0..PURPOSES {
+            let promised = plan.used[i] + (mark.promised[i] - mark.used[i]);
+            self.promised[i] = (self.promised[i] + promised).saturating_sub(plan.promised[i]);
+            plan.promised[i] = promised;
+        }
     }
 
     /// Stage a version of a tree block that the caller has walked to in this
@@ -1512,36 +1520,74 @@ impl<'a> Allocator<'a> {
         // Check the bits and stage the bitmap block. Its bits change only
         // when the plan is sealed, so a failure at the second block leaves an
         // equal copy of the first and no release.
-        for (k, bit, count) in spans {
-            let home = group.bitmap_start() + k;
-            let mut view = View::planned(device, writer, &*plan);
-            self.load(&mut view, k)?;
-            self.stats.bitmap_reads += view.counts.reads;
-            let clear = (bit..bit + count).find(|i| !is_set(&self.buffers.bitmap, *i));
-            if let Some(i) = clear {
-                // A tree names a block that the bitmap calls free. That is
-                // damage unless only the plan's own edit names it.
-                let error = Error::new(
-                    Structure::Bitmap,
-                    Field::Bits,
-                    Problem::Expected {
-                        expected: 1,
-                        actual: 0,
-                    },
-                );
-                let block = group.start() + k * BITS + i;
-                let own = claim.stamp().plan.is_some();
-                if !own || names_committed(&mut view, &claim, block, &mut self.buffers.mask)? {
-                    writer.fault();
-                }
-                return Err(ViewError::Structure(error.item(i as usize).at(home)).into());
-            }
-            plan.stage_bitmap(home, &self.buffers.bitmap)?;
+        for span in spans {
+            self.check_set(device, writer, plan, &claim, span)?;
+            plan.stage_bitmap(group.bitmap_start() + span.0, &self.buffers.bitmap)?;
         }
         plan.storage.freed[plan.freed] = (start, blocks);
         plan.freed += 1;
         plan.edits += 1;
         Ok(())
+    }
+
+    /// Check that the bitmap has the claimed blocks of one span, and leave
+    /// that bitmap block in its buffer.
+    fn check_set<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized>(
+        &mut self,
+        device: &mut D,
+        writer: &GroupWriter<'_, '_, P>,
+        plan: &Plan<'_, Q>,
+        claim: &Evidence<'_>,
+        (k, bit, count): (u64, u64, u64),
+    ) -> Result<(), PlanError<D::Error>> {
+        let group = writer.context().group;
+        let mut view = View::planned(device, writer, plan);
+        self.load(&mut view, k)?;
+        self.stats.bitmap_reads += view.counts.reads;
+        let clear = (bit..bit + count).find(|i| !is_set(&self.buffers.bitmap, *i));
+        let Some(i) = clear else {
+            return Ok(());
+        };
+        // A tree names a block that the bitmap calls free. That is damage
+        // unless only the plan's own edit names it.
+        let error = Error::new(
+            Structure::Bitmap,
+            Field::Bits,
+            Problem::Expected {
+                expected: 1,
+                actual: 0,
+            },
+        );
+        let block = group.start() + k * BITS + i;
+        let own = claim.stamp().plan.is_some();
+        if !own || names_committed(&mut view, claim, block, &mut self.buffers.mask)? {
+            writer.fault();
+        }
+        let home = group.bitmap_start() + k;
+        Err(ViewError::Structure(error.item(i as usize).at(home)).into())
+    }
+
+    /// Check that a block which gets a new place in its tree stays allocated:
+    /// its bit is set, and this plan does not release it.
+    pub(crate) fn keep<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized>(
+        &mut self,
+        device: &mut D,
+        writer: &GroupWriter<'_, '_, P>,
+        plan: &Plan<'_, Q>,
+        claim: &BlockClaim,
+    ) -> Result<(), PlanError<D::Error>> {
+        self.open(writer, plan)?;
+        plan.accepts(&claim.stamp)?;
+        let block = claim.address();
+        if plan.released().iter().any(|f| overlap(f.0, f.1, block, 1)) {
+            // Blocks of disjoint key intervals differ, so the caller has
+            // released it.
+            let reason = ReleaseError::Twice;
+            return Err(PlanError::Release { block, reason });
+        }
+        let at = block - writer.context().group.start();
+        let span = (at / BITS, at % BITS, 1);
+        self.check_set(device, writer, plan, &Evidence::Block(claim), span)
     }
 
     /// Stage the first version of a tree block that this plan allocated.

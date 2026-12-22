@@ -20,9 +20,10 @@
 //! **Removal** works from the leaf to the root. An empty block leaves the tree
 //! at once. A block below a third of its capacity takes in one neighbor under
 //! the same parent: both become one block if they fit, else they share their
-//! items evenly. A root with one child gives way to it. The gap between a third
-//! and the half that a split leaves keeps alternating changes from splitting
-//! and merging the same block each time.
+//! items evenly. A root with one child gives way to it, after that child and
+//! what follows it down to the new root have passed every check. The gap
+//! between a third and the half that a split leaves keeps alternating changes
+//! from splitting and merging the same block each time.
 //!
 //! **Separators** stay lower bounds. Removing a key changes none. A new root
 //! gives its first child the bound 0, and a key below all separators lowers the
@@ -34,7 +35,7 @@ use super::{
     journal::{storage::Pages, writer::GroupWriter},
     node::NODE_CAPACITY,
     slotted::{self, SLOT},
-    tree::{MAX_HEIGHT, Path, Root, Stop, Tree, child, descend, heir},
+    tree::{MAX_HEIGHT, Path, Root, Stop, Tree, child, descend, heir, only_child},
     view::{Counts, View},
 };
 use crate::{Block, ReadBlocks};
@@ -105,6 +106,8 @@ pub(crate) struct Ready {
     pub(crate) path: Path,
     /// New blocks that the insertion will take.
     pub(crate) fresh: usize,
+    /// The insertion would need a ninth level.
+    pub(crate) too_high: bool,
 }
 
 /// What a change did to a tree.
@@ -321,6 +324,8 @@ where
 enum Above {
     /// The child at this index is gone.
     Drop(usize),
+    /// The child at this index is part of the one before it now.
+    Join(usize),
     /// The child at this index starts at this key now.
     Rekey(usize, u64),
 }
@@ -378,7 +383,7 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editor<'_, '_, '_, '_,
 
     /// Walk to the place of `key` for an item of `length` bytes, and count
     /// the blocks that it needs. An item with this key is replaced. `None` is
-    /// a tree without a block.
+    /// a tree without a block. Refuses a ninth level.
     pub(crate) fn prepare<K: Tree>(
         &mut self,
         side: usize,
@@ -386,15 +391,31 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editor<'_, '_, '_, '_,
         key: u64,
         length: usize,
     ) -> Result<Ready, PrepareError<D::Error>> {
-        let Some(root) = root else {
-            return Ok(Ready {
-                path: Path::EMPTY,
-                fresh: 1,
-            });
+        let ready = self.measure(side, root, key, length)?;
+        if ready.too_high {
+            return Err(PrepareError::Height);
+        }
+        Ok(ready)
+    }
+
+    /// Like [`Self::prepare`], but only says that the tree is too high. For a
+    /// caller with a way that needs no new block.
+    pub(crate) fn measure<K: Tree>(
+        &mut self,
+        side: usize,
+        root: Option<&Root<K>>,
+        key: u64,
+        length: usize,
+    ) -> Result<Ready, PlanError<D::Error>> {
+        let ready = |path, fresh| Ready {
+            path,
+            fresh,
+            too_high: false,
         };
-        let path = self
-            .look(|view, work| descend(view, root, key, &mut work.paths[side]))
-            .map_err(PlanError::View)?;
+        let Some(root) = root else {
+            return Ok(ready(Path::EMPTY, 1));
+        };
+        let path = self.look(|view, work| descend(view, root, key, &mut work.paths[side]))?;
         let mut fresh = 0;
         for at in (0..path.depth).rev() {
             let Some(stop) = path.stop(at) else { break };
@@ -404,16 +425,13 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editor<'_, '_, '_, '_,
             items.skip = stop.exact.then_some(stop.index);
             let length = if level == 0 { length } else { 16 };
             if items.used() + shape.space(length) <= shape.capacity() {
-                return Ok(Ready { path, fresh });
+                return Ok(ready(path, fresh));
             }
             fresh += 1;
         }
-        if root.level() == MAX_LEVEL {
-            return Err(PrepareError::Height);
-        }
         Ok(Ready {
-            path,
-            fresh: fresh + 1,
+            too_high: root.level() == MAX_LEVEL,
+            ..ready(path, fresh + 1)
         })
     }
 
@@ -537,7 +555,7 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editor<'_, '_, '_, '_,
     }
 
     /// The index of the item `old`, if the prepared leaf can give it up for an
-    /// item of `length` bytes and nothing else needs to change.
+    /// item of `length` bytes. Then no block has to split or merge.
     pub(crate) fn spare<K: Tree>(
         &self,
         side: usize,
@@ -547,8 +565,7 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editor<'_, '_, '_, '_,
     ) -> Option<usize> {
         let path = &ready.path;
         let stop = path.leaf()?;
-        let below = (0..path.depth).any(|i| path.stop(i).is_some_and(|s| s.below));
-        if stop.exact || below {
+        if stop.exact {
             return None;
         }
         let shape = Shape::of::<K>(0);
@@ -561,7 +578,8 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editor<'_, '_, '_, '_,
         (used <= shape.capacity() && !sparse).then_some(gone)
     }
 
-    /// Put a new item in the place that [`Self::spare`] found.
+    /// Put a new item in the place that [`Self::spare`] found. A key below the
+    /// first separator of a node above lowers it.
     pub(crate) fn exchange<K: Tree>(
         &mut self,
         side: usize,
@@ -580,7 +598,18 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editor<'_, '_, '_, '_,
         items.add = Some((stop.index - usize::from(gone < stop.index), key, body));
         let header = self.header::<K>(root.owner(), stop.envelope.address, 0);
         items.pack(0..items.len(), &header, None, &mut self.work.out[0]);
-        self.stage(stop.envelope.address, 0)
+        self.stage(stop.envelope.address, 0)?;
+        for at in (0..ready.path.depth - 1).rev() {
+            let Some(stop) = ready.path.stop(at).filter(|s| s.below) else {
+                continue;
+            };
+            let own = stop.envelope;
+            let items = Items::new(Shape::NODE, &self.work.paths[side][at], stop.count());
+            let header = self.header::<K>(root.owner(), own.address, own.level);
+            items.pack(0..items.len(), &header, Some(key), &mut self.work.out[0]);
+            self.stage(own.address, 0)?;
+        }
+        Ok(())
     }
 
     /// Remove `key`. `None` if the tree does not have it.
@@ -610,7 +639,7 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editor<'_, '_, '_, '_,
             let mut items = Items::new(shape, page, stop.count());
             let body;
             match above {
-                Above::Drop(i) => items.skip = Some(i),
+                Above::Drop(i) | Above::Join(i) => items.skip = Some(i),
                 Above::Rekey(i, key) => {
                     body = entry(key, key_of(&shape.item(page, i).1[8..]));
                     items.skip = Some(i);
@@ -630,10 +659,11 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editor<'_, '_, '_, '_,
                 continue;
             }
             if parent.is_none() && own.level > 0 && items.len() == 1 {
-                let only = key_of(&items.get(0).1[8..]);
-                self.retire(root, &stop, Some((side, at)))?;
-                change.removed += 1;
-                change.root = Some(self.succeed(root, only, own.level - 1, &mut change.removed)?);
+                // The other one of its two children.
+                let index = usize::from(items.skip == Some(0));
+                let joined = matches!(above, Above::Join(_));
+                change.root =
+                    Some(self.succeed(root, &stop, (side, at), index, joined, &mut change)?);
                 break;
             }
             let neighbors = parent.map_or(0, |p| p.count() - 1);
@@ -680,7 +710,7 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editor<'_, '_, '_, '_,
                 let from_path = (other < mine).then_some((side, at));
                 self.retire(root, right, from_path)?;
                 change.removed += 1;
-                above = Above::Drop(mine.max(other));
+                above = Above::Join(mine.max(other));
             } else {
                 let cut = both.middle();
                 let next = self.header::<K>(root.owner(), right.envelope.address, own.level);
@@ -696,27 +726,36 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editor<'_, '_, '_, '_,
         Ok(Some(change))
     }
 
-    /// The new root below one that had a single child: that child, or what
-    /// follows a chain of nodes with one child each.
+    /// The new root in place of the old one `stop`, which keeps only the child
+    /// at `index`: that child, or what follows a chain of nodes with one child
+    /// each. Every block down to the new root is checked in the interval that
+    /// it had below the old root, and the new root is an allocated block that
+    /// this plan does not release.
     fn succeed<K: Tree>(
         &mut self,
         root: &Root<K>,
-        mut address: u64,
-        mut level: u8,
-        removed: &mut u64,
+        stop: &Stop,
+        page: (usize, usize),
+        index: usize,
+        joined: bool,
+        change: &mut Change,
     ) -> Result<(u64, u8), PlanError<D::Error>> {
-        while level > 0 {
-            let next = root.moved(address, level);
-            let stop = self.look(|view, work| heir(view, &next, &mut work.near))?;
-            if stop.count() > 1 {
-                break;
-            }
-            address = key_of(&Shape::NODE.item(&self.work.near, 0).1[8..]);
-            self.retire(&next, &stop, None)?;
-            *removed += 1;
-            level -= 1;
+        let mut next = self.look(|view, work| {
+            let node = &work.paths[page.0][page.1];
+            heir(view, root, stop, node, index, joined, &mut work.near)
+        })?;
+        self.retire(root, stop, Some(page))?;
+        change.removed += 1;
+        while next.envelope.level > 0 && next.count() == 1 {
+            let old = next;
+            self.retire(root, &old, None)?;
+            change.removed += 1;
+            next = self.look(|view, work| only_child(view, root, &old, &mut work.near))?;
         }
-        Ok((address, level))
+        let claim = next.claim(root, &self.work.near, self.plan.stamp());
+        self.ledger
+            .keep(self.device, self.writer, self.plan, &claim)?;
+        Ok((next.envelope.address, next.envelope.level))
     }
 }
 

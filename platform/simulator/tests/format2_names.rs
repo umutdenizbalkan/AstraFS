@@ -34,6 +34,8 @@ mod model;
 mod plant;
 #[path = "format2_names/refusals.rs"]
 mod refusals;
+#[path = "format2_names/review.rs"]
+mod review;
 #[path = "format2_names/scale.rs"]
 mod scale;
 #[path = "format2_names/shared.rs"]

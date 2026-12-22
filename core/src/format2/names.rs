@@ -13,8 +13,9 @@
 //! type, a subdirectory must name its directory as parent, and parents must
 //! end at inode 1. A tree walk cannot see these rules. If one fails in a plan's
 //! view, the same question is put to the committed state, and only a failure
-//! there stops the group, as with
-//! [every failed check](super::tree).
+//! there stops the group, as with [every failed check](super::tree). A count
+//! that is wrong only against a changed tree is recounted there, up to 24
+//! blocks.
 
 use super::{
     alloc::PlanError,
@@ -22,7 +23,10 @@ use super::{
     error::{Error, Field, Problem, Structure},
     inode::{FileType, InodeRecord, fork},
     mutate::Workspace,
-    tree::{Cursor, Directory, MAX_HEIGHT, Root, TreeError, directory_root, inode_root, lookup},
+    tree::{
+        Cursor, Directory, MAX_HEIGHT, Root, Stop, Tree, TreeError, descend, directory_root,
+        inode_root, lookup,
+    },
     view::{Origin, View, ViewError},
 };
 use crate::{Block, ReadBlocks};
@@ -173,14 +177,24 @@ pub(crate) fn judge<T, D: ReadBlocks>(
     view: &mut View<'_, D>,
     mut f: impl FnMut(&mut View<'_, D>) -> Result<Judged<T>, NameError<D::Error>>,
 ) -> Result<T, NameError<D::Error>> {
-    let error = match f(view)? {
-        Ok(value) => return Ok(value),
-        Err(error) => error,
-    };
+    match f(view)? {
+        Ok(value) => Ok(value),
+        Err(error) => Err(blame(view, error, f)),
+    }
+}
+
+/// The failed rule `error` as a result. It stops the group if there is no plan
+/// or if `ask` fails in the committed state too. A failed read there is
+/// returned instead and decides nothing.
+pub(crate) fn blame<T, D: ReadBlocks>(
+    view: &mut View<'_, D>,
+    error: Error,
+    ask: impl FnOnce(&mut View<'_, D>) -> Result<Judged<T>, NameError<D::Error>>,
+) -> NameError<D::Error> {
     let committed = !view.edited()
-        || match view.quietly(false, |view| f(view)) {
+        || match view.quietly(false, ask) {
             Ok(Err(_)) | Err(NameError::View(ViewError::Structure(_))) => true,
-            Err(NameError::View(unread)) => return Err(unread.into()),
+            Err(NameError::View(unread)) => return unread.into(),
             Ok(Ok(_)) | Err(_) => false,
         };
     let origin = if committed {
@@ -188,7 +202,151 @@ pub(crate) fn judge<T, D: ReadBlocks>(
     } else {
         Origin::Staged
     };
-    Err(view.reject(origin, error).into())
+    view.reject(origin, error).into()
+}
+
+/// The most tree blocks that a recount reads. Enough for every directory of
+/// some hundred names, and few enough for one failed operation.
+const RECOUNT: u64 = 24;
+
+/// Read a tree from its start, at most [`RECOUNT`] blocks. Returns the blocks
+/// read and whether they are all.
+fn recount<K: Tree, D: ReadBlocks>(
+    view: &mut View<'_, D>,
+    root: &Root<K>,
+    pages: &mut [Block; MAX_HEIGHT],
+    mut item: impl FnMut(&K::Item<'_>),
+) -> Result<(u64, bool), NameError<D::Error>> {
+    let mut cursor = Cursor::seek(view, root, 0, pages)?;
+    cursor.limit_visits(RECOUNT);
+    let all = loop {
+        match cursor.next(view) {
+            Ok(Some(found)) => item(&found),
+            Ok(None) => break true,
+            Err(TreeError::Limit { .. }) => break false,
+            Err(error) => return Err(error.into()),
+        };
+    };
+    Ok((cursor.visits(), all))
+}
+
+/// A stored count against one that is exact or a lower bound.
+fn agrees(stored: u64, counted: u64, exact: bool) -> Result<(), Problem> {
+    if stored == counted || (!exact && stored > counted) {
+        return Ok(());
+    }
+    Err(Problem::Recomputed {
+        stored,
+        computed: counted,
+    })
+}
+
+/// Hold the blocks and links of the directory `number` against its tree, as
+/// far as [`RECOUNT`] goes. `child` may be one of its subdirectories and is
+/// looked at in any case. A directory that does not exist has nothing wrong.
+pub(crate) fn recount_directory<D: ReadBlocks>(
+    view: &mut View<'_, D>,
+    number: u64,
+    child: Option<u64>,
+    work: &mut Workspace,
+) -> Result<Judged<()>, NameError<D::Error>> {
+    let record = match live_directory(view, number, &mut work.near)? {
+        Ok(record) => record,
+        Err(error) => return Ok(Err(error)),
+    };
+    let subdirectory = FileType::Directory.entry_kind();
+    let (mut below, mut blocks, mut all) = (0, 0, true);
+    if let Some(root) = directory_root(&record).map_err(ViewError::Structure)? {
+        (blocks, all) = recount(view, &root, &mut work.paths[0], |entry| {
+            below += u64::from(entry.kind == subdirectory);
+        })?;
+    }
+    if let (0, false, Some(child)) = (below, all, child) {
+        let found = inode(view, child, &mut work.near)?;
+        let is_child =
+            |r: &InodeRecord| r.file_type() == Some(FileType::Directory) && r.type_word == number;
+        below = u64::from(child != number && found.is_some_and(|r| is_child(&r)));
+    }
+    let blocks = agrees(record.blocks, blocks, all).map_err(|p| record_error(Field::Blocks, p));
+    let links = agrees(record.links.into(), 2 + below, all);
+    Ok(blocks.and(links.map_err(|p| record_error(Field::LinkCount, p))))
+}
+
+/// Hold the anchor's counts against the inode tree in the same way.
+pub(crate) fn recount_inodes<D: ReadBlocks>(
+    view: &mut View<'_, D>,
+    child: u64,
+    work: &mut Workspace,
+) -> Result<Judged<()>, NameError<D::Error>> {
+    let anchor = view.anchor(&mut work.near)?;
+    let is_dir = |r: &InodeRecord| r.file_type() == Some(FileType::Directory);
+    let (mut inodes, mut directories) = (0, 0);
+    let (_, all) = recount(view, &inode_root(&anchor), &mut work.paths[0], |record| {
+        inodes += 1;
+        directories += u64::from(is_dir(record));
+    })?;
+    if !all && directories < 2 && child != ROOT_INODE {
+        let found = inode(view, child, &mut work.near)?;
+        directories += u64::from(found.is_some_and(|r| is_dir(&r)));
+    }
+    let wrong = |field| move |problem| Error::new(Structure::Anchor, field, problem);
+    let inodes = agrees(anchor.inodes, inodes, all).map_err(wrong(Field::Inodes));
+    let directories = agrees(anchor.directories, directories, all);
+    Ok(inodes.and(directories.map_err(wrong(Field::Directories))))
+}
+
+/// The anchor's next number lies above every inode.
+pub(crate) fn check_next_inode<D: ReadBlocks>(
+    view: &mut View<'_, D>,
+    work: &mut Workspace,
+) -> Result<Judged<()>, NameError<D::Error>> {
+    let anchor = view.anchor(&mut work.near)?;
+    let next = anchor.next_inode;
+    let path = descend(view, &inode_root(&anchor), next, &mut work.paths[0])?;
+    Ok(if path.leaf().is_some_and(Stop::is_end) {
+        Ok(())
+    } else {
+        Err(next_inode_error(next))
+    })
+}
+
+pub(crate) const fn next_inode_error(value: u64) -> Error {
+    let problem = Problem::Unknown { value };
+    Error::new(Structure::Anchor, Field::NextInode, problem)
+}
+
+/// Two places, directory and name, that name one inode. Both entries have to
+/// fit it, and only a file with two links can have two of them.
+pub(crate) fn check_twins<D: ReadBlocks>(
+    view: &mut View<'_, D>,
+    places: [(u64, &[u8]); 2],
+    work: &mut Workspace,
+) -> Result<Judged<()>, NameError<D::Error>> {
+    let mut seen: Option<(u64, Entry)> = None;
+    for (number, name) in places {
+        let record = match live_directory(view, number, &mut work.near)? {
+            Ok(record) => record,
+            Err(error) => return Ok(Err(error)),
+        };
+        let Some(entry) = find(view, &record, name, &mut work.paths[0])? else {
+            return Ok(Ok(()));
+        };
+        let found = match target(view, number, &entry, &mut work.near)? {
+            Ok(found) => found,
+            Err(error) => return Ok(Err(error)),
+        };
+        let alone = found.links < 2 || found.file_type() == Some(FileType::Directory);
+        let twice = |(dir, other): (u64, Entry)| {
+            other.inode == entry.inode && (dir, other.key) != (number, entry.key)
+        };
+        if alone && seen.is_some_and(twice) {
+            let problem = Problem::Duplicate { value: entry.inode };
+            let error = Error::new(Structure::DirEntry, Field::EntryInode, problem);
+            return Ok(Err(error));
+        }
+        seen = Some((number, entry));
+    }
+    Ok(Ok(()))
 }
 
 pub(crate) const fn record_error(field: Field, problem: Problem) -> Error {

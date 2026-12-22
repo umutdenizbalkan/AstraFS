@@ -29,7 +29,7 @@ use astrafs_simulator::{Image, SimError, Simulator};
 
 type Fail = NameError<SimError>;
 
-fn b(s: &str) -> Vec<u8> {
+pub fn b(s: &str) -> Vec<u8> {
     s.as_bytes().to_vec()
 }
 
@@ -305,7 +305,7 @@ fn files_with_blocks_wait_for_reclamation() {
 }
 
 /// `/a/b/c`, for damage.
-fn nested(ctx: &Context) -> Plant {
+pub fn nested(ctx: &Context) -> Plant {
     let mut plant = Plant::new(ctx, 0);
     for (number, parent, n) in [(2, 1, "a"), (3, 2, "b"), (4, 3, "c")] {
         plant.add_dir(number, parent);
@@ -327,11 +327,10 @@ fn nested(ctx: &Context) -> Plant {
     plant
 }
 
-/// Committed damage between trees stops the group, and only after the group
-/// has the answer from a readable device.
-#[test]
-fn damage_between_trees_stops_the_group() {
-    let (new, ctx) = fresh(200, ORDERS[0]);
+/// Groups with one contradiction between their trees, the operation that meets
+/// it, and the field of its error.
+pub fn broken(ctx: &Context) -> Vec<(&'static str, Image, Op, Field)> {
+    let (new, _) = fresh(200, ORDERS[0]);
     type Break = fn(&mut Plant);
     let mv = |a: u64, x: &str, c: u64, y: &str| Op::Rename(a, b(x), c, b(y), true);
     let cases: [(&str, Break, Op, Field); 10] = [
@@ -407,10 +406,22 @@ fn damage_between_trees_stops_the_group() {
             Field::LinkCount,
         ),
     ];
-    for (what, damage, op, field) in cases {
-        let mut plant = nested(&ctx);
-        damage(&mut plant);
-        let image = plant.image(&new);
+    cases
+        .into_iter()
+        .map(|(what, damage, op, field)| {
+            let mut plant = nested(ctx);
+            damage(&mut plant);
+            (what, plant.image(&new), op, field)
+        })
+        .collect()
+}
+
+/// Committed damage between trees stops the group, and only after the group
+/// has the answer from a readable device.
+#[test]
+fn damage_between_trees_stops_the_group() {
+    let (new, ctx) = fresh(200, ORDERS[0]);
+    for (what, image, op, field) in broken(&ctx) {
         on(&image, &ctx, ORDERS[0], |w| {
             let writes = mutations(w.device.trace());
             let from = w.device.trace().len();
@@ -432,7 +443,7 @@ fn damage_between_trees_stops_the_group() {
     }
     // The same group without damage.
     let (result, image) = on(&nested(&ctx).image(&new), &ctx, ORDERS[0], |w| {
-        w.run(&mv(4, "d", 3, "x"))
+        w.run(&Op::Rename(4, b("d"), 3, b("x"), true))
     });
     assert_eq!(result, Ok(Done::Changed));
     recovered(&image, &ctx);

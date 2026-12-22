@@ -171,6 +171,9 @@ pub struct Root<K> {
     address: u64,
     level: u8,
     owner: Owner,
+    /// A running operation has put this root in place, and the anchor or inode
+    /// that names it does not follow yet.
+    moved: bool,
     kind: PhantomData<K>,
 }
 
@@ -180,6 +183,7 @@ impl<K> Root<K> {
             address,
             level,
             owner,
+            moved: false,
             kind: PhantomData,
         }
     }
@@ -196,9 +200,12 @@ impl<K> Root<K> {
     pub(crate) const fn empty(owner: Owner) -> Self {
         Self::new(0, 0, owner)
     }
-    /// Another root block of the same tree.
+    /// The root block of the same tree after a change that no record names yet.
     pub(crate) const fn moved(&self, address: u64, level: u8) -> Self {
-        Self::new(address, level, self.owner)
+        Self {
+            moved: true,
+            ..Self::new(address, level, self.owner)
+        }
     }
 }
 
@@ -327,6 +334,8 @@ pub struct BlockClaim {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Trail {
     root: (u64, u8),
+    /// See [`Root::moved`].
+    moved: bool,
     owner: Owner,
     /// The first key of the block, or the first logical block of the extent.
     /// Not a separator, which a plan can move without touching the block.
@@ -440,6 +449,7 @@ impl Step {
         };
         Trail {
             root: (root.address, root.level),
+            moved: root.moved,
             owner: root.owner,
             key: if count > 0 {
                 key_at(page, stride, 0)
@@ -576,8 +586,9 @@ fn source<K: Tree, D: ReadBlocks>(
         return Ok(true);
     }
     let mut base = Some((root.address, root.level));
-    if view.names_root(root.owner) {
+    if root.moved || view.names_root(root.owner) {
         // The plan has staged a block that names roots. Did this one change?
+        // It has if the running operation has moved it.
         let old = view.quietly(false, |v| named::<K, D>(v, root.owner, page));
         let old = match old {
             Err(ViewError::Structure(_)) => return Ok(true),
@@ -586,7 +597,7 @@ fn source<K: Tree, D: ReadBlocks>(
         let new = view.quietly(true, |v| named::<K, D>(v, root.owner, page));
         let same = match new {
             Err(ViewError::Structure(_)) => false,
-            new => new? == old,
+            new => new? == old && !root.moved,
         };
         if !same {
             base = old;
@@ -714,6 +725,10 @@ impl Stop {
     pub(crate) const fn at_right_edge(&self) -> bool {
         self.step.high.is_none()
     }
+    /// The wanted key lies after every item of the tree.
+    pub(crate) fn is_end(&self) -> bool {
+        self.at_right_edge() && !self.exact && self.index == self.count()
+    }
     /// Ownership evidence for this block, whose checked bytes are `page`.
     pub(crate) fn claim<K: Tree>(
         &self,
@@ -798,30 +813,47 @@ pub(crate) fn child<K: Tree, D: ReadBlocks>(
     index: usize,
     page: &mut Block,
 ) -> Result<Stop, ViewError<D::Error>> {
-    let mut step = parent.step.child(node, parent.count(), index);
-    let envelope = load::<K, D>(view, root, &mut step, page)?;
-    Ok(Stop {
-        step,
-        envelope,
-        index: 0,
-        below: false,
-        exact: false,
-    })
+    let step = parent.step.child(node, parent.count(), index);
+    arrive(view, root, step, page)
 }
 
-/// Check the block that is about to become the root in place of a node with
-/// one child. Its own old interval no longer applies, and it may still have
-/// one child itself.
+/// Check the only child that the root `parent` keeps, before it takes the
+/// root's place. `node` holds the root as the walk found it, with both of its
+/// children. A child that has just taken in the other one covers the interval
+/// of both.
 pub(crate) fn heir<K: Tree, D: ReadBlocks>(
     view: &mut View<'_, D>,
     root: &Root<K>,
+    parent: &Stop,
+    node: &Block,
+    index: usize,
+    joined: bool,
     page: &mut Block,
 ) -> Result<Stop, ViewError<D::Error>> {
-    let mut step = Step {
-        position: Position::NonRoot,
-        staged: true,
-        ..Step::root(root)
-    };
+    let mut step = parent.step.child(node, parent.count(), index);
+    if joined {
+        step.high = parent.step.high;
+    }
+    arrive(view, root, step, page)
+}
+
+/// Check the only child of the node `parent`, whose bytes `page` holds before.
+pub(crate) fn only_child<K: Tree, D: ReadBlocks>(
+    view: &mut View<'_, D>,
+    root: &Root<K>,
+    parent: &Stop,
+    page: &mut Block,
+) -> Result<Stop, ViewError<D::Error>> {
+    let step = parent.step.child(page, parent.count(), 0);
+    arrive(view, root, step, page)
+}
+
+fn arrive<K: Tree, D: ReadBlocks>(
+    view: &mut View<'_, D>,
+    root: &Root<K>,
+    mut step: Step,
+    page: &mut Block,
+) -> Result<Stop, ViewError<D::Error>> {
     let envelope = load::<K, D>(view, root, &mut step, page)?;
     Ok(Stop {
         step,
@@ -857,7 +889,10 @@ impl Evidence<'_> {
 
 impl Trail {
     const fn root<K>(&self) -> Root<K> {
-        Root::new(self.root.0, self.root.1, self.owner)
+        Root {
+            moved: self.moved,
+            ..Root::new(self.root.0, self.root.1, self.owner)
+        }
     }
 }
 
@@ -1295,6 +1330,7 @@ impl Cursor<'_, Extents> {
             stamp: self.stamp,
             trail: Trail {
                 root: (self.root.address, self.root.level),
+                moved: self.root.moved,
                 owner: self.root.owner,
                 key: item.logical,
                 staged: frame.step.staged,
