@@ -215,7 +215,7 @@ code checks this before the first change.
 | Memory | Bytes on a 64-bit target |
 | --- | --- |
 | `Workspace`, from the caller | 77,824: two paths of eight pages, one neighbor, two outputs |
-| Stack of any operation in the crash cases, release build | 13 KiB, measured by overflowing child processes in steps of 1 KiB. 62 KiB in a debug build and 12 KiB on i686 in release |
+| Stack of any operation in the crash cases, release build | 13 KiB, measured by overflowing child processes in steps of 1 KiB. 61 KiB in a debug build and 12 KiB on i686 in release |
 | Allocator and plan | As in [META2c.1](format2-trees.md#costs) |
 
 Nothing depends on the number of files, the length of a directory or the size
@@ -476,14 +476,14 @@ Given on 2026-12-22 in the first review of PR #48:
 | --- | --- |
 | `cargo fmt --check`, workspace and fuzz | Pass |
 | Clippy with `-D warnings`, workspace and fuzz, CI toolchain 1.100.0 | Pass |
-| `cargo test --workspace --locked` | 543 passed, 0 failed, 35 ignored. The ignored tests need `/dev/fuse`, host tools or a large disposable image |
-| New tests in release | 45 passed |
+| `cargo test --workspace --locked` | 562 passed, 0 failed, 35 ignored. The ignored tests need `/dev/fuse`, host tools or a large disposable image |
+| New tests in debug and in release | 64 passed each |
 | Format 2 codec, journal, device and META2c.1 tests in release | Pass, with all 85 tests of META2c.1 |
-| i686 in release: codecs, journal, META2c.1, new tests | 77, 78, 85 and 45 passed |
+| i686 in release: codecs, journal, META2c.1, new tests | 77, 78, 85 and 64 passed |
 | Core without default features, three no-OS builds, API docs with `-D warnings` | Pass |
 | Comparison of the 71 dumped blocks | Pass |
 | All 17 fuzz targets, 4,096 runs with the CI flags | Pass |
-| `format2_tree_walk`, 4,096 runs with each of the seeds 107 to 109 | Pass |
+| `format2_tree_walk`, 4,096 runs with each of the seeds 110 to 112 | Pass |
 | Relative links in `doc/`, `git diff --check` | Pass |
 
 The first i686 run failed in the stack test alone. That C library gives a thread
