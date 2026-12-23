@@ -189,10 +189,13 @@ fuzz_target!(|input: &[u8]| {
     let mut fields = Fields::new(input);
     let mode = usize::from(fields.u8());
     let seed = &seeds[mode % seeds.len()];
-    if fields.u8().is_multiple_of(3) {
+    // The length changes often. A byte would keep the kind of an input, and lives
+    // would crowd out the damaged groups.
+    if input.len().is_multiple_of(4) {
         let blocks = [600, 300, 72][usize::from(fields.u8() % 3)];
         let mut pick = |n: u64| u64::from(fields.u16()) % n;
-        random::live(seed.mode, blocks, 2, 25, &mut pick);
+        // Long lives with several restarts are in the simulator tests.
+        random::live(seed.mode, blocks, 1, 18, &mut pick);
     } else {
         damaged(seed, &mut fields);
     }
