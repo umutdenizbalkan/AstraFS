@@ -472,12 +472,27 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
 - [x] Decide the first seven [points for
   review](format2-mappings.md#points-for-review) of META2c.3. The review of
   PR #49 approved them.
-- [ ] Decide the three points that the corrections of PR #49 added there: a
-  sparse right edge after a truncate, a refusal in trees of 7 or 8 levels with
-  crossing items, and stricter `convert_extent`.
+- [x] Decide the three points that the corrections of PR #49 added there. The
+  second review approved a [sparse right
+  edge](format2-mappings.md#sparse-right-edge) after a truncate, provisionally the
+  [refusal](format2-mappings.md#the-largest-first-step) of one first step in trees of
+  8 levels, and strict evidence in `convert_extent`.
+- [x] META2c.3, second review of PR #49: a chunk [cuts an
+  item](format2-mappings.md#budgets) only with room for three leaves, evidence for a
+  conversion [belongs to one mapping](format2-mappings.md#ownership), a short call
+  [equals a call for its prefix](format2-mappings.md#operations), and a refusal for lack
+  of budget has its own numbers. Verified with
+  [cuts](../platform/simulator/tests/format2_files/cuts.rs),
+  [reuse](../platform/simulator/tests/format2_files/reuse.rs),
+  [prefixes](../platform/simulator/tests/format2_files/prefixes.rs) and
+  [heights](../platform/simulator/tests/format2_files/heights.rs). Excludes two files
+  that name one new block of a plan, which is META2c.5.
+- [ ] Review the refusal in trees of 8 levels again before the format freeze, and
+  give it an error code for the mount.
 - [ ] META2c.4: orphans, multi-step truncate and reclamation.
 - [ ] META2c.5: format 2 FSCK with ownership, and whole-volume golden
-  images.
+  images. It has to accept [sparse blocks](format2-mappings.md#sparse-right-edge) and
+  nodes with one child.
 - [ ] META2c.7: an opt-in Linux mount without the fixed tables, with
   end-to-end tests.
 - [ ] META2c.6 repeats the META2b crash matrix and costs with transactions
@@ -747,7 +762,9 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   [choose the default](format1.md#choosing-the-commit-order). One-flush
   commits stay experimental until then.
 - [ ] **AFS-SOAK1** — Exercise long mixed workloads, near-full volumes,
-  reclaim and interrupted recovery against an independent model.
+  reclaim and interrupted recovery against an independent model. Measure what
+  [sparse right edges](format2-mappings.md#sparse-right-edge) after truncates cost in
+  space and fragmentation over time.
 - [ ] **AFS-POWER1** — Qualify physical loss of power on each supported
   storage stack. Compare restart outcomes against an external record
   of acknowledged operations. See the [qualification plan](roadmap.md#linux-behavior-and-qualification).
