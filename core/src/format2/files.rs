@@ -1376,6 +1376,10 @@ where
                     }
                 }
                 if is_new {
+                    job.e
+                        .ledger
+                        .check_data(job.e.plan, own.physical, own.blocks)
+                        .map_err(|block| PlanError::Data { block })?;
                     // Its bits change with the step.
                     let k = (own.physical - job.context.group.start()) / BITS;
                     job.e.plan.touch_bitmap(k, &job.context);
@@ -1556,6 +1560,16 @@ where
     #[inline(never)]
     fn survey(&mut self, cut: u64) -> Outcome<bool, D> {
         let end = |f: &(u64, u32)| f.0 + u64::from(f.1);
+        let Editor {
+            device,
+            writer,
+            ledger,
+            plan,
+            work,
+            counts,
+        } = &mut self.e;
+        let (ledger, plan) = (&**ledger, &**plan);
+        let is_backed = |start, blocks| ledger.check_data(plan, start, blocks);
         let mut count = Survey {
             bitmaps: &mut self.parts.bitmaps,
             used: 0,
@@ -1571,25 +1585,18 @@ where
             trims: false,
             slots: 0,
             runs: 0,
-            next: self.e.plan.released().last().map_or(0, end),
+            next: plan.released().last().map_or(0, end),
             group: self.context.group,
-            sequence: self.e.plan.sequence(),
+            sequence: plan.sequence(),
             cut,
+            is_backed: &is_backed,
+            unbacked: None,
         };
         let context = &self.context;
         let mut freed = false;
         let fits = match extent_root(&self.record).map_err(ViewError::Structure)? {
             FileMap::Tree(root) => {
-                let Editor {
-                    device,
-                    writer,
-                    ledger,
-                    plan,
-                    work,
-                    counts,
-                } = &mut self.e;
-                let (ledger, plan) = (&**ledger, &**plan);
-                let own = |block| ledger.has_taken(plan, block);
+                let own = |block| ledger.tree_taken(plan, block);
                 let mut view = View::planned(&mut **device, *writer, plan);
                 let result = count.tree(&mut view, &root, work, own, &mut freed);
                 counts.add(&view.counts);
@@ -1613,8 +1620,12 @@ where
             leaves,
             slots,
             runs,
+            unbacked,
             ..
         } = count;
+        if let Some(block) = unbacked {
+            return Err(PlanError::Data { block }.into());
+        }
         if !fits || leaves > CHUNK_LEAVES {
             return Err(FileError::Steps {
                 leaves: leaves as u64,
@@ -1726,6 +1737,10 @@ struct Survey<'b> {
     group: GroupLayout,
     sequence: u64,
     cut: u64,
+    /// Whether the plan has allocated a range for data.
+    is_backed: &'b dyn Fn(u64, u32) -> Result<(), u64>,
+    /// A block of a new extent that it has not.
+    unbacked: Option<u64>,
 }
 
 impl Survey<'_> {
@@ -1754,11 +1769,16 @@ impl Survey<'_> {
         self.bits(block, 1)
     }
 
-    /// Free what an item has past the cut.
+    /// Free what an item has past the cut. No for one bitmap block too many, or a
+    /// new extent with a block that the plan has not allocated for data.
     fn item(&mut self, item: &Item) -> bool {
         let from = item.logical.max(self.cut);
         let part = item.part((from - item.logical) as u32, (item.end() - from) as u32);
         if part.allocation_generation == self.sequence {
+            if let Err(block) = (self.is_backed)(part.physical, part.blocks) {
+                self.unbacked = Some(block);
+                return false;
+            }
             self.runs += 1;
         } else {
             self.slots += usize::from(self.next != part.physical);

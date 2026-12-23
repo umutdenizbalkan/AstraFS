@@ -1624,8 +1624,9 @@ impl<'a> Allocator<'a> {
     }
 
     /// Take a tree block out of the tree, whatever this plan did to it. A
-    /// block that the plan has allocated is free again at once, any other one
-    /// at the commit. A staged version is dropped.
+    /// block that the plan has allocated for a tree is free again at once, any
+    /// other one at the commit. A staged version is dropped. New file data is no
+    /// tree block, so such a block is refused and nothing changes.
     pub(crate) fn retire<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized>(
         &mut self,
         device: &mut D,
@@ -1638,6 +1639,9 @@ impl<'a> Allocator<'a> {
         let own = |r: &Reserved| r.plan == plan.id && overlap(r.start, r.blocks, block, 1);
         let run = self.reserved[..self.count].iter().position(own);
         if let Some(i) = run {
+            if self.reserved[i].content != Content::Metadata {
+                return Err(PlanError::Home { block });
+            }
             self.give_back(writer, plan, i, block, 1)?;
         }
         if let Some(i) = plan.slot(block) {
@@ -1662,9 +1666,13 @@ impl<'a> Allocator<'a> {
         self.release(device, writer, plan, Evidence::Block(&claim))
     }
 
-    /// Whether `plan` has allocated `block`.
-    pub(crate) fn has_taken<Q: Pages + ?Sized>(&self, plan: &Plan<'_, Q>, block: u64) -> bool {
-        let own = |r: &Reserved| r.plan == plan.id && overlap(r.start, r.blocks, block, 1);
+    /// Whether `plan` has allocated `block` for a tree.
+    pub(crate) fn tree_taken<Q: Pages + ?Sized>(&self, plan: &Plan<'_, Q>, block: u64) -> bool {
+        let own = |r: &Reserved| {
+            r.plan == plan.id
+                && r.content == Content::Metadata
+                && overlap(r.start, r.blocks, block, 1)
+        };
         self.reserved[..self.count].iter().any(own)
     }
 
@@ -1677,13 +1685,34 @@ impl<'a> Allocator<'a> {
         run.map_or(0, |r| r.blocks - (block - r.start) as u32)
     }
 
+    /// Check that `plan` has allocated the whole range for data, in one run or in
+    /// several. Returns the first block of which that is not so.
+    pub(crate) fn check_data<Q: Pages + ?Sized>(
+        &self,
+        plan: &Plan<'_, Q>,
+        start: u64,
+        blocks: u32,
+    ) -> Result<(), u64> {
+        let end = start + u64::from(blocks);
+        let mut at = start;
+        while at < end {
+            match self.data_taken(plan, at) {
+                0 => return Err(at),
+                own => at += u64::from(own),
+            }
+        }
+        Ok(())
+    }
+
     /// Free slots for runs of open plans.
     pub(crate) fn run_slots(&self) -> usize {
         self.reserved.len() - self.count
     }
 
     /// Give data blocks back that `plan` has allocated and that no mapping names
-    /// any more. They are free again at once. May take one slot for a run.
+    /// any more. They are free again at once. May take one slot for a run. A range
+    /// with any other block, also one that the plan has allocated for a tree, is
+    /// refused as a whole and nothing changes.
     pub(crate) fn cancel<E, P: Pages + ?Sized, Q: Pages + ?Sized>(
         &mut self,
         writer: &GroupWriter<'_, '_, P>,
@@ -1692,10 +1721,14 @@ impl<'a> Allocator<'a> {
         blocks: u32,
     ) -> Result<(), PlanError<E>> {
         self.open(writer, plan)?;
+        self.check_data(plan, start, blocks)
+            .map_err(|block| PlanError::Data { block })?;
         let end = start + u64::from(blocks);
         let mut at = start;
         while at < end {
-            let own = |r: &Reserved| r.plan == plan.id && overlap(r.start, r.blocks, at, 1);
+            let own = |r: &Reserved| {
+                r.plan == plan.id && r.content == Content::Data && overlap(r.start, r.blocks, at, 1)
+            };
             let Some(i) = self.reserved[..self.count].iter().position(own) else {
                 return Err(PlanError::Data { block: at });
             };

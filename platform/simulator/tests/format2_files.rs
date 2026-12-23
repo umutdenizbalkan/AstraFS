@@ -31,6 +31,8 @@ mod backing;
 mod bench;
 #[path = "format2_files/bounds.rs"]
 mod bounds;
+#[path = "format2_files/cancels.rs"]
+mod cancels;
 #[path = "format2_files/clips.rs"]
 mod clips;
 #[path = "format2_files/costs.rs"]
