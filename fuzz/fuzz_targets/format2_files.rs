@@ -144,13 +144,18 @@ fn sound(seed: &Seed, fields: &mut Fields<'_>) {
                 match b.chunk(2, &left) {
                     Ok(done) => {
                         before = b.check_state(&before);
+                        // A long truncate that has begun counts as done here.
+                        if before.pending(2).is_some() {
+                            left = FileOp::Truncate(b.models[&2].size);
+                            continue;
+                        }
                         if done == left.length() {
                             break;
                         }
                         assert!(done > 0, "{op:?}");
                         left = left.after(done);
                     }
-                    Err(FileError::Range | FileError::TooLarge | FileError::Steps { .. }) => break,
+                    Err(FileError::Range | FileError::TooLarge) => break,
                     Err(FileError::Inode(NameError::Plan(PlanError::NoSpace { .. }))) => break,
                     Err(error) => panic!("{op:?}: {error:?}"),
                 }

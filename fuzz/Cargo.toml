@@ -149,3 +149,10 @@ path = "fuzz_targets/format2_files.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "format2_orphans"
+path = "fuzz_targets/format2_orphans.rs"
+test = false
+doc = false
+bench = false
