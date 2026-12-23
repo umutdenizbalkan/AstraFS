@@ -887,3 +887,8 @@ Not run here: the mounted, fstests and performance suites, because nothing in
 their paths changed. CI runs its mounted and performance jobs. The new tests
 lengthen two jobs, so the time limits of `core` and `fuzz` are 20 minutes instead of
 15.
+
+After the third review the unoptimized workspace tests took 741 and 920 seconds on two
+runners, and the second `core` job was cancelled at 20 minutes. The job now builds its
+development profile with `opt-level = 1`. Debug assertions and overflow checks stay on, and
+all 682 tests still run. The limit is unchanged. Unoptimized tests ran only locally.
