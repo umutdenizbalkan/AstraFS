@@ -1348,18 +1348,20 @@ where
                 let Some(item) = item.filter(|i| i.logical < b) else {
                     break;
                 };
-                if item.end() > place.high {
-                    if b >= place.high && b < item.end() {
-                        crossing = Some(item);
-                        break;
-                    }
-                    job.check_after(&item)?;
-                }
                 let mut own = part(&item, item.end().min(b));
                 if !whole {
                     // One bitmap block for each part, so that the budget can end
                     // the step after any of them.
                     own = own.part(0, own.blocks.min(job.to_boundary(own.physical)));
+                }
+                if item.end() > place.high {
+                    // What this step leaves behind its own end, not behind the
+                    // end of the call, belongs to the next leaf from there on.
+                    if own.end() >= place.high && own.end() < item.end() {
+                        crossing = Some(item);
+                        break;
+                    }
+                    job.check_after(&item)?;
                 }
                 let is_new = own.allocation_generation == sequence;
                 runs += usize::from(is_new);

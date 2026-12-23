@@ -43,7 +43,7 @@ fn part(op: &FileOp, done: u64) -> FileOp {
 /// What a run leaves behind: in the plan, after the commit, after a power loss
 /// and after a checkpoint.
 #[derive(PartialEq)]
-struct After {
+pub struct After {
     plan: Trace,
     state: State,
     pending: Image,
@@ -57,7 +57,7 @@ struct Run {
 }
 
 /// No table of this size ends a chunk.
-const WIDE: Memory = Memory {
+pub const WIDE: Memory = Memory {
     freed: 512,
     runs: 512,
     ..AMPLE
@@ -145,20 +145,20 @@ fn run(
 }
 
 /// What the prefixes of one operation leave behind alone, by their length.
-type Alone = BTreeMap<Option<u64>, After>;
+pub type Alone = BTreeMap<Option<u64>, After>;
 
 #[derive(Default, Debug)]
-struct Seen {
-    whole: u32,
-    short: u32,
-    refused: u32,
-    dropped: u32,
-    wrong: u32,
+pub struct Seen {
+    pub whole: u32,
+    pub short: u32,
+    pub refused: u32,
+    pub dropped: u32,
+    pub wrong: u32,
 }
 
 /// Compare one run with its own prefix. Returns the bytes done, or `None` if the
 /// run needs more memory for what comes first or has fewer reads.
-fn compare(
+pub fn compare(
     what: &str,
     group: (&Image, &Context, Mode),
     memory: Memory,
