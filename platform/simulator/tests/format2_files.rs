@@ -31,6 +31,8 @@ mod bounds;
 mod costs;
 #[path = "format2_files/crash.rs"]
 mod crash;
+#[path = "format2_files/cuts.rs"]
+mod cuts;
 #[path = "format2_files/damage.rs"]
 mod damage;
 #[path = "format2_files/evidence.rs"]

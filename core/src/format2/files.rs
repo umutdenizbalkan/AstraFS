@@ -377,6 +377,10 @@ where
     /// The last block of the file as the preparation changed it, and whether it
     /// is a new one.
     tail: Option<(u64, bool)>,
+    /// The call has come past its first block. From here on it cuts no item: what
+    /// is done so far is a result, and a cut for more than that could not be
+    /// undone.
+    advanced: bool,
     /// Where the last run ended.
     goal: u64,
     changed: bool,
@@ -1013,7 +1017,7 @@ where
             Some(_) => Change::Cut { depth },
             None => Change::Items { depth, data: 2 },
         };
-        if !self.has_room(step) {
+        if (crossing.is_some() && self.advanced) || !self.has_room(step) {
             return Ok(Step::Full);
         }
         self.check_tables(1, 1)?;
@@ -1383,6 +1387,10 @@ where
             let Some(item) = crossing else {
                 return Ok(Step::Full);
             };
+            // One leaf more than the change that this step has room for.
+            if self.advanced || !self.has_room(Change::Cut { depth }) {
+                return Ok(Step::Full);
+            }
             let place = Place {
                 index: place.count - 1,
                 ..place
@@ -1498,7 +1506,10 @@ where
                 break;
             }
             match step(self, at) {
-                Ok(Step::Done(next)) => at = next,
+                Ok(Step::Done(next)) => {
+                    self.advanced |= next > at;
+                    at = next;
+                }
                 Ok(Step::Full) => break,
                 Err(error) => return (at, Err(error)),
             }
@@ -2006,6 +2017,7 @@ where
             mark,
             prepares: false,
             tail: None,
+            advanced: false,
             goal: 0,
             changed: false,
         })

@@ -38,7 +38,7 @@ fn write(at: u64, blocks: usize) -> FileOp {
     FileOp::Write(at * BLOCK, bytes(&mut Rng(at + 1), blocks * 4096))
 }
 
-const fn plan_error(e: &Failed) -> Option<&PlanError<SimError>> {
+pub const fn plan_error(e: &Failed) -> Option<&PlanError<SimError>> {
     match e {
         FileError::Inode(NameError::Plan(e)) => Some(e),
         _ => None,
@@ -47,20 +47,20 @@ const fn plan_error(e: &Failed) -> Option<&PlanError<SimError>> {
 
 /// Everything that a refused operation must leave as it was.
 #[derive(Debug, PartialEq)]
-struct Trace {
-    images: usize,
-    limit: usize,
-    released: Vec<(u64, u32)>,
-    converted: Vec<Converted>,
-    drawn: Vec<(u64, u64)>,
-    data: Vec<(u64, Block)>,
-    sequence: u64,
-    pending: bool,
-    record: InodeRecord,
-    bytes: Vec<u8>,
+pub struct Trace {
+    pub images: usize,
+    pub limit: usize,
+    pub released: Vec<(u64, u32)>,
+    pub converted: Vec<Converted>,
+    pub drawn: Vec<(u64, u64)>,
+    pub data: Vec<(u64, Block)>,
+    pub sequence: u64,
+    pub pending: bool,
+    pub record: InodeRecord,
+    pub bytes: Vec<u8>,
 }
 
-fn trace<D: ReadBlocks>(
+pub fn trace<D: ReadBlocks>(
     files: &mut Tools<'_, '_, '_, '_, D>,
     plan: &Plan<'_, Heap>,
     file: &OpenFile,
@@ -97,7 +97,7 @@ where
 
 /// Every mode, or in a debug build one. The optimized run of the same tests has
 /// all.
-const fn swept() -> &'static [Mode] {
+pub const fn swept() -> &'static [Mode] {
     if cfg!(debug_assertions) {
         &[crate::bench::DATA_CHECK]
     } else {
@@ -107,14 +107,14 @@ const fn swept() -> &'static [Mode] {
 
 /// Memory of a plan and of the ledger, for exact boundaries.
 #[derive(Clone, Copy, Debug)]
-struct Memory {
-    pages: usize,
-    freed: usize,
-    runs: usize,
-    images: usize,
+pub struct Memory {
+    pub pages: usize,
+    pub freed: usize,
+    pub runs: usize,
+    pub images: usize,
 }
 
-const AMPLE: Memory = Memory {
+pub const AMPLE: Memory = Memory {
     pages: 512,
     freed: 256,
     runs: 64,
@@ -470,12 +470,12 @@ fn failed_reads_before_progress_leave_no_trace() {
 }
 
 /// Metadata of the file and all bitmap blocks, as acknowledged.
-struct Touched {
+pub struct Touched {
     leaves: BTreeMap<u64, Block>,
     bitmaps: Vec<Block>,
 }
 
-fn snapshot(b: &mut Bench<'_, '_, '_, '_, Simulator>) -> Touched {
+pub fn snapshot(b: &mut Bench<'_, '_, '_, '_, Simulator>) -> Touched {
     let state = b.w.state();
     let g = b.w.ctx.group;
     let mut read = |home| match b.w.writer.pinned(home) {
@@ -496,7 +496,7 @@ fn snapshot(b: &mut Bench<'_, '_, '_, '_, Simulator>) -> Touched {
 }
 
 /// Leaves changed, new or gone, and bitmap blocks changed.
-fn touched(old: &Touched, new: &Touched) -> (usize, usize) {
+pub fn touched(old: &Touched, new: &Touched) -> (usize, usize) {
     let gone = old.leaves.keys().filter(|a| !new.leaves.contains_key(a));
     let changed = new
         .leaves
