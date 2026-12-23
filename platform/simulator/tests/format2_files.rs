@@ -47,3 +47,5 @@ mod limits;
 mod model;
 #[path = "format2_files/refusals.rs"]
 mod refusals;
+#[path = "format2_files/reuse.rs"]
+mod reuse;

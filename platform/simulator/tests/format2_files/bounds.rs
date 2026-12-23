@@ -19,7 +19,7 @@ use astrafs_core::{
     Block, ReadBlocks,
     format2::{
         Context,
-        alloc::{Plan, PlanError},
+        alloc::{Converted, Plan, PlanError},
         inode::InodeRecord,
         journal::storage::Resource,
         names::NameError,
@@ -51,7 +51,7 @@ struct Trace {
     images: usize,
     limit: usize,
     released: Vec<(u64, u32)>,
-    converted: Vec<(u64, u32)>,
+    converted: Vec<Converted>,
     drawn: Vec<(u64, u64)>,
     data: Vec<(u64, Block)>,
     sequence: u64,

@@ -390,6 +390,9 @@ impl ExtentClaim {
     pub const fn logical(&self) -> u64 {
         self.trail.key
     }
+    pub(crate) const fn owner(&self) -> Owner {
+        self.trail.owner
+    }
 
     /// The claim on `item`, which the current mappings of `owner` contain.
     /// `root` is the root of its tree, `None` for an item in the inode.

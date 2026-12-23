@@ -13,7 +13,7 @@ use crate::{
     rig::{Heap, Rng},
 };
 use astrafs_core::format2::{
-    alloc::{Need, Plan},
+    alloc::{Converted, Need, Plan},
     files::{FileWork, Files},
     mutate::Workspace,
     query::{FileData, Intent, OpenFile},
@@ -115,10 +115,11 @@ fn working_memory_is_fixed() {
     assert_eq!(size_of::<Workspace>(), 19 * 4096);
     let own = size_of::<FileWork>() - size_of::<Workspace>();
     println!(
-        "MEMORY,workspace={},own parts={own},entry of the data table={},open file={}",
+        "MEMORY,workspace={},own parts={own},entry of the data table={},open file={},converted={}",
         size_of::<FileWork>(),
         size_of::<(u64, u32)>(),
-        size_of::<OpenFile>()
+        size_of::<OpenFile>(),
+        size_of::<Converted>()
     );
     assert!(own <= 4096);
 }

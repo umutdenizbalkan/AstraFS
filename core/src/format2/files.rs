@@ -29,7 +29,8 @@
 //! number of bytes has done exactly these.
 //!
 //! What a step does with unwritten blocks rests on the committed state, not on
-//! the plan's view alone ([`Allocator::convert_extent`]).
+//! the plan's view alone ([`Allocator::convert_extent`]). Blocks of this plan
+//! need its own record of the allocation, whatever generation their item has.
 //!
 //! What a step does with a written range depends on what is there:
 //!
@@ -1034,10 +1035,14 @@ where
         // Blocks that this plan has written or allocated change in place.
         let own = |i: &Item| i.data_generation == sequence;
         let rewrites = old.as_ref().is_some_and(own);
-        match (old, data) {
-            (Some(_), true) if rewrites => return self.rewrite(&place, a, blocks, fill),
-            (Some(_), false) if rewrites => return self.forget(&place, a, blocks),
-            _ => {}
+        if let Some(item) = old.filter(|_| rewrites) {
+            // The generation in the plan's own mapping says so. That is no evidence.
+            blocks = self.evidence(&place, &item.part(0, blocks))?;
+            return if data {
+                self.rewrite(&place, a, blocks, fill)
+            } else {
+                self.forget(&place, a, blocks)
+            };
         }
         if data {
             let free = self.data.free().min(self.capacity - self.data.len());
@@ -1065,7 +1070,7 @@ where
                     if data {
                         blocks = job.reserve_pages(blocks)?;
                     }
-                    blocks = job.convert(&place, &item.part(0, blocks))?;
+                    blocks = job.evidence(&place, &item.part(0, blocks))?;
                     (item.physical, item.allocation_generation)
                 }
                 _ => {
@@ -1143,30 +1148,41 @@ where
         Ok(blocks)
     }
 
-    /// Allow data for unwritten blocks. Those of an earlier transaction need
-    /// evidence, which the plan keeps when they are written, zeroed and
-    /// written again. The plan's own blocks are allowed anyway. Returns how many
-    /// blocks from the first one on are allowed.
-    fn convert(&mut self, place: &Place, item: &Item) -> Outcome<u32, D> {
-        let end = item.physical + u64::from(item.blocks);
-        let known = |c: &(u64, u32)| c.0 <= item.physical && end <= c.0 + u64::from(c.1);
-        let own = item.allocation_generation == self.e.plan.sequence();
-        if own || self.e.plan.converted().iter().any(known) {
-            return Ok(item.blocks);
+    /// Allow a change of the contents of blocks in place. Either this plan has
+    /// allocated them, or the committed state calls them unwritten for this file,
+    /// place and allocation. The plan keeps the evidence for the second under just
+    /// these names, so blocks that are written, zeroed and written again need it
+    /// once. Returns how many blocks from the first one on are allowed.
+    fn evidence(&mut self, place: &Place, item: &Item) -> Outcome<u32, D> {
+        if item.allocation_generation == self.e.plan.sequence() {
+            let own = self.e.ledger.data_taken(self.e.plan, item.physical);
+            if own == 0 {
+                let block = item.physical;
+                return Err(PlanError::Data { block }.into());
+            }
+            return Ok(own.min(item.blocks));
         }
-        let slots = self.e.plan.conversion_slots();
-        if slots == 0 {
-            return Err(records(0, 1));
+        // What the blocks were before this plan wrote them.
+        let item = Item {
+            state: State::Unwritten,
+            data_generation: 0,
+            ..*item
+        };
+        let claim = self.claim(place, &item);
+        let known = self.e.plan.evidence(&claim);
+        if known != 0 {
+            return Ok(known.min(item.blocks));
         }
-        let claim = self.claim(place, item);
-        let Editor {
-            device,
-            writer,
-            ledger,
-            plan,
-            ..
-        } = &mut self.e;
-        Ok(ledger.convert(&mut **device, *writer, plan, &claim)?)
+        self.try_step(|job| {
+            let Editor {
+                device,
+                writer,
+                ledger,
+                plan,
+                ..
+            } = &mut job.e;
+            Ok(ledger.convert(&mut **device, *writer, plan, &claim)?)
+        })
     }
 
     /// Prepare the pages of `new` and its digests. What the range `start..end`

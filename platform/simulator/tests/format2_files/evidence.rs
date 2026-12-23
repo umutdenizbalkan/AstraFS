@@ -34,14 +34,14 @@ use astrafs_core::{
 };
 use astrafs_simulator::{Edge, Fault, Image, Operation, SimError, Simulator};
 
-type Failed = FileError<SimError>;
-type Items = Vec<(Item, Vec<u64>)>;
+pub type Failed = FileError<SimError>;
+pub type Items = Vec<(Item, Vec<u64>)>;
 
-fn write(at: u64, blocks: usize) -> FileOp {
+pub fn write(at: u64, blocks: usize) -> FileOp {
     FileOp::Write(at * BLOCK, bytes(&mut Rng(at + 1), blocks * 4096))
 }
 
-fn reserve(at: u64, blocks: u64) -> FileOp {
+pub fn reserve(at: u64, blocks: u64) -> FileOp {
     FileOp::Preallocate(at * BLOCK, blocks * BLOCK, false)
 }
 
@@ -55,12 +55,12 @@ const fn structure(e: Failed) -> Option<Error> {
     }
 }
 
-const fn is_data(e: &Failed) -> bool {
+pub const fn is_data(e: &Failed) -> bool {
     matches!(e, FileError::Inode(NameError::Plan(PlanError::Data { .. })))
 }
 
 /// The record of file `number` and its items, as a view has them.
-fn mapping_of<D: ReadBlocks>(view: &mut View<'_, D>, number: u64) -> (InodeRecord, Items)
+pub fn mapping_of<D: ReadBlocks>(view: &mut View<'_, D>, number: u64) -> (InodeRecord, Items)
 where
     D::Error: core::fmt::Debug + PartialEq,
 {
@@ -110,7 +110,7 @@ where
 /// Put other items into the mapping of file `number`, which has one leaf at
 /// most, with the public calls of the allocator. This is the caller's edit and
 /// no operation.
-fn edit<D: ReadBlocks>(
+pub fn edit<D: ReadBlocks>(
     files: &mut Tools<'_, '_, '_, '_, D>,
     plan: &mut Plan<'_, Heap>,
     number: u64,
@@ -217,7 +217,7 @@ fn set_record(page: &mut Block, number: u64, change: impl FnOnce(&mut [u8])) {
     r[252..].copy_from_slice(&crc.to_le_bytes());
 }
 
-fn unwritten(item: &mut (Item, Vec<u64>)) {
+pub fn unwritten(item: &mut (Item, Vec<u64>)) {
     item.0.state = State::Unwritten;
     item.0.data_generation = 0;
     item.1.clear();
@@ -225,7 +225,7 @@ fn unwritten(item: &mut (Item, Vec<u64>)) {
 
 /// The claim on the item of file `number` that starts at `logical`, in the
 /// plan's own view.
-fn claim_at<D: ReadBlocks>(
+pub fn claim_at<D: ReadBlocks>(
     files: &mut Tools<'_, '_, '_, '_, D>,
     plan: &Plan<'_, Heap>,
     number: u64,
@@ -249,8 +249,12 @@ where
     }
 }
 
+fn extents(plan: &Plan<'_, Heap>) -> Vec<(u64, u32)> {
+    plan.converted().iter().map(|c| c.extent()).collect()
+}
+
 /// File 2 with `homes`, at rest. File 3 has two blocks.
-fn prepared(mode: Mode, homes: &[FileOp]) -> (Image, Context) {
+pub fn prepared(mode: Mode, homes: &[FileOp]) -> (Image, Context) {
     let (image, ctx) = started(300, mode, 2);
     let ((), image) = with(&image, &ctx, mode, |b| {
         for op in homes {
@@ -459,7 +463,7 @@ fn conversions_need_the_committed_mapping() {
                             .ledger
                             .convert_extent(files.device, files.writer, plan, &part);
                     if result.is_ok() {
-                        assert_eq!(plan.converted(), [(part.start(), part.blocks())]);
+                        assert_eq!(extents(plan), [(part.start(), part.blocks())]);
                     } else {
                         assert!(plan.converted().is_empty(), "{what}");
                     }
@@ -500,7 +504,7 @@ fn moved_extents_convert_and_other_owners_do_not() {
                 edit(files, plan, 2, |_, items| items[0].0.logical = 40);
                 let file = open.entry(2).or_insert_with(|| OpenFile::new(id(2)));
                 assert_eq!(step(files, plan, file, &write(43, 2), 9)?, 2 * BLOCK);
-                assert_eq!(plan.converted(), [(old.start() + 3, 2)]);
+                assert_eq!(extents(plan), [(old.start() + 3, 2)]);
                 // Zeroed and written again. The evidence stays.
                 step(files, plan, file, &FileOp::Zero(43 * BLOCK, BLOCK, true), 9)?;
                 assert_eq!(step(files, plan, file, &write(43, 1), 9)?, BLOCK);

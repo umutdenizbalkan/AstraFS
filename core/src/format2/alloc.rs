@@ -346,7 +346,7 @@ pub struct PlanStorage<'a, P: Pages + ?Sized> {
     /// One slot per released extent.
     pub freed: &'a mut [(u64, u32)],
     /// One slot per existing unwritten extent that gets its first data.
-    pub converted: &'a mut [(u64, u32)],
+    pub converted: &'a mut [Converted],
     /// One slot per extent that moves to another logical block.
     pub moved: &'a mut [Moved],
 }
@@ -360,6 +360,47 @@ pub struct Moved {
     blocks: u32,
     /// The logical block of `start` before the plan.
     logical: u64,
+}
+
+/// Blocks that a plan may write in place, and the mapping that the committed state
+/// has shown for them. The blocks alone are no evidence for another file, place or
+/// allocation that a plan names. Plan storage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Converted {
+    start: u64,
+    blocks: u32,
+    owner: Owner,
+    /// The logical block of `start` before the plan.
+    logical: u64,
+    allocation_generation: u64,
+}
+
+impl Converted {
+    /// The first block and the number of blocks.
+    pub const fn extent(&self) -> (u64, u32) {
+        (self.start, self.blocks)
+    }
+
+    /// Whether `next` goes on where this ends, in the same mapping.
+    fn precedes(&self, next: &Self) -> bool {
+        let blocks = u64::from(self.blocks);
+        self.start + blocks == next.start
+            && self.logical + blocks == next.logical
+            && self.owner == next.owner
+            && self.allocation_generation == next.allocation_generation
+    }
+}
+
+impl Default for Converted {
+    fn default() -> Self {
+        Self {
+            start: 0,
+            blocks: 0,
+            owner: Owner::Group,
+            logical: 0,
+            allocation_generation: 0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -447,23 +488,6 @@ pub(crate) struct Mark {
     freed: (usize, u32),
     converted: (usize, u32),
     touched: Touched,
-}
-
-/// Add an extent to a table, or to its last entry if that ends where it starts.
-fn append(table: &mut [(u64, u32)], count: &mut usize, start: u64, blocks: u32) -> bool {
-    if let Some(last) = table[..*count].last_mut()
-        && last.0 + u64::from(last.1) == start
-        && let Some(sum) = last.1.checked_add(blocks)
-    {
-        last.1 = sum;
-        return true;
-    }
-    let Some(slot) = table.get_mut(*count) else {
-        return false;
-    };
-    *slot = (start, blocks);
-    *count += 1;
-    true
 }
 
 fn table_mark(table: &[(u64, u32)], count: usize) -> (usize, u32) {
@@ -572,13 +596,37 @@ impl<P: Pages + ?Sized> Plan<'_, P> {
         self.storage.freed.len() - self.freed
     }
 
-    /// Free slots for converted extents.
-    pub(crate) fn conversion_slots(&self) -> usize {
-        self.storage.converted.len() - self.converted
+    /// How many blocks from the start of the claim on have evidence in this plan,
+    /// for the same file, the same allocation and the same committed place.
+    pub(crate) fn evidence(&self, claim: &ExtentClaim) -> u32 {
+        let (start, blocks) = (claim.start(), claim.blocks());
+        let logical = self.origin(start).unwrap_or(claim.logical());
+        let known = self.converted().iter().find_map(|c| {
+            let offset = start.checked_sub(c.start)?;
+            let left = u64::from(c.blocks).checked_sub(offset).filter(|l| *l > 0)?;
+            let same = c.owner == claim.owner()
+                && c.allocation_generation == claim.allocation_generation()
+                && c.logical + offset == logical;
+            same.then_some(left.min(blocks.into()) as u32)
+        });
+        // Moves are recorded apart from the items.
+        known.map_or(0, |n| self.origin_length(start, n))
+    }
+
+    fn converted_mark(&self) -> (usize, u32) {
+        let last = self.converted().last();
+        (self.converted, last.map_or(0, |c| c.blocks))
+    }
+
+    fn rewind_converted(&mut self, (count, blocks): (usize, u32)) {
+        self.converted = count;
+        if let Some(last) = self.storage.converted[..count].last_mut() {
+            last.blocks = blocks;
+        }
     }
 
     /// Existing unwritten extents that this plan may write.
-    pub fn converted(&self) -> &[(u64, u32)] {
+    pub fn converted(&self) -> &[Converted] {
         &self.storage.converted[..self.converted]
     }
 
@@ -1330,7 +1378,7 @@ impl<'a> Allocator<'a> {
             used: plan.used,
             runs: self.count,
             freed: table_mark(plan.storage.freed, plan.freed),
-            converted: table_mark(plan.storage.converted, plan.converted),
+            converted: plan.converted_mark(),
             touched: plan.touched,
         }
     }
@@ -1368,7 +1416,7 @@ impl<'a> Allocator<'a> {
         // bits are cleared again.
         plan.images = mark.images;
         plan.freed = table_rewind(plan.storage.freed, mark.freed);
-        plan.converted = table_rewind(plan.storage.converted, mark.converted);
+        plan.rewind_converted(mark.converted);
         let sequence = plan.sequence;
         for r in &self.reserved[mark.runs..self.count] {
             let first = r.start - group.start();
@@ -1463,6 +1511,15 @@ impl<'a> Allocator<'a> {
     pub(crate) fn has_taken<Q: Pages + ?Sized>(&self, plan: &Plan<'_, Q>, block: u64) -> bool {
         let own = |r: &Reserved| r.plan == plan.id && overlap(r.start, r.blocks, block, 1);
         self.reserved[..self.count].iter().any(own)
+    }
+
+    /// How many blocks from `block` on `plan` has allocated for data, in one run.
+    pub(crate) fn data_taken<Q: Pages + ?Sized>(&self, plan: &Plan<'_, Q>, block: u64) -> u32 {
+        let own = |r: &&Reserved| {
+            r.plan == plan.id && r.content == Content::Data && overlap(r.start, r.blocks, block, 1)
+        };
+        let run = self.reserved[..self.count].iter().find(own);
+        run.map_or(0, |r| r.blocks - (block - r.start) as u32)
     }
 
     /// Free slots for runs of open plans.
@@ -1803,7 +1860,13 @@ impl<'a> Allocator<'a> {
     /// with the same allocation generation and at the same logical block or where
     /// [`Self::relocate_extent`] says that it was. Otherwise the call is refused
     /// with [`PlanError::Data`] and only the plan is at fault. The search takes one
-    /// walk for each committed item.
+    /// walk for each committed item. It runs if the plan has staged the leaf that
+    /// holds the item, the anchor or any leaf of the inode tree, also for
+    /// another inode.
+    ///
+    /// The plan keeps what it has found together with that mapping. An entry backs
+    /// a later claim only for the same inode, allocation generation and committed
+    /// logical block.
     pub fn convert_extent<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized>(
         &mut self,
         device: &mut D,
@@ -1880,12 +1943,35 @@ impl<'a> Allocator<'a> {
         plan: &mut Plan<'_, Q>,
         claim: &ExtentClaim,
     ) -> Result<(), PlanError<E>> {
-        let (start, blocks) = (claim.start(), claim.blocks());
-        let mut count = plan.converted;
-        if !append(plan.storage.converted, &mut count, start, blocks) {
-            return check_table(Resource::Records, plan.converted, plan.converted + 1);
+        let mark = plan.converted_mark();
+        // One entry for each part that has moved on its own.
+        let mut rest = Some(*claim);
+        while let Some(claim) = rest {
+            let start = claim.start();
+            let blocks = plan.origin_length(start, claim.blocks());
+            let new = Converted {
+                start,
+                blocks,
+                owner: claim.owner(),
+                logical: plan.origin(start).unwrap_or(claim.logical()),
+                allocation_generation: claim.allocation_generation(),
+            };
+            let count = plan.converted;
+            let last = plan.storage.converted[..count].last_mut();
+            if let Some(last) = last.filter(|l| l.precedes(&new))
+                && let Some(sum) = last.blocks.checked_add(blocks)
+            {
+                last.blocks = sum;
+            } else if let Some(slot) = plan.storage.converted.get_mut(count) {
+                *slot = new;
+                plan.converted += 1;
+            } else {
+                // A full table changes nothing.
+                plan.rewind_converted(mark);
+                return check_table(Resource::Records, count, count + 1);
+            }
+            rest = claim.part(blocks, claim.blocks() - blocks);
         }
-        plan.converted = count;
         plan.edits += 1;
         Ok(())
     }
@@ -2264,7 +2350,7 @@ impl<'a> Allocator<'a> {
                 .filter(own)
                 .any(|r| r.content == Content::Data && overlap(r.start, r.blocks, block, 1));
             let within = |f: &(u64, u32)| overlap(f.0, f.1, block, 1);
-            let converted = plan.converted().iter().any(within);
+            let converted = plan.converted().iter().any(|c| within(&c.extent()));
             if !allocated && (!converted || plan.released().iter().any(within)) {
                 return Err(PlanError::Data { block });
             }
