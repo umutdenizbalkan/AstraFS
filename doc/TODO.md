@@ -497,6 +497,19 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   [allowance](../platform/simulator/tests/format2_files/allowance.rs), first on the
   unchanged core. Excludes owners outside the plan's images and new blocks that no mapping
   names, which are META2c.5.
+- [x] META2c.3, fourth review of PR #49: a punch or truncate gives back [only new file
+  data](format2-mappings.md#ownership) of its own plan, a whole range or nothing.
+  Verified with
+  [cancels](../platform/simulator/tests/format2_files/cancels.rs), first on the
+  unchanged core. The state [between two
+  punches](../platform/simulator/tests/format2_files/clips.rs) of one plan is now
+  checked, and the [work of the check at the
+  commit](format2-mappings.md#work-of-the-check-at-the-commit) has a right bound with
+  counts. Excludes old blocks that a mapping outside the plan owns, which is META2c.5.
+- [ ] Shorten the check of the last mappings at the commit, which grows with the square
+  of a plan's records. The
+  [proposal](format2-mappings.md#work-of-the-check-at-the-commit) compares four ways.
+  Performance only, after META2c.7 shows how many records real plans have.
 - [ ] Review the refusal in trees of 8 levels again before the format freeze. It is
   accepted provisionally, with 98 images for a chunk.
 - [ ] META2c.4: orphans, multi-step truncate and reclamation.

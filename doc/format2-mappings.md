@@ -204,6 +204,26 @@ images against the plan's own tables, before it seals the plan and before any wr
   checked piece by piece. Entries that no mapping uses any more are no mistake.
 - A plan that waits for a checkpoint is sealed and has passed. It is not checked again.
 
+**A file gives back only file data.** New data that a punch or a truncate frees is free
+again at once: its reservation and its bits go. The mapping says which blocks, so a wrong
+one could name something else. The rules are therefore the same as at the commit:
+
+- Every block of the range must be one that this plan has allocated for data, in one run or
+  in several. A new tree block, a free or old block and a block of another plan do not count.
+- The whole range is checked before any reservation or bit changes. A step does it before
+  its first change, and a truncate does it for all its leaves before the first step. The
+  cancellation itself checks once more.
+- The refusal is `PlanError::Data` with the first such block. The plan stays open and
+  unchanged, so it can be corrected. The commit still refuses the mapping while it is there.
+- In the same way a tree gives back only what the plan has allocated for a tree. New
+  file data at the place of a tree block is refused as `PlanError::Home`. The public calls
+  cannot create that state, so this is a guard.
+- One new block in two items of the file is found when it is given back the second time. That is in the
+  middle of a step, so the plan ends as `Unfinished` and can only be dropped. The group goes on.
+
+An operation cannot leave this to the commit. Once a tree block has lost its reservation
+and no file names it any more, the plan's tables have nothing left that contradicts.
+
 **What this proves, and what not.** Everything above follows from the plan's tables and its
 own images. The commit reads nothing for it, so these stay open:
 
@@ -218,9 +238,9 @@ own images. The commit reads nothing for it, so these stay open:
 **Cost.** No device read and no new memory: the bits lie in a block of the allocator that is
 free at that time. Each staged image is parsed once, and those with new or converted
 blocks once more for every 32,768 blocks (128 MiB) that the plan has allocated or converted.
-Each item is compared with the plan's tables one entry after the other. So the work is at
-most items times entries times passes, all bounded by the plan's storage. See the
-[measurements](#costs).
+Each item is taken in parts, and each part is searched in the plan's tables from the first
+entry on. So the work grows with the square of the number of records. See the [bound and the
+measurements](#work-of-the-check-at-the-commit).
 
 **A new contradiction.** If the bitmap wrongly calls a mapped block free, a plan
 can allocate it before anything looks at the mapping. A claim on that block
@@ -452,7 +472,7 @@ Nothing depends on the size of the file, its number of items or the volume.
 
 ## Tests
 
-[format2_files.rs](../platform/simulator/tests/format2_files.rs) has 104 tests,
+[format2_files.rs](../platform/simulator/tests/format2_files.rs) has 112 tests,
 and [relocate.rs](../platform/simulator/tests/format2_trees/relocate.rs) 5. They run in
 three modes: two flushes without digests, two flushes with digests, and the
 data-check order with digests.
@@ -493,7 +513,10 @@ known pattern, so any use of them shows.
 | A short call equals a call for its prefix | [prefixes](../platform/simulator/tests/format2_files/prefixes.rs), five tests |
 | The largest first step at 6, 7 and 8 levels, and its refusal | [heights](../platform/simulator/tests/format2_files/heights.rs): `the_largest_first_step`, `shortages_in_high_trees_leave_no_trace` |
 | The commit checks the last mappings: 25 wrong edits, 12 sound ones, more than one pass, a checkpoint in between | [backing](../platform/simulator/tests/format2_files/backing.rs), five tests |
-| A punch that ends at a bitmap block inside an item that passes the end of its leaf | [clips](../platform/simulator/tests/format2_files/clips.rs), seven tests |
+| A punch that ends at a bitmap block inside an item that passes the end of its leaf | [clips](../platform/simulator/tests/format2_files/clips.rs), eight tests |
+| What lies between two punches of one plan, with a rest behind progress and one just after the cut | `a_rest_between_two_calls_stays_whole` |
+| Only new file data is given back at once, whole ranges or nothing | [cancels](../platform/simulator/tests/format2_files/cancels.rs), six tests |
+| One item over up to 1,024 records of its plan | [records](../platform/simulator/tests/format2_files/records.rs) |
 | One allowance of steps for a call | [allowance](../platform/simulator/tests/format2_files/allowance.rs), two tests |
 | Sparse right edge | `a_sparse_right_edge_is_legal_and_heals` |
 | Costs, memory, stack | [costs](../platform/simulator/tests/format2_files/costs.rs) |
@@ -641,7 +664,7 @@ controls.
 
 | Finding | Result on `058c5b4` | Now |
 | --- | --- | --- |
-| Punch of an item at `[40, 43)`, next leaf from 41, one block before the end of a bitmap block | The call returned one block and was **committed**. The rest at 41 lay in the left leaf. The core's next walk refused that leaf as damaged, and so did the checker, before and after a recovery | Two calls, 1 and 2 blocks, or as many as the steps allow. Each rest lies in its leaf |
+| Punch of an item at `[40, 43)`, next leaf from 41, one block before the end of a bitmap block | The call returned one block and was **committed**. The rest at 41 lay in the left leaf. The core's next walk refused that leaf as damaged, and so did the checker, before and after a recovery | One call for all three blocks: a step cuts the item and frees the first, the next one frees the rest. After a call for the first block alone, the rest is in the right leaf |
 | The same with 3 and 5 blocks, 1 to 5 of them before the boundary, separators before, at and behind the end of the step, starts inside the item and behind progress, written and unwritten, 2 and 7 levels, from the homes and the ring | 366 of 1,056 punches ended inside the item, and all 366 damaged the file | None of 1,056 |
 | The same with few other items in the leaf | Hidden: the leaf was merged with the next one in the same step, which put the rest in order again | The same result, with the cut |
 | Boundary at the end of the item, separator behind the end of the step, or all in one bitmap block | Right | Right, without a cut |
@@ -657,6 +680,44 @@ controls.
 
 The older test of claims had committed a leaf that named blocks which its own plan had
 released. It now expects the refusal, corrects the leaf and goes on with the same plan.
+
+### Fourth review of PR #49
+
+The new tests ran first on the unchanged core, revision `1cdec1b`. The finding was right.
+Four of the six tests in [cancels](../platform/simulator/tests/format2_files/cancels.rs)
+failed there. The other two are controls.
+
+In one plan, file 2 grew a tree with a new root block. Then file 3 got a sound-looking
+unwritten mapping of that block by hand, with the new allocation generation and a right
+block count.
+
+| Question | On `1cdec1b` | Now |
+| --- | --- | --- |
+| Commit with the mapping still there | Refused, `Data` | The same |
+| Result of a punch or truncate of file 3 | **Success** | `Data` with the tree block |
+| The plan afterwards | Open | Open and unchanged |
+| The block is reserved for a tree | **No** | Yes |
+| Its allocation bit in the plan | **Clear** | Set |
+| Its staged image, and the reference from file 2 | Both still there | Both still there |
+| Commit after the operation | **Success** | Refused, `Data`. After a correction of file 3 it succeeds, with all earlier operations of the plan |
+| The independent check after the commit, after a checkpoint, and after a recovery from the device alone | **Refused each time**: a reachable block is free in the bitmap | Sound each time |
+
+- The results were the same in all 24 runs: three modes, a punch and a truncate, and the tree block
+  alone, before a new data block, and behind one or two runs of new data. In the ranges the valid
+  part had been given back too.
+- With a tree of two levels, the root and each leaf could be given back.
+- A range of new data that went on into a free block gave its valid part back and then left
+  the plan `Unfinished`. Now nothing changes.
+- A truncate over several leaves gave back a tree block that only its last leaf named. Now it
+  refuses before the first leaf changes.
+
+**A test that did not test.** `the_reported_punch_goes_on` described two calls and had an
+assertion on what lies between them. The punch succeeds in one call, so that assertion never
+ran. The test is now `the_reported_punch_takes_one_call` and says so.
+`a_rest_between_two_calls_stays_whole` needs two calls: a punch that starts four blocks before the
+item, whose first call ends before it because it may not cut any more, and a punch of the first block
+alone, which cuts. It counts that the check between the calls has run, six times in all. Both it and the
+renamed test fail on `058c5b4`, the core before the third review.
 
 ### Sensitivity
 
@@ -726,6 +787,21 @@ Two passed at first. An unneeded cut led to a new test. Converted blocks that ar
 to a new case: a recorded move to two places, where both items fit the evidence. A third
 fault showed that a guard was needless, and it is gone.
 
+The fourth review was tried in the same way. Seven of ten faults were found, all by tests in
+[cancels](../platform/simulator/tests/format2_files/cancels.rs):
+
+| Fault | Found |
+| --- | --- |
+| Any content counts as file data | Yes |
+| No check before a step, or before a truncate | Yes, both |
+| Only the first run, or all but the last block, is checked | Yes, both |
+| Runs of any plan count | Yes |
+| The cancellation checks as it goes, and nothing checks before the step | Yes |
+| The cancellation checks as it goes, alone | No. The step has checked the same range |
+| A tree gives back file data, or a truncate counts it as a tree block | No, neither. No public call can make a tree block of new file data |
+
+The three that are not found are kept as guards.
+
 One fault of the first round is not found: no count check when the mapping was in the inode before and stays
 there. Each operation starts with a lookup that makes the same exact check, so the second
 one cannot fail there. It is kept as a guard. Nine other faults passed at first. They led
@@ -763,6 +839,82 @@ are samples and no bound:
 | 5,400 commits of the generated, budget and cost tests | Median 53 µs, 99th percentile 0.48 ms, most 1.2 ms. A fifth of the processor time of check and writer together |
 | 40,000 new blocks in 3 images | 0.05 ms |
 | 152 conversions in as many full leaves, 153 images | 10 ms. The writer took 6 ms for the same plan |
+
+### Work of the check at the commit
+
+**Correction.** Until the fourth review this page called the work at most items times entries times passes. That
+is wrong. One item can lie over many records, because neighbors on the device join in the
+mapping but each allocation keeps its own run. Each part starts a new search.
+
+**Calculated bound.** One plan has `I` mapping items in `S` staged images, `C` conversions, `M`
+moved extents and `F` released ones. The ledger has `R` runs, those of other open plans included. `N`
+blocks are new or converted.
+
+- The bits need `W` passes: `N / 32,768` rounded up, or none if no item names such a block.
+- A part ends where its item does, or where a run, a conversion or a moved extent begins or ends.
+  So one item has at most `1 + 2(R + C + M)` parts. Items that do not overlap have at
+  most `P = I + 2(R + C + M)` parts together. If a wrong plan names blocks many times, the limit is
+  `P = I(1 + 2(R + C + M))`.
+- For one part, the search for its record looks at `R + C` entries at most. A converted part also looks for its evidence, at
+  `C + 2M` more. Each pass repeats the first search, not the second.
+- Each item is compared with all `F` released extents and `S` images once.
+
+Table entries looked at, at most: `I(F + S) + P(R + 2C + 2M) + W P (R + C)`. The passes also set at most `N`
+bits. All these numbers are limited by storage that the caller
+gives and by the 250 images of a transaction, not by a constant.
+
+**Measured.** [records](../platform/simulator/tests/format2_files/records.rs) builds one item over `n`
+adjacent blocks with a record for each: allocated one by one, converted one by one from the end, or moved and
+converted one by one from the end. An instrumented scratch copy counted. Every row has 1
+item, 1 pass, `n` parts in each of the two walks, and no other mapping. The first kind has `n`
+runs, the others `n` conversions, and the third also `n` moves.
+
+| Records | New: entries | Converted: entries | Moved and converted: entries |
+| ---: | ---: | ---: | ---: |
+| 32 | 1,056 | 1,584 | 3,136 |
+| 64 | 4,160 | 6,240 | 12,416 |
+| 128 | 16,512 | 24,768 | 49,408 |
+| 256 | 65,792 | 98,688 | 197,120 |
+| 512 | 262,656 | 393,984 | 787,456 |
+| 1,024 | 1,049,600 | 1,574,400 | 3,147,776 |
+
+These are exactly `n(n + 1)`, `1.5 n(n + 1)` and `1.5 n(n + 1) + n(3n + 1) / 2`. Twice the records
+cost four times the work.
+
+Times of the same plans without the counters, median of 7 runs, release build, in-memory device. They are
+samples and no bound:
+
+| Records | New: check | writer | Converted: check | writer | Moved: check | writer |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 32 | 0.05 ms | 0.18 ms | 0.04 ms | 0.11 ms | 0.04 ms | 0.12 ms |
+| 64 | 0.06 ms | 0.17 ms | 0.04 ms | 0.17 ms | 0.06 ms | 0.17 ms |
+| 128 | 0.08 ms | 0.18 ms | 0.07 ms | 0.26 ms | 0.11 ms | 0.24 ms |
+| 256 | 0.18 ms | 0.18 ms | 0.16 ms | 0.44 ms | 0.31 ms | 0.43 ms |
+| 512 | 0.61 ms | 0.19 ms | 0.53 ms | 0.88 ms | 1.2 ms | 0.89 ms |
+| 1,024 | 2.5 ms | 0.19 ms | 2.0 ms | 1.8 ms | 4.6 ms | 1.8 ms |
+
+**Impact.** Up to some hundred records the check costs less than the writer or about as much. With
+1,024 it takes milliseconds of processor time and can take longer than the writer. That needs a plan of many small
+calls. The commit holds the group's writer for that time. The result is right in any case, so the search stays as it is
+for now.
+
+**Proposal for later performance work**, in the [checklist](TODO.md), none of it done here:
+
+| Change | Work | Memory | Drawback |
+| --- | --- | --- | --- |
+| Join a new run to the last one of the same plan, content and purpose | Fewer records for small calls in a row. The worst case stays | None | The undo of an operation must also remember the length of the last run |
+| Start each search at the entry after the last hit | One step for each part if records follow the file, forwards. The worst case stays | None | No help for the other direction or for random writes |
+| Sort the tables in place before the check, then search by halves | `(R + C + M + P) log` instead of the product | None | The ledger mixes the runs of all open plans, and a plan can wait for a checkpoint and commit again |
+| An index beside the tables | Like the sort | Grows with the records | Breaks the memory contract |
+
+The first two are small. The sort is the only one without extra memory that removes the square.
+
+**The check of what a file gives back** costs no read and no memory either. It searches the ledger's runs
+for each run in the range, as the cancellation has always done, once or twice more. In plans with 32
+to 1,024 runs of one block, a punch or truncate of all of them took 3 to 13% longer, for example 13.6 ms
+instead of 12.0 ms for a punch over 1,024 runs, medians of 15.
+
+### Other costs
 
 The corrections of PR #49 cost reads only in the truncate: two more, for the path to the
 last item that stays. All other rows are unchanged. A conversion pays for the search for
@@ -859,6 +1011,9 @@ review named 7 and 8 levels for 9. Only 8 can happen.
 - A further call for an item that passes the end of its leaf is acceptable.
 - The Linux error for `Chunk` belongs to META2c.7 and must be settled before the format freeze.
 - The owners of all blocks are for META2c.5, and less stack for AFS-KCORE1.
+
+**Decided in the fourth review of PR #49:** the corrections of the third are accepted within their
+scope, with the changed test of claims. The `core` job keeps `opt-level = 1`.
 
 ## Open
 
