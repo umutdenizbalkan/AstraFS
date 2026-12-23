@@ -508,6 +508,7 @@ known pattern, so any use of them shows.
 The sweeps of short tables and failed reads are samples too: sizes from 0 to 11 and six
 larger ones, and the first 20 reads and then every seventh. Each covers 22 cases in three
 modes, 1,145 and 763 runs. The cases with an item to cut try each read, 1,257 runs in all.
+The cases with a punch that a bitmap block ends do too: 24 combinations, 534 runs.
 
 Debug builds do a quarter of the generated ones and one mode of the sweeps. Every chunk or plan is followed by a full
 check of the group, all file bytes, and a walk of the mapping with each intent.
@@ -875,9 +876,9 @@ review named 7 and 8 levels for 9. Only 8 can happen.
 | --- | --- |
 | `cargo fmt --check`, workspace and fuzz | Pass |
 | Clippy with `-D warnings`, workspace and fuzz, CI toolchain 1.100.0 | Pass |
-| `cargo test --workspace --locked`, debug | 668 passed, 0 failed, 35 ignored. The ignored tests need `/dev/fuse`, host tools or a large disposable image |
-| Release: codecs, journal, trees, names, files | 77, 78, 90, 75 and 90 passed |
-| i686 in release, the same | 77, 78, 90, 75 and 90 passed |
+| `cargo test --workspace --locked`, debug | 682 passed, 0 failed, 35 ignored. The ignored tests need `/dev/fuse`, host tools or a large disposable image |
+| Release: codecs, journal, trees, names, files | 77, 78, 90, 75 and 104 passed |
+| i686 in release, the same | 77, 78, 90, 75 and 104 passed |
 | Core without default features, three no-OS builds, API docs with `-D warnings` | Pass |
 | Comparison of the 71 dumped blocks | Pass |
 | All 18 fuzz targets, 4,096 runs with the CI flags | Pass. `format2_tree_walk` also with seeds 116 to 118 and `format2_files` with 116 to 119 |
