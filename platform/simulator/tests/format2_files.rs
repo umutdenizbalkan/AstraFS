@@ -59,6 +59,8 @@ mod limits;
 mod model;
 #[path = "format2_files/prefixes.rs"]
 mod prefixes;
+#[path = "format2_files/records.rs"]
+mod records;
 #[path = "format2_files/refusals.rs"]
 mod refusals;
 #[path = "format2_files/reuse.rs"]
