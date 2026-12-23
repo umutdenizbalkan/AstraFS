@@ -485,16 +485,28 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   [cuts](../platform/simulator/tests/format2_files/cuts.rs),
   [reuse](../platform/simulator/tests/format2_files/reuse.rs),
   [prefixes](../platform/simulator/tests/format2_files/prefixes.rs) and
-  [heights](../platform/simulator/tests/format2_files/heights.rs). Excludes two files
-  that name one new block of a plan, which is META2c.5.
-- [ ] Review the refusal in trees of 8 levels again before the format freeze, and
-  give it an error code for the mount.
+  [heights](../platform/simulator/tests/format2_files/heights.rs). Two files that name
+  one new block of a plan were left to the third review.
+- [x] META2c.3, third review of PR #49: a punch that a bitmap block ends inside an item
+  leaves the rest [in its own leaf](format2-mappings.md#forms-of-the-mapping), the commit
+  holds the last file mappings [against the plan's own
+  tables](format2-mappings.md#ownership), and a call has [one allowance of
+  steps](format2-mappings.md#budgets). Verified with
+  [clips](../platform/simulator/tests/format2_files/clips.rs),
+  [backing](../platform/simulator/tests/format2_files/backing.rs) and
+  [allowance](../platform/simulator/tests/format2_files/allowance.rs), first on the
+  unchanged core. Excludes owners outside the plan's images and new blocks that no mapping
+  names, which are META2c.5.
+- [ ] Review the refusal in trees of 8 levels again before the format freeze. It is
+  accepted provisionally, with 98 images for a chunk.
 - [ ] META2c.4: orphans, multi-step truncate and reclamation.
 - [ ] META2c.5: format 2 FSCK with ownership, and whole-volume golden
   images. It has to accept [sparse blocks](format2-mappings.md#sparse-right-edge) and
-  nodes with one child.
+  nodes with one child. It also finds what a commit [cannot
+  prove](format2-mappings.md#ownership) from its own plan.
 - [ ] META2c.7: an opt-in Linux mount without the fixed tables, with
-  end-to-end tests.
+  end-to-end tests. Choose the Linux error for
+  [`Chunk`](format2-mappings.md#operations) before the format freeze.
 - [ ] META2c.6 repeats the META2b crash matrix and costs with transactions
   from the real tree code. The FSCK cases in the
   [verification plan](format1.md#verification-plan) and the checks that the

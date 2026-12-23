@@ -140,8 +140,10 @@ adjacent in the file and on the device, have the same state and both
 generations, and stay within 64 blocks with digests or 2^21 without.
 
 Items of other writers may end behind the first key of the next leaf. Before
-such an item changes, it is cut at that key and its rest goes into the next
-leaf.
+a write, a preallocation or zeros change such an item, it is cut at that key and its
+rest goes into the next leaf. A punch needs the cut only if the step leaves a rest
+that starts at that key or behind it. What counts is where the **step** ends. A step
+frees blocks of one bitmap block, so it can end inside an item although the call goes on.
 
 ## Ownership
 
@@ -183,10 +185,42 @@ write to blocks of this plan, and zeros over them. The second and third also cha
 drop pages of the plan's data, so an item that only calls itself written by this plan
 could damage another file's new contents.
 
-**Limits.** The allocator does not record which file has got a new block. If a plan
-built by hand gives one new block to two files, both can write it before the commit.
-Neither can touch a committed block that way. A release of blocks that two items name is
-not noticed either. Both need the owners of all blocks, which is META2c.5.
+**The commit looks once more.** The public staging calls can change a mapping after
+the last operation has checked it. So the commit holds every file mapping in the plan's
+images against the plan's own tables, before it seals the plan and before any write or flush:
+
+| A block that a staged mapping names | What the mapping must say |
+| --- | --- |
+| Allocated by this plan for data | New allocation. Unwritten, or with contents of this plan |
+| Allocated by this plan for a tree, staged as an image, or released | Not allowed |
+| Converted by this plan | What the evidence says: inode, its generation, allocation generation and committed logical block, with recorded moves. Unwritten, or with contents of this plan |
+| Any other | No new allocation and no contents of this plan |
+
+- No two staged mappings may name one block that the plan has allocated or converted,
+  whether they are written or not.
+- A contradiction is refused as `PlanError::Data` with the block. The plan stays open, so it can
+  be corrected or dropped, and the group goes on.
+- It covers all blocks of an item. Parts, joined items and items over several entries are
+  checked piece by piece. Entries that no mapping uses any more are no mistake.
+- A plan that waits for a checkpoint is sealed and has passed. It is not checked again.
+
+**What this proves, and what not.** Everything above follows from the plan's tables and its
+own images. The commit reads nothing for it, so these stay open:
+
+| Not noticed at the commit | Belongs to |
+| --- | --- |
+| A mapping outside the plan's images names a block that the plan releases, or shares one with a staged mapping | META2c.5 |
+| Two mappings from before the plan name one old block, also if both are staged and the plan does not touch that block | META2c.5 |
+| An old mapping that the plan never converted gets another place, allocation or state by hand | META2c.5. The old contents of the block are not touched |
+| A block that the plan has allocated for data and no mapping names. It is lost, not shared | META2c.5. The check could count it, but plans that only allocate are legal today |
+| The bitmap calls a block free that an old mapping names | [Judged](format2-trees.md#source-of-a-failed-check) when a claim uses it |
+
+**Cost.** No device read and no new memory: the bits lie in a block of the allocator that is
+free at that time. Each staged image is parsed once, and those with new or converted
+blocks once more for every 32,768 blocks (128 MiB) that the plan has allocated or converted.
+Each item is compared with the plan's tables one entry after the other. So the work is at
+most items times entries times passes, all bounded by the plan's storage. See the
+[measurements](#costs).
 
 **A new contradiction.** If the bitmap wrongly calls a mapped block free, a plan
 can allocate it before anything looks at the mapping. A claim on that block
@@ -355,7 +389,12 @@ than an immediate merge.
   time, with files that are cut and extended again, is not measured.
 
 A caller can punch the range in chunks first and truncate then. Tree blocks that go are
-not logged. A chunk ends after 1,024 steps in any case.
+not logged.
+
+**Steps.** A call takes at most 1,024 steps, whatever they are for: items, cuts and the last
+block of the file. A preallocation that grows the file works before that block, on it and
+behind it with the one allowance. If the steps end before that block, it and the size stay as
+they are for the next call.
 
 ### The largest first step
 
@@ -413,7 +452,7 @@ Nothing depends on the size of the file, its number of items or the volume.
 
 ## Tests
 
-[format2_files.rs](../platform/simulator/tests/format2_files.rs) has 90 tests,
+[format2_files.rs](../platform/simulator/tests/format2_files.rs) has 104 tests,
 and [relocate.rs](../platform/simulator/tests/format2_trees/relocate.rs) 5. They run in
 three modes: two flushes without digests, two flushes with digests, and the
 data-check order with digests.
@@ -453,6 +492,9 @@ known pattern, so any use of them shows.
 | Repeated conversions, parts, joined ranges, moves, changes of the form | `repeated_conversions_*`, `a_recorded_move_keeps_the_evidence` |
 | A short call equals a call for its prefix | [prefixes](../platform/simulator/tests/format2_files/prefixes.rs), five tests |
 | The largest first step at 6, 7 and 8 levels, and its refusal | [heights](../platform/simulator/tests/format2_files/heights.rs): `the_largest_first_step`, `shortages_in_high_trees_leave_no_trace` |
+| The commit checks the last mappings: 25 wrong edits, 12 sound ones, more than one pass, a checkpoint in between | [backing](../platform/simulator/tests/format2_files/backing.rs), five tests |
+| A punch that ends at a bitmap block inside an item that passes the end of its leaf | [clips](../platform/simulator/tests/format2_files/clips.rs), seven tests |
+| One allowance of steps for a call | [allowance](../platform/simulator/tests/format2_files/allowance.rs), two tests |
 | Sparse right edge | `a_sparse_right_edge_is_legal_and_heals` |
 | Costs, memory, stack | [costs](../platform/simulator/tests/format2_files/costs.rs) |
 
@@ -589,6 +631,32 @@ it. They run the reported prefix alone, from the same image and with ample memor
 the whole results: the plan's images, data, releases and conversions, the inode, the mapping
 sequence, and every block of the device after a power loss and after a checkpoint.
 
+### Third review of PR #49
+
+The new tests ran first on the unchanged core, revision `058c5b4`. All three findings were
+right. 11 of the 14 new tests failed there, and so did the adapted
+[claims](../platform/simulator/tests/format2_trees/claims.rs) test. The three that passed are
+controls.
+
+| Finding | Result on `058c5b4` | Now |
+| --- | --- | --- |
+| Punch of an item at `[40, 43)`, next leaf from 41, one block before the end of a bitmap block | The call returned one block and was **committed**. The rest at 41 lay in the left leaf. The core's next walk refused that leaf as damaged, and so did the checker, before and after a recovery | Two calls, 1 and 2 blocks, or as many as the steps allow. Each rest lies in its leaf |
+| The same with 3 and 5 blocks, 1 to 5 of them before the boundary, separators before, at and behind the end of the step, starts inside the item and behind progress, written and unwritten, 2 and 7 levels, from the homes and the ring | 366 of 1,056 punches ended inside the item, and all 366 damaged the file | None of 1,056 |
+| The same with few other items in the leaf | Hidden: the leaf was merged with the next one in the same step, which put the rest in order again | The same result, with the cut |
+| Boundary at the end of the item, separator behind the end of the step, or all in one bitmap block | Right | Right, without a cut |
+| A converted item with another allocation generation, place, file or inode generation as the last edit, then the commit | **Committed**, with and without digests, although these fit the edit | `Data` |
+| Two conversions exchanged, a recorded move that ends elsewhere, a conversion called a new allocation or older contents | **Committed** | `Data` |
+| New extents that nobody allocated, or longer than allocated, or with an old allocation | **Committed** | `Data` |
+| One new or converted block in two items, at least one unwritten | **Committed**, the checker found the second owner | `Data` |
+| The same with both written | Refused by the writer's data set | `Data`, before the writer |
+| A block that the plan releases, or a tree block, as file data | **Committed** | `Data` |
+| An item with one converted block and one without evidence | Refused, `Data` | The same |
+| Preallocation over 2,048 separate blocks, end of the file in block 1,023 or 1,024 | One call took 2,047 or 2,048 blocks with one step each, and the last block of the file on top | 1,024, then the rest |
+| The same with the end in block 1,025, or with the size kept | 1,024 | 1,024 |
+
+The older test of claims had committed a leaf that named blocks which its own plan had
+released. It now expects the refusal, corrects the leaf and goes on with the same plan.
+
 ### Sensitivity
 
 Each of these 22 faults was put into a scratch copy, one at a time, and removed
@@ -645,6 +713,18 @@ the limit. The cleared tail may be visited once more, and a clear after progress
 merge. Eight others passed at first and led to four new tests and two more cases: a cut after
 progress in two places, and six of the evidence.
 
+The third review was tried in the same way:
+
+| Area | Faults | Found by |
+| --- | --- | --- |
+| Punch | The end of the call decides. A rest at the separator stays on the left. Every rest is cut | All 3, by tests in [clips](../platform/simulator/tests/format2_files/clips.rs) |
+| Steps | A new allowance behind the last block. The last block is not counted | Both, by `a_preallocation_has_one_allowance` |
+| Commit | No check. Released blocks, staged homes, the age of a new block, evidence, old contents or a missing allocation ignored. New or converted blocks not counted, only one pass, no pass. Checked after the seal | All 12, by tests in [backing](../platform/simulator/tests/format2_files/backing.rs), the last by `claims_belong_to_their_view` |
+
+Two passed at first. An unneeded cut led to a new test. Converted blocks that are not counted led
+to a new case: a recorded move to two places, where both items fit the evidence. A third
+fault showed that a guard was needless, and it is gone.
+
 One fault of the first round is not found: no count check when the mapping was in the inode before and stays
 there. Each operation starts with a lookup that makes the same exact check, so the second
 one cannot fail there. It is kept as a guard. Nine other faults passed at first. They led
@@ -672,6 +752,16 @@ stand.
 | Query | 3 | 4 | 0 | | | |
 | Read 4 KiB | 3 | 5 | 1 | | | |
 | Read 256 KiB | 3 | 68 | 64 | | | |
+
+**The check at the commit** costs no read, so the table is unchanged. Its time was measured
+once, in an instrumented copy on the build machine, release build, with an in-memory device. These
+are samples and no bound:
+
+| Commits | Time of the check |
+| --- | ---: |
+| 5,400 commits of the generated, budget and cost tests | Median 53 µs, 99th percentile 0.48 ms, most 1.2 ms. A fifth of the processor time of check and writer together |
+| 40,000 new blocks in 3 images | 0.05 ms |
+| 152 conversions in as many full leaves, 153 images | 10 ms. The writer took 6 ms for the same plan |
 
 The corrections of PR #49 cost reads only in the truncate: two more, for the path to the
 last item that stays. All other rows are unchanged. A conversion pays for the search for
@@ -757,6 +847,17 @@ Added by the corrections:
 long-term cost is a question for AFS-SOAK1. 9, provisionally, with the limit of 98 images
 unchanged. It is reviewed again before the format freeze. 10, without qualification. The
 review named 7 and 8 levels for 9. Only 8 can happen.
+
+**Decided in the third review of PR #49:**
+
+- 8 stays approved. META2c.5 has to accept valid sparse blocks, and AFS-SOAK1 measures
+  occupancy over time.
+- The bound of 95 images at 7 levels is accepted, the refusal at 8 levels with 100 still
+  provisionally. The limit stays at 98.
+- 10 stays: conversions of plans built by hand follow the strict rules.
+- A further call for an item that passes the end of its leaf is acceptable.
+- The Linux error for `Chunk` belongs to META2c.7 and must be settled before the format freeze.
+- The owners of all blocks are for META2c.5, and less stack for AFS-KCORE1.
 
 ## Open
 
