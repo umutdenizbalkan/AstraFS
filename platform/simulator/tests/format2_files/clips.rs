@@ -7,21 +7,29 @@
 //! to lie in the leaf that its key belongs to.
 
 use crate::{
-    bench::{Bench, MODES, Mode, clean, id, step, survives, with},
+    bench::{Bench, MODES, Mode, Tools, clean, id, step, survives, with},
     bounds::{snapshot, swept, touched},
     evidence::{claim_at, mapping_of, write},
     graft::{Shape, deeper, graft, stacked},
     model::{BLOCK, FileOp},
     prefixes::{Alone, Seen, WIDE, compare},
+    rig::Heap,
 };
-use astrafs_core::format2::{
-    Context,
-    mapping::State as ItemState,
-    query::{FileError, Intent, OpenFile},
-    tree::{Cursor, Extents, FileMap, extent_root},
+use astrafs_core::{
+    Block,
+    format2::{
+        Context,
+        alloc::Plan,
+        mapping::{Item, State as ItemState},
+        query::{FileError, Intent, OpenFile},
+        tree::{Cursor, Extents, FileMap, extent_root},
+    },
 };
 use astrafs_simulator::{Image, SimError, Simulator};
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::{
+    ops::Range,
+    panic::{AssertUnwindSafe, catch_unwind},
+};
 
 const BITS: u64 = 32_224;
 /// Where the crossing item starts.
@@ -251,52 +259,225 @@ fn clipped_punches_of_unwritten_items_in_high_trees() {
     sweep(false, 5);
 }
 
-/// The reported file, in every mode: the first call frees one block, the second
-/// the rest. In between the plan's own view and the committed one agree.
+fn reported(mode: Mode) -> (Image, Context) {
+    let case = Case {
+        blocks: 3,
+        clip: 1,
+        high: 41,
+        written: true,
+        up: 0,
+    };
+    grafted(mode, case)
+}
+
+/// The reported file, in every mode. One call does all of it: a step that cuts the
+/// item and one for each side of the boundary.
 #[test]
-fn the_reported_punch_goes_on() {
+fn the_reported_punch_takes_one_call() {
     for mode in MODES {
-        let case = Case {
-            blocks: 3,
-            clip: 1,
-            high: 41,
-            written: true,
-            up: 0,
-        };
-        let (image, ctx) = grafted(mode, case);
+        let (image, ctx) = reported(mode);
         let op = FileOp::Punch(AT * BLOCK, 3 * BLOCK);
         let first = first_chunk(&image, &ctx, mode, &op);
         println!("CLIP REPORTED,{mode:?},{first:?}");
         assert!(first.1.is_none() && first.2, "{first:?}");
-        whole(&image, &ctx, mode, &op);
-        // Both calls in one plan, with a claim on the rest in between.
-        with(&image, &ctx, mode, |b| {
-            b.learn(2);
-            let before = b.w.state();
-            let sequence = b
-                .plan(|files, plan, open| {
-                    let file = open.entry(2).or_insert_with(|| OpenFile::new(id(2)));
-                    let mut left = op.clone();
-                    loop {
-                        let done = step(files, plan, file, &left, 9)?;
-                        assert!(done > 0);
-                        if done == left.length() {
-                            return Ok(plan.sequence());
-                        }
-                        left = left.after(done);
-                        let at = AT + 3 - left.length() / BLOCK;
-                        let rest = claim_at(files, plan, 2, at.max(41));
-                        assert_eq!(rest.state(), ItemState::Written);
-                    }
-                })
-                .unwrap();
-            b.models
-                .get_mut(&2)
-                .unwrap()
-                .apply(&op, op.length(), sequence);
-            b.check(&before);
-        });
+        assert_eq!(first.0, Some(3 * BLOCK));
+        assert_eq!(whole(&image, &ctx, mode, &op), 1);
     }
+}
+
+/// The item of file 2 that covers block `at`, with its digests.
+fn covering(
+    files: &mut Tools<'_, '_, '_, '_, Simulator>,
+    plan: &Plan<'_, Heap>,
+    at: u64,
+) -> (Item, Vec<u64>) {
+    let mut view = plan.view(files.device, files.writer).unwrap();
+    let items = mapping_of(&mut view, 2).1;
+    let mut found = items.into_iter();
+    found
+        .find(|i| (i.0.logical..i.0.end()).contains(&at))
+        .unwrap()
+}
+
+/// The leaf to which the keys in the root send block `at`, read from the blocks of the
+/// plan: its address, its lowest key and the first one behind it, and its own keys.
+fn leaf_for(
+    files: &mut Tools<'_, '_, '_, '_, Simulator>,
+    plan: &Plan<'_, Heap>,
+    at: u64,
+) -> (u64, Range<u64>, Vec<u64>) {
+    let mut view = plan.view(files.device, files.writer).unwrap();
+    let record = mapping_of(&mut view, 2).0;
+    let FileMap::Tree(root) = extent_root(&record).unwrap() else {
+        panic!("no tree");
+    };
+    assert_eq!(root.level(), 1);
+    let mut pages = [[0; 4096]; 2];
+    let mut cursor = Cursor::<Extents>::seek(&view, &root, at, &mut pages).unwrap();
+    cursor.next(&mut view).unwrap();
+    let word = |p: &Block, i: usize| u64::from_le_bytes(p[i..i + 8].try_into().unwrap());
+    let count = |p: &Block| usize::from(u16::from_le_bytes([p[38], p[39]]));
+    let [node, leaf] = pages;
+    assert_eq!((word(&node, 8), node[36]), (root.address(), 1));
+    let children: Vec<_> = (0..count(&node))
+        .map(|i| (word(&node, 64 + 16 * i), word(&node, 72 + 16 * i)))
+        .collect();
+    let i = children.iter().rposition(|c| c.0 <= at).unwrap();
+    let end = children.get(i + 1).map_or(u64::MAX, |c| c.0);
+    // The walk went where the keys say.
+    assert_eq!((word(&leaf, 8), leaf[36]), (children[i].1, 0));
+    let keys = (0..count(&leaf)).map(|i| word(&leaf, 64 + 12 * i));
+    (children[i].1, children[i].0..end, keys.collect())
+}
+
+/// Two calls in one plan, and what lies between them.
+struct Between {
+    /// Both calls.
+    ops: [FileOp; 2],
+    /// Bytes that the first one does.
+    first: u64,
+    /// The extent that the second one starts with: its first and last block and how
+    /// many of the item's blocks lie before it.
+    rest: Range<u64>,
+    skipped: u32,
+    /// The rest starts the right leaf. Else it still is the whole item at the end of
+    /// the left one.
+    moved: bool,
+}
+
+fn between() -> [Between; 2] {
+    let (from, end) = (AT - 4, AT + 3);
+    let all = FileOp::Punch(from * BLOCK, (end - from) * BLOCK);
+    [
+        // Four blocks before the item are progress, so this call cannot cut it.
+        Between {
+            ops: [all.clone(), all.after(4 * BLOCK)],
+            first: 4 * BLOCK,
+            rest: AT..end,
+            skipped: 0,
+            moved: false,
+        },
+        // The first block alone. Its step cuts the item.
+        Between {
+            ops: [
+                FileOp::Punch(AT * BLOCK, BLOCK),
+                FileOp::Punch((AT + 1) * BLOCK, 2 * BLOCK),
+            ],
+            first: BLOCK,
+            rest: AT + 1..end,
+            skipped: 1,
+            moved: true,
+        },
+    ]
+}
+
+/// The rest of the item between two calls: the same blocks, state, generations and
+/// digests at the same place in the file, in the leaf that its key belongs to.
+fn check_between(
+    files: &mut Tools<'_, '_, '_, '_, Simulator>,
+    plan: &Plan<'_, Heap>,
+    case: &Between,
+    whole: &(Item, Vec<u64>),
+) {
+    let (rest, digests) = covering(files, plan, case.rest.start);
+    let blocks = (case.rest.end - case.rest.start) as u32;
+    let expected = Item {
+        logical: whole.0.logical + u64::from(case.skipped),
+        physical: whole.0.physical + u64::from(case.skipped),
+        blocks,
+        ..whole.0
+    };
+    assert_eq!(rest, expected);
+    assert_eq!(
+        digests,
+        whole.1.get(case.skipped as usize..).unwrap_or_default()
+    );
+    assert_eq!((rest.logical, rest.end()), (case.rest.start, case.rest.end));
+    assert_eq!(rest.state, ItemState::Written);
+    let claim = claim_at(files, plan, 2, rest.logical);
+    assert_eq!(
+        (claim.start(), claim.blocks(), claim.logical()),
+        (rest.physical, rest.blocks, rest.logical)
+    );
+    assert_eq!(
+        (claim.state(), claim.allocation_generation()),
+        (rest.state, whole.0.allocation_generation)
+    );
+    // Each block of the rest is found by its own key too.
+    for at in case.rest.clone() {
+        assert_eq!(covering(files, plan, at).0, rest);
+    }
+    let left = leaf_for(files, plan, 0);
+    let right = leaf_for(files, plan, AT + 20);
+    assert_ne!(left.0, right.0);
+    assert_eq!((left.1.end, right.1.start), (AT + 1, AT + 1));
+    for (_, bounds, keys) in [&left, &right] {
+        assert!(
+            keys.iter().all(|k| bounds.contains(k)),
+            "{bounds:?}: {keys:?}"
+        );
+    }
+    let own = leaf_for(files, plan, rest.logical);
+    if case.moved {
+        assert_eq!((own.0, own.2[0]), (right.0, rest.logical));
+        assert!(!left.2.contains(&AT));
+    } else {
+        assert_eq!((own.0, own.2.last()), (left.0, Some(&AT)));
+        assert_eq!(right.2[0], case.rest.end);
+    }
+}
+
+/// Two calls, in one plan and in two. What lies between them is checked each time.
+#[test]
+fn a_rest_between_two_calls_stays_whole() {
+    let mut checked = 0;
+    for mode in MODES {
+        let (image, ctx) = reported(mode);
+        for case in between() {
+            let (state, end) = with(&image, &ctx, mode, |b| {
+                b.learn(2);
+                let before = b.w.state();
+                let mut seen = 0;
+                let sequence = b.plan(|files, plan, open| {
+                    let file = open.entry(2).or_insert_with(|| OpenFile::new(id(2)));
+                    let item = covering(files, plan, AT);
+                    assert_eq!((item.0.logical, item.0.blocks), (AT, 3));
+                    let done = step(files, plan, file, &case.ops[0], 9)?;
+                    assert_eq!(done, case.first);
+                    check_between(files, plan, &case, &item);
+                    seen += 1;
+                    let done = step(files, plan, file, &case.ops[1], 9)?;
+                    assert_eq!(done, case.ops[1].length());
+                    Ok(plan.sequence())
+                });
+                assert_eq!(seen, 1);
+                checked += seen;
+                let model = b.models.get_mut(&2).unwrap();
+                model.apply(&case.ops[0], case.first, sequence.unwrap());
+                model.apply(&case.ops[1], case.ops[1].length(), sequence.unwrap());
+                let state = b.check(&before);
+                walks(b);
+                state
+            });
+            survives(&end, &ctx, &state);
+
+            // The same with a commit after each call.
+            let mut image = image.clone();
+            for (op, done) in case.ops.iter().zip([case.first, case.ops[1].length()]) {
+                let (state, end) = with(&image, &ctx, mode, |b| {
+                    b.learn(2);
+                    let before = b.w.state();
+                    assert_eq!(b.chunk(2, op).unwrap(), done);
+                    let state = b.check(&before);
+                    walks(b);
+                    state
+                });
+                image = survives(&end, &ctx, &state);
+            }
+        }
+    }
+    println!("CLIP BETWEEN,checked={checked}");
+    assert_eq!(checked, 2 * MODES.len());
 }
 
 /// A step that ends before the separator needs no cut, although its rest passes the
@@ -331,11 +512,11 @@ fn clipped_punches_are_plain_prefixes() {
     let mut seen = Seen::default();
     for mode in swept().iter().copied() {
         // One boundary for each side of the separator, and one just at it.
-        let reported = |c: &Case| {
+        let chosen = |c: &Case| {
             matches!((c.blocks, c.clip, c.high), (3, 1, 41))
                 || !cfg!(debug_assertions) && matches!((c.blocks, c.clip, c.high), (5, 1..=3, 42))
         };
-        for case in cases().into_iter().filter(reported) {
+        for case in cases().into_iter().filter(chosen) {
             let (image, ctx) = grafted(mode, case);
             let end = AT + u64::from(case.blocks);
             for a in [AT, AT - 4] {
