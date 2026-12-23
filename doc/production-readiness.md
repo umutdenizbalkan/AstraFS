@@ -37,7 +37,8 @@ track](roadmap.md#mainline-track) adds the [kernel entry gates](#mainline-entry)
   errors and a fuzz target. META2c.2 adds [checks between
   trees](format2-namespace.md#operations) and bounded parent walks to it, and
   META2c.3 [bounded mapping queries](format2-mappings.md#mapping-query) with a
-  second fuzz target. No
+  second fuzz target. META2c.4 checks [orphan records](format2-orphans.md#checks-between-records)
+  against their inodes, with a third one. No
   probe or mount uses them. FSCK cases, golden images
   of whole volumes and the freeze remain open, so this gate stays open.
 - [ ] Demonstrate atomic publication, restart and safe block reuse for
@@ -49,7 +50,8 @@ track](roadmap.md#mainline-track) adds the [kernel entry gates](#mainline-entry)
   allocation and cross-group reclamation remain open. Format 2's
   [simulated operations](format2-namespace.md#tests) publish trees of any
   height atomically, and [file writes](format2-mappings.md#crash-results) publish
-  their data blocks with them. They are not mounted.
+  their data blocks with them. Format 2's [reclamation](format2-orphans.md#crash-results)
+  frees long files in bounded transactions that go on after a restart. They are not mounted.
 - [ ] Qualify durability and failure reporting on each supported backing
   stack. Include physical power interruption, delayed errors, mixed writes
   and repeated recovery. [HARDEN2](harden2.md#backing-errors) controls the

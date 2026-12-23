@@ -162,8 +162,9 @@ META2a's [provisional codecs](format2-codecs.md) encode and decode format 2
 blocks, and META2b adds a [formatter and journal 5](format2-journal.md) in
 the simulator. META2c.1 adds [tree traversal and group
 allocation](format2-trees.md), META2c.2 [inode and directory
-trees](format2-namespace.md) that grow and shrink, and META2c.3 [file
-contents and mappings](format2-mappings.md). Nothing mounts format 2, and known
+trees](format2-namespace.md) that grow and shrink, META2c.3 [file
+contents and mappings](format2-mappings.md), and META2c.4 [orphans, long
+truncates and reclamation](format2-orphans.md). Nothing mounts format 2, and known
 journal damage cases stay open. The owner accepted the
 [checksum coverage](format1.md#checksum-coverage) correction and
 [amendment A1](format1.md#a1-review-follow-up) before this stage began.
@@ -241,6 +242,9 @@ cargo test --workspace
 - [Format 2 file mappings](format2-mappings.md) record META2c.3: reads,
   writes, copy on write, unwritten blocks, holes, the mapping query, their
   budgets, tests, costs, limits and the points for review.
+- [Format 2 orphans](format2-orphans.md) record META2c.4: the states of an
+  unlinked or shortened file, open references, long truncates, the reclaimer,
+  their budgets, near-full groups, tests, costs and the points for review.
 - [Format 2 restart model](format1-model.md) gives the assumptions,
   transitions, results and counterexamples of the small state model behind
   the replay rules of amendment A1, and its extension to the decided rules

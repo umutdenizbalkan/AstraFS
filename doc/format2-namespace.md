@@ -8,8 +8,8 @@ through [journal 5](format2-journal.md). Everything runs in the simulator. No
 mount, CLI, probe or default uses it, and the layout is unchanged.
 
 **Limits first.** Files stay empty in this part: no operation writes, truncates
-or frees file data. [META2c.3](format2-mappings.md) adds that. The last name of an open file, or of a file with blocks, is refused
-with a typed error until META2c.4. There is no format 2 FSCK, no mount and no
+or frees file data. [META2c.3](format2-mappings.md) adds that. The last name of an open file, or of a file with blocks, was refused
+in this part. [META2c.4](format2-orphans.md) keeps such a file as an orphan. There is no format 2 FSCK, no mount and no
 operation across groups. The known [Q6 and Q7
 outcomes](format2-journal.md#known-limits) apply unchanged. META1, META2, the
 rest of META2c and the freeze stay open. The results are bounded simulator
@@ -32,7 +32,7 @@ All three modules are `no_std`, forbid unsafe code and allocate nothing.
 The engine sees a block as a list of items and rebuilds it from the items of
 at most two old blocks. Fixed records count against slots, slotted entries
 against bytes. The mapping trees of [META2c.3](format2-mappings.md) use the same engine,
-and the orphan tree can later.
+and so does the [orphan tree](format2-orphans.md).
 
 **Insertion.**
 
@@ -140,7 +140,7 @@ commit nor another operation. Nothing is visible before the commit.
 | `IsDirectory` | `EISDIR`, `EPERM` for a hard link |
 | `Root`, `CrossGroup`, `Links` | `EBUSY`, `EXDEV`, `EMLINK` |
 | `BucketFull`, `Height`, `InodeNumbers`, `Plan(NoSpace)` | `ENOSPC` |
-| `Open`, `Data` | None. The caller needs META2c.4 |
+| `TooManyOpen` | `ENFILE`: the table of [open references](format2-orphans.md#open-references) is full. `Open` and `Data` are gone since META2c.4 |
 | `View` | `EIO` |
 
 A rename between two names of one inode changes nothing and reports
@@ -159,8 +159,8 @@ plan is wrong, the group goes on. A failed read decides nothing.
 **Empty directories.** A live directory without a block has no subdirectory, so
 it has exactly two links. Each lookup of a directory checks this, and so does
 each operation that takes the last name out of one. A record without links is
-no live directory. It is `NotFound` and not judged, because META2c.4 gives it a
-meaning.
+no live directory. It is `NotFound` and not judged, because it is an
+[orphan](format2-orphans.md#open-references) in use.
 
 **Counters.** An operation stops if a counter does not allow its change: the
 links or blocks of a directory, the anchor's inodes or directories, or
@@ -203,6 +203,9 @@ freed block in a bitmap block of its own.
 | Rename without a target | 23 + 15 + 3 = 41 | 81 | 5 |
 | Replacing rename | 1 + 2 × 15 + 4 = 35 | 81 | 6 |
 | Final inode removal, inside an unlink | 15 + 1 = 16 | 49 | Not counted alone |
+
+The table is that of this part. An orphan record adds an insertion of 23 images to an
+unlink and a replacing rename, which [still fit](format2-orphans.md#budgets).
 
 All documented limits hold and stay as they are. An operation promises the
 documented number and gives back what it does not use. The code refuses to go
@@ -477,8 +480,8 @@ names grow to 255 bytes until a rename is refused. Then everything is removed.
   In the smallest group, 24 blocks between the two floors are open to renames
   alone, which covers three of the worst case.
 - The shares are unchanged. META2c.3 has [measured file
-  data](format2-mappings.md#near-full-groups). META2c.4 has to add the needs of
-  reclamation.
+  data](format2-mappings.md#near-full-groups). META2c.4 adds [those of
+  reclamation](format2-orphans.md#near-full-groups).
 
 ## Fuzzing
 
@@ -509,12 +512,12 @@ Given on 2026-12-22 in the first review of PR #48:
 
 ## Open
 
-- KCORE1: 13 KiB of stack in a release build is close to the 16 KiB that many
+- KCORE1: 13 KiB of stack in a release build, [15 since
+  META2c.4](format2-orphans.md#costs), is close to the 16 KiB that many
   kernel configurations give a thread. A kernel build needs less. File
   operations [take 14 KiB](format2-mappings.md#memory).
 - The [limit](#operations) for counters of large trees beside the caller's own
   edits.
-- META2c.4: orphans, open files without a name, files with blocks.
 - META2c.5: FSCK, which recounts links, sizes, parents and buckets.
 - META2c.6: the full crash matrix with real operations.
 - Operations across groups, permissions and hard links between groups.
