@@ -386,6 +386,9 @@ where
     /// is done so far is a result, and a cut for more than that could not be
     /// undone.
     advanced: bool,
+    /// What the last step that was asked for could need at most, with all that the
+    /// call had changed: images, mapping leaves and bitmap blocks.
+    needs: (usize, usize, usize),
     /// Where the last run ended.
     goal: u64,
     changed: bool,
@@ -558,7 +561,7 @@ where
     /// each node of it. It frees a block on each level, and then a root with a
     /// chain of only children and the last leaf. Each new or freed block can have
     /// a bitmap block of its own, and so can the file's old and new run.
-    fn has_room(&self, step: Change) -> bool {
+    fn has_room(&mut self, step: Change) -> bool {
         if self.limits.operation == Operation::TruncateStep {
             // Counted before the first step.
             return true;
@@ -576,9 +579,10 @@ where
         };
         let now = self.e.plan.touched();
         let most = usize::from(self.limits.operation.images());
-        now.0 + images < most
-            && now.1 + leaves <= self.limits.leaves
-            && now.2 + bitmaps <= self.limits.bitmaps
+        // The last image is the inode leaf.
+        let needs = (now.0 + images + 1, now.1 + leaves, now.2 + bitmaps);
+        self.needs = needs;
+        needs.0 <= most && needs.1 <= self.limits.leaves && needs.2 <= self.limits.bitmaps
     }
 
     /// Whether the plan's tables hold what a step can add: `extents` released
@@ -1461,15 +1465,19 @@ where
         }
     }
 
-    /// The budget of one chunk does not hold its first step. The first step and
-    /// what prepares it fit in trees of six levels at any rate, and in higher ones
-    /// unless two items on the way cross the end of their leaves.
+    /// The budget of one chunk does not hold its first step and what prepares it.
+    /// It does in trees of up to seven levels. At eight, the step needs 67 images
+    /// for its preparations at most, 32 for its own worst case and the inode leaf.
+    /// That takes two items that pass the end of their leaves, full blocks on three
+    /// ways down, and blocks that lie in 22 bitmap blocks or more. The numbers
+    /// are from before the preparations are undone.
     fn full(&self) -> FileError<D::Error> {
-        PlanError::Images {
-            needed: self.e.plan.limit() + 1,
-            limit: self.e.plan.limit(),
+        let (images, leaves, bitmaps) = self.needs;
+        FileError::Chunk {
+            images: images as u64,
+            leaves: leaves as u64,
+            bitmaps: bitmaps as u64,
         }
-        .into()
     }
 
     /// Promise the images of the operation.
@@ -1537,6 +1545,7 @@ where
         let mut count = Survey {
             bitmaps: &mut self.parts.bitmaps,
             used: 0,
+            over: false,
             leaves: 0,
             path: [Node::default(); MAX_HEIGHT],
             depth: 0,
@@ -1586,6 +1595,7 @@ where
         };
         let Survey {
             used,
+            over,
             leaves,
             slots,
             runs,
@@ -1594,7 +1604,7 @@ where
         if !fits || leaves > CHUNK_LEAVES {
             return Err(FileError::Steps {
                 leaves: leaves as u64,
-                bitmaps: used as u64,
+                bitmaps: (used + usize::from(over)) as u64,
             });
         }
         self.check_slots(slots, runs)?;
@@ -1675,6 +1685,8 @@ struct Survey<'b> {
     /// Distinct bitmap blocks by index, `used` of them.
     bitmaps: &'b mut [u64; TRUNCATE_BITMAPS],
     used: usize,
+    /// There is one more, for which `bitmaps` has no place.
+    over: bool,
     /// Mapping leaves changed or taken out.
     leaves: usize,
     /// The path to the last item, root first.
@@ -1710,6 +1722,7 @@ impl Survey<'_> {
                 continue;
             }
             if self.used == TRUNCATE_BITMAPS {
+                self.over = true;
                 return false;
             }
             self.bitmaps[self.used] = k;
@@ -2024,6 +2037,7 @@ where
             prepares: false,
             tail: None,
             advanced: false,
+            needs: (0, 0, 0),
             goal: 0,
             changed: false,
         })

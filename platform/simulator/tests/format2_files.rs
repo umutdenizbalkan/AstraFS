@@ -43,6 +43,8 @@ mod forms;
 mod generated;
 #[path = "format2_files/graft.rs"]
 mod graft;
+#[path = "format2_files/heights.rs"]
+mod heights;
 #[path = "format2_files/limits.rs"]
 mod limits;
 #[path = "format2_files/model.rs"]

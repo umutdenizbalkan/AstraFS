@@ -77,7 +77,25 @@ pub enum FileError<E> {
     },
     /// The truncate needs more than one transaction and with it an orphan
     /// record (META2c.4). Nothing has changed.
+    ///
+    /// The count of mapping leaves and bitmap blocks ends as soon as one of them
+    /// passes its limit ([`CHUNK_LEAVES`], [`TRUNCATE_BITMAPS`]). So that number is
+    /// one more than the limit, and both are lower bounds.
+    ///
+    /// [`CHUNK_LEAVES`]: super::files::CHUNK_LEAVES
+    /// [`TRUNCATE_BITMAPS`]: super::files::TRUNCATE_BITMAPS
     Steps { leaves: u64, bitmaps: u64 },
+    /// The budget of one chunk (98 images, 32 mapping leaves, 48 bitmap blocks)
+    /// does not hold the first step and what prepares it. That takes a mapping of
+    /// eight levels with two items of another writer that pass the end of their
+    /// leaves. Nothing has changed. The
+    /// numbers are upper bounds: what the preparations had changed, and the worst
+    /// case of the step that found no room.
+    Chunk {
+        images: u64,
+        leaves: u64,
+        bitmaps: u64,
+    },
 }
 
 impl<E, F> From<F> for FileError<E>

@@ -721,7 +721,7 @@ fn truncates_of_any_tree_count_exactly() {
         match ample.result {
             Ok(_) => {}
             Err(FileError::Steps { leaves, .. }) => {
-                assert!(ample.clean && leaves > 32);
+                assert!(ample.clean && leaves == 33);
                 refused += 1;
                 continue;
             }
@@ -1087,7 +1087,14 @@ fn a_truncate_counts_every_leaf_and_bitmap_block() {
                 assert_eq!(own.tree_blocks == 0, keeps < 3, "{what}");
             } else {
                 println!("TRUNCATE STEP,{what},{result:?}");
-                assert!(matches!(result, Err(FileError::Steps { .. })), "{what}");
+                let Err(FileError::Steps { leaves, bitmaps }) = result else {
+                    panic!("{what}");
+                };
+                // One of them is just past its limit, and the count ends there.
+                assert!(
+                    (leaves == 33 && bitmaps <= 128) || (leaves <= 32 && bitmaps == 129),
+                    "{what}: {leaves}, {bitmaps}"
+                );
                 assert!(!fits, "{what}");
                 assert!(b.w.state() == before);
             }
