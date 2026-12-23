@@ -11,6 +11,7 @@ use crate::{
     generated::bytes,
     model::{BLOCK, FileOp},
     rig::{Heap, Rng},
+    stack,
 };
 use astrafs_core::format2::{
     alloc::{Converted, Need, Plan},
@@ -124,85 +125,19 @@ fn working_memory_is_fixed() {
     assert!(own <= 4096);
 }
 
-const BALLAST: &str = "ASTRAFS_TEST_BALLAST";
-/// Start the thread and do nothing, to know what the thread itself takes.
-const IDLE: &str = "ASTRAFS_TEST_BALLAST_IDLE";
-const THREAD: usize = 512 * 1024;
-
-/// Take at least `bytes` of the stack, then call `f`.
-#[inline(never)]
-fn sink(bytes: usize, f: &mut dyn FnMut()) {
-    let page = std::hint::black_box([1u8; 240]);
-    if bytes > 0 {
-        let here = std::ptr::from_ref(&page).addr();
-        sink_from(here, bytes, f);
-    } else {
-        f();
-    }
-    std::hint::black_box(&page);
-}
-
-/// Descend until the stack has grown by `bytes` since `top`.
-#[inline(never)]
-fn sink_from(top: usize, bytes: usize, f: &mut dyn FnMut()) {
-    let page = std::hint::black_box([1u8; 240]);
-    if top.abs_diff(std::ptr::from_ref(&page).addr()) < bytes {
-        sink_from(top, bytes, f);
-    } else {
-        f();
-    }
-    std::hint::black_box(&page);
-}
-
-/// The most ballast, in KiB, with which all cases still succeed on a stack of
-/// [`THREAD`] bytes.
-fn most_ballast(idle: bool) -> usize {
-    let works = |size: usize| {
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-        child.args(["--exact", "costs::stack_child", "--test-threads=1"]);
-        child.env(BALLAST, (size * 1024).to_string());
-        if idle {
-            child.env(IDLE, "1");
-        }
-        child.output().unwrap().status.success()
-    };
-    // A C library may round the requested size up, so start well above it.
-    let (mut low, mut high) = (0, THREAD / 1024 + 64);
-    assert!(works(low) && !works(high));
-    while high - low > 1 {
-        let middle = usize::midpoint(low, high);
-        if works(middle) {
-            low = middle;
-        } else {
-            high = middle;
-        }
-    }
-    low
-}
-
-/// An overflow ends the child process, which the parent sees. The difference
-/// between the ballast with and without the operations is what they take.
 #[test]
 fn stack_use() {
-    let (idle, all) = (most_ballast(true), most_ballast(false));
-    let build = if cfg!(debug_assertions) {
-        "debug"
-    } else {
-        "release"
-    };
-    println!("STACK,{build},KiB={}", idle - all);
-    assert!(idle - all <= if cfg!(debug_assertions) { 128 } else { 24 });
+    let used = stack::measure("costs::stack_child");
+    assert!(used <= if cfg!(debug_assertions) { 128 } else { 24 });
 }
 
 /// The operations of all crash cases, a query and a read, on a thread with some
 /// of its stack taken. Runs only as a child of [`stack_use`].
 #[test]
 fn stack_child() {
-    let Ok(size) = std::env::var(BALLAST) else {
+    if !stack::is_child() {
         return;
-    };
-    let size: usize = size.parse().unwrap();
-    let idle = std::env::var(IDLE).is_ok();
+    }
     for case in cases() {
         let (image, ctx) = prepared(&case, DIGESTS);
         with(&image, &ctx, DIGESTS, |b| {
@@ -224,21 +159,13 @@ fn stack_child() {
             };
             let mut file = OpenFile::new(id(2));
             let mut out = vec![0; 20_000];
-            let mut act = || {
-                if idle {
-                    return;
-                }
+            stack::on_thread(|| {
                 for op in &case.ops {
                     step(&mut files, &mut plan, &mut file, op, 5).unwrap();
                 }
                 let seen: Option<&Plan<'_, Heap>> = Some(&plan);
                 files.map(seen, &file, 9, 1, Intent::Read).unwrap();
                 files.read(seen, &file, 9, &mut out).unwrap();
-            };
-            std::thread::scope(|scope| {
-                let thread = std::thread::Builder::new().stack_size(THREAD);
-                let run = move || sink(size, &mut act);
-                thread.spawn_scoped(scope, run).unwrap().join().unwrap();
             });
             w.ledger.abort(plan);
         });
