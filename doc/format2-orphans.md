@@ -480,6 +480,9 @@ Nothing here is approved yet.
 **Time in CI.** The new suite took 91 s with `opt-level = 1` here, and the new fuzz target 158 s for
 its 4,096 runs. An early version of the target needed more than 600 s, and nearly all inputs
 that it kept were long lives. Lives are now shorter and the length of an input chooses
-its kind, which also reached more code. No older workload changed. The fuzz job has a
-limit of 20 minutes. If it comes close, a job of its own for the targets of format 2 is
-the way.
+its kind, which also reached more code. No older workload changed.
+
+With all 19 targets the fuzz job took 1,049 s in CI, of a limit of 20 minutes. The six
+older targets needed only 73 s of it. So the targets of format 2 have a job of their own,
+`fuzz-format2`, in two parts that run at the same time: single blocks and the journal, and
+trees, files and orphans. Runs, seeds and limits are the same.
