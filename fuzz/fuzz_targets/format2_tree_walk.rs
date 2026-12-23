@@ -259,6 +259,8 @@ fn names(ctx: &Context, group: &BTreeMap<u64, Block>, fields: &mut Fields<'_>) {
                         let want = match name {
                             b"down" => dir + 1,
                             b"here" => 9,
+                            // The free name can be this one.
+                            b"." => dir,
                             _ => (dir - 1).max(1),
                         };
                         assert_eq!(record.number, want);
