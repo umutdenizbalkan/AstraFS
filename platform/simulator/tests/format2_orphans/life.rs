@@ -84,46 +84,56 @@ fn a_file_without_a_name_from_the_start() {
                 Err(FileError::NotRegular)
             });
             assert!(refused.is_err());
-            let lost = lost.unwrap();
             assert!(l.state().orphans.is_empty());
 
-            let writer = &*l.b.w.writer;
-            let mut sheets = crate::desk::Sheets::new(250, 64);
+            let mut both = [(); 2].map(|()| crate::desk::Sheets::new(250, 64));
             let ledger = &mut *l.b.w.ledger;
-            let mut plan = ledger
-                .begin(l.b.w.device, writer, sheets.storage(), &Default::default())
-                .unwrap();
-            let made = {
-                let mut work = Box::<Workspace>::default();
-                let mut ns = astrafs_core::format2::namespace::Namespace {
-                    device: &mut *l.b.w.device,
-                    writer,
-                    ledger: &mut *ledger,
-                    work: &mut work,
-                    is_open: &|_| false,
-                    counts: Default::default(),
+            for (sheets, commits) in both.iter_mut().zip([false, true]) {
+                let writer = &*l.b.w.writer;
+                let mut plan = ledger
+                    .begin(l.b.w.device, writer, sheets.storage(), &Default::default())
+                    .unwrap();
+                let made = {
+                    let mut work = Box::<Workspace>::default();
+                    let mut ns = astrafs_core::format2::namespace::Namespace {
+                        device: &mut *l.b.w.device,
+                        writer,
+                        ledger: &mut *ledger,
+                        work: &mut work,
+                        is_open: &|_| false,
+                        counts: Default::default(),
+                    };
+                    ns.create_unnamed(&mut plan, &attributes(3), at(3)).unwrap()
                 };
-                ns.create_unnamed(&mut plan, &attributes(3), at(3)).unwrap()
-            };
-            assert_eq!(
-                made.id(),
-                lost.id(),
-                "the number and the sequence are the same"
-            );
-            let early = l.opens.adopt::<(), _, _>(l.b.w.writer, &plan, lost);
-            assert_eq!(early.unwrap_err(), NameError::NotFound);
-            ledger
-                .commit(l.b.w.device, l.b.w.writer, &mut plan, &[], mode.order)
-                .unwrap();
-            let number = made.id().number;
-            let handle = l
-                .opens
-                .adopt::<(), _, _>(l.b.w.writer, &plan, made)
-                .unwrap();
-            ledger.abort(plan);
-            l.handles.insert(number, vec![handle]);
-            l.b.models.insert(number, Default::default());
-
+                assert_eq!(
+                    made.id(),
+                    lost.as_ref().unwrap().id(),
+                    "the number and the sequence are the same"
+                );
+                if !commits {
+                    // Its own answer counts for nothing before the commit.
+                    let early = l.opens.adopt::<(), _, _>(l.b.w.writer, &plan, made);
+                    assert_eq!(early.unwrap_err(), NameError::NotFound);
+                    ledger.abort(plan);
+                    continue;
+                }
+                let early = l
+                    .opens
+                    .adopt::<(), _, _>(l.b.w.writer, &plan, lost.take().unwrap());
+                assert_eq!(early.unwrap_err(), NameError::NotFound);
+                ledger
+                    .commit(l.b.w.device, l.b.w.writer, &mut plan, &[], mode.order)
+                    .unwrap();
+                let number = made.id().number;
+                let handle = l
+                    .opens
+                    .adopt::<(), _, _>(l.b.w.writer, &plan, made)
+                    .unwrap();
+                ledger.abort(plan);
+                l.handles.insert(number, vec![handle]);
+                l.b.models.insert(number, Default::default());
+            }
+            let number = *l.handles.keys().next().unwrap();
             let before = l.state();
             assert_eq!(before.orphans, [(number, (1, 0))].into());
             l.run(number, &FileOp::Write(9, vec![7; 9_000]));

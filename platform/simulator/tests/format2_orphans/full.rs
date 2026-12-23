@@ -297,6 +297,45 @@ fn a_record_needs_a_block_that_a_truncate_can_make() {
     assert!(outcomes.iter().all(|n| *n > 0));
 }
 
+/// The first part of a long truncate needs a record too. Without a block for it nothing
+/// changes, and a shorter truncate or a punch still frees blocks.
+#[test]
+fn a_long_truncate_without_a_free_block() {
+    for spare in [0, 1] {
+        let (image, ctx) = crate::lab::fragmented(PLAIN, 31, 8);
+        let ((), image) = lab(&image, &ctx, PLAIN, |l| {
+            l.b.learn(2);
+            l.open(2);
+            let need = Need::images(1).with(Purpose::Deletion, free(l) as u32 - spare);
+            let mut sheets = Sheets::new(8, 8);
+            let writer = &*l.b.w.writer;
+            let hold =
+                l.b.w
+                    .ledger
+                    .begin(l.b.w.device, writer, sheets.storage(), &need)
+                    .unwrap();
+            l.b.w.sheets = Sheets::new(250, 30);
+            let before = l.state();
+            let result = l.chunk(2, &FileOp::Truncate(BLOCK));
+            if spare == 0 {
+                assert!(no_space(&result.unwrap_err()));
+                assert!(l.state() == before);
+                let size = before.inodes[&2].size;
+                l.run(2, &FileOp::Truncate(size - 20 * BLOCK));
+                l.run(2, &FileOp::Punch(0, 20 * BLOCK));
+                let state = l.check(&before);
+                assert!(state.orphans.is_empty() && state.used.len() < before.used.len());
+            } else {
+                assert_eq!(result, Ok(1));
+            }
+            // No part of the worker takes a block.
+            while l.checked() != Reclaimed::Idle {}
+            l.b.w.ledger.abort(hold);
+        });
+        recovered(&image, &ctx);
+    }
+}
+
 /// A full group with a long truncate, a file in use and a replaced file. The space
 /// comes back in bounded steps, also after a restart.
 #[test]
