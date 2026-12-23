@@ -23,6 +23,8 @@ mod world;
 
 #[path = "format2_files/accept.rs"]
 mod accept;
+#[path = "format2_files/backing.rs"]
+mod backing;
 #[path = "format2_files/bench.rs"]
 mod bench;
 #[path = "format2_files/bounds.rs"]

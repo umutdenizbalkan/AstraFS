@@ -34,12 +34,12 @@ use super::{
     free::{Bitmap, Summary, SummaryEntry, assign},
     journal::{
         descriptor::{Entry, Kind, MAX_IMAGES},
-        image::check_metadata_image,
+        image::{check_metadata_image, for_each_mapping_in},
         storage::{Pages, Resource, ResourceError},
         writer::{Commit, CommitOrder, GroupWriter, Transaction, Trigger, WriteError},
     },
     layout::{BITS_PER_BITMAP_BLOCK as BITS, SUMMARY_ENTRIES_PER_BLOCK as PER_SUMMARY},
-    mapping::State as Mapped,
+    mapping::{Item, State as Mapped},
     tree::{BlockClaim, Evidence, ExtentClaim, names_committed, unwritten_before},
     view::{Staged, Stamp, View, ViewError, ViewStamp},
 };
@@ -321,7 +321,9 @@ pub enum PlanError<E> {
         block: u64,
     },
     /// Data for a block that this plan has neither allocated for data nor
-    /// converted, or whose new content is not at hand.
+    /// converted, or whose new content is not at hand. At the commit also a
+    /// mapping that contradicts what the plan has allocated, converted or
+    /// released.
     Data {
         block: u64,
     },
@@ -399,6 +401,33 @@ impl Default for Converted {
             owner: Owner::Group,
             logical: 0,
             allocation_generation: 0,
+        }
+    }
+}
+
+/// Where a plan has a block from that one of its mappings names.
+#[derive(Debug, Clone, Copy)]
+enum Backing {
+    /// Allocated for data. Such blocks and converted ones are numbered.
+    New(u64),
+    /// Allocated for a tree.
+    Tree,
+    Converted(u64),
+    /// Not from this plan.
+    None,
+}
+
+/// Blocks up to `end` with one [`Backing`].
+struct Part {
+    backing: Backing,
+    end: u64,
+}
+
+impl Part {
+    const fn number(&self) -> Option<u64> {
+        match self.backing {
+            Backing::New(n) | Backing::Converted(n) => Some(n),
+            _ => None,
         }
     }
 }
@@ -600,17 +629,143 @@ impl<P: Pages + ?Sized> Plan<'_, P> {
     /// for the same file, the same allocation and the same committed place.
     pub(crate) fn evidence(&self, claim: &ExtentClaim) -> u32 {
         let (start, blocks) = (claim.start(), claim.blocks());
-        let logical = self.origin(start).unwrap_or(claim.logical());
+        self.evidence_for(
+            claim.owner(),
+            (start, blocks),
+            claim.logical(),
+            claim.allocation_generation(),
+        )
+    }
+
+    fn evidence_for(
+        &self,
+        owner: Owner,
+        (start, blocks): (u64, u32),
+        logical: u64,
+        allocation_generation: u64,
+    ) -> u32 {
+        let logical = self.origin(start).unwrap_or(logical);
         let known = self.converted().iter().find_map(|c| {
             let offset = start.checked_sub(c.start)?;
             let left = u64::from(c.blocks).checked_sub(offset).filter(|l| *l > 0)?;
-            let same = c.owner == claim.owner()
-                && c.allocation_generation == claim.allocation_generation()
+            let same = c.owner == owner
+                && c.allocation_generation == allocation_generation
                 && c.logical + offset == logical;
             same.then_some(left.min(blocks.into()) as u32)
         });
         // Moves are recorded apart from the items.
         known.map_or(0, |n| self.origin_length(start, n))
+    }
+
+    /// Call `visit` for each file mapping in image `i`. It refuses with a block.
+    fn for_each_mapping<E>(
+        &self,
+        i: usize,
+        context: &Context,
+        visit: &mut impl FnMut(Owner, &Item) -> Result<(), u64>,
+    ) -> Result<(), PlanError<E>> {
+        let page = self.storage.pages.page(i).ok_or(lost(i, self.limit))?;
+        let entry = Entry {
+            home: self.storage.homes[i],
+            checksum: envelope::stored(page),
+            kind: Kind::Metadata,
+        };
+        let mut refused = None;
+        for_each_mapping_in(&entry, page, self.sequence, context, &mut |found| {
+            let owner = Owner::Inode {
+                number: found.inode,
+                generation: found.inode_generation,
+            };
+            if refused.is_none() {
+                refused = visit(owner, found.item.item()).err();
+            }
+            Ok(())
+        })
+        .map_err(PlanError::Image)?;
+        refused.map_or(Ok(()), |block| Err(PlanError::Data { block }))
+    }
+
+    /// The blocks from `at` to `end` or less that one entry of the tables has, or
+    /// none.
+    fn part(&self, runs: &[Reserved], at: u64, end: u64) -> Part {
+        let mut part = Part {
+            backing: Backing::None,
+            end,
+        };
+        // Each block of a table entry has a number.
+        let mut before = 0;
+        for r in runs.iter().filter(|r| r.plan == self.id) {
+            let next = r.start + u64::from(r.blocks);
+            if (r.start..next).contains(&at) {
+                part.backing = match r.content {
+                    Content::Data => Backing::New(before + (at - r.start)),
+                    Content::Metadata => Backing::Tree,
+                };
+                part.end = end.min(next);
+                return part;
+            }
+            if r.start > at {
+                part.end = part.end.min(r.start);
+            }
+            before += u64::from(r.blocks);
+        }
+        for c in self.converted() {
+            let next = c.start + u64::from(c.blocks);
+            if (c.start..next).contains(&at) {
+                part.backing = Backing::Converted(before + (at - c.start));
+                part.end = part.end.min(next);
+                return part;
+            }
+            if c.start > at {
+                part.end = part.end.min(c.start);
+            }
+            before += u64::from(c.blocks);
+        }
+        part
+    }
+
+    /// Check one mapping of a staged image. Returns whether it names new or
+    /// converted blocks, or a block that it must not name.
+    fn check_item(&self, runs: &[Reserved], owner: Owner, item: &Item) -> Result<bool, u64> {
+        let (start, blocks) = (item.physical, item.blocks);
+        let end = start + u64::from(blocks);
+        let mut gone = self.released().iter();
+        if let Some(f) = gone.find(|f| overlap(f.0, f.1, start, blocks)) {
+            return Err(f.0.max(start));
+        }
+        let homes = &self.storage.homes[..self.images];
+        if let Some(home) = homes.iter().find(|h| (start..end).contains(h)) {
+            return Err(*home);
+        }
+        let is_new = item.allocation_generation == self.sequence;
+        let has_new = item.data_generation == self.sequence;
+        // An unwritten item has no data generation.
+        let has_old = item.data_generation != 0 && !has_new;
+        let mut counted = false;
+        let mut at = start;
+        while at < end {
+            let part = self.part(runs, at, end);
+            let mut next = part.end;
+            let sound = match part.backing {
+                Backing::New(_) => is_new && !has_old,
+                Backing::Tree => false,
+                Backing::Converted(_) => {
+                    let blocks = (part.end - at) as u32;
+                    let logical = item.logical + (at - start);
+                    let generation = item.allocation_generation;
+                    let own = self.evidence_for(owner, (at, blocks), logical, generation);
+                    next = at + u64::from(own);
+                    own != 0 && !has_old
+                }
+                Backing::None => !is_new && !has_new,
+            };
+            if !sound {
+                return Err(at);
+            }
+            counted |= part.number().is_some();
+            at = next;
+        }
+        Ok(counted)
     }
 
     fn converted_mark(&self) -> (usize, u32) {
@@ -2315,6 +2470,10 @@ impl<'a> Allocator<'a> {
     /// Commit the plan with its new data blocks, ascending by address. Its
     /// images go to the ring in home order.
     ///
+    /// The file mappings of the plan are checked against its own tables first. One
+    /// that contradicts them is refused as [`PlanError::Data`]. Then nothing was
+    /// issued and nothing is sealed.
+    ///
     /// After [`WriteError::CheckpointRequired`] nothing was issued: run a
     /// checkpoint and commit the same plan again. After success, or once the
     /// writer has stopped, the plan is finished. Whether an interrupted
@@ -2354,6 +2513,9 @@ impl<'a> Allocator<'a> {
             if !allocated && (!converted || plan.released().iter().any(within)) {
                 return Err(PlanError::Data { block });
             }
+        }
+        if plan.state == State::Open {
+            self.check_backing(writer.context(), plan)?;
         }
         let taken: u64 = plan.used.iter().sum();
         let given: u64 = plan.released().iter().map(|f| u64::from(f.1)).sum();
@@ -2408,6 +2570,77 @@ impl<'a> Allocator<'a> {
                 }
                 Err(PlanError::Write(error))
             }
+        }
+    }
+
+    /// Hold all file mappings in the images of a plan against its own tables. The
+    /// caller may have edited them since the last operation looked.
+    ///
+    /// - A new block has to be one that the plan has allocated for data, and such a
+    ///   block has to be called new.
+    /// - A converted block is still that of the evidence: the same inode and
+    ///   generation, allocation, and committed place, or where a recorded move has
+    ///   put it. It is unwritten or has contents of this plan.
+    /// - Nothing else has contents of this plan.
+    /// - No mapping names a block that the plan releases or stages, and no two of
+    ///   them name the same new or converted block.
+    ///
+    /// This reads nothing. Mappings in blocks that the plan has not staged, and
+    /// two old mappings of one old block, are for FSCK to find. So is a new data
+    /// block that no mapping names.
+    #[inline(never)]
+    fn check_backing<E, Q: Pages + ?Sized>(
+        &mut self,
+        context: &Context,
+        plan: &Plan<'_, Q>,
+    ) -> Result<(), PlanError<E>> {
+        const WINDOW: u64 = 8 * 4096;
+        let runs = &self.reserved[..self.count];
+        // The images whose mappings name counted blocks.
+        let mut counted = [0u64; MAX_IMAGES.div_ceil(64)];
+        for i in 0..plan.images {
+            plan.for_each_mapping(i, context, &mut |owner, item| {
+                plan.check_item(runs, owner, item).map(|names| {
+                    counted[i / 64] |= u64::from(names) << (i % 64);
+                })
+            })?;
+        }
+        if counted.iter().all(|w| *w == 0) {
+            return Ok(());
+        }
+        // Then one bit for each block of the tables, in as many passes as that
+        // takes. A block that has its bit already is named twice.
+        let mask = &mut self.buffers.mask;
+        let mut window = 0..WINDOW;
+        loop {
+            mask.fill(0);
+            let mut more = false;
+            for i in (0..plan.images).filter(|i| counted[i / 64] >> (i % 64) & 1 != 0) {
+                plan.for_each_mapping(i, context, &mut |_, item| {
+                    let end = item.physical + u64::from(item.blocks);
+                    let mut at = item.physical;
+                    while at < end {
+                        let part = plan.part(runs, at, end);
+                        if let Some(first) = part.number() {
+                            let last = first + (part.end - at);
+                            more |= last > window.end;
+                            for n in first.max(window.start)..last.min(window.end) {
+                                let (byte, bit) = ((n % WINDOW / 8) as usize, 1 << (n % 8));
+                                if mask[byte] & bit != 0 {
+                                    return Err(at + (n - first));
+                                }
+                                mask[byte] |= bit;
+                            }
+                        }
+                        at = part.end;
+                    }
+                    Ok(())
+                })?;
+            }
+            if !more {
+                return Ok(());
+            }
+            window = window.end..window.end + WINDOW;
         }
     }
 

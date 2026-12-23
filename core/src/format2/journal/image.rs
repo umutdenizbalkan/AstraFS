@@ -148,7 +148,7 @@ pub enum ImageError {
     Contradiction { entry: usize, error: Error },
 }
 
-/// A written item of this transaction found in a mapping image.
+/// An item found in a mapping image.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Found<'a> {
     pub item: ItemRef<'a>,
@@ -172,9 +172,26 @@ impl Found<'_> {
 }
 
 /// Call `visit` for every written item whose data generation is `sequence`,
-/// in one kind-1 image that already passed [`check_metadata_image`]. Only a
-/// mapping leaf and the inline items of an inode leaf hold any.
+/// in one kind-1 image that already passed [`check_metadata_image`].
 pub(crate) fn for_each_item_in<'a>(
+    entry: &Entry,
+    image: &'a Block,
+    sequence: u64,
+    context: &Context,
+    visit: &mut impl FnMut(Found<'a>) -> Result<()>,
+) -> Result<()> {
+    for_each_mapping_in(entry, image, sequence, context, &mut |found| {
+        let item = found.item.item();
+        if item.state == State::Written && item.data_generation == sequence {
+            visit(found)?;
+        }
+        Ok(())
+    })
+}
+
+/// The same for every item, whatever its state and age. Only a mapping leaf and
+/// the inline items of an inode leaf hold any.
+pub(crate) fn for_each_mapping_in<'a>(
     entry: &Entry,
     image: &'a Block,
     sequence: u64,
@@ -192,14 +209,11 @@ pub(crate) fn for_each_item_in<'a>(
         position: Position::Unknown,
     };
     let env = envelope::check(image, &expected, context)?;
-    let fresh = |item: &ItemRef<'_>| {
-        item.item().state == State::Written && item.item().data_generation == sequence
-    };
     match env.magic {
         Magic::Extent => {
             let leaf = ExtentLeaf::check_body(image, &env, context)?;
             for k in 0..leaf.len() {
-                if let Some(item) = leaf.item(k, context).filter(fresh) {
+                if let Some(item) = leaf.item(k, context) {
                     visit(Found {
                         item,
                         inode: env.owner,
@@ -216,7 +230,7 @@ pub(crate) fn for_each_item_in<'a>(
                     continue;
                 };
                 for k in 0..items.len() {
-                    if let Some(item) = items.item(k, context).filter(fresh) {
+                    if let Some(item) = items.item(k, context) {
                         visit(Found {
                             item,
                             inode: record.number,

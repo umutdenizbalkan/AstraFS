@@ -194,6 +194,7 @@ fn put_record<D: ReadBlocks>(
     let mut view = plan.view(files.device, files.writer).unwrap();
     let (_, claim, mut page) = root_leaf(&mut view).unwrap();
     set_record(&mut page, record.number, |r| {
+        r[8..16].copy_from_slice(&record.generation.to_le_bytes());
         r[48..56].copy_from_slice(&record.blocks.to_le_bytes());
         r[18] = record.data_format;
         r[122..124].copy_from_slice(&record.data_bytes.to_le_bytes());

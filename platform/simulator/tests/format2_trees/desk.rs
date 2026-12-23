@@ -360,7 +360,7 @@ pub fn plant_file<D: BlockDevice>(
     Ok(leaf)
 }
 
-fn file_leaf(
+pub fn file_leaf(
     ctx: &Context,
     address: u64,
     inode_generation: u64,
