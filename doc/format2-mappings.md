@@ -1031,9 +1031,9 @@ scope, with the changed test of claims. The `core` job keeps `opt-level = 1`.
 | --- | --- |
 | `cargo fmt --check`, workspace and fuzz | Pass |
 | Clippy with `-D warnings`, workspace and fuzz, CI toolchain 1.100.0 | Pass |
-| `cargo test --workspace --locked`, debug | 682 passed, 0 failed, 35 ignored. The ignored tests need `/dev/fuse`, host tools or a large disposable image |
-| Release: codecs, journal, trees, names, files | 77, 78, 90, 75 and 104 passed |
-| i686 in release, the same | 77, 78, 90, 75 and 104 passed |
+| `cargo test --workspace --locked`, debug, unoptimized | 690 passed, 0 failed, 35 ignored. The ignored tests need `/dev/fuse`, host tools or a large disposable image |
+| Release: codecs, journal, trees, names, files | 77, 78, 90, 75 and 112 passed |
+| i686 in release, the same | 77, 78, 90, 75 and 112 passed |
 | Core without default features, three no-OS builds, API docs with `-D warnings` | Pass |
 | Comparison of the 71 dumped blocks | Pass |
 | All 18 fuzz targets, 4,096 runs with the CI flags | Pass. `format2_tree_walk` also with seeds 116 to 118 and `format2_files` with 116 to 119 |
@@ -1046,5 +1046,5 @@ lengthen two jobs, so the time limits of `core` and `fuzz` are 20 minutes instea
 After the third review the unoptimized workspace tests took 741 and 920 seconds on two
 runners, and the second `core` job was cancelled at 20 minutes. The job now builds its
 development profile with `opt-level = 1`. Debug assertions and overflow checks stay on, and
-all 682 tests still run. The limit is unchanged. From now on CI has no
+no test is left out. The limit is unchanged. From now on CI has no
 unoptimized run of these tests, only a local one does.
