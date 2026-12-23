@@ -225,7 +225,8 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   the fuzz corpus on hostile images and a design for both digest needs.
   Excludes the module and VFS glue.
   - [ ] Reduce the stack of the namespace operations. META2c.2 measured
-    [13 KiB](format2-namespace.md#memory) in a release build. Set a limit
+    [13 KiB](format2-namespace.md#memory) in a release build, and META2c.3
+    [14 KiB for file operations](format2-mappings.md#memory). Set a limit
     that fits a kernel thread and test it.
 - [ ] **AFS-FUSEIOMAP1** — Serve format-2 mappings through fuse-iomap
   where the kernel offers it. Compare it with classic FUSE. Verifies the
@@ -441,17 +442,84 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   work.
 - [ ] Reuse the first walk of a name and a record inside one operation
   ([repeated work](format2-namespace.md#costs)), if the Linux path shows a need.
-- [ ] META2c.3: file mappings, copy on write, unwritten blocks, tails and
-  merging queries.
-- [ ] META2c.3: find the committed owner of an extent that a plan has moved to
-  another logical address. Until then a claim on its free block blames the
-  plan and the group goes on
-  ([limit](format2-trees.md#source-of-a-failed-check)).
+- [x] META2c.3: file mappings, copy on write, unwritten blocks, tails and
+  merging queries in the simulator
+  ([record](format2-mappings.md),
+  [tests](../platform/simulator/tests/format2_files.rs)). Verifies all bytes,
+  mappings, generations, digests, blocks and the bitmap with an independent
+  model in three modes, recovery at each barrier of the chosen cases, the
+  chunk budgets, and queries of at most 17 leaves. Excludes truncates of more
+  than one transaction, orphans, the full crash matrix, FSCK, a mount and any
+  timing.
+- [x] META2c.3: find the committed owner of an extent that a plan has moved to
+  another logical address
+  ([rules](format2-mappings.md#owners-of-moved-extents),
+  [tests](../platform/simulator/tests/format2_trees/relocate.rs)). Verifies
+  moves, swaps, parts, both forms, a full table and each failed read. No
+  operation moves an extent inside a file yet, so hand-built plans test it.
+- [x] META2c.3, review of PR #49: in-place writes rest on the
+  [committed state](format2-mappings.md#ownership), a refusal with nothing done
+  [leaves no trace](format2-mappings.md#operations), a mapping that returns to
+  the inode has its [exact block count](format2-mappings.md#block-count-of-an-inode),
+  a truncate counts its release slots exactly, and
+  [chunks and truncates](format2-mappings.md#budgets) stay within the unchanged
+  limits, counting leaves that go. An answer names its
+  [view](format2-mappings.md#mapping-query). Verified with
+  [evidence](../platform/simulator/tests/format2_files/evidence.rs) and
+  [bounds](../platform/simulator/tests/format2_files/bounds.rs), which count in
+  the raw blocks. Excludes a wrong count inside a tree that stays one, which
+  is META2c.5.
+- [x] Decide the first seven [points for
+  review](format2-mappings.md#points-for-review) of META2c.3. The review of
+  PR #49 approved them.
+- [x] Decide the three points that the corrections of PR #49 added there. The
+  second review approved a [sparse right
+  edge](format2-mappings.md#sparse-right-edge) after a truncate, provisionally the
+  [refusal](format2-mappings.md#the-largest-first-step) of one first step in trees of
+  8 levels, and strict evidence in `convert_extent`.
+- [x] META2c.3, second review of PR #49: a chunk [cuts an
+  item](format2-mappings.md#budgets) only with room for three leaves, evidence for a
+  conversion [belongs to one mapping](format2-mappings.md#ownership), a short call
+  [equals a call for its prefix](format2-mappings.md#operations), and a refusal for lack
+  of budget has its own numbers. Verified with
+  [cuts](../platform/simulator/tests/format2_files/cuts.rs),
+  [reuse](../platform/simulator/tests/format2_files/reuse.rs),
+  [prefixes](../platform/simulator/tests/format2_files/prefixes.rs) and
+  [heights](../platform/simulator/tests/format2_files/heights.rs). Two files that name
+  one new block of a plan were left to the third review.
+- [x] META2c.3, third review of PR #49: a punch that a bitmap block ends inside an item
+  leaves the rest [in its own leaf](format2-mappings.md#forms-of-the-mapping), the commit
+  holds the last file mappings [against the plan's own
+  tables](format2-mappings.md#ownership), and a call has [one allowance of
+  steps](format2-mappings.md#budgets). Verified with
+  [clips](../platform/simulator/tests/format2_files/clips.rs),
+  [backing](../platform/simulator/tests/format2_files/backing.rs) and
+  [allowance](../platform/simulator/tests/format2_files/allowance.rs), first on the
+  unchanged core. Excludes owners outside the plan's images and new blocks that no mapping
+  names, which are META2c.5.
+- [x] META2c.3, fourth review of PR #49: a punch or truncate gives back [only new file
+  data](format2-mappings.md#ownership) of its own plan, a whole range or nothing.
+  Verified with
+  [cancels](../platform/simulator/tests/format2_files/cancels.rs), first on the
+  unchanged core. The state [between two
+  punches](../platform/simulator/tests/format2_files/clips.rs) of one plan is now
+  checked, and the [work of the check at the
+  commit](format2-mappings.md#work-of-the-check-at-the-commit) has a right bound with
+  counts. Excludes old blocks that a mapping outside the plan owns, which is META2c.5.
+- [ ] Shorten the check of the last mappings at the commit, which grows with the square
+  of a plan's records. The
+  [proposal](format2-mappings.md#work-of-the-check-at-the-commit) compares four ways.
+  Performance only, after META2c.7 shows how many records real plans have.
+- [ ] Review the refusal in trees of 8 levels again before the format freeze. It is
+  accepted provisionally, with 98 images for a chunk.
 - [ ] META2c.4: orphans, multi-step truncate and reclamation.
 - [ ] META2c.5: format 2 FSCK with ownership, and whole-volume golden
-  images.
+  images. It has to accept [sparse blocks](format2-mappings.md#sparse-right-edge) and
+  nodes with one child. It also finds what a commit [cannot
+  prove](format2-mappings.md#ownership) from its own plan.
 - [ ] META2c.7: an opt-in Linux mount without the fixed tables, with
-  end-to-end tests.
+  end-to-end tests. Choose the Linux error for
+  [`Chunk`](format2-mappings.md#operations) before the format freeze.
 - [ ] META2c.6 repeats the META2b crash matrix and costs with transactions
   from the real tree code. The FSCK cases in the
   [verification plan](format1.md#verification-plan) and the checks that the
@@ -719,7 +787,9 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   [choose the default](format1.md#choosing-the-commit-order). One-flush
   commits stay experimental until then.
 - [ ] **AFS-SOAK1** — Exercise long mixed workloads, near-full volumes,
-  reclaim and interrupted recovery against an independent model.
+  reclaim and interrupted recovery against an independent model. Measure what
+  [sparse right edges](format2-mappings.md#sparse-right-edge) after truncates cost in
+  space and fragmentation over time.
 - [ ] **AFS-POWER1** — Qualify physical loss of power on each supported
   storage stack. Compare restart outcomes against an external record
   of acknowledged operations. See the [qualification plan](roadmap.md#linux-behavior-and-qualification).

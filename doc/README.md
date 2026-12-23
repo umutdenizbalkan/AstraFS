@@ -1,5 +1,7 @@
 # AstraFS
 
+Behold, another target for your mockery: yet another filesystem written in Rust. It brings me immense joy to toss fresh fuel on the fire and supply you with brand-new ammunition to roast—before we even get to the benchmarks. Now that we have the obligatory Rust jokes out of the way, here is what AstraFS actually does...
+
 AstraFS is an independent Rust filesystem engine. Linux is the first OS target.
 A future YARM userspace server should be able to reuse the same core.
 
@@ -159,8 +161,9 @@ baseline](fstests1.md). The FORMAT1 implementation stages have begun:
 META2a's [provisional codecs](format2-codecs.md) encode and decode format 2
 blocks, and META2b adds a [formatter and journal 5](format2-journal.md) in
 the simulator. META2c.1 adds [tree traversal and group
-allocation](format2-trees.md), and META2c.2 adds [inode and directory
-trees](format2-namespace.md) that grow and shrink. Nothing mounts format 2, and known
+allocation](format2-trees.md), META2c.2 [inode and directory
+trees](format2-namespace.md) that grow and shrink, and META2c.3 [file
+contents and mappings](format2-mappings.md). Nothing mounts format 2, and known
 journal damage cases stay open. The owner accepted the
 [checksum coverage](format1.md#checksum-coverage) correction and
 [amendment A1](format1.md#a1-review-follow-up) before this stage began.
@@ -235,6 +238,9 @@ cargo test --workspace
 - [Format 2 inode and directory trees](format2-namespace.md) record
   META2c.2: splits and merges, the namespace operations, their budgets,
   tests, costs and the owner's decisions.
+- [Format 2 file mappings](format2-mappings.md) record META2c.3: reads,
+  writes, copy on write, unwritten blocks, holes, the mapping query, their
+  budgets, tests, costs, limits and the points for review.
 - [Format 2 restart model](format1-model.md) gives the assumptions,
   transitions, results and counterexamples of the small state model behind
   the replay rules of amendment A1, and its extension to the decided rules

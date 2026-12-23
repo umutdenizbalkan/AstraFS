@@ -6,7 +6,7 @@
 //! holds what it finds against the bitmap and the counters.
 
 use crate::{
-    desk::{Sheets, Writer, session, volume},
+    desk::{Sheets, Writer, session_with, volume},
     rig::{Heap, peek},
 };
 use astrafs_core::{
@@ -24,7 +24,10 @@ use astrafs_core::{
     },
 };
 use astrafs_simulator::{Image, Simulator};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 pub const ORDERS: [CommitOrder; 2] = [CommitOrder::TwoFlush, CommitOrder::DataCheck];
 
@@ -158,7 +161,21 @@ pub fn open<D: BlockDevice, R>(
 where
     D::Error: core::fmt::Debug,
 {
-    session(device, ctx, |device, writer, ledger| {
+    open_with(device, ctx, order, 64, f)
+}
+
+/// The same with a ledger for `runs` new runs of open plans.
+pub fn open_with<D: BlockDevice, R>(
+    device: &mut D,
+    ctx: &Context,
+    order: CommitOrder,
+    runs: usize,
+    f: impl FnOnce(&mut World<'_, '_, '_, D>) -> R,
+) -> R
+where
+    D::Error: core::fmt::Debug,
+{
+    session_with(device, ctx, runs, |device, writer, ledger| {
         f(&mut World {
             device,
             writer,
@@ -338,6 +355,38 @@ pub struct Named {
     pub kind: u8,
 }
 
+/// One mapped block of a file.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Cell {
+    pub physical: u64,
+    pub allocated: u64,
+    /// 0 for an unwritten block.
+    pub written: u64,
+    /// The bytes on the device, unless unwritten.
+    pub bytes: Option<Arc<Block>>,
+}
+
+impl core::fmt::Debug for Cell {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{}@{}/{}", self.physical, self.allocated, self.written)
+    }
+}
+
+/// The mapping of a file as it is stored.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Mapped {
+    pub cells: BTreeMap<u64, Cell>,
+    /// Logical and physical block, length, whether written, both generations.
+    pub items: Vec<(u64, u64, u32, bool, u64, u64)>,
+    /// Blocks of the tree, 0 for a mapping in the inode.
+    pub tree_blocks: u64,
+    pub leaves: u64,
+    /// The end of the last item of each leaf.
+    pub leaf_ends: Vec<u64>,
+    /// The block of each leaf.
+    pub leaf_blocks: Vec<u64>,
+}
+
 /// All of a group's namespace and its accounting.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct State {
@@ -346,6 +395,8 @@ pub struct State {
     pub inodes: BTreeMap<u64, Rec>,
     /// Entries by key, for each directory.
     pub names: BTreeMap<u64, BTreeMap<u64, Named>>,
+    /// Mappings of the regular files.
+    pub files: BTreeMap<u64, Mapped>,
     /// Allocated dynamic blocks.
     pub used: BTreeSet<u64>,
     /// Blocks of the inode tree.
@@ -363,6 +414,100 @@ fn u32_at(b: &[u8], at: usize) -> u32 {
 }
 fn u16_at(b: &[u8], at: usize) -> usize {
     u16::from_le_bytes(b[at..at + 2].try_into().unwrap()).into()
+}
+
+/// XXH64 with seed 0, written from its specification.
+pub fn xxh64(message: &[u8]) -> u64 {
+    const P: [u64; 5] = [
+        0x9E37_79B1_85EB_CA87,
+        0xC2B2_AE3D_27D4_EB4F,
+        0x1656_67B1_9E37_79F9,
+        0x85EB_CA77_C2B2_AE63,
+        0x27D4_EB2F_1656_67C5,
+    ];
+    let round = |acc: u64, lane: u64| {
+        acc.wrapping_add(lane.wrapping_mul(P[1]))
+            .rotate_left(31)
+            .wrapping_mul(P[0])
+    };
+    let mut v = [P[0].wrapping_add(P[1]), P[1], 0, 0u64.wrapping_sub(P[0])];
+    // Every message here is a multiple of 32 bytes.
+    assert!(message.len().is_multiple_of(32) && !message.is_empty());
+    for stripe in message.chunks(32) {
+        for (i, v) in v.iter_mut().enumerate() {
+            *v = round(*v, u64_at(stripe, 8 * i));
+        }
+    }
+    let mut h = v[0]
+        .rotate_left(1)
+        .wrapping_add(v[1].rotate_left(7))
+        .wrapping_add(v[2].rotate_left(12))
+        .wrapping_add(v[3].rotate_left(18));
+    for lane in v {
+        h = (h ^ round(0, lane)).wrapping_mul(P[0]).wrapping_add(P[3]);
+    }
+    h = h.wrapping_add(message.len() as u64);
+    h = (h ^ h >> 33).wrapping_mul(P[1]);
+    h = (h ^ h >> 29).wrapping_mul(P[2]);
+    h ^ h >> 32
+}
+
+/// Read the items of one leaf or fork, `(key, payload)`, into a mapping.
+fn take_items<'i>(
+    ctx: &Context,
+    owner: (u64, u64),
+    newest: u64,
+    items: impl Iterator<Item = (u64, &'i [u8])>,
+    read: &mut dyn FnMut(u64) -> Block,
+    out: &mut Mapped,
+) {
+    let integrity = ctx.features.integrity();
+    for (logical, p) in items {
+        let (physical, blocks) = (u64_at(p, 0), u32_at(p, 8));
+        let (allocated, data) = (u64_at(p, 16), u64_at(p, 24));
+        let written = p[12] == 1;
+        assert!(p[12] == 1 || p[12] == 2);
+        assert_eq!(p[13..16], [0; 3]);
+        assert!(allocated >= 1 && allocated <= newest);
+        if written {
+            assert!(data >= allocated && data <= newest);
+        } else {
+            assert_eq!(data, 0);
+        }
+        let digests = if written && integrity { blocks } else { 0 };
+        assert!(blocks >= 1 && digests <= 64 && blocks <= 1 << 21);
+        assert_eq!(p.len(), 32 + 8 * digests as usize);
+        if let Some(last) = out.items.last() {
+            assert!(last.0 + u64::from(last.2) <= logical, "two items overlap");
+        }
+        out.items
+            .push((logical, physical, blocks, written, allocated, data));
+        for j in 0..blocks {
+            let block = physical + u64::from(j);
+            let at = logical + u64::from(j);
+            let bytes = written.then(|| Arc::new(read(block)));
+            if let (Some(bytes), true) = (&bytes, integrity) {
+                let mut message = [0; 4160];
+                message[..16].copy_from_slice(&ctx.volume_id);
+                message[16..20].copy_from_slice(&ctx.group.id().to_le_bytes());
+                message[20..24].copy_from_slice(b"AFSD");
+                let words = [owner.0, owner.1, at, block, allocated];
+                for (i, word) in words.iter().enumerate() {
+                    message[24 + 8 * i..32 + 8 * i].copy_from_slice(&word.to_le_bytes());
+                }
+                message[64..].copy_from_slice(&bytes[..]);
+                let stored = u64_at(p, 32 + 8 * j as usize);
+                assert_eq!(xxh64(&message), stored, "digest of block {at} at {block}");
+            }
+            let cell = Cell {
+                physical: block,
+                allocated,
+                written: data,
+                bytes,
+            };
+            out.cells.insert(at, cell);
+        }
+    }
 }
 
 struct Walk<'r, R> {
@@ -441,6 +586,7 @@ impl State {
         let mut seen = BTreeSet::new();
         let mut filled = (0, 0);
         let mut records = Vec::new();
+        let mut forks = BTreeMap::new();
         let (root, level) = state.inode_root;
         state.inode_blocks = Walk {
             read: &mut read,
@@ -468,9 +614,74 @@ impl State {
                 parent: u64_at(&r, 112),
                 tree: (r[18] == 2).then(|| (u64_at(&r, 136), r[144])),
             };
+            forks.insert(u64_at(&r, 0), r[..248].to_vec());
             state.inodes.insert(u64_at(&r, 0), record);
         }
         for (number, record) in &state.inodes {
+            if record.mode & 0o170_000 == 0o100_000 {
+                let owner = (*number, record.generation);
+                let mut file = Mapped::default();
+                let fork = &forks[number];
+                let bytes = u16_at(fork, 122);
+                if let Some((root, level)) = record.tree {
+                    assert_eq!(bytes, 16);
+                    // The items first, as both walks read.
+                    let mut leaves = Vec::new();
+                    let mut walk = Walk {
+                        read: &mut read,
+                        magic: *b"AFS2EXTT",
+                        owner,
+                        stride: 12,
+                        seen: &mut seen,
+                        filled: &mut filled,
+                    };
+                    let mut leaf = |page: &Block, _: usize| leaves.push(*page);
+                    file.tree_blocks = walk.go(root, level, (0, None), true, &mut leaf);
+                    file.leaves = leaves.len() as u64;
+                    for page in &leaves {
+                        let items = (0..u16_at(page, 38)).map(|i| {
+                            let slot = 64 + 12 * i;
+                            let from = u16_at(page, slot + 8);
+                            let payload = &page[from..from + u16_at(page, slot + 10)];
+                            (u64_at(page, slot), payload)
+                        });
+                        let newest = u64_at(page, 48);
+                        take_items(ctx, owner, newest, items, &mut read, &mut file);
+                        let last = file.items.last().unwrap();
+                        file.leaf_ends.push(last.0 + u64::from(last.2));
+                        file.leaf_blocks.push(u64_at(page, 8));
+                    }
+                    assert!(!file.items.is_empty(), "file {number} keeps an empty tree");
+                } else if fork[18] == 0 {
+                    assert_eq!(bytes, 0);
+                } else {
+                    assert_eq!(fork[18], 1, "the form of file {number}");
+                    let mut at = 136;
+                    let items = core::iter::from_fn(|| {
+                        let p = fork[at..136 + bytes].split_at_checked(8)?.1;
+                        let digests = p[12] == 1 && ctx.features.integrity();
+                        let length = 32
+                            + if digests {
+                                8 * u32_at(p, 8) as usize
+                            } else {
+                                0
+                            };
+                        let key = u64_at(fork, at);
+                        at += 8 + length;
+                        Some((key, &p[..length]))
+                    });
+                    take_items(ctx, owner, u64::MAX, items, &mut read, &mut file);
+                    assert!((1..=2).contains(&file.items.len()));
+                }
+                for (at, cell) in &file.cells {
+                    let block = cell.physical;
+                    assert!(ctx.group.is_dynamic(block));
+                    assert!(seen.insert(block), "block {at} of {number} at {block}");
+                }
+                let blocks = file.tree_blocks + file.cells.len() as u64;
+                assert_eq!(record.blocks, blocks, "blocks of file {number}");
+                state.files.insert(*number, file);
+            }
             if !record.is_dir() {
                 continue;
             }

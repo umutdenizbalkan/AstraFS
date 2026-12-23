@@ -18,7 +18,7 @@ results are bounded simulator runs, not a proof, and nothing was timed.
 | --- | --- | --- |
 | META2c.1 | Traversal, allocation, journal integration | This page |
 | META2c.2 | Inode and directory changes, split and merge, names, parents | [Done in the simulator](format2-namespace.md) |
-| META2c.3 | File mappings, copy on write, unwritten blocks, tails, merging queries | Open |
+| META2c.3 | File mappings, copy on write, unwritten blocks, tails, merging queries | [Done in the simulator](format2-mappings.md) |
 | META2c.4 | Orphans, multi-step truncate, reclamation | Open |
 | META2c.5 | Format 2 FSCK, ownership, whole-volume golden images | Open |
 | META2c.6 | The META2b crash matrix and costs with real trees | Open |
@@ -130,9 +130,10 @@ that the table above allows. When the leaf for the key has an item, it costs
 the same as an exact lookup. A failed read ends it without a result, and a
 repeated search starts again.
 
-This judges the places above, not the whole tree. A committed extent that a
-plan has moved to another logical address, which only META2c.3 can need, is
-not found and the error stays with the plan. A damaged block that a plan
+This judges the places above, not the whole tree. For an extent that a plan
+moves to another logical block, META2c.3 adds a
+[record of the committed place](format2-mappings.md#owners-of-moved-extents).
+A damaged block that a plan
 has linked at an unrelated place, and whose own first keys are damaged too,
 is not blamed on the group until a walk of the committed state reaches it.
 
@@ -228,8 +229,9 @@ leaves free is a policy in memory, not part of the format:
 
 The shares are a first choice without workload evidence. The tests show only
 that a group whose ordinary space is gone can still overwrite, grow a tree
-and delete. META2c.2 [measured](format2-namespace.md#reserve) names and trees.
-META2c.3 and META2c.4 must add their needs before tuning.
+and delete. META2c.2 [measured](format2-namespace.md#reserve) names and trees,
+and META2c.3 [file data](format2-mappings.md#near-full-groups). META2c.4 must
+add its needs before tuning.
 
 **Images.** A plan holds at most 250 distinct homes. A second version of a
 home takes no second place. `Operation` carries the
@@ -421,7 +423,6 @@ parent walks](format2-namespace.md#fuzzing).
 - The shares of the reserve, once later stages supply needs.
 - A caller cannot give back a single fresh block. Only an abort does. The
   [tree engine](format2-namespace.md#changing-a-tree) of META2c.2 can.
-- Data into existing unwritten blocks is refused until META2c.3.
 - One serialized writer per group. Concurrent plans are supported only as
   promises: the first commit makes the others stale.
 

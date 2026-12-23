@@ -1490,6 +1490,8 @@ fn a_large_group() {
             pages: &mut heap,
             homes: &mut homes,
             freed: &mut freed,
+            converted: &mut [],
+            moved: &mut [],
         };
         // More than the group has: the refusal must count, piece by piece.
         let need = Need::images(1)

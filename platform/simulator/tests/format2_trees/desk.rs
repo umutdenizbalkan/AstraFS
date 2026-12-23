@@ -15,8 +15,8 @@ use astrafs_core::{
     format2::{
         Context,
         alloc::{
-            Allocation, Allocator, Buffers, Content, Need, Plan, PlanError, PlanStorage, Purpose,
-            Request, Reserved,
+            Allocation, Allocator, Buffers, Content, Converted, Moved, Need, Plan, PlanError,
+            PlanStorage, Purpose, Request, Reserved,
         },
         anchor::Anchor,
         envelope::{Envelope, Expect, Generation, Magic, MagicRule, Owner, Position},
@@ -62,6 +62,8 @@ pub struct Sheets {
     pub heap: Heap,
     pub homes: Vec<u64>,
     pub freed: Vec<(u64, u32)>,
+    pub converted: Vec<Converted>,
+    pub moved: Vec<Moved>,
 }
 
 impl Sheets {
@@ -70,6 +72,8 @@ impl Sheets {
             heap: Heap::default(),
             homes: vec![0; images],
             freed: vec![(0, 0); freed],
+            converted: vec![Converted::default(); freed],
+            moved: vec![Moved::default(); 8],
         }
     }
     pub fn storage(&mut self) -> PlanStorage<'_, Heap> {
@@ -77,6 +81,8 @@ impl Sheets {
             pages: &mut self.heap,
             homes: &mut self.homes,
             freed: &mut self.freed,
+            converted: &mut self.converted,
+            moved: &mut self.moved,
         }
     }
 }
@@ -104,11 +110,21 @@ pub fn session<D: BlockDevice, R>(
     ctx: &Context,
     f: impl FnOnce(&mut D, &mut Writer<'_>, &mut Allocator<'_>) -> R,
 ) -> Result<(Classification, R), RecoverError<D::Error>> {
+    session_with(device, ctx, 64, f)
+}
+
+/// The same with a ledger for `runs` new runs of open plans.
+pub fn session_with<D: BlockDevice, R>(
+    device: &mut D,
+    ctx: &Context,
+    runs: usize,
+    f: impl FnOnce(&mut D, &mut Writer<'_>, &mut Allocator<'_>) -> R,
+) -> Result<(Classification, R), RecoverError<D::Error>> {
     let mut memory = Memory::new(ctx);
     let recovery = recover(device, ctx, &mut memory.storage())?;
     let (storage, held) = memory.split();
     let mut writer = GroupWriter::new(recovery.admission, storage, held);
-    let mut desk = Desk::new(64);
+    let mut desk = Desk::new(runs);
     let mut ledger = desk.open(&mut writer);
     let result = f(device, &mut writer, &mut ledger);
     Ok((recovery.classification, result))
@@ -344,7 +360,7 @@ pub fn plant_file<D: BlockDevice>(
     Ok(leaf)
 }
 
-fn file_leaf(
+pub fn file_leaf(
     ctx: &Context,
     address: u64,
     inode_generation: u64,

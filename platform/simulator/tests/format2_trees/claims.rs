@@ -6,7 +6,10 @@
 //! is the plan's own.
 
 use crate::{
-    desk::{Change, Sheets, Writer, change_file, file, move_root, plant_file, session, volume},
+    desk::{
+        Change, Sheets, Writer, change_file, file, file_leaf, move_root, plant_file, session,
+        volume,
+    },
     grove::{Kind, extent, leaf, node},
     rig::Heap,
 };
@@ -125,9 +128,32 @@ fn claims_belong_to_their_view() {
         ledger.release_extent(sim, writer, &mut b, &rest).unwrap();
         assert_eq!(b.released(), [(base.address(), 1), (700, 8)]);
 
-        // After a commit no earlier claim holds, whatever it came from.
-        let (block, extents) = seen(&mut a.view(sim, writer).unwrap());
+        // The leaf of A still names what A releases. The commit refuses that, and A
+        // can go on with a leaf that does not.
         ledger.abort(b);
+        assert_eq!(
+            ledger.commit(sim, writer, &mut a, &[], CommitOrder::TwoFlush),
+            Err(PlanError::Data { block: 602 })
+        );
+        assert!(!writer.is_stopped());
+        let mut view = a.view(sim, writer).unwrap();
+        let (block, items) = file(&mut view, &ctx).unwrap();
+        let old = items[0].0;
+        let (mut start, mut end) = (old, old);
+        start.blocks = 2;
+        end.blocks = 3;
+        end.logical += 5;
+        end.physical += 5;
+        let generation = block.envelope().owner_generation;
+        let left = [(start, vec![]), (end, vec![])];
+        let page = file_leaf(&ctx, block.address(), generation, a.sequence(), &left);
+        let put: Result<(), Failure> = ledger.put(writer, &mut a, &block, &page);
+        put.unwrap();
+
+        // After a commit no earlier claim holds, whatever it came from.
+        let (block, mut extents) = seen(&mut a.view(sim, writer).unwrap());
+        extents.retain(|e| e.blocks() > 2);
+        assert_eq!(extents.len(), 1);
         ledger
             .commit(sim, writer, &mut a, &[], CommitOrder::TwoFlush)
             .unwrap();

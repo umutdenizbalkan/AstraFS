@@ -488,7 +488,8 @@ inputs reach that branch 8 times. CI runs 4,096 inputs with seed 13.
 
 ## Left for later
 
-[META2c.2](format2-namespace.md) commits real namespace operations.
+[META2c.2](format2-namespace.md) commits real namespace operations and
+[META2c.3](format2-mappings.md) real file data in both commit orders.
 [META2c.1](format2-trees.md) adds tree walks and allocation. It also lets a
 metadata error found by a reader stop the writer, which `is_stopped` now
 reports. The rest of META2c: FSCK across blocks, the Linux mount, and the crash

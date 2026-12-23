@@ -7,8 +7,8 @@ the [view, claims and allocator](format2-trees.md) of META2c.1 and commit
 through [journal 5](format2-journal.md). Everything runs in the simulator. No
 mount, CLI, probe or default uses it, and the layout is unchanged.
 
-**Limits first.** Files stay empty: no operation writes, truncates or frees
-file data. The last name of an open file, or of a file with blocks, is refused
+**Limits first.** Files stay empty in this part: no operation writes, truncates
+or frees file data. [META2c.3](format2-mappings.md) adds that. The last name of an open file, or of a file with blocks, is refused
 with a typed error until META2c.4. There is no format 2 FSCK, no mount and no
 operation across groups. The known [Q6 and Q7
 outcomes](format2-journal.md#known-limits) apply unchanged. META1, META2, the
@@ -31,8 +31,8 @@ All three modules are `no_std`, forbid unsafe code and allocate nothing.
 
 The engine sees a block as a list of items and rebuilds it from the items of
 at most two old blocks. Fixed records count against slots, slotted entries
-against bytes. The mapping and orphan trees can use the same engine later.
-Here only inodes and directories do.
+against bytes. The mapping trees of [META2c.3](format2-mappings.md) use the same engine,
+and the orphan tree can later.
 
 **Insertion.**
 
@@ -476,8 +476,9 @@ names grow to 255 bytes until a rename is refused. Then everything is removed.
 - The derived worst case is 16 new blocks for a creation and 8 for a rename.
   In the smallest group, 24 blocks between the two floors are open to renames
   alone, which covers three of the worst case.
-- The shares are unchanged. META2c.3 and META2c.4 have to add the needs of file
-  data and reclamation.
+- The shares are unchanged. META2c.3 has [measured file
+  data](format2-mappings.md#near-full-groups). META2c.4 has to add the needs of
+  reclamation.
 
 ## Fuzzing
 
@@ -509,11 +510,10 @@ Given on 2026-12-22 in the first review of PR #48:
 ## Open
 
 - KCORE1: 13 KiB of stack in a release build is close to the 16 KiB that many
-  kernel configurations give a thread. A kernel build needs less.
+  kernel configurations give a thread. A kernel build needs less. File
+  operations [take 14 KiB](format2-mappings.md#memory).
 - The [limit](#operations) for counters of large trees beside the caller's own
   edits.
-- META2c.3: file mappings, and the owner of an extent moved to another logical
-  address.
 - META2c.4: orphans, open files without a name, files with blocks.
 - META2c.5: FSCK, which recounts links, sizes, parents and buckets.
 - META2c.6: the full crash matrix with real operations.

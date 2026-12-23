@@ -3663,10 +3663,11 @@ tests. No stage changes the default format until its guardrails pass.
    loaded on demand. Copy on write, unwritten blocks and the merging
    mapping query. FSCK for format 2. Linux mount behind an option. Remove
    the fixed tables on that path. Check the deterministic limits in both
-   orders. The work has seven parts. The first two,
-   [traversal and allocation](format2-trees.md) and
-   [inode and directory trees](format2-namespace.md), run in the simulator.
-   They have no file data, no FSCK and no mount.
+   orders. The work has seven parts. The first three,
+   [traversal and allocation](format2-trees.md),
+   [inode and directory trees](format2-namespace.md) and
+   [file mappings](format2-mappings.md), run in the simulator. They have no
+   orphans, no FSCK and no mount.
 4. **INTEGRITY1.** Digests and binding on the Linux path, verification on
    read, `check --data`, damage reporting, the integrity flag and
    `mkfs --no-integrity`. Implement XXH64 in safe Rust, usable without

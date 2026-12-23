@@ -35,7 +35,7 @@ use super::{
     },
     error::{Error, Field, Problem, Structure, range},
     inode::{FileType, InodeLeaf, InodeRecord, fork},
-    mapping::{ExtentLeaf, ItemRef},
+    mapping::{ExtentLeaf, InlineItems, Item, ItemRef, State},
     node::InternalNode,
     orphan::{OrphanLeaf, OrphanRecord},
     view::{Origin, View, ViewError, ViewStamp},
@@ -367,6 +367,7 @@ pub struct ExtentClaim {
     pub(crate) blocks: u32,
     pub(crate) inode: u64,
     pub(crate) allocation_generation: u64,
+    pub(crate) state: State,
 }
 
 impl ExtentClaim {
@@ -381,6 +382,44 @@ impl ExtentClaim {
     }
     pub const fn allocation_generation(&self) -> u64 {
         self.allocation_generation
+    }
+    pub const fn state(&self) -> State {
+        self.state
+    }
+    /// The first logical block.
+    pub const fn logical(&self) -> u64 {
+        self.trail.key
+    }
+    pub(crate) const fn owner(&self) -> Owner {
+        self.trail.owner
+    }
+
+    /// The claim on `item`, which the current mappings of `owner` contain.
+    /// `root` is the root of its tree, `None` for an item in the inode.
+    /// `staged` says that a staged block holds it.
+    pub(crate) fn of(
+        stamp: ViewStamp,
+        owner: (u64, u64),
+        root: Option<&Root<Extents>>,
+        staged: bool,
+        item: &Item,
+    ) -> Self {
+        let (number, generation) = owner;
+        Self {
+            stamp,
+            trail: Trail {
+                root: root.map_or((0, 0), |r| (r.address, r.level)),
+                moved: root.is_none_or(|r| r.moved),
+                owner: Owner::Inode { number, generation },
+                key: item.logical,
+                staged,
+            },
+            start: item.physical,
+            blocks: item.blocks,
+            inode: number,
+            allocation_generation: item.allocation_generation,
+            state: item.state,
+        }
     }
 
     /// A nonempty part of the extent.
@@ -648,30 +687,20 @@ fn named<K: Tree, D: ReadBlocks>(
 
 /// Whether the committed state, too, names `block` where the claim was found.
 /// A claimed block is not staged, so the committed tree has it with the same
-/// first key, if at all. An extent can have been split or joined, so the
-/// committed one that covers the same logical block decides.
+/// first key, if at all. An extent can have been split, joined or moved between
+/// the inode and a tree, so the committed one that covers its logical block
+/// decides. If the plan has moved the extent, that is block `origin`.
 pub(crate) fn names_committed<D: ReadBlocks>(
     view: &mut View<'_, D>,
     claim: &Evidence<'_>,
     block: u64,
+    origin: Option<u64>,
     page: &mut Block,
 ) -> Result<bool, ViewError<D::Error>> {
     match claim {
         Evidence::Extent(claim) => {
-            let root = claim.trail.root::<Extents>();
-            let staged = claim.trail.staged;
-            source(view, &root, staged, page, |view, root, page| {
-                let logical = claim.trail.key.saturating_add(block - claim.start);
-                let Some((envelope, index)) = floor(view, root, logical, page)? else {
-                    return Ok(false);
-                };
-                let item = Extents::item(page, &envelope, index, view.context());
-                Ok(item.is_some_and(|i| {
-                    let item = i.item();
-                    let end = item.physical + u64::from(item.blocks);
-                    (item.physical..end).contains(&block)
-                }))
-            })
+            let here = claim.trail.key.saturating_add(block - claim.start);
+            names_extent(view, &claim.trail, block, origin.unwrap_or(here), page)
         }
         Evidence::Block(claim) => match claim.envelope.magic {
             Magic::Orphan => names_block::<Orphans, D>(view, claim, page),
@@ -680,6 +709,138 @@ pub(crate) fn names_committed<D: ReadBlocks>(
             _ => names_block::<Inodes, D>(view, claim, page),
         },
     }
+}
+
+/// Whether the committed mappings of the trail's owner have `block` at
+/// `logical`. A failed check on the way counts as damage there.
+fn names_extent<D: ReadBlocks>(
+    view: &mut View<'_, D>,
+    trail: &Trail,
+    block: u64,
+    logical: u64,
+    page: &mut Block,
+) -> Result<bool, ViewError<D::Error>> {
+    let named = trail.moved || view.names_root(trail.owner);
+    if !view.edited() || !(named || trail.staged) {
+        return Ok(true);
+    }
+    let inside = |i: Item| (i.physical..i.physical + u64::from(i.blocks)).contains(&block);
+    match item_there(view, trail, named, logical, page) {
+        Err(ViewError::Structure(_)) => Ok(true),
+        found => Ok(found?.is_some_and(inside)),
+    }
+}
+
+/// The last committed item of the trail's owner that starts at `logical` or
+/// before. `named` says that the plan can have changed where its tree starts.
+fn item_there<D: ReadBlocks>(
+    view: &mut View<'_, D>,
+    trail: &Trail,
+    named: bool,
+    logical: u64,
+    page: &mut Block,
+) -> Result<Option<Item>, ViewError<D::Error>> {
+    view.quietly(false, |view| {
+        if named {
+            committed_item(view, trail.owner, logical, page)
+        } else {
+            item_before(view, &trail.root::<Extents>(), logical, page)
+        }
+    })
+}
+
+/// How many blocks from the start of the claim on one item of the committed
+/// state calls unwritten, allocated by the same transaction. That state maps
+/// the first one at `origin`, if the plan has moved it. A claim from a place
+/// that the plan has not changed is the committed item itself and costs nothing.
+/// A failed check is damage of the committed state.
+pub(crate) fn unwritten_before<D: ReadBlocks>(
+    view: &mut View<'_, D>,
+    claim: &ExtentClaim,
+    origin: Option<u64>,
+    page: &mut Block,
+) -> Result<u32, ViewError<D::Error>> {
+    let trail = &claim.trail;
+    let named = trail.moved || view.names_root(trail.owner);
+    if claim.stamp.plan.is_none() || !(named || trail.staged) {
+        return Ok(claim.blocks);
+    }
+    let logical = origin.unwrap_or(trail.key);
+    let Some(item) = item_there(view, trail, named, logical, page)? else {
+        return Ok(0);
+    };
+    let sound = item.state == State::Unwritten
+        && item.allocation_generation == claim.allocation_generation
+        && logical < item.end()
+        && item.physical + (logical - item.logical) == claim.start;
+    let left = item.end().saturating_sub(logical);
+    Ok(if sound {
+        left.min(claim.blocks.into()) as u32
+    } else {
+        0
+    })
+}
+
+/// The last item that starts at `logical` or before, wherever the inode `owner`
+/// keeps its mappings.
+fn committed_item<D: ReadBlocks>(
+    view: &mut View<'_, D>,
+    owner: Owner,
+    logical: u64,
+    page: &mut Block,
+) -> Result<Option<Item>, ViewError<D::Error>> {
+    let Owner::Inode { number, generation } = owner else {
+        return Ok(None);
+    };
+    let anchor = view.anchor(page)?;
+    let record = match lookup(view, &inode_root(&anchor), number, page) {
+        Ok(found) => found.item.filter(|r| r.generation == generation),
+        Err(TreeError::View(error)) => return Err(error),
+        Err(_) => None,
+    };
+    let Some(record) = record else {
+        return Ok(None);
+    };
+    match extent_root(&record) {
+        Ok(FileMap::Tree(root)) => item_before(view, &root, logical, page),
+        Ok(FileMap::Inline) => {
+            let context = view.context();
+            let items =
+                inline_of(&record, view.horizon(), context).map_err(ViewError::Structure)?;
+            let all = (0..items.len()).filter_map(|i| items.item(i, context));
+            let all = all.map(|i| *i.item());
+            Ok(all.rev().find(|i| i.logical <= logical))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// The items in a record that came out of a checked leaf.
+pub(crate) fn inline_of<'r>(
+    record: &'r InodeRecord,
+    generation: u64,
+    context: &Context,
+) -> Result<InlineItems<'r>, Error> {
+    InlineItems::parse(
+        &record.fork,
+        record.data_bytes.into(),
+        0,
+        generation,
+        context,
+    )
+}
+
+pub(crate) fn item_before<D: ReadBlocks>(
+    view: &mut View<'_, D>,
+    root: &Root<Extents>,
+    logical: u64,
+    page: &mut Block,
+) -> Result<Option<Item>, ViewError<D::Error>> {
+    let Some((envelope, index)) = floor(view, root, logical, page)? else {
+        return Ok(None);
+    };
+    let item = Extents::item(page, &envelope, index, view.context());
+    Ok(item.map(|i| *i.item()))
 }
 
 fn names_block<K: Tree, D: ReadBlocks>(
@@ -720,6 +881,14 @@ pub(crate) struct Stop {
 impl Stop {
     pub(crate) fn count(&self) -> usize {
         usize::from(self.envelope.count)
+    }
+    /// The first key that does not belong into this block.
+    pub(crate) const fn high(&self) -> Option<u64> {
+        self.step.high
+    }
+    /// Whether the plan has staged this block or one above it.
+    pub(crate) const fn is_staged(&self) -> bool {
+        self.step.staged
     }
     /// Nothing in the tree lies right of this block.
     pub(crate) const fn at_right_edge(&self) -> bool {
@@ -876,6 +1045,13 @@ impl Evidence<'_> {
         match self {
             Self::Block(claim) => &claim.stamp,
             Self::Extent(claim) => &claim.stamp,
+        }
+    }
+    /// The transaction that allocated the extent, or wrote the block last.
+    pub(crate) const fn generation(&self) -> u64 {
+        match self {
+            Self::Block(claim) => claim.envelope.generation,
+            Self::Extent(claim) => claim.allocation_generation,
         }
     }
     /// First block and length.
@@ -1075,6 +1251,8 @@ pub struct Cursor<'b, K> {
     overlap: Option<Overlap>,
     visits: u64,
     limit: u64,
+    leaves: u64,
+    leaf_limit: u64,
     done: bool,
     failed: Option<Error>,
 }
@@ -1108,6 +1286,8 @@ impl<'b, K: Tree> Cursor<'b, K> {
             overlap: None,
             visits: 0,
             limit: group.end() - group.data_start(),
+            leaves: 0,
+            leaf_limit: u64::MAX,
             done: false,
             failed: None,
         })
@@ -1120,6 +1300,75 @@ impl<'b, K: Tree> Cursor<'b, K> {
         self.limit = limit;
     }
 
+    /// Stop in the same way before leaf `limit + 1`.
+    pub(crate) fn limit_leaves(&mut self, limit: u64) {
+        self.leaf_limit = limit;
+    }
+
+    /// Move a new cursor back to the last item whose key is at most its start,
+    /// if there is one. The item can lie in an earlier leaf than the one where
+    /// the start belongs, behind separators that lie below the first keys of
+    /// their blocks at any number of levels. Then the deepest turn that had an
+    /// earlier child leads to it, as in [`lookup_floor`]. Returns the first key
+    /// after the start in that case, which the next leaf holds.
+    pub(crate) fn step_back<D: ReadBlocks>(
+        &mut self,
+        view: &mut View<'_, D>,
+    ) -> Result<Option<u64>, TreeError<D::Error>> {
+        self.fall(view)?;
+        let Some(at) = self.depth.checked_sub(1) else {
+            return Ok(None);
+        };
+        let Some(frame) = self.frames[at].as_mut() else {
+            return Ok(None);
+        };
+        let count = usize::from(frame.envelope.count);
+        let key = |i| key_at(&self.pages[at], K::STRIDE, i);
+        if frame.index < count && key(frame.index) == self.start {
+            return Ok(None);
+        }
+        if frame.index > 0 {
+            frame.index -= 1;
+            return Ok(None);
+        }
+        let turned = |f: &Option<Frame>| f.is_some_and(|f| f.index > 0);
+        let Some(turn) = self.frames[..at].iter().rposition(turned) else {
+            return Ok(None);
+        };
+        let after = (count > 0).then(|| key(0));
+        self.frames[turn + 1..=at].fill(None);
+        self.depth = turn + 1;
+        if let Some(frame) = self.frames[turn].as_mut() {
+            frame.index -= 1;
+        }
+        // To the last item of that subtree. No block below a root is empty.
+        self.start = u64::MAX;
+        self.fall(view)?;
+        self.start = 0;
+        if let Some(frame) = self.frames[self.depth - 1].as_mut() {
+            frame.index = frame.index.saturating_sub(1);
+        }
+        Ok(after)
+    }
+
+    /// Go down to a leaf by the start.
+    fn fall<D: ReadBlocks>(&mut self, view: &mut View<'_, D>) -> Result<(), TreeError<D::Error>> {
+        loop {
+            let step = match self.depth.checked_sub(1).and_then(|at| {
+                let frame = self.frames[at]?;
+                Some((at, frame))
+            }) {
+                None => Step::root(&self.root),
+                Some((_, frame)) if frame.step.level == 0 => return Ok(()),
+                Some((at, frame)) => {
+                    let count = usize::from(frame.envelope.count);
+                    frame.step.child(&self.pages[at], count, frame.index)
+                }
+            };
+            self.push(view, step)?;
+        }
+    }
+
     /// End before the first key at or above `end`, without a visit to a block
     /// that has only such keys.
     pub fn end_before(&mut self, end: u64) {
@@ -1129,6 +1378,13 @@ impl<'b, K: Tree> Cursor<'b, K> {
     /// Tree blocks visited so far.
     pub const fn visits(&self) -> u64 {
         self.visits
+    }
+
+    /// The same path: each block, the child taken and the number of all. In the
+    /// leaf the next item.
+    pub(crate) fn places(&self) -> impl Iterator<Item = (u64, usize, usize)> + '_ {
+        let frames = self.frames[..self.depth].iter().flatten();
+        frames.map(|f| (f.envelope.address, f.index, usize::from(f.envelope.count)))
     }
 
     /// The path to the last item, root first.
@@ -1267,7 +1523,8 @@ impl<'b, K: Tree> Cursor<'b, K> {
         view: &mut View<'_, D>,
         mut step: Step,
     ) -> Result<(), TreeError<D::Error>> {
-        if self.visits >= self.limit {
+        let leaf = step.level == 0;
+        if self.visits >= self.limit || (leaf && self.leaves >= self.leaf_limit) {
             return Err(TreeError::Limit {
                 visits: self.visits,
             });
@@ -1283,6 +1540,7 @@ impl<'b, K: Tree> Cursor<'b, K> {
             }
         };
         self.visits += 1;
+        self.leaves += u64::from(leaf);
         let count = usize::from(envelope.count);
         let steps = &mut view.counts.steps;
         // Past the first path every key is above `start`, so this gives 0.
@@ -1318,7 +1576,33 @@ impl<'b, K: Tree> Cursor<'b, K> {
     }
 }
 
+/// Ownership evidence for item `index` in the data fork of `record`, which the
+/// caller has just read through `view`. A mapping in a tree has none here:
+/// [`Cursor::extent`] gives that.
+pub fn inline_extent<D: ReadBlocks>(
+    view: &View<'_, D>,
+    record: &InodeRecord,
+    index: usize,
+) -> Option<ExtentClaim> {
+    let Ok(FileMap::Inline) = extent_root(record) else {
+        return None;
+    };
+    let context = view.context();
+    let items = inline_of(record, view.horizon(), context).ok()?;
+    let item = *items.item(index, context)?.item();
+    let owner = (record.number, record.generation);
+    Some(ExtentClaim::of(view.stamp(), owner, None, true, &item))
+}
+
 impl Cursor<'_, Extents> {
+    /// Bytes of item `index` of the current leaf, without its key.
+    pub(crate) fn payload(&self, index: usize, context: &Context) -> usize {
+        let at = self.depth.saturating_sub(1);
+        let item = self.frames[at]
+            .and_then(|f| Extents::item(&self.pages[at], &f.envelope, index, context));
+        item.map_or(0, |i| i.payload().len())
+    }
+
     /// Ownership evidence for the extent of the last item.
     pub fn extent(&self, context: &Context) -> Option<ExtentClaim> {
         let at = self.depth.checked_sub(1)?;
@@ -1326,19 +1610,13 @@ impl Cursor<'_, Extents> {
         let index = frame.index.checked_sub(1)?;
         let found = Extents::item(&self.pages[at], &frame.envelope, index, context)?;
         let item = found.item();
-        Some(ExtentClaim {
-            stamp: self.stamp,
-            trail: Trail {
-                root: (self.root.address, self.root.level),
-                moved: self.root.moved,
-                owner: self.root.owner,
-                key: item.logical,
-                staged: frame.step.staged,
-            },
-            start: item.physical,
-            blocks: item.blocks,
-            inode: frame.envelope.owner,
-            allocation_generation: item.allocation_generation,
-        })
+        let owner = (frame.envelope.owner, frame.envelope.owner_generation);
+        Some(ExtentClaim::of(
+            self.stamp,
+            owner,
+            Some(&self.root),
+            frame.step.staged,
+            item,
+        ))
     }
 }

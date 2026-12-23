@@ -214,6 +214,8 @@ pub struct Counts {
     pub staged_hits: u64,
     /// Keys compared while searching a node or a leaf.
     pub steps: u64,
+    /// Device reads of file data. Not part of `reads`.
+    pub data_reads: u64,
 }
 
 impl Counts {
@@ -223,6 +225,7 @@ impl Counts {
         self.pin_hits += more.pin_hits;
         self.staged_hits += more.staged_hits;
         self.steps += more.steps;
+        self.data_reads += more.data_reads;
     }
 }
 
@@ -331,6 +334,25 @@ impl<'v, D: ReadBlocks> View<'v, D> {
         self.device
             .read(home, page)
             .map_err(|error| ViewError::Read { block: home, error })
+    }
+
+    /// The device bytes of a file data block. No image of it exists.
+    pub(crate) fn read_data(
+        &mut self,
+        block: u64,
+        page: &mut Block,
+    ) -> Result<(), ViewError<D::Error>> {
+        self.admit()?;
+        self.counts.data_reads += 1;
+        self.device
+            .read(block, page)
+            .map_err(|error| ViewError::Read { block, error })
+    }
+
+    /// The newest generation that this view can show.
+    pub(crate) fn horizon(&self) -> u64 {
+        let own = u64::from(self.plan.is_some());
+        self.base.newest().saturating_add(own)
     }
 
     /// Run `f` on a quiet view of the same state, with the plan's edits or
