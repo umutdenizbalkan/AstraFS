@@ -891,4 +891,5 @@ lengthen two jobs, so the time limits of `core` and `fuzz` are 20 minutes instea
 After the third review the unoptimized workspace tests took 741 and 920 seconds on two
 runners, and the second `core` job was cancelled at 20 minutes. The job now builds its
 development profile with `opt-level = 1`. Debug assertions and overflow checks stay on, and
-all 682 tests still run. The limit is unchanged. Unoptimized tests ran only locally.
+all 682 tests still run. The limit is unchanged. From now on CI has no
+unoptimized run of these tests, only a local one does.
