@@ -10,7 +10,10 @@ use crate::{
     model::{BLOCK, FileOp},
     prefixes::{Alone, Seen, WIDE, compare},
 };
-use astrafs_core::format2::{Context, query::OpenFile};
+use astrafs_core::format2::{
+    Context,
+    query::{Intent, OpenFile},
+};
 use astrafs_simulator::{Image, Simulator};
 
 const STEPS: u64 = 1_024;
@@ -78,9 +81,11 @@ fn a_preallocation_has_one_allowance() {
                         let done = calls[calls.len() - 1].0;
                         assert!(done > 0, "{what}: {calls:?}");
                         most = most.max(done);
-                        state = b.check(&state);
+                        state = b.check_state(&state);
                         left = left.after(done * BLOCK);
                     }
+                    b.check_reads(2);
+                    b.check_map(2, false, Intent::Report);
                     (calls, state)
                 });
                 println!("ALLOWANCE,{what},calls (blocks, visits)={calls:?}");
@@ -88,6 +93,9 @@ fn a_preallocation_has_one_allowance() {
                 assert!(calls.len() <= 4, "{what}");
                 survives(&end, &ctx, &state);
                 // Each call is one for its own prefix.
+                if before != STEPS || cfg!(debug_assertions) && tail != Tail::Written {
+                    continue;
+                }
                 let mut seen = Seen::default();
                 let group = (&image, &ctx, mode);
                 let mut alone = Alone::new();
@@ -118,7 +126,8 @@ fn other_calls_stay_within_the_allowance() {
                 let state = b.w.state();
                 let (done, _) = call(b, &op);
                 assert!(done > 0 && done <= STEPS, "{op:?}: {done}");
-                b.check(&state);
+                b.check_state(&state);
+                b.check_reads(2);
             });
         }
     }

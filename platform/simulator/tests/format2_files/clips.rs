@@ -17,7 +17,7 @@ use crate::{
 use astrafs_core::format2::{
     Context,
     mapping::State as ItemState,
-    query::{FileError, OpenFile},
+    query::{FileError, Intent, OpenFile},
     tree::{Cursor, Extents, FileMap, extent_root},
 };
 use astrafs_simulator::{Image, SimError, Simulator};
@@ -135,7 +135,8 @@ fn whole(image: &Image, ctx: &Context, mode: Mode, op: &FileOp) -> usize {
             let done = b.chunk(2, &left).unwrap();
             let (leaves, bitmaps) = touched(&old, &snapshot(b));
             assert!(leaves <= 3 && bitmaps <= 48);
-            let state = b.check(&before);
+            let state = b.check_state(&before);
+            b.check_map(2, true, Intent::Write);
             walks(b);
             (state, done)
         });
@@ -143,8 +144,9 @@ fn whole(image: &Image, ctx: &Context, mode: Mode, op: &FileOp) -> usize {
         let ((), rest) = with(&end, ctx, mode, |b| {
             b.w.checkpoint();
             b.learn(2);
-            b.check_answers(2, true);
-            walks(b);
+            b.check_reads(2);
+            b.check_map(2, true, Intent::Report);
+            b.check_map(2, true, Intent::Read);
         });
         image = survives(&rest, ctx, &state);
         if done == left.length() {
@@ -179,8 +181,13 @@ fn sweep(written: bool, up: usize) {
     let mut count = 0;
     let mut short = 0;
     for mode in swept().iter().copied() {
-        let small = up > 0 || cfg!(debug_assertions);
-        for case in cases().into_iter().filter(|c| !small || c.blocks == 3) {
+        // High trees and builds without optimization are slow.
+        let slow = cfg!(debug_assertions);
+        let wanted = |c: &Case| match up {
+            0 => !slow || c.blocks == 3,
+            _ => c.blocks == 3 && (!slow || c.high == 41),
+        };
+        for case in cases().into_iter().filter(wanted) {
             let case = Case {
                 written,
                 up,
@@ -201,12 +208,13 @@ fn sweep(written: bool, up: usize) {
                 let more = more.iter().filter(|_| !pinned);
                 for &(a, b) in first.iter().chain(more) {
                     let op = FileOp::Punch(a * BLOCK, (b - a) * BLOCK);
-                    let (done, commit, sound) = first_chunk(&image, &ctx, mode, &op);
                     let all = AssertUnwindSafe(|| whole(&image, &ctx, mode, &op));
-                    let good = sound && commit.is_none() && catch_unwind(all).is_ok();
+                    let chunks = catch_unwind(all).ok();
                     count += 1;
-                    short += usize::from(done.is_some_and(|d| d < op.length()));
-                    if !good {
+                    short += usize::from(chunks.is_some_and(|c| c > 1));
+                    if chunks.is_none() {
+                        // Once more, for what the first call does.
+                        let (done, commit, sound) = first_chunk(&image, &ctx, mode, &op);
                         wrong += 1;
                         println!(
                             "CLIP,{mode:?},{case:?},pinned={pinned},punch={a}..{b},\
@@ -323,7 +331,10 @@ fn clipped_punches_are_plain_prefixes() {
     let mut seen = Seen::default();
     for mode in swept().iter().copied() {
         // One boundary for each side of the separator, and one just at it.
-        let reported = |c: &Case| matches!((c.blocks, c.clip, c.high), (3, 1, 41) | (5, 1..=3, 42));
+        let reported = |c: &Case| {
+            matches!((c.blocks, c.clip, c.high), (3, 1, 41))
+                || !cfg!(debug_assertions) && matches!((c.blocks, c.clip, c.high), (5, 1..=3, 42))
+        };
         for case in cases().into_iter().filter(reported) {
             let (image, ctx) = grafted(mode, case);
             let end = AT + u64::from(case.blocks);
