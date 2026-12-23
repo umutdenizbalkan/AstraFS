@@ -113,7 +113,9 @@ impl Model {
         });
     }
 
-    /// The first `done` bytes of an operation, or all of a truncate.
+    /// The first `done` bytes of an operation, or all of a truncate. What was asked
+    /// for beyond them does not matter, except that zeros and holes take a block as a
+    /// whole if the range goes on past its end.
     pub fn apply(&mut self, op: &FileOp, done: u64, sequence: u64) {
         let before = self.clone();
         let tail = self.size / BLOCK;
@@ -127,7 +129,7 @@ impl Model {
                 self.size = self.size.max(end);
             }
             FileOp::Preallocate(at, n, keep) if done > 0 => {
-                if !keep && at + n > self.size {
+                if !keep && at + done > self.size {
                     self.clear_tail(sequence);
                 }
                 let end = at + done;
@@ -137,7 +139,7 @@ impl Model {
                 }
             }
             FileOp::Zero(at, n, keep) if done > 0 => {
-                if !keep && at + n > self.size && at / BLOCK > tail {
+                if !keep && at + done > self.size && at / BLOCK > tail {
                     self.clear_tail(sequence);
                 }
                 for (b, whole) in self.blocks_of(*at, *n, done) {

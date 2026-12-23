@@ -25,8 +25,13 @@
 //! step undoes them too, and the plan, its data pages and the open file are as
 //! before the call. Until then the older images that they change are kept in
 //! pages of the operation's own promise. A refused call can succeed when it is
-//! repeated after the shortage or the failed read is gone. A call that returns a
-//! number of bytes has done exactly these.
+//! repeated after the shortage or the failed read is gone.
+//!
+//! A call that returns a number of bytes has the effects of a call for exactly
+//! these. So the last block is cleared only right before something behind it
+//! changes, and an item is cut only before the first other step: a later refusal
+//! could not undo either. The refusal that ended a short call is not reported. A
+//! call for the rest may meet it again, meet another one or succeed.
 //!
 //! What a step does with unwritten blocks rests on the committed state, not on
 //! the plan's view alone ([`Allocator::convert_extent`]). Blocks of this plan
@@ -1423,18 +1428,19 @@ where
     /// has to be zero. A truncate leaves the old bytes there. Holes and
     /// unwritten blocks have none.
     ///
-    /// Before a write or another change of a range this only `prepares` it.
-    fn clear_tail(&mut self, prepares: bool) -> Outcome<(), D> {
-        self.prepares = prepares;
+    /// Before a write or another change of a range this only `prepares` it, as long
+    /// as nothing else is done. Returns whether the block had contents.
+    fn clear_tail(&mut self, prepares: bool) -> Outcome<bool, D> {
+        self.prepares = prepares && self.e.plan.is_saving();
         let result = self.clear_last();
         self.prepares = false;
         result
     }
 
-    fn clear_last(&mut self) -> Outcome<(), D> {
+    fn clear_last(&mut self) -> Outcome<bool, D> {
         let size = self.record.size;
         if size.is_multiple_of(BLOCK) {
-            return Ok(());
+            return Ok(false);
         }
         let at = size / BLOCK;
         let fill = Fill::Data {
@@ -1445,11 +1451,11 @@ where
         loop {
             let place = self.locate(at)?;
             if place.item.is_none_or(|i| i.state != State::Written) {
-                return Ok(());
+                return Ok(false);
             }
             match self.fill(at, at + 1, fill)? {
                 Step::Done(done) if done == at => {}
-                Step::Done(_) => return Ok(()),
+                Step::Done(_) => return Ok(true),
                 Step::Full => return Err(self.full()),
             }
         }
@@ -2052,10 +2058,10 @@ where
         let cleared = if a > size / BLOCK {
             job.clear_tail(true)
         } else {
-            Ok(())
+            Ok(false)
         };
         let (at, result) = match cleared {
-            Ok(()) => job.run(a, b, |job, at| job.fill(at, b, fill)),
+            Ok(_) => job.run(a, b, |job, at| job.fill(at, b, fill)),
             Err(error) => (a, Err(error)),
         };
         let at = (at * BLOCK).clamp(offset, end);
@@ -2079,15 +2085,25 @@ where
         let size = job.record.size;
         let (a, b) = (offset / BLOCK, end.div_ceil(BLOCK));
         job.begin(CHUNK)?;
-        let cleared = if !keep_size && end > size {
-            job.clear_tail(true)
-        } else {
-            Ok(())
-        };
-        let (at, result) = match cleared {
-            Ok(()) => job.run(a, b, |job, at| job.fill(at, b, Fill::Reserve)),
-            Err(error) => (a, Err(error)),
-        };
+        // The last block of the file changes only if the file grows. So the call
+        // first does what lies before it, and a call that ends there leaves it alone.
+        let tail = size / BLOCK;
+        let grows = !keep_size && end > size && !size.is_multiple_of(BLOCK);
+        let stop = if grows { b.min(a.max(tail)) } else { b };
+        let (mut at, mut result) = job.run(a, stop, |job, at| job.fill(at, stop, Fill::Reserve));
+        if grows && at == stop && result.is_ok() {
+            (at, result) = match job.clear_tail(true) {
+                // With contents it is allocated, and nothing can fail any more
+                // before the size covers it.
+                Ok(true) => (at.max(tail + 1), Ok(())),
+                Ok(false) => (at, Ok(())),
+                Err(error) => (at, Err(error)),
+            };
+            if result.is_ok() {
+                job.advanced |= at > a;
+                (at, result) = job.run(at, b, |job, at| job.fill(at, b, Fill::Reserve));
+            }
+        }
         let at = at.saturating_mul(BLOCK).clamp(offset, end);
         let new = if keep_size { size } else { size.max(at) };
         job.end(file, at > offset, new, now, result)?;
@@ -2114,7 +2130,7 @@ where
         let cleared = if !keep_size && end > size && a > size / BLOCK {
             job.clear_tail(true)
         } else {
-            Ok(())
+            Ok(false)
         };
         let edges = Edges { offset, end, size };
         let step = |job: &mut Job<'_, '_, 'a, 's, 'l, '_, 'd, D, P, Q, S>, at| {
@@ -2125,7 +2141,7 @@ where
             job.fill(at, edges.whole_end(), Fill::Clear)
         };
         let (at, result) = match cleared {
-            Ok(()) => job.run(a, b, step),
+            Ok(_) => job.run(a, b, step),
             Err(error) => (a, Err(error)),
         };
         let at = at.saturating_mul(BLOCK).clamp(offset, end);
@@ -2188,7 +2204,7 @@ where
             } else {
                 CHUNK
             })?;
-            let result = job.clear_tail(false);
+            let result = job.clear_tail(false).map(|_| ());
             return job.end(file, result.is_ok(), size, now, result);
         }
         let cut = size.div_ceil(BLOCK);
