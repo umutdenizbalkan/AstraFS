@@ -1,5 +1,7 @@
 # AstraFS
 
+Behold, another target for your mockery: yet another filesystem written in Rust. It brings me immense joy to toss fresh fuel on the fire and supply you with brand-new ammunition to roast—before we even get to the benchmarks. Now that we have the obligatory Rust jokes out of the way, here is what AstraFS actually does...
+
 AstraFS is an independent Rust filesystem engine. Linux is the first OS target.
 A future YARM userspace server should be able to reuse the same core.
 
