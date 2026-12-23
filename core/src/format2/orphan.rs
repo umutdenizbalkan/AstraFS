@@ -3,8 +3,9 @@
 
 //! Orphan leaves (`AFS2ORPH`, level 0): 32-byte records, 125 per leaf, C2.
 //!
-//! Deferred to META2c: each record's inode exists, its link count and the
-//! truncate cursor agree with the inode.
+//! Deferred to [`reclaim`](super::reclaim), which reads the inode as well: each
+//! record's inode exists, and its link count, type and mappings agree with the
+//! kind and the cursor.
 
 use super::{
     bytes::{u8_at, u64_at},
@@ -29,6 +30,14 @@ pub enum OrphanKind {
 }
 
 impl OrphanKind {
+    /// Whether the last name is gone.
+    pub const fn is_unlinked(self) -> bool {
+        matches!(self, Self::Unlinked | Self::Both)
+    }
+    /// Whether blocks from the cursor on have to go.
+    pub const fn truncates(self) -> bool {
+        matches!(self, Self::Truncate | Self::Both)
+    }
     pub const fn byte(self) -> u8 {
         match self {
             Self::Unlinked => 1,
@@ -44,6 +53,16 @@ pub struct OrphanRecord {
     pub kind: OrphanKind,
     /// The first logical block still to free; 0 if only unlinked.
     pub cursor: u64,
+}
+
+impl OrphanRecord {
+    pub(crate) fn body(&self) -> [u8; ORPHAN_RECORD] {
+        let mut out = [0; ORPHAN_RECORD];
+        out[..8].copy_from_slice(&self.inode.to_le_bytes());
+        out[8] = self.kind.byte();
+        out[16..24].copy_from_slice(&self.cursor.to_le_bytes());
+        out
+    }
 }
 
 fn record(block: &Block, index: usize) -> Result<OrphanRecord> {
@@ -109,9 +128,7 @@ impl<'a> OrphanLeaf<'a> {
         header.write(out);
         for (i, r) in records.iter().enumerate() {
             let at = ENVELOPE + ORPHAN_RECORD * i;
-            out[at..at + 8].copy_from_slice(&r.inode.to_le_bytes());
-            out[at + 8] = r.kind.byte();
-            out[at + 16..at + 24].copy_from_slice(&r.cursor.to_le_bytes());
+            out[at..at + ORPHAN_RECORD].copy_from_slice(&r.body());
         }
         finish(out, |block| {
             OrphanLeaf::decode(block, expected, context).map(|_| ())

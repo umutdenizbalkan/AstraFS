@@ -1,0 +1,374 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+// Copyright 2026 Umut Deniz Balkan
+
+//! Orphan records and the search for work that they name (META2c.4).
+//!
+//! An orphan record says what is left to do for an inode: blocks past the end
+//! of a shorter file, an inode without a name, or both.
+//! `doc/format2-orphans.md` has the states and their transitions.
+//!
+//! [`Files::reclaim`](super::files::Files::reclaim) does one bounded part in the
+//! caller's plan. It knows no thread, no timer and no order of groups. A worker
+//! calls it with a plan of its own, commits and calls again:
+//!
+//! - An error leaves the record as it was, so the work is only late. The next call
+//!   goes on with the next record, so that one bad block does not hold up others.
+//! - [`Reclaimed::Idle`] ends the work until something changes: after a commit that
+//!   leaves a record, and after the last close of an inode, call
+//!   [`Reclaimer::wake`] and begin again.
+//! - Recovery does none of this. After it no inode is in use, and a worker with an
+//!   empty table of open references finds all that a restart has left.
+//!
+//! **Checks.** A record and its inode have to agree wherever an operation meets one
+//! of them: `stored_with_orphan` has the rules. A contradiction in the committed
+//! state stops the group. One that only a plan has ends that plan.
+
+use super::{
+    alloc::Purpose,
+    envelope::Owner,
+    error::{Error, Field, Problem, Structure},
+    inode::{FileType, InodeRecord, fork},
+    journal::storage::Pages,
+    mapping::MAX_LOGICAL,
+    mutate::{Editor, Pool, Ready, Workspace},
+    names::{Judged, NameError, judge, record_error},
+    orphan::{ORPHAN_RECORD, OrphanKind, OrphanRecord},
+    query::BLOCK,
+    tree::{
+        Cursor, FileMap, Orphans, Root, TreeError, extent_root, inline_of, inode_root, item_before,
+        lookup, orphan_root,
+    },
+    view::{View, ViewError},
+};
+use crate::{Block, ReadBlocks};
+
+/// Leaves of the orphan tree that one search visits, with 125 records at most
+/// each.
+pub const SEARCH_LEAVES: u64 = 4;
+
+/// An inode and its orphan record, as far as there are any.
+pub(crate) type Pair = (Option<InodeRecord>, Option<OrphanRecord>);
+
+const fn wrong(field: Field, problem: Problem) -> Error {
+    Error::new(Structure::OrphanLeaf, field, problem)
+}
+
+/// The inode `number` and its orphan record, which have to agree. Without `asks`
+/// the orphan tree is only read for an inode without a name. At most 17 blocks, and
+/// 15 more if a truncate has made progress.
+pub(crate) fn stored_with_orphan<D: ReadBlocks>(
+    view: &mut View<'_, D>,
+    number: u64,
+    asks: bool,
+    page: &mut Block,
+) -> Result<Judged<Pair>, NameError<D::Error>> {
+    let anchor = view.anchor(page)?;
+    let inode = lookup(view, &inode_root(&anchor), number, page)?.item;
+    let unlinked = inode.is_some_and(|r| r.links == 0);
+    if !asks && !unlinked {
+        return Ok(Ok((inode, None)));
+    }
+    let orphan = match orphan_root(&anchor) {
+        Some(root) => lookup(view, &root, number, page)?.item,
+        None => None,
+    };
+    let agree = match (&inode, &orphan) {
+        (None, None) => Ok(()),
+        (None, Some(_)) => Err(wrong(
+            Field::InodeNumber,
+            Problem::Unknown { value: number },
+        )),
+        (Some(_), None) if unlinked => Err(record_error(
+            Field::LinkCount,
+            Problem::Range {
+                min: 1,
+                max: u32::MAX.into(),
+                actual: 0,
+            },
+        )),
+        (Some(_), None) => Ok(()),
+        (Some(inode), Some(orphan)) => agree(view, inode, orphan, page)?,
+    };
+    Ok(agree.map(|()| (inode, orphan)))
+}
+
+/// The rules between an inode and its orphan record.
+fn agree<D: ReadBlocks>(
+    view: &mut View<'_, D>,
+    inode: &InodeRecord,
+    orphan: &OrphanRecord,
+    page: &mut Block,
+) -> Result<Judged<()>, NameError<D::Error>> {
+    let kind = orphan.kind;
+    let regular = inode.file_type() == Some(FileType::Regular);
+    if kind.is_unlinked() != (inode.links == 0) || (kind.truncates() && !regular) {
+        let value = kind.byte().into();
+        return Ok(Err(wrong(Field::OrphanKind, Problem::Unknown { value })));
+    }
+    // Only an empty directory loses its name.
+    if inode.file_type() == Some(FileType::Directory) && inode.data_format != fork::EMPTY {
+        let value = inode.data_format.into();
+        let error = record_error(Field::DataForkFormat, Problem::Unknown { value });
+        return Ok(Err(error));
+    }
+    if !kind.truncates() {
+        return Ok(Ok(()));
+    }
+    let (cut, cursor) = (inode.size.div_ceil(BLOCK), orphan.cursor);
+    if !(cut..=MAX_LOGICAL).contains(&cursor) {
+        let problem = Problem::Range {
+            min: cut,
+            max: MAX_LOGICAL,
+            actual: cursor,
+        };
+        return Ok(Err(wrong(Field::Cursor, problem)));
+    }
+    if cursor == cut {
+        return Ok(Ok(()));
+    }
+    // What lies between them would never be freed.
+    let last = match extent_root(inode).map_err(ViewError::Structure)? {
+        FileMap::Tree(root) => item_before(view, &root, cursor - 1, page)?,
+        FileMap::Inline => {
+            let context = *view.context();
+            let items = inline_of(inode, view.horizon(), &context);
+            let items = items.map_err(ViewError::Structure)?;
+            let all = (0..items.len()).filter_map(|i| items.item(i, &context));
+            all.map(|i| *i.item()).rfind(|i| i.logical < cursor)
+        }
+        FileMap::Empty | FileMap::Target => None,
+    };
+    Ok(match last.filter(|i| i.end() > cut) {
+        Some(item) => Err(wrong(
+            Field::Cursor,
+            Problem::Overlap {
+                previous_end: item.end(),
+                start: cursor,
+            },
+        )),
+        None => Ok(()),
+    })
+}
+
+type Outcome<T, D> = Result<T, NameError<<D as ReadBlocks>::Error>>;
+
+impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editor<'_, '_, '_, '_, '_, D, P, Q> {
+    /// The inode `number` with its orphan record, checked against each other.
+    pub(crate) fn pair(&mut self, number: u64) -> Outcome<Pair, D> {
+        self.look(|view, work| {
+            judge(view, |view| {
+                stored_with_orphan(view, number, true, &mut work.near)
+            })
+        })
+    }
+
+    /// Walk to the place of an orphan record, and count the blocks that it needs.
+    pub(crate) fn find_orphan(&mut self, side: usize, number: u64) -> Outcome<Ready, D> {
+        let root = orphan_root(self.plan.anchor());
+        Ok(self.prepare(side, root.as_ref(), number, ORPHAN_RECORD)?)
+    }
+
+    /// Where a new block of the orphan tree should lie.
+    pub(crate) fn near_orphans(&self) -> u64 {
+        let anchor = self.plan.anchor();
+        orphan_root(anchor).map_or(anchor.inode_root, |r| r.address())
+    }
+
+    /// Store a record in the place that [`Self::find_orphan`] has found, new or
+    /// instead of the old one.
+    pub(crate) fn put_orphan(
+        &mut self,
+        side: usize,
+        ready: &Ready,
+        record: &OrphanRecord,
+        pool: &mut Pool,
+    ) -> Outcome<(), D> {
+        let old = orphan_root(self.plan.anchor());
+        let root = old.unwrap_or(Root::empty(Owner::Group));
+        let change = self.insert(side, &root, ready, record.inode, &record.body(), pool)?;
+        self.set_orphans(change.root)
+    }
+
+    pub(crate) fn remove_orphan(&mut self, side: usize, number: u64) -> Outcome<(), D> {
+        let change = match orphan_root(self.plan.anchor()) {
+            Some(root) => self.remove(side, &root, number)?,
+            None => None,
+        };
+        let Some(change) = change else {
+            // The operation has seen it.
+            let error = wrong(Field::Key, Problem::Unknown { value: number });
+            return Err(self.damaged(error, |view, work| {
+                let pair = stored_with_orphan(view, number, true, &mut work.near)?;
+                Ok(pair.and_then(|p| p.1.map_or(Err(error), |_| Ok(()))))
+            }));
+        };
+        self.set_orphans(change.root)
+    }
+
+    fn set_orphans(&mut self, root: Option<(u64, u8)>) -> Outcome<(), D> {
+        let new = root.unwrap_or((0, 0));
+        let anchor = self.plan.anchor();
+        if new == (anchor.orphan_root, anchor.orphan_root_level) {
+            return Ok(());
+        }
+        self.set_anchor(|a| (a.orphan_root, a.orphan_root_level) = new)
+    }
+
+    /// Promise and allocate the blocks of an orphan record. They come out of the
+    /// share for deletions, because without them nothing can be freed.
+    pub(crate) fn supply_orphan(&mut self, fresh: usize) -> Outcome<Pool, D> {
+        let need = super::alloc::Need::images(0).with(Purpose::Deletion, fresh as u32);
+        loop {
+            match self.promise(&need) {
+                Ok(()) => break,
+                Err(super::alloc::PlanError::Budget { .. }) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(self.supply(fresh, self.near_orphans(), Purpose::Deletion)?)
+    }
+}
+
+/// What one call of [`Files::reclaim`](super::files::Files::reclaim) has done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reclaimed {
+    /// A search from any record around to itself has found nothing to do. What is
+    /// left are inodes without a name that are in use. The plan is as it was.
+    Idle,
+    /// The records that this call has seen have nothing to do. Call again. The plan
+    /// is as it was.
+    Passed,
+    /// `blocks` blocks of the inode are free now, and there are more.
+    Part { inode: u64, blocks: u64 },
+    /// The rest of a truncate is done. The inode stays.
+    Truncated { inode: u64, blocks: u64 },
+    /// The inode, all its blocks and its record are gone.
+    Removed { inode: u64, blocks: u64 },
+}
+
+/// The position of a worker among the orphan records of one group. Volatile: a new
+/// one begins at the start.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Reclaimer {
+    /// The first number to look at.
+    next: u64,
+    /// Where a search began that has found nothing so far, and whether it has come
+    /// past the end of the tree.
+    pass: Option<(u64, bool)>,
+}
+
+/// The end of one search.
+pub(crate) enum Search {
+    Found(u64),
+    Passed,
+    Idle,
+}
+
+impl Reclaimer {
+    pub const fn new() -> Self {
+        Self {
+            next: 0,
+            pass: None,
+        }
+    }
+
+    /// There can be new work at a place that the running search has passed.
+    pub const fn wake(&mut self) {
+        self.pass = None;
+    }
+
+    /// Find the next record with something to do. The search goes on behind the last
+    /// one that it found, so that all of them get their turn.
+    pub(crate) fn find<D: ReadBlocks>(
+        &mut self,
+        view: &mut View<'_, D>,
+        is_open: impl Fn(u64) -> bool,
+        work: &mut Workspace,
+    ) -> Result<Search, NameError<D::Error>> {
+        let anchor = view.anchor(&mut work.near)?;
+        let Some(root) = orphan_root(&anchor) else {
+            *self = Self::new();
+            return Ok(Search::Idle);
+        };
+        let (start, mut wrapped) = self.pass.unwrap_or((self.next, false));
+        loop {
+            let mut cursor = Cursor::<Orphans>::seek(view, &root, self.next, &mut work.paths[0])?;
+            cursor.limit_leaves(SEARCH_LEAVES);
+            if wrapped {
+                cursor.end_before(start);
+            }
+            loop {
+                match cursor.next(view) {
+                    Ok(Some(record)) => {
+                        self.next = record.inode + 1;
+                        if record.kind.truncates() || !is_open(record.inode) {
+                            self.pass = None;
+                            return Ok(Search::Found(record.inode));
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(TreeError::Limit { .. }) => {
+                        self.pass = Some((start, wrapped));
+                        return Ok(Search::Passed);
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            if wrapped || start == 0 {
+                self.pass = None;
+                self.next = 0;
+                return Ok(Search::Idle);
+            }
+            (self.next, wrapped) = (0, true);
+        }
+    }
+}
+
+/// What is left to do for an inode, as [`orphans`] reports it.
+#[derive(Debug, Clone, Copy)]
+pub struct Orphan {
+    pub inode: u64,
+    pub kind: OrphanKind,
+    pub cursor: u64,
+    pub file_type: Option<FileType>,
+    pub size: u64,
+    /// Blocks that the inode still holds.
+    pub blocks: u64,
+}
+
+/// List the orphan records from inode `start` on, each checked against its inode.
+/// `visit` returns whether it took the line. Returns the start of the next call, or
+/// `None` after the last one. Reads only, and works on every kind of view.
+pub fn orphans<D: ReadBlocks>(
+    view: &mut View<'_, D>,
+    start: u64,
+    work: &mut Workspace,
+    mut visit: impl FnMut(&Orphan) -> bool,
+) -> Result<Option<u64>, NameError<D::Error>> {
+    let Workspace { paths, near, .. } = work;
+    let anchor = view.anchor(near)?;
+    let Some(root) = orphan_root(&anchor) else {
+        return Ok(None);
+    };
+    let mut cursor = Cursor::<Orphans>::seek(view, &root, start, &mut paths[0])?;
+    while let Some(record) = cursor.next(view)? {
+        let pair = judge(view, |view| {
+            stored_with_orphan(view, record.inode, true, near)
+        })?;
+        let (Some(inode), Some(record)) = pair else {
+            continue;
+        };
+        let line = Orphan {
+            inode: record.inode,
+            kind: record.kind,
+            cursor: record.cursor,
+            file_type: inode.file_type(),
+            size: inode.size,
+            blocks: inode.blocks,
+        };
+        if !visit(&line) {
+            return Ok(Some(record.inode));
+        }
+    }
+    Ok(None)
+}

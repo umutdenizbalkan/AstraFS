@@ -667,6 +667,8 @@ fn a_truncate_counts_its_release_slots() {
                 let first = std::panic::catch_unwind(|| run(freed));
                 let Ok(t) = first else { continue };
                 match t.result {
+                    // It goes on in another transaction.
+                    Ok(1) if freed < used => assert!(least.is_none()),
                     Ok(_) => {
                         assert!(freed >= used);
                         least = least.or(Some(freed));
@@ -719,9 +721,8 @@ fn truncates_of_any_tree_count_exactly() {
         };
         let ample = run(256);
         match ample.result {
-            Ok(_) => {}
-            Err(FileError::Steps { leaves, .. }) => {
-                assert!(ample.clean && leaves == 33);
+            Ok(0) => {}
+            Ok(_) => {
                 refused += 1;
                 continue;
             }
@@ -733,19 +734,24 @@ fn truncates_of_any_tree_count_exactly() {
         // The operations before can need more than what is left in the end.
         let least = run_quiet(|| run(ample.released));
         if let Some(t) = least {
-            assert!(t.result.is_ok(), "{round}: {:?}", t.result);
+            assert!(matches!(t.result, Ok(0)), "{round}: {:?}", t.result);
         }
         if let Some(t) = ample
             .released
             .checked_sub(1)
             .and_then(|n| run_quiet(|| run(n)))
         {
-            assert!(t.clean && t.result.is_err(), "{round}: {:?}", t.result);
+            let refused = t.clean && t.result.is_err();
+            assert!(
+                refused || matches!(t.result, Ok(1)),
+                "{round}: {:?}",
+                t.result
+            );
         }
     }
     println!(
         "COUNTED,seed={SEED:#x},truncates={trees},after others={busy},near the start={inline},\
-         too large={refused}"
+         in parts={refused}"
     );
     assert!(trees > 0 && busy > 0);
 }
@@ -1073,7 +1079,7 @@ fn a_truncate_counts_every_leaf_and_bitmap_block() {
             let before = b.w.state();
             let result = b.chunk(2, &cut);
             let what = format!("leaves={leaves},regions={regions},keeps={keeps}");
-            if result.is_ok() {
+            if result == Ok(0) {
                 let new = snapshot(b);
                 let (l, m) = touched(&old, &new);
                 println!(
@@ -1087,16 +1093,15 @@ fn a_truncate_counts_every_leaf_and_bitmap_block() {
                 assert_eq!(own.tree_blocks == 0, keeps < 3, "{what}");
             } else {
                 println!("TRUNCATE STEP,{what},{result:?}");
-                let Err(FileError::Steps { leaves, bitmaps }) = result else {
-                    panic!("{what}");
-                };
-                // One of them is just past its limit, and the count ends there.
-                assert!(
-                    (leaves == 33 && bitmaps <= 128) || (leaves <= 32 && bitmaps == 129),
-                    "{what}: {leaves}, {bitmaps}"
-                );
-                assert!(!fits, "{what}");
-                assert!(b.w.state() == before);
+                assert!(!fits && result == Ok(1), "{what}");
+                let new = snapshot(b);
+                let (l, m) = touched(&old, &new);
+                println!("FIRST PART,{what},leaves={l},bitmaps={m},{:?}", b.last);
+                assert!(b.last.leaves <= 32 && b.last.images <= 195, "{what}");
+                let before = b.check(&before);
+                assert!(before.pending(2) == Some(900));
+                while b.chunk(2, &cut).unwrap() != 0 {}
+                assert!(b.check(&before).orphans.is_empty());
             }
         });
     }

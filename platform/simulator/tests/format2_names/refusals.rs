@@ -164,20 +164,6 @@ fn other_groups_open_files_and_bad_attributes() {
                 Err(NameError::CrossGroup)
             );
         }
-        // An open file keeps its last name in this stage, not its others.
-        let error = NameError::Open { inode: file };
-        for replace in [false, true] {
-            let result = w.plan(|ns, p| {
-                ns.is_open = &|n| n == 2;
-                if replace {
-                    ns.rename(p, id(1), b"other", id(1), b"file", true, now)
-                        .map(drop)
-                } else {
-                    ns.unlink(p, id(1), b"file", now)
-                }
-            });
-            assert_eq!(result, Err(error));
-        }
         let bad = [(0o10_000, 0), (0, 1_000_000_000)];
         for (permissions, nanoseconds) in bad {
             let result = w.plan(|ns, p| {
@@ -194,7 +180,18 @@ fn other_groups_open_files_and_bad_attributes() {
             ns.unlink(p, id(1), b"file", now)
         })
         .unwrap();
-        assert_eq!(w.state().inodes[&file].links, 1);
+        let state = w.state();
+        assert_eq!(state.inodes[&file].links, 1);
+        assert!(state.orphans.is_empty());
+        // The last name of an open file goes, and the file stays.
+        w.plan(|ns, p| {
+            ns.is_open = &|n| n == 2;
+            ns.rename(p, id(1), b"other", id(1), b"twin", true, now)
+        })
+        .unwrap();
+        let state = w.state();
+        assert_eq!(state.inodes[&file].links, 0);
+        assert_eq!(state.orphans, [(file, (1, 0))].into());
     });
 }
 
@@ -266,7 +263,7 @@ fn counters_at_their_limits() {
 
 /// A file with blocks keeps its last name. One with bytes in its record goes.
 #[test]
-fn files_with_blocks_wait_for_reclamation() {
+fn files_with_blocks_become_orphans() {
     let (new, ctx) = fresh(200, ORDERS[0]);
     let mut plant = simple(&ctx, 4);
     let with = |number, change: fn(&mut InodeRecord)| {
@@ -288,18 +285,28 @@ fn files_with_blocks_wait_for_reclamation() {
     let end = ctx.group.end();
     let shape = Shape::Leaf(0, vec![(0, end - 1, 1, true)]);
     let image = graft(&plant.image(&new), &ctx, 3, 4096, &shape, end - 2);
-    on(&image, &ctx, ORDERS[0], |w| {
-        let data = NameError::Data { inode: 3 };
-        refuse(w, &Op::Unlink(1, name(3, 8)), data);
-        refuse(w, &Op::Rename(1, name(4, 8), 1, name(3, 8), true), data);
-        // Another name of it can go.
+    let ((), image) = on(&image, &ctx, ORDERS[0], |w| {
+        // Another name of it goes without a record.
         w.run(&Op::Link(3, 1, b("twin"))).unwrap();
         w.run(&Op::Rename(1, name(4, 8), 1, name(3, 8), true))
             .unwrap();
         w.run(&Op::Unlink(1, name(2, 8))).unwrap();
         let left: Vec<_> = w.state().inodes.keys().copied().collect();
         assert_eq!(left, [1, 3, 4, 5]);
+        assert!(w.state().orphans.is_empty());
     });
+    // The last one does not, by either operation.
+    for op in [
+        Op::Unlink(1, b("twin")),
+        Op::Rename(1, name(5, 8), 1, b("twin"), true),
+    ] {
+        on(&image, &ctx, ORDERS[0], |w| {
+            w.run(&op).unwrap();
+            let state = w.state();
+            assert_eq!(state.orphans, [(3, (1, 0))].into());
+            assert_eq!((state.inodes[&3].links, state.inodes[&3].blocks), (0, 2));
+        });
+    }
 }
 
 /// `/a/b/c`, for damage.

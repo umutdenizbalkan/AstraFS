@@ -36,7 +36,9 @@ use super::{
         next_inode_error, probe, record_error, recount_directory, recount_inodes, sound_directory,
         target,
     },
-    tree::{Directory, Root, Stop, descend, directory_root, inode_root, owner_of},
+    opens::Unnamed,
+    orphan::{OrphanKind, OrphanRecord},
+    tree::{Directory, Inodes, Root, Stop, descend, directory_root, inode_root, owner_of},
     view::{Counts, View, ViewError},
 };
 use crate::ReadBlocks;
@@ -73,8 +75,9 @@ pub struct Namespace<'n, 'a, 's, 'l, D, P: Pages + ?Sized> {
     pub writer: &'n GroupWriter<'a, 's, P>,
     pub ledger: &'n mut Allocator<'l>,
     pub work: &'n mut Workspace,
-    /// Whether an inode is in use without a name of its own. The last name of
-    /// such an inode cannot go before META2c.4.
+    /// Whether an inode is in use. One that is keeps its record and blocks when its
+    /// last name goes. See [`Opens::is_open`](super::opens::Opens::is_open), and
+    /// what [`opens`](super::opens) says about the time until the plan ends.
     pub is_open: &'n dyn Fn(u64) -> bool,
     /// Work of all operations so far.
     pub counts: Counts,
@@ -181,19 +184,27 @@ pub(crate) const fn check_time(now: Timestamp) -> bool {
     now.nanoseconds < 1_000_000_000
 }
 
-/// Whether the last link of a file can go in one transaction.
-fn check_disposable<E>(
-    record: &InodeRecord,
-    is_open: &dyn Fn(u64) -> bool,
-) -> Result<(), NameError<E>> {
-    let inode = record.number;
-    if is_open(inode) {
-        return Err(NameError::Open { inode });
+/// What an inode comes to when it loses a name.
+struct Fate {
+    /// This was its last one.
+    last: bool,
+    /// Then the record under which it stays until it is reclaimed, and the place of
+    /// that. None if nobody uses the inode and it holds nothing: it goes at once.
+    orphan: Option<(OrphanRecord, Ready)>,
+}
+
+impl Fate {
+    const fn is_gone(&self) -> bool {
+        self.last && self.orphan.is_none()
     }
-    if record.blocks != 0 || matches!(record.data_format, fork::EXTENTS | fork::TREE) {
-        return Err(NameError::Data { inode });
+
+    /// New blocks of the orphan tree.
+    const fn fresh(&self) -> usize {
+        match &self.orphan {
+            Some((_, ready)) => ready.fresh,
+            None => 0,
+        }
     }
-    Ok(())
 }
 
 impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editing<'_, '_, '_, '_, '_, D, P, Q> {
@@ -230,15 +241,95 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editing<'_, '_, '_, '_
         self.look(|view, work| probe(view, root, name, &mut work.paths[1]))
     }
 
-    /// Promise an operation and allocate the blocks of its two insertions.
-    /// Undoes both on refusal.
+    /// Decide what becomes of `record` without the name that goes. The walk to the
+    /// place of its orphan record stays in the first path.
+    fn fate(&mut self, record: &InodeRecord, is_open: &dyn Fn(u64) -> bool) -> Outcome<Fate, D> {
+        let is_dir = record.file_type() == Some(FileType::Directory);
+        if !is_dir && record.links > 1 {
+            return Ok(Fate {
+                last: false,
+                orphan: None,
+            });
+        }
+        let number = record.number;
+        let before = match self.plan.anchor().orphan_root {
+            0 => None,
+            _ => self.pair(number)?.1,
+        };
+        let holds = record.blocks != 0 || matches!(record.data_format, fork::EXTENTS | fork::TREE);
+        if before.is_none() && !holds && !is_open(number) {
+            self.check_counts(number, u64::from(is_dir))?;
+            return Ok(Fate {
+                last: true,
+                orphan: None,
+            });
+        }
+        // An unfinished truncate stays one, and its cursor counts.
+        let (kind, cursor) = match before {
+            Some(truncate) => (OrphanKind::Both, truncate.cursor),
+            None => (OrphanKind::Unlinked, 0),
+        };
+        let orphan = OrphanRecord {
+            inode: number,
+            kind,
+            cursor,
+        };
+        let ready = self.find_orphan(0, number)?;
+        Ok(Fate {
+            last: true,
+            orphan: Some((orphan, ready)),
+        })
+    }
+
+    /// The next inode number with the walk to its place, on the first path.
+    fn next_number(&mut self) -> Outcome<(Root<Inodes>, Ready, u64), D> {
+        let anchor = *self.plan.anchor();
+        let number = anchor.next_inode;
+        if number > MAX_INODE {
+            return Err(NameError::InodeNumbers);
+        }
+        let inodes = inode_root(&anchor);
+        let ready = self.prepare(0, Some(&inodes), number, RECORD)?;
+        if !ready.path.leaf().is_some_and(Stop::is_end) {
+            // The counter lies above every inode of the tree.
+            return Err(self.damaged(next_inode_error(number), check_next_inode));
+        }
+        Ok((inodes, ready, number))
+    }
+
+    /// Store a new inode in the place of [`Self::next_number`] and count it.
+    fn add_inode(
+        &mut self,
+        inodes: &Root<Inodes>,
+        ready: &Ready,
+        record: &InodeRecord,
+        pool: &mut Pool,
+    ) -> Outcome<(), D> {
+        let mut body = [0; RECORD];
+        record.write(&mut body);
+        let grown = self.insert(0, inodes, ready, record.number, &body, pool)?;
+        let (address, level) = grown.root.unwrap_or((inodes.address(), inodes.level()));
+        let is_dir = record.file_type() == Some(FileType::Directory);
+        self.set_anchor(|a| {
+            a.inode_root = address;
+            a.inode_root_level = level;
+            a.next_inode += 1;
+            a.inodes += 1;
+            a.directories += u64::from(is_dir);
+        })
+    }
+
+    /// Promise an operation and allocate the blocks of its two insertions, and
+    /// `orphans` blocks for an orphan record. Those come out of the share for
+    /// deletions. Undoes all on refusal.
     fn reserve(
         &mut self,
         operation: Operation,
         purpose: Purpose,
         released: usize,
         wanted: [(usize, u64); 2],
-    ) -> Outcome<(Mark, [Pool; 2]), D> {
+        orphans: usize,
+    ) -> Outcome<(Mark, [Pool; 3]), D> {
         let slots = self.plan.release_slots();
         if released > slots {
             let error = ResourceError {
@@ -250,11 +341,24 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editing<'_, '_, '_, '_
         }
         let mark = self.ledger.mark(self.plan);
         let blocks = (wanted[0].0 + wanted[1].0) as u32;
-        let need = Need::operation(operation).with(purpose, blocks);
+        let mut need = Need::operation(operation);
+        if purpose == Purpose::Deletion {
+            need = need.with(purpose, blocks + orphans as u32);
+        } else {
+            need = need
+                .with(purpose, blocks)
+                .with(Purpose::Deletion, orphans as u32);
+        }
         self.ledger
             .join(self.device, self.writer, self.plan, &need)?;
-        let mut pools = [Pool::default(); 2];
-        for (pool, (blocks, goal)) in pools.iter_mut().zip(wanted) {
+        let mut pools = [Pool::default(); 3];
+        let near = self.near_orphans();
+        let wanted = [
+            (wanted[0], purpose),
+            (wanted[1], purpose),
+            ((orphans, near), Purpose::Deletion),
+        ];
+        for (pool, ((blocks, goal), purpose)) in pools.iter_mut().zip(wanted) {
             match self.supply(blocks, goal, purpose) {
                 Ok(full) => *pool = full,
                 Err(error) => {
@@ -337,7 +441,7 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editing<'_, '_, '_, '_
         Ok(())
     }
 
-    fn set_anchor(&mut self, change: impl FnOnce(&mut Anchor)) -> Outcome<(), D> {
+    pub(crate) fn set_anchor(&mut self, change: impl FnOnce(&mut Anchor)) -> Outcome<(), D> {
         let mut anchor = *self.plan.anchor();
         change(&mut anchor);
         self.ledger.change_anchor(self.writer, self.plan, &anchor)?;
@@ -345,7 +449,7 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editing<'_, '_, '_, '_
     }
 
     /// Remove an inode record and count it out of the anchor.
-    fn remove_inode(&mut self, number: u64, directories: u64) -> Outcome<(), D> {
+    pub(crate) fn remove_inode(&mut self, number: u64, directories: u64) -> Outcome<(), D> {
         let root = inode_root(self.plan.anchor());
         let Some(change) = self.remove(0, &root, number)? else {
             return Err(self.lost(number));
@@ -365,7 +469,7 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editing<'_, '_, '_, '_
     /// Whether the anchor can count the inode `number` out again. Afterwards
     /// the root directory is left at least, and no more directories than
     /// inodes.
-    fn check_counts(&mut self, number: u64, directories: u64) -> Outcome<(), D> {
+    pub(crate) fn check_counts(&mut self, number: u64, directories: u64) -> Outcome<(), D> {
         let anchor = self.plan.anchor();
         let error = if anchor.inodes < 2 || anchor.directories <= directories {
             let problem = Problem::Range {
@@ -407,16 +511,26 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editing<'_, '_, '_, '_
         }))
     }
 
-    /// The end of an unlinked file: one link less, or no inode.
-    fn drop_link(&mut self, record: &InodeRecord, now: Timestamp) -> Outcome<(), D> {
-        if record.links > 1 {
-            return self.update(record.number, None, |r| {
-                r.links -= 1;
-                r.stamp(now, false);
-                Ok(())
-            });
+    /// The orphan record of an inode that loses its last name. Comes first, while the
+    /// walk of [`Self::fate`] is at hand.
+    fn mourn(&mut self, fate: &Fate, pool: &mut Pool) -> Outcome<(), D> {
+        match &fate.orphan {
+            Some((orphan, ready)) => self.put_orphan(0, ready, orphan, pool),
+            None => Ok(()),
         }
-        self.remove_inode(record.number, 0)
+    }
+
+    /// The record of an inode that has lost a name: one link less, none, or gone.
+    fn drop_link(&mut self, record: &InodeRecord, fate: &Fate, now: Timestamp) -> Outcome<(), D> {
+        let is_dir = record.file_type() == Some(FileType::Directory);
+        if fate.is_gone() {
+            return self.remove_inode(record.number, u64::from(is_dir));
+        }
+        self.update(record.number, None, |r| {
+            r.links = if fate.last { 0 } else { r.links - 1 };
+            r.stamp(now, false);
+            Ok(())
+        })
     }
 }
 
@@ -430,7 +544,7 @@ const fn missing(number: u64) -> Error {
 
 /// Slots for the released blocks of one removal from the tree of `record`.
 /// An insertion before it can add a level.
-fn slots_for(level: u8, grows: bool) -> usize {
+pub(crate) fn slots_for(level: u8, grows: bool) -> usize {
     most_released((level + u8::from(grows)).min(7))
 }
 
@@ -481,19 +595,7 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
         if is_dir && dir.links == u32::MAX {
             return Err(NameError::Links);
         }
-        let anchor = *e.plan.anchor();
-        let number = anchor.next_inode;
-        if number > MAX_INODE {
-            return Err(NameError::InodeNumbers);
-        }
-
-        let inodes = inode_root(&anchor);
-        let of_inode = e.prepare(0, Some(&inodes), number, RECORD)?;
-        let place = of_inode.path.leaf();
-        if !place.is_some_and(Stop::is_end) {
-            // The counter lies above every inode of the tree.
-            return Err(e.damaged(next_inode_error(number), check_next_inode));
-        }
+        let (inodes, of_inode, number) = e.next_number()?;
         let (root, exists) = tree_of(&dir);
         let kind = if is_dir {
             FileType::Directory
@@ -502,10 +604,10 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
         };
         let payload = Payload::new(number, kind.entry_kind(), name);
         let of_name = e.prepare(1, exists.then_some(&root), key, payload.length)?;
-        let near = place.map_or(0, |l| l.envelope.address);
+        let near = of_inode.path.leaf().map_or(0, |l| l.envelope.address);
         let goal = of_name.path.leaf().map_or(near, |l| l.envelope.address);
         let wanted = [(of_inode.fresh, near), (of_name.fresh, goal)];
-        let (mark, mut pools) = e.reserve(Operation::Create, Purpose::Ordinary, 0, wanted)?;
+        let (mark, mut pools) = e.reserve(Operation::Create, Purpose::Ordinary, 0, wanted, 0)?;
 
         let format = if is_dir { mode::S_IFDIR } else { mode::S_IFREG };
         let record = InodeRecord {
@@ -523,18 +625,8 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
             type_word: if is_dir { parent } else { 0 },
             ..InodeRecord::default()
         };
-        let mut body = [0; RECORD];
-        record.write(&mut body);
         let result = (|| {
-            let grown = e.insert(0, &inodes, &of_inode, number, &body, &mut pools[0])?;
-            let (address, level) = grown.root.unwrap_or((inodes.address(), inodes.level()));
-            e.set_anchor(|a| {
-                a.inode_root = address;
-                a.inode_root_level = level;
-                a.next_inode += 1;
-                a.inodes += 1;
-                a.directories += u64::from(is_dir);
-            })?;
+            e.add_inode(&inodes, &of_inode, &record, &mut pools[0])?;
             let named = e.insert(1, &root, &of_name, key, payload.get(), &mut pools[1])?;
             e.update(parent, None, |dir| {
                 dir.stamp(now, true);
@@ -587,7 +679,7 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
         let near = e.plan.anchor().inode_root;
         let goal = ready.path.leaf().map_or(near, |l| l.envelope.address);
         let wanted = [(0, 0), (ready.fresh, goal)];
-        let (mark, mut pools) = e.reserve(Operation::Link, Purpose::Ordinary, 0, wanted)?;
+        let (mark, mut pools) = e.reserve(Operation::Link, Purpose::Ordinary, 0, wanted, 0)?;
         let result = (|| {
             let named = e.insert(1, &root, &ready, key, payload.get(), &mut pools[1])?;
             e.update(file, None, |r| {
@@ -603,8 +695,66 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
         e.finish(&mark, result)
     }
 
-    /// Remove a name of a file and, with its last name, the inode. Refuses the
-    /// last name of an open file and of one that holds blocks.
+    /// Create an empty file without a name, for `O_TMPFILE`. It has an orphan record
+    /// from the start. After the commit, [`Opens::adopt`] makes the first reference
+    /// to it. Without one it is reclaimed. To give it a name is not possible yet.
+    ///
+    /// [`Opens::adopt`]: super::opens::Opens::adopt
+    pub fn create_unnamed<Q: Pages + ?Sized>(
+        &mut self,
+        plan: &mut Plan<'_, Q>,
+        attributes: &Attributes,
+        now: Timestamp,
+    ) -> Outcome<Unnamed, D> {
+        if attributes.permissions > 0o7777 || !check_time(now) {
+            return Err(NameError::Attributes);
+        }
+        let mut e = self.edit(plan)?;
+        let (inodes, of_inode, number) = e.next_number()?;
+        let near = of_inode.path.leaf().map_or(0, |l| l.envelope.address);
+        if let (_, Some(_)) = e.pair(number)? {
+            // `pair` has refused a record without an inode.
+            return Err(NameError::Exists);
+        }
+        let ready = e.find_orphan(1, number)?;
+        let wanted = [(of_inode.fresh, near), (ready.fresh, e.near_orphans())];
+        let (mark, mut pools) = e.reserve(Operation::Create, Purpose::Ordinary, 0, wanted, 0)?;
+        let record = InodeRecord {
+            number,
+            generation: e.plan.sequence(),
+            mode: mode::S_IFREG | attributes.permissions,
+            uid: attributes.uid,
+            gid: attributes.gid,
+            atime: now,
+            mtime: now,
+            ctime: now,
+            birth: now,
+            change: 1,
+            ..InodeRecord::default()
+        };
+        let orphan = OrphanRecord {
+            inode: number,
+            kind: OrphanKind::Unlinked,
+            cursor: 0,
+        };
+        let result = (|| {
+            e.add_inode(&inodes, &of_inode, &record, &mut pools[0])?;
+            e.put_orphan(1, &ready, &orphan, &mut pools[1])
+        })();
+        e.finish(&mark, result)?;
+        Ok(Unnamed {
+            id: InodeId {
+                group: e.writer.context().group.id(),
+                number,
+            },
+            generation: record.generation,
+            plan: e.plan.id(),
+        })
+    }
+
+    /// Remove a name of a file. With its last name an unused file without blocks goes
+    /// at once. Any other one becomes an orphan: open references keep it whole, and
+    /// [`Files::reclaim`](super::files::Files::reclaim) removes it later.
     pub fn unlink<Q: Pages + ?Sized>(
         &mut self,
         plan: &mut Plan<'_, Q>,
@@ -615,7 +765,8 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
         self.take(plan, parent, name, now, false)
     }
 
-    /// Remove an empty directory.
+    /// Remove an empty directory. One that is in use becomes an orphan, too. It has
+    /// no entry, finds no name and takes none: every operation in it is `NotFound`.
     pub fn rmdir<Q: Pages + ?Sized>(
         &mut self,
         plan: &mut Plan<'_, Q>,
@@ -660,36 +811,30 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
         if is_dir {
             check_empty(&record)?;
         }
-        let last = is_dir || record.links == 1;
-        if last {
-            check_disposable(&record, is_open)?;
-            e.check_counts(record.number, u64::from(is_dir))?;
-        }
+        let fate = e.fate(&record, is_open)?;
         let (root, _) = tree_of(&dir);
-        let inodes = if last {
+        let inodes = if fate.is_gone() {
             slots_for(e.plan.anchor().inode_root_level, false)
         } else {
             0
         };
         let released = inodes + slots_for(root.level(), false);
-        let (mark, _) = e.reserve(
+        let (mark, mut pools) = e.reserve(
             Operation::Unlink,
             Purpose::Deletion,
             released,
             [(0, 0), (0, 0)],
+            fate.fresh(),
         )?;
         let result = (|| {
+            e.mourn(&fate, &mut pools[2])?;
             let named = e.remove_entry(&root, entry.key)?;
             e.update(parent, Some(record.number), |dir| {
                 dir.stamp(now, true);
                 dir.relink(-i32::from(is_dir))?;
                 dir.follow(&named)
             })?;
-            if is_dir {
-                e.remove_inode(record.number, 1)
-            } else {
-                e.drop_link(&record, now)
-            }
+            e.drop_link(&record, &fate, now)
         })();
         e.finish(&mark, result)
     }
@@ -757,7 +902,6 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
 
         // What gives way.
         let mut victim = None;
-        let mut gone = false;
         if let Some(Resolved {
             entry: found,
             inode: record,
@@ -773,12 +917,8 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
                 (true, true) => check_empty(&record)?,
                 (false, false) => {}
             }
-            gone = is_dir || record.links == 1;
-            if gone {
-                check_disposable(&record, is_open)?;
-                e.check_counts(record.number, u64::from(is_dir))?;
-            }
-            victim = Some((found, record));
+            let fate = e.fate(&record, is_open)?;
+            victim = Some((found, record, fate));
         }
         // Subdirectories that each parent wins or loses.
         let loses = -i32::from(is_dir);
@@ -786,8 +926,8 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
         if !same && wins > 0 && into.links == u32::MAX {
             return Err(NameError::Links);
         }
-        let key = match (slot, victim) {
-            (_, Some((found, _))) => found.key,
+        let key = match (slot, &victim) {
+            (_, Some((found, ..))) => found.key,
             (Slot::Free(key), None) => key,
             _ => return Err(NameError::BucketFull),
         };
@@ -810,7 +950,7 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
         let near = e.plan.anchor().inode_root;
         let goal = ready.path.leaf().map_or(near, |l| l.envelope.address);
         let mut released = slots_for(old_root.level(), same && fresh > 0);
-        if gone {
+        if victim.as_ref().is_some_and(|v| v.2.is_gone()) {
             released += slots_for(e.plan.anchor().inode_root_level, false);
         }
         let (mark, mut pools) = e.reserve(
@@ -818,8 +958,12 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
             Purpose::TreeGrowth,
             released,
             [(0, 0), (fresh, goal)],
+            victim.as_ref().map_or(0, |v| v.2.fresh()),
         )?;
         let result = (|| {
+            if let Some((_, _, fate)) = &victim {
+                e.mourn(fate, &mut pools[2])?;
+            }
             let body = payload.get();
             let mut arrived = Change {
                 root: exists.then_some((new_root.address(), new_root.level())),
@@ -867,9 +1011,8 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
                 }
                 Ok(())
             })?;
-            match victim {
-                Some((_, record)) if is_dir => e.remove_inode(record.number, 1),
-                Some((_, record)) => e.drop_link(&record, now),
+            match &victim {
+                Some((_, record, fate)) => e.drop_link(record, fate, now),
                 None => Ok(()),
             }
         })();
