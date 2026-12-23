@@ -40,7 +40,7 @@ use super::{
     },
     layout::{BITS_PER_BITMAP_BLOCK as BITS, SUMMARY_ENTRIES_PER_BLOCK as PER_SUMMARY},
     mapping::State as Mapped,
-    tree::{BlockClaim, Evidence, ExtentClaim, names_committed},
+    tree::{BlockClaim, Evidence, ExtentClaim, names_committed, unwritten_before},
     view::{Staged, Stamp, View, ViewError, ViewStamp},
 };
 use crate::{Block, BlockDevice, ReadBlocks};
@@ -392,7 +392,48 @@ pub struct Plan<'a, P: Pages + ?Sized> {
     search: Option<Search>,
     /// Changed through the public staging calls, which know no operation.
     foreign: bool,
+    touched: Touched,
+    saved: Option<Saved>,
 }
+
+/// What the running operation has changed, also in images that an earlier
+/// operation of the plan has staged.
+#[derive(Debug, Clone, Copy, Default)]
+struct Touched {
+    /// One bit for each image.
+    images: [u64; MAX_IMAGES.div_ceil(64)],
+    /// Mapping leaves that it took out of a tree. They have no image.
+    leaves: usize,
+}
+
+impl Touched {
+    const fn set(&mut self, i: usize, on: bool) {
+        let bit = 1 << (i % 64);
+        if on {
+            self.images[i / 64] |= bit;
+        } else {
+            self.images[i / 64] &= !bit;
+        }
+    }
+    const fn has(&self, i: usize) -> bool {
+        self.images[i / 64] >> (i % 64) & 1 != 0
+    }
+}
+
+/// Older images as they were before the running operation, while it can still
+/// be undone. The copies lie in the last promised pages, and the home entry of
+/// such a page holds the number of the image. The operation has a page of its
+/// own promise for each image that it changes, so the copies take no memory on
+/// top.
+#[derive(Debug, Clone, Copy)]
+struct Saved {
+    /// The images of the plan before the operation.
+    images: usize,
+    count: usize,
+}
+
+/// In place of an image number: a block of file data.
+const DATA_PAGE: u64 = u64::MAX;
 
 /// A plan before an operation joins it, to undo a refusal.
 #[derive(Debug, Clone, Copy)]
@@ -405,6 +446,7 @@ pub(crate) struct Mark {
     /// Entries of both tables, and the length of the last one, which can grow.
     freed: (usize, u32),
     converted: (usize, u32),
+    touched: Touched,
 }
 
 /// Add an extent to a table, or to its last entry if that ends where it starts.
@@ -495,6 +537,11 @@ impl<P: Pages + ?Sized> Staged for Plan<'_, P> {
 }
 
 impl<P: Pages + ?Sized> Plan<'_, P> {
+    /// The number of this plan. No other plan of the same allocator has it.
+    pub const fn id(&self) -> u64 {
+        self.id
+    }
+
     /// The generation of every image of this plan.
     pub const fn sequence(&self) -> u64 {
         self.sequence
@@ -546,6 +593,16 @@ impl<P: Pages + ?Sized> Plan<'_, P> {
             .map(|m| m.logical + (block - m.start))
     }
 
+    /// The blocks from `block` on, `most` at most, that [`Self::origin`] finds in
+    /// one entry or in none.
+    fn origin_length(&self, block: u64, most: u32) -> u32 {
+        let ends = self.storage.moved[..self.moved]
+            .iter()
+            .flat_map(|m| [m.start, m.start + u64::from(m.blocks)]);
+        let next = ends.filter(|e| *e > block).min();
+        next.map_or(most, |e| (e - block).min(most.into()) as u32)
+    }
+
     /// Blocks for `purpose` that the operation since `mark` was promised and has
     /// not used. What was left before it stays with the plan.
     pub(crate) const fn spare(&self, mark: &Mark, purpose: Purpose) -> u64 {
@@ -554,14 +611,91 @@ impl<P: Pages + ?Sized> Plan<'_, P> {
         left.saturating_sub(mark.promised[i] - mark.used[i])
     }
 
-    /// Staged mapping leaves and staged bitmap blocks.
-    pub fn tally(&self) -> (usize, usize) {
-        let (mut leaves, mut bitmaps) = (0, 0);
-        for page in (0..self.images).filter_map(|i| self.storage.pages.page(i)) {
+    /// What the last operation on a file has changed: images, mapping leaves
+    /// with those that it took out of the tree, and bitmap blocks.
+    pub fn touched(&self) -> (usize, usize, usize) {
+        let (mut images, mut leaves, mut bitmaps) = (0, self.touched.leaves, 0);
+        let changed = (0..self.images).filter(|i| self.touched.has(*i));
+        for page in changed.filter_map(|i| self.storage.pages.page(i)) {
+            images += 1;
             leaves += usize::from(page[..8] == Magic::Extent.bytes() && page[36] == 0);
             bitmaps += usize::from(page[..8] == Magic::Bitmap.bytes());
         }
-        (leaves, bitmaps)
+        (images, leaves, bitmaps)
+    }
+
+    /// Count for a new operation.
+    pub(crate) fn count_anew(&mut self) {
+        self.touched = Touched::default();
+    }
+
+    /// The operation will change its own bits in bitmap block `k`.
+    pub(crate) fn touch_bitmap(&mut self, k: u64, context: &Context) {
+        if let Some(i) = self.slot(context.group.bitmap_start() + k) {
+            self.touched.set(i, true);
+        }
+    }
+
+    /// Keep what the operation changes until [`Self::settle`] or
+    /// [`Allocator::restore`].
+    pub(crate) const fn save(&mut self) {
+        self.saved = Some(Saved {
+            images: self.images,
+            count: 0,
+        });
+    }
+
+    /// The operation can no longer be undone.
+    pub(crate) const fn settle(&mut self) {
+        self.saved = None;
+    }
+
+    pub(crate) const fn is_saving(&self) -> bool {
+        self.saved.is_some()
+    }
+
+    /// Pages that images can use now.
+    fn room(&self) -> usize {
+        self.limit - self.saved.map_or(0, |s| s.count)
+    }
+
+    fn save_as<E>(&mut self, name: u64) -> Result<usize, PlanError<E>> {
+        let (room, limit) = (self.room(), self.limit);
+        let Some(saved) = self.saved.as_mut().filter(|_| room > self.images) else {
+            return Err(PlanError::Images {
+                needed: limit + 1,
+                limit,
+            });
+        };
+        saved.count += 1;
+        self.storage.homes[room - 1] = name;
+        Ok(room - 1)
+    }
+
+    /// Save image `i` before its first change, if it is an older one.
+    fn keep_image<E>(&mut self, i: usize) -> Result<(), PlanError<E>> {
+        let old = self.saved.is_some_and(|s| i < s.images);
+        let saved = &self.storage.homes[self.room()..self.limit];
+        if !old || saved.contains(&(i as u64)) {
+            return Ok(());
+        }
+        let to = self.save_as(i as u64)?;
+        copy_page(self.storage.pages, i, to).ok_or(lost(to, self.limit))
+    }
+
+    /// Save one block of file data that the operation changes in memory.
+    pub(crate) fn keep_data<E>(&mut self, data: &Block) -> Result<(), PlanError<E>> {
+        let to = self.save_as(DATA_PAGE)?;
+        let page = self.storage.pages.page_mut(to);
+        page.ok_or(lost(to, self.limit))?.copy_from_slice(data);
+        Ok(())
+    }
+
+    /// The block from [`Self::keep_data`].
+    pub(crate) fn kept_data(&self) -> Option<&Block> {
+        let mut all = self.room()..self.limit;
+        let at = all.find(|i| self.storage.homes[*i] == DATA_PAGE)?;
+        self.storage.pages.page(at)
     }
 
     /// What identifies the plan for as long as it lives.
@@ -575,11 +709,6 @@ impl<P: Pages + ?Sized> Plan<'_, P> {
     /// Whether an operation has failed between its changes.
     pub(crate) fn is_spoiled(&self) -> bool {
         self.state == State::Unfinished
-    }
-
-    /// Whether the plan has staged a version of bitmap block `k`.
-    pub(crate) fn has_bitmap(&self, k: u64, context: &Context) -> bool {
-        self.slot(context.group.bitmap_start() + k).is_some()
     }
 
     /// An operation failed between its changes.
@@ -650,10 +779,12 @@ impl<P: Pages + ?Sized> Plan<'_, P> {
     /// The page of `home`, new if it has none. A new page is not cleared.
     fn slot_for<E>(&mut self, home: u64) -> Result<usize, PlanError<E>> {
         if let Some(i) = self.slot(home) {
+            // A release changes its bits later, at the commit.
+            self.touched.set(i, true);
             return Ok(i);
         }
         let i = self.images;
-        if i >= self.limit {
+        if i >= self.room() {
             return Err(PlanError::Images {
                 needed: i + 1,
                 limit: self.limit,
@@ -661,19 +792,24 @@ impl<P: Pages + ?Sized> Plan<'_, P> {
         }
         self.storage.homes[i] = home;
         self.images += 1;
+        self.touched.set(i, true);
         Ok(i)
     }
 
+    /// The page of image `i`, to change it.
     fn page<E>(&mut self, i: usize) -> Result<&mut Block, PlanError<E>> {
+        self.keep_image(i)?;
+        self.touched.set(i, true);
         self.storage.pages.page_mut(i).ok_or(lost(i, self.limit))
     }
 
     /// Make `bitmap`, the checked current version, this plan's own version.
     fn stage_bitmap<E>(&mut self, home: u64, bitmap: &Block) -> Result<usize, PlanError<E>> {
-        if let Some(i) = self.slot(home) {
+        let new = self.slot(home).is_none();
+        let i = self.slot_for(home)?;
+        if !new {
             return Ok(i);
         }
-        let i = self.slot_for(home)?;
         let sequence = self.sequence;
         let page = self.page(i)?;
         page.copy_from_slice(bitmap);
@@ -694,6 +830,17 @@ impl<P: Pages + ?Sized> Plan<'_, P> {
 fn restamp(page: &mut Block, sequence: u64) {
     page[48..56].copy_from_slice(&sequence.to_le_bytes());
     envelope::seal(page);
+}
+
+/// Copy a page of a store to another one, without a page of stack.
+fn copy_page<P: Pages + ?Sized>(pages: &mut P, from: usize, to: usize) -> Option<()> {
+    let mut part = [0; 256];
+    for at in (0..size_of::<Block>()).step_by(part.len()) {
+        let range = at..at + part.len();
+        part.copy_from_slice(&pages.page(from)?[range.clone()]);
+        pages.page_mut(to)?[range].copy_from_slice(&part);
+    }
+    Some(())
 }
 
 fn lost<E>(page: usize, limit: usize) -> PlanError<E> {
@@ -899,6 +1046,8 @@ impl<'a> Allocator<'a> {
             anchor,
             search: None,
             foreign: false,
+            touched: Touched::default(),
+            saved: None,
         };
         self.join(device, writer, &mut plan, need)?;
         self.next_plan += 1;
@@ -1182,7 +1331,27 @@ impl<'a> Allocator<'a> {
             runs: self.count,
             freed: table_mark(plan.storage.freed, plan.freed),
             converted: table_mark(plan.storage.converted, plan.converted),
+            touched: plan.touched,
         }
+    }
+
+    /// Undo everything since `mark`, where the operation has begun to
+    /// [save](Plan::save), also changes of older images.
+    pub(crate) fn restore<P: Pages + ?Sized, Q: Pages + ?Sized>(
+        &mut self,
+        writer: &GroupWriter<'_, '_, P>,
+        plan: &mut Plan<'_, Q>,
+        mark: &Mark,
+    ) {
+        for from in plan.room()..plan.limit {
+            let image = plan.storage.homes[from];
+            if image != DATA_PAGE {
+                // Both pages were there when the copy was made.
+                let _ = copy_page(plan.storage.pages, from, image as usize);
+            }
+        }
+        plan.saved = None;
+        self.rewind(writer, plan, mark);
     }
 
     /// Undo a promise, the allocations, the releases and the conversions made
@@ -1220,6 +1389,7 @@ impl<'a> Allocator<'a> {
         plan.promised = mark.promised;
         plan.used = mark.used;
         plan.limit = mark.limit;
+        plan.touched = mark.touched;
         plan.search = None;
         plan.edits += 1;
     }
@@ -1269,13 +1439,16 @@ impl<'a> Allocator<'a> {
         }
         if let Some(i) = plan.slot(block) {
             let last = plan.images - 1;
-            let page = plan.storage.pages.page(last);
-            self.buffers.mask = *page.ok_or(lost(last, plan.limit))?;
-            *plan.page(i)? = self.buffers.mask;
+            plan.keep_image(i)?;
+            copy_page(plan.storage.pages, last, i).ok_or(lost(last, plan.limit))?;
             plan.storage.homes[i] = plan.storage.homes[last];
+            plan.touched.set(i, plan.touched.has(last));
+            plan.touched.set(last, false);
             plan.images = last;
             plan.edits += 1;
         }
+        let leaf = claim.level() == 0 && claim.envelope().magic == Magic::Extent;
+        plan.touched.leaves += usize::from(leaf);
         if run.is_some() {
             return Ok(());
         }
@@ -1284,6 +1457,12 @@ impl<'a> Allocator<'a> {
             ..*claim
         };
         self.release(device, writer, plan, Evidence::Block(&claim))
+    }
+
+    /// Whether `plan` has allocated `block`.
+    pub(crate) fn has_taken<Q: Pages + ?Sized>(&self, plan: &Plan<'_, Q>, block: u64) -> bool {
+        let own = |r: &Reserved| r.plan == plan.id && overlap(r.start, r.blocks, block, 1);
+        self.reserved[..self.count].iter().any(own)
     }
 
     /// Free slots for runs of open plans.
@@ -1616,6 +1795,15 @@ impl<'a> Allocator<'a> {
     /// block is logged. The commit accepts data for blocks that the plan has
     /// allocated or converted, and the writer accepts only data that a new item
     /// names.
+    ///
+    /// The committed state decides whether the blocks have no contents, because
+    /// a crash before the commit is durable brings it back. If the claim comes
+    /// from the plan's view and the plan has changed the mapping, the committed
+    /// items of the same file are looked up: each block has to be unwritten there,
+    /// with the same allocation generation and at the same logical block or where
+    /// [`Self::relocate_extent`] says that it was. Otherwise the call is refused
+    /// with [`PlanError::Data`] and only the plan is at fault. The search takes one
+    /// walk for each committed item.
     pub fn convert_extent<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized>(
         &mut self,
         device: &mut D,
@@ -1623,20 +1811,41 @@ impl<'a> Allocator<'a> {
         plan: &mut Plan<'_, Q>,
         claim: &ExtentClaim,
     ) -> Result<(), PlanError<D::Error>> {
-        self.convert(device, writer, plan, claim)?;
+        let mut sound = self.unwritten(device, writer, plan, claim)?;
+        while let Some(rest) = claim.part(sound, claim.blocks() - sound) {
+            sound += self.unwritten(device, writer, plan, &rest)?;
+        }
+        self.note_converted(plan, claim)?;
         plan.foreign = true;
         Ok(())
     }
 
+    /// The same for as many blocks of the claim, one at least, as one committed
+    /// item holds. Returns how many.
     pub(crate) fn convert<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized>(
         &mut self,
         device: &mut D,
         writer: &GroupWriter<'_, '_, P>,
         plan: &mut Plan<'_, Q>,
         claim: &ExtentClaim,
-    ) -> Result<(), PlanError<D::Error>> {
+    ) -> Result<u32, PlanError<D::Error>> {
+        let sound = self.unwritten(device, writer, plan, claim)?;
+        if let Some(claim) = claim.part(0, sound) {
+            self.note_converted(plan, &claim)?;
+        }
+        Ok(sound)
+    }
+
+    /// How many blocks from the start of the claim on may get their first data.
+    fn unwritten<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized>(
+        &mut self,
+        device: &mut D,
+        writer: &GroupWriter<'_, '_, P>,
+        plan: &Plan<'_, Q>,
+        claim: &ExtentClaim,
+    ) -> Result<u32, PlanError<D::Error>> {
         let evidence = Evidence::Extent(claim);
-        let (start, blocks) = evidence.range();
+        let start = claim.start();
         // Written blocks change by copy on write only.
         if claim.state() != Mapped::Unwritten {
             return Err(PlanError::Data { block: start });
@@ -1651,6 +1860,27 @@ impl<'a> Allocator<'a> {
         for span in spans {
             self.check_set(device, writer, plan, &evidence, span)?;
         }
+        let origin = plan.origin(start);
+        let mut view = View::planned(device, writer, plan);
+        match unwritten_before(&mut view, claim, origin, &mut self.buffers.mask) {
+            Ok(0) => Err(PlanError::Data { block: start }),
+            // Moves are recorded apart from the items.
+            Ok(blocks) => Ok(blocks.min(plan.origin_length(start, claim.blocks()))),
+            Err(error) => {
+                if matches!(error, ViewError::Structure(_)) {
+                    writer.fault();
+                }
+                Err(error.into())
+            }
+        }
+    }
+
+    fn note_converted<E, Q: Pages + ?Sized>(
+        &self,
+        plan: &mut Plan<'_, Q>,
+        claim: &ExtentClaim,
+    ) -> Result<(), PlanError<E>> {
+        let (start, blocks) = (claim.start(), claim.blocks());
         let mut count = plan.converted;
         if !append(plan.storage.converted, &mut count, start, blocks) {
             return check_table(Resource::Records, plan.converted, plan.converted + 1);
@@ -1813,7 +2043,7 @@ impl<'a> Allocator<'a> {
         let new = spans
             .filter(|(k, _, _)| plan.slot(group.bitmap_start() + k).is_none())
             .count();
-        if plan.images + new > plan.limit {
+        if plan.images + new > plan.room() {
             return Err(PlanError::Images {
                 needed: plan.images + new,
                 limit: plan.limit,

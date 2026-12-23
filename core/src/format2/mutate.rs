@@ -575,7 +575,26 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editor<'_, '_, '_, '_,
         let below = (0..path.depth).any(|at| path.stop(at).is_some_and(|s| s.below));
         let shrinks = items.len() == 0 || (path.depth > 1 && items.is_sparse() && !below);
         if shrinks {
-            self.shrink(side, root, path, skip, adds)
+            self.shrink(side, root, path, skip, adds, true)
+        } else {
+            self.grow(side, root, path, skip, adds, pool)
+        }
+    }
+
+    /// The same without a look at any neighbor: a block that ends up sparse stays
+    /// as it is, and an empty one leaves the tree.
+    pub(crate) fn trim<K: Tree>(
+        &mut self,
+        side: usize,
+        root: &Root<K>,
+        path: &Path,
+        skip: Range<usize>,
+        adds: &[Add<'_>],
+        pool: &mut Pool,
+    ) -> Result<Change, PlanError<D::Error>> {
+        let all = path.leaf().is_some_and(|l| l.count() == skip.len());
+        if all && adds.is_empty() {
+            self.shrink(side, root, path, skip, adds, false)
         } else {
             self.grow(side, root, path, skip, adds, pool)
         }
@@ -739,10 +758,11 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editor<'_, '_, '_, '_,
             return Ok(None);
         };
         let skip = leaf.index..leaf.index + 1;
-        self.shrink(side, root, &path, skip, &[]).map(Some)
+        self.shrink(side, root, &path, skip, &[], true).map(Some)
     }
 
-    /// Change a leaf that is empty or sparse afterwards.
+    /// Change a leaf that is empty or sparse afterwards. Without `merges` only
+    /// empty blocks leave the tree.
     fn shrink<K: Tree>(
         &mut self,
         side: usize,
@@ -750,6 +770,7 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editor<'_, '_, '_, '_,
         path: &Path,
         skip: Range<usize>,
         adds: &[Add<'_>],
+        merges: bool,
     ) -> Result<Change, PlanError<D::Error>> {
         let mut above = None;
         let mut change = Change {
@@ -800,7 +821,7 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editor<'_, '_, '_, '_,
                 break;
             }
             let neighbors = parent.map_or(0, |p| p.count() - 1);
-            let settled = matches!(above, Some(Above::Rekey(..))) || !items.is_sparse();
+            let settled = !merges || matches!(above, Some(Above::Rekey(..))) || !items.is_sparse();
             if settled || neighbors == 0 {
                 items.pack(0..items.len(), &header, None, &mut self.work.out[0]);
                 self.stage(own.address, 0)?;

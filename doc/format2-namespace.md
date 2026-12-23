@@ -511,7 +511,7 @@ Given on 2026-12-22 in the first review of PR #48:
 
 - KCORE1: 13 KiB of stack in a release build is close to the 16 KiB that many
   kernel configurations give a thread. A kernel build needs less. File
-  operations also [take 13 KiB](format2-mappings.md#memory).
+  operations [take 14 KiB](format2-mappings.md#memory).
 - The [limit](#operations) for counters of large trees beside the caller's own
   edits.
 - META2c.4: orphans, open files without a name, files with blocks.

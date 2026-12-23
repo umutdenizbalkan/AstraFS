@@ -4,13 +4,14 @@
 //! The primary acceptance tests A to E of AFS-META2c.3.
 
 use crate::{
-    bench::{DATA_CHECK, DIGESTS, JUNK, MODES, PLAIN, started, survives, with},
+    bench::{JUNK, MODES, PLAIN, started, step, survives, with},
     generated::bytes,
     graft::{Shape, graft, stacked},
     model::{BLOCK, FileOp},
-    rig::Rng,
+    rig::{Heap, Rng},
 };
 use astrafs_core::format2::{
+    alloc::Plan,
     inode::MAX_SIZE,
     query::{FileError, Intent, Kind},
 };
@@ -24,10 +25,11 @@ type Layout = Vec<(u64, u32, bool)>;
 
 /// A. One item of nine blocks fills the inode. Overwriting its middle block
 /// gives three items, which need a tree. Later changes bring the mapping back
-/// into the inode.
+/// into the inode. Without digests one item could be longer, but three need a
+/// tree as well.
 #[test]
 fn a_inline_to_tree_by_copy_on_write() {
-    for mode in [DIGESTS, DATA_CHECK] {
+    for mode in MODES {
         let (image, ctx) = started(300, mode, 1);
         let empty = crate::world::state_of(&image, &ctx).used;
         let layout = |state: &crate::world::State| -> Layout {
@@ -335,9 +337,9 @@ fn e_query_merges_across_items_and_leaves() {
 
             // A change makes the old answers invalid, one of another file not.
             let kept = b.map(2, 0, 1, Intent::Read).unwrap();
-            assert!(b.open[&2].is_current(&kept));
+            assert!(b.open[&2].is_current(&kept, None));
             b.chunk(2, &FileOp::Write(9, vec![1])).unwrap();
-            assert!(!b.open[&2].is_current(&kept));
+            assert!(!b.open[&2].is_current(&kept, None));
             // The block has moved, so the range is cut in two.
             let answer = b.map(2, 0, 1, Intent::Read).unwrap();
             assert_eq!(answer.length, BLOCK);
@@ -494,4 +496,52 @@ fn e_query_limit_with_planted_leaves() {
         }
         assert_eq!((at, answers), (401 * BLOCK, 3));
     });
+}
+
+/// While a plan has changed a file, the committed state and the plan give
+/// different answers under the same sequence. Each is current in its own view
+/// only, and neither after the plan, whether it is committed or dropped.
+#[test]
+fn answers_belong_to_their_view() {
+    for mode in MODES {
+        for commit in [true, false] {
+            let (image, ctx) = started(300, mode, 1);
+            with(&image, &ctx, mode, |b| {
+                b.run(2, &FileOp::Write(0, pattern(1, 4))).unwrap();
+                let before = b.map(2, 0, 1, Intent::Report).unwrap();
+                let mut kept = Vec::new();
+                let result = b.plan(|files, plan, open| {
+                    let id = Some(plan.id());
+                    let file = open.get_mut(&2).unwrap();
+                    // Before the change both views agree on the mapping.
+                    let own = files.map(Some(&*plan), file, 0, 1, Intent::Report)?;
+                    assert_eq!((own.kind, own.physical), (before.kind, before.physical));
+                    assert!(file.is_current(&before, None) && file.is_current(&own, id));
+                    assert!(!file.is_current(&before, id) && !file.is_current(&own, None));
+
+                    step(files, plan, file, &FileOp::Punch(0, 2 * BLOCK), 7)?;
+                    assert!(!file.is_current(&own, id) && !file.is_current(&before, None));
+                    let own = files.map(Some(&*plan), file, 0, 1, Intent::Report)?;
+                    let old = files.map(None::<&Plan<'_, Heap>>, file, 0, 1, Intent::Report)?;
+                    assert_eq!((own.kind, old.kind), (Kind::Hole, Kind::Data));
+                    assert_eq!(own.sequence, old.sequence);
+                    assert!(file.is_current(&own, id) && file.is_current(&old, None));
+                    assert!(!file.is_current(&own, None) && !file.is_current(&old, id));
+                    kept = vec![(own, id), (old, None)];
+                    if commit {
+                        Ok(())
+                    } else {
+                        Err(FileError::NotRegular)
+                    }
+                });
+                assert_eq!(result.is_ok(), commit);
+                for (answer, view) in kept {
+                    assert!(!b.open[&2].is_current(&answer, view));
+                }
+                let now = b.map(2, 0, 1, Intent::Report).unwrap();
+                let kind = if commit { Kind::Hole } else { Kind::Data };
+                assert_eq!(now.kind, kind);
+            });
+        }
+    }
 }

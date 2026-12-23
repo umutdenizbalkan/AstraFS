@@ -231,8 +231,8 @@ where
                 self.last = Most {
                     images: plan.images(),
                     data: data.len(),
-                    leaves: plan.tally().0,
-                    bitmaps: plan.tally().1,
+                    leaves: plan.touched().1,
+                    bitmaps: plan.touched().2,
                 };
                 self.most.images = self.most.images.max(plan.images());
                 self.most.data = self.most.data.max(data.len());

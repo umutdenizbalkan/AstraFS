@@ -22,7 +22,7 @@ use astrafs_core::{
     },
 };
 use astrafs_simulator::Image;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Logical and physical block, length, whether written.
 pub type Ext = (u64, u64, u32, bool);
@@ -74,6 +74,8 @@ struct Grafter<'c> {
     owner: (u64, u64),
     /// The next tree block, downwards.
     next: u64,
+    /// Another place for the first leaf.
+    first: Option<u64>,
     image: &'c Image,
     blocks: BTreeMap<u64, Block>,
 }
@@ -86,8 +88,10 @@ impl Grafter<'_> {
         };
         let level = children.first().map_or(0, |c| c.1.1 + 1);
         assert!(children.iter().all(|c| c.1.1 + 1 == level));
-        let address = self.next;
-        self.next -= 1;
+        let address = self.first.take().unwrap_or_else(|| {
+            self.next -= 1;
+            self.next + 1
+        });
         let count = match shape {
             Shape::Leaf(_, items) => items.len(),
             Shape::Node(_, all) => all.len(),
@@ -179,6 +183,19 @@ pub fn graft(
     shape: &Shape,
     top: u64,
 ) -> Image {
+    graft_at(image, ctx, number, size, shape, top, None)
+}
+
+/// The same with the first leaf at `first`.
+pub fn graft_at(
+    image: &Image,
+    ctx: &Context,
+    number: u64,
+    size: u64,
+    shape: &Shape,
+    top: u64,
+    first: Option<u64>,
+) -> Image {
     let state = state_of(image, ctx);
     let record = &state.inodes[&number];
     assert_eq!(record.blocks, 0);
@@ -186,12 +203,13 @@ pub fn graft(
         ctx,
         owner: (number, record.generation),
         next: top,
+        first,
         image,
         blocks: BTreeMap::new(),
     };
     let (root, level) = grafter.grow(shape);
     let mut blocks = grafter.blocks;
-    let mut used: Vec<_> = blocks.keys().copied().collect();
+    let mut used: BTreeSet<_> = blocks.keys().copied().collect();
     for (_, physical, n, _) in shape.items() {
         used.extend(physical..physical + u64::from(n));
     }
@@ -224,13 +242,32 @@ pub fn graft(
     seal(&mut page);
     blocks.insert(at, page);
 
+    let image = mark(image, ctx, blocks, |b| used.contains(&b));
+    state_of(&image, ctx);
+    image
+}
+
+/// Mark every block but the ones that are `free`. No file has them, so the
+/// full check would fail afterwards.
+pub fn crowd(image: &Image, ctx: &Context, free: impl Fn(u64) -> bool) -> Image {
+    mark(image, ctx, BTreeMap::new(), |b| !free(b))
+}
+
+/// Store `blocks`, set the bits of all blocks that are `used`, and write the
+/// summaries for that.
+fn mark(
+    image: &Image,
+    ctx: &Context,
+    mut blocks: BTreeMap<u64, Block>,
+    used: impl Fn(u64) -> bool,
+) -> Image {
     let g = ctx.group;
     let mut entries = Vec::new();
     for k in 0..g.bitmap_blocks() {
         let home = g.bitmap_start() + k;
         let first = g.start() + 32_224 * k;
         let mut page = peek(image, home);
-        for block in used.iter().filter(|b| (first..first + 32_224).contains(b)) {
+        for block in (first..(first + 32_224).min(g.end())).filter(|b| used(*b)) {
             page[64 + ((block - first) / 8) as usize] |= 1 << ((block - first) % 8);
         }
         seal(&mut page);
@@ -244,7 +281,5 @@ pub fn graft(
         blocks.insert(g.summary_start() + j, page);
     }
     let blocks: Vec<_> = blocks.into_iter().collect();
-    let image = store(image, &blocks);
-    state_of(&image, ctx);
-    image
+    store(image, &blocks)
 }

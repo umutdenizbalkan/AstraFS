@@ -112,8 +112,16 @@ fn short_tables() {
         let error = try_after(Some(&first), &write(3, 1), &|b| b.heap.cap = Some(1));
         assert_eq!(resource(error), Resource::Pages);
         // Releases, conversions.
-        let error = try_with(&write(3, 1), &|b| b.w.sheets.freed.truncate(1));
+        let error = try_with(&write(3, 1), &|b| b.w.sheets.freed.clear());
         assert_eq!(resource(error), Resource::Records);
+        // The old block, and the only leaf if there is one: the change could
+        // have brought the mapping back into the inode.
+        with(&image, &ctx, mode, |b| {
+            b.learn(2);
+            let leaf = b.w.state().files[&2].tree_blocks as usize;
+            b.w.sheets.freed.truncate(1 + leaf);
+            assert_eq!(b.checked(2, &write(3, 1)), 1);
+        });
         let error = try_with(&write(22, 1), &|b| b.w.sheets.converted.clear());
         assert_eq!(resource(error), Resource::Records);
     }

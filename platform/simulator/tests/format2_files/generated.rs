@@ -173,7 +173,7 @@ fn joined(mode: Mode, blocks: u64, rounds: u64, seed: u64) {
                     let n = files.read(Some(&*plan), file, from, &mut out)?;
                     assert!(out[..n] == model.bytes(from, 30_000), "{op:?} at {from}");
                     let answer = files.map(Some(&*plan), file, from, 1, Intent::Report)?;
-                    assert!(file.is_current(&answer));
+                    assert!(file.is_current(&answer, Some(plan.id())));
                     let first = answer.offset / BLOCK;
                     let last = (answer.offset + answer.length)
                         .div_ceil(BLOCK)

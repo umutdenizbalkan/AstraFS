@@ -225,8 +225,8 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   the fuzz corpus on hostile images and a design for both digest needs.
   Excludes the module and VFS glue.
   - [ ] Reduce the stack of the namespace operations. META2c.2 measured
-    [13 KiB](format2-namespace.md#memory) in a release build, and META2c.3 the
-    [same for file operations](format2-mappings.md#memory). Set a limit
+    [13 KiB](format2-namespace.md#memory) in a release build, and META2c.3
+    [14 KiB for file operations](format2-mappings.md#memory). Set a limit
     that fits a kernel thread and test it.
 - [ ] **AFS-FUSEIOMAP1** — Serve format-2 mappings through fuse-iomap
   where the kernel offers it. Compare it with classic FUSE. Verifies the
@@ -457,8 +457,24 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   [tests](../platform/simulator/tests/format2_trees/relocate.rs)). Verifies
   moves, swaps, parts, both forms, a full table and each failed read. No
   operation moves an extent inside a file yet, so hand-built plans test it.
-- [ ] Decide the [points for review](format2-mappings.md#points-for-review) of
-  META2c.3.
+- [x] META2c.3, review of PR #49: in-place writes rest on the
+  [committed state](format2-mappings.md#ownership), a refusal with nothing done
+  [leaves no trace](format2-mappings.md#operations), a mapping that returns to
+  the inode has its [exact block count](format2-mappings.md#block-count-of-an-inode),
+  a truncate counts its release slots exactly, and
+  [chunks and truncates](format2-mappings.md#budgets) stay within the unchanged
+  limits, counting leaves that go. An answer names its
+  [view](format2-mappings.md#mapping-query). Verified with
+  [evidence](../platform/simulator/tests/format2_files/evidence.rs) and
+  [bounds](../platform/simulator/tests/format2_files/bounds.rs), which count in
+  the raw blocks. Excludes a wrong count inside a tree that stays one, which
+  is META2c.5.
+- [x] Decide the first seven [points for
+  review](format2-mappings.md#points-for-review) of META2c.3. The review of
+  PR #49 approved them.
+- [ ] Decide the three points that the corrections of PR #49 added there: a
+  sparse right edge after a truncate, a refusal in trees of 7 or 8 levels with
+  crossing items, and stricter `convert_extent`.
 - [ ] META2c.4: orphans, multi-step truncate and reclamation.
 - [ ] META2c.5: format 2 FSCK with ownership, and whole-volume golden
   images.

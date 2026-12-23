@@ -20,8 +20,15 @@
 //!   the comparison with [`OpenFile::is_current`] and the use of an answer that
 //!   follows it. The `&mut` of every changing operation asks for that.
 //! - Call [`OpenFile::settle`] for every changed file when its plan has ended,
-//!   by a commit or in any other way. During the plan an answer can describe
-//!   either the committed state or the plan. Neither outlives the plan.
+//!   by a commit or in any other way. No answer outlives the plan.
+//! - An answer holds only in the view that gave it: [`Mapping::plan`] names the
+//!   plan, or none for the committed state. While a plan has changed the file,
+//!   both views are current under one sequence and can differ, so the sequence
+//!   alone does not tell them apart. Use an answer of the committed state for
+//!   readers and one of the plan for the plan's own work, and give the view to
+//!   [`OpenFile::is_current`].
+//! - Edits through the public staging calls of the allocator know no
+//!   `OpenFile`. Whoever makes them drops the answers about that file.
 
 use super::{
     alloc::PlanError,
@@ -106,10 +113,12 @@ impl OpenFile {
     pub const fn sequence(&self) -> u64 {
         self.sequence
     }
-    /// Whether an answer still describes the file. The counter has 64 bits and
-    /// does not come around.
-    pub const fn is_current(&self, mapping: &Mapping) -> bool {
-        mapping.sequence == self.sequence
+    /// Whether an answer still describes the file in the view of the plan with
+    /// the number `plan` ([`Plan::id`](super::alloc::Plan::id)), or in the
+    /// committed state for `None`. The counter has 64 bits and does not come
+    /// around.
+    pub fn is_current(&self, mapping: &Mapping, plan: Option<u64>) -> bool {
+        mapping.sequence == self.sequence && mapping.plan == plan
     }
     /// Whether an open plan may have changed the mapping.
     pub const fn is_pending(&self) -> bool {
@@ -166,6 +175,8 @@ pub struct Mapping {
     pub physical: Option<u64>,
     /// The mapping sequence at the time of the answer.
     pub sequence: u64,
+    /// The plan whose view gave the answer. `None` for the committed state.
+    pub plan: Option<u64>,
 }
 
 /// A live regular file, or the reason why `number` is none.
@@ -184,7 +195,7 @@ pub(crate) fn live_file<D: ReadBlocks>(
 /// Whether the record of a regular file agrees with itself: its blocks are
 /// those of its inline items, and a tree has a block per level and one mapped
 /// block at least.
-fn sound_file(record: &InodeRecord, horizon: u64, context: &Context) -> Judged<()> {
+pub(crate) fn sound_file(record: &InodeRecord, horizon: u64, context: &Context) -> Judged<()> {
     if record.file_type() != Some(FileType::Regular) {
         return Ok(());
     }
@@ -280,6 +291,7 @@ pub fn map<D: ReadBlocks>(
         return Err(FileError::Range);
     }
     let Workspace { paths, near, .. } = work;
+    let plan = view.stamp().plan.map(|p| p.0);
     let record = self::file(view, file.id, near)?;
     let limit = match intent {
         Intent::Read => record.size,
@@ -292,6 +304,7 @@ pub fn map<D: ReadBlocks>(
             length: 0,
             physical: None,
             sequence: file.sequence,
+            plan,
         });
     }
     let at = offset / BLOCK;
@@ -346,6 +359,7 @@ pub fn map<D: ReadBlocks>(
         length: (answer.end * BLOCK).min(limit) - start,
         physical: (answer.kind != Kind::Hole).then_some(answer.physical),
         sequence: file.sequence,
+        plan,
     })
 }
 

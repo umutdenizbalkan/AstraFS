@@ -721,19 +721,61 @@ fn names_extent<D: ReadBlocks>(
     if !view.edited() || !(named || trail.staged) {
         return Ok(true);
     }
-    let found = view.quietly(false, |view| {
-        let item = if named {
-            committed_item(view, trail.owner, logical, page)?
-        } else {
-            item_before(view, &trail.root::<Extents>(), logical, page)?
-        };
-        let inside = |i: Item| (i.physical..i.physical + u64::from(i.blocks)).contains(&block);
-        Ok(item.is_some_and(inside))
-    });
-    match found {
+    let inside = |i: Item| (i.physical..i.physical + u64::from(i.blocks)).contains(&block);
+    match item_there(view, trail, named, logical, page) {
         Err(ViewError::Structure(_)) => Ok(true),
-        found => found,
+        found => Ok(found?.is_some_and(inside)),
     }
+}
+
+/// The last committed item of the trail's owner that starts at `logical` or
+/// before. `named` says that the plan can have changed where its tree starts.
+fn item_there<D: ReadBlocks>(
+    view: &mut View<'_, D>,
+    trail: &Trail,
+    named: bool,
+    logical: u64,
+    page: &mut Block,
+) -> Result<Option<Item>, ViewError<D::Error>> {
+    view.quietly(false, |view| {
+        if named {
+            committed_item(view, trail.owner, logical, page)
+        } else {
+            item_before(view, &trail.root::<Extents>(), logical, page)
+        }
+    })
+}
+
+/// How many blocks from the start of the claim on one item of the committed
+/// state calls unwritten, allocated by the same transaction. That state maps
+/// the first one at `origin`, if the plan has moved it. A claim from a place
+/// that the plan has not changed is the committed item itself and costs nothing.
+/// A failed check is damage of the committed state.
+pub(crate) fn unwritten_before<D: ReadBlocks>(
+    view: &mut View<'_, D>,
+    claim: &ExtentClaim,
+    origin: Option<u64>,
+    page: &mut Block,
+) -> Result<u32, ViewError<D::Error>> {
+    let trail = &claim.trail;
+    let named = trail.moved || view.names_root(trail.owner);
+    if claim.stamp.plan.is_none() || !(named || trail.staged) {
+        return Ok(claim.blocks);
+    }
+    let logical = origin.unwrap_or(trail.key);
+    let Some(item) = item_there(view, trail, named, logical, page)? else {
+        return Ok(0);
+    };
+    let sound = item.state == State::Unwritten
+        && item.allocation_generation == claim.allocation_generation
+        && logical < item.end()
+        && item.physical + (logical - item.logical) == claim.start;
+    let left = item.end().saturating_sub(logical);
+    Ok(if sound {
+        left.min(claim.blocks.into()) as u32
+    } else {
+        0
+    })
 }
 
 /// The last item that starts at `logical` or before, wherever the inode `owner`
@@ -1335,6 +1377,13 @@ impl<'b, K: Tree> Cursor<'b, K> {
         self.visits
     }
 
+    /// The same path: each block, the child taken and the number of all. In the
+    /// leaf the next item.
+    pub(crate) fn places(&self) -> impl Iterator<Item = (u64, usize, usize)> + '_ {
+        let frames = self.frames[..self.depth].iter().flatten();
+        frames.map(|f| (f.envelope.address, f.index, usize::from(f.envelope.count)))
+    }
+
     /// The path to the last item, root first.
     pub fn path(&self) -> impl Iterator<Item = BlockClaim> + '_ {
         self.frames[..self.depth]
@@ -1543,6 +1592,14 @@ pub fn inline_extent<D: ReadBlocks>(
 }
 
 impl Cursor<'_, Extents> {
+    /// Bytes of item `index` of the current leaf, without its key.
+    pub(crate) fn payload(&self, index: usize, context: &Context) -> usize {
+        let at = self.depth.saturating_sub(1);
+        let item = self.frames[at]
+            .and_then(|f| Extents::item(&self.pages[at], &f.envelope, index, context));
+        item.map_or(0, |i| i.payload().len())
+    }
+
     /// Ownership evidence for the extent of the last item.
     pub fn extent(&self, context: &Context) -> Option<ExtentClaim> {
         let at = self.depth.checked_sub(1)?;

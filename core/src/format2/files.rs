@@ -19,6 +19,18 @@
 //! Any refusal up to there undoes the step. Then it changes the staged tree.
 //! A failure in that part leaves the plan unfinished, as for names.
 //!
+//! Some steps only prepare: they clear the rest of the last block before the
+//! file grows, or cut an item at the end of its leaf's keys. They change nothing
+//! that the caller asked for. So a call that is refused before its first other
+//! step undoes them too, and the plan, its data pages and the open file are as
+//! before the call. Until then the older images that they change are kept in
+//! pages of the operation's own promise. A refused call can succeed when it is
+//! repeated after the shortage or the failed read is gone. A call that returns a
+//! number of bytes has done exactly these.
+//!
+//! What a step does with unwritten blocks rests on the committed state, not on
+//! the plan's view alone ([`Allocator::convert_extent`]).
+//!
 //! What a step does with a written range depends on what is there:
 //!
 //! | Range | Blocks | Generations |
@@ -35,23 +47,24 @@ use super::{
         Allocation, Allocator, Content, Mark, Need, Operation, Plan, PlanError, Purpose, Request,
     },
     envelope::Context,
-    error::{Field, Problem},
+    error::{Error, Field, Problem},
     inode::{FORK, InodeRecord, MAX_SIZE, Timestamp, fork},
     journal::{
         descriptor::MAX_DATA_CHECK,
         storage::{Pages, Resource, ResourceError},
         writer::{CommitOrder, GroupWriter, MAX_DATA},
     },
-    layout::BITS_PER_BITMAP_BLOCK as BITS,
+    layout::{BITS_PER_BITMAP_BLOCK as BITS, GroupLayout},
     mapping::{
         Binding, DIGEST, INLINE_ITEMS, INLINE_KEY, ITEM_HEADER, Item, ItemRef, MAX_DIGEST_BLOCKS,
         MAX_ITEM_BLOCKS, MAX_LOGICAL, State,
     },
-    mutate::{Add, Editor, Pool, Workspace, most_released},
+    mutate::{Add, Editor, Pool, Workspace},
     names::{Judged, NameError, agrees, record_error, recount},
     namespace::check_time,
     query::{
         BLOCK, FileData, FileError, Intent, Mapping, OpenFile, file, live_file, load, map, read,
+        sound_file,
     },
     tree::{
         Cursor, Evidence, ExtentClaim, Extents, FileMap, MAX_HEIGHT, Path, Root, Tree, descend,
@@ -284,6 +297,20 @@ enum Step {
     Full,
 }
 
+/// What a step does to the tree, for its worst case. `depth` is that of the
+/// path, one at least.
+#[derive(Clone, Copy)]
+enum Change {
+    /// Items of one leaf change. `data` bitmap blocks are not counted yet.
+    Items {
+        depth: usize,
+        data: usize,
+    },
+    Cut {
+        depth: usize,
+    },
+}
+
 #[derive(Clone, Copy)]
 struct Limits {
     operation: Operation,
@@ -343,8 +370,12 @@ where
     capacity: usize,
     limits: Limits,
     mark: Mark,
-    /// Images, mapping leaves and bitmap blocks before the operation.
-    before: (usize, usize, usize),
+    /// Only preparing: what happens now changes no byte that the caller asked
+    /// for. A refusal before the first step that does so undoes it.
+    prepares: bool,
+    /// The last block of the file as the preparation changed it, and whether it
+    /// is a new one.
+    tail: Option<(u64, bool)>,
     /// Where the last run ended.
     goal: u64,
     changed: bool,
@@ -509,41 +540,54 @@ where
     }
 
     /// Whether the budget of the chunk holds one more step along this path, and
-    /// the inode leaf at the end. `more` bitmap blocks come on top.
+    /// the inode leaf at the end. Counts what the operation has changed so far,
+    /// with the leaves that it took out.
     ///
     /// A step that grows the leaf changes the path, splits each block of it and
-    /// adds a root. One that shrinks it changes the path and one neighbor on
-    /// each level, and frees some of them. Each new or freed block can have a
-    /// bitmap block of its own, and so can the file's old and new run.
-    fn has_room(&self, depth: usize, more: usize) -> bool {
+    /// adds a root. One that shrinks it changes the path and one neighbor below
+    /// each node of it. It frees a block on each level, and then a root with a
+    /// chain of only children and the last leaf. Each new or freed block can have
+    /// a bitmap block of its own, and so can the file's old and new run.
+    fn has_room(&self, step: Change) -> bool {
         if self.limits.operation == Operation::TruncateStep {
             // Counted before the first step.
             return true;
         }
-        let (images, leaves, bitmaps) = self.before;
-        let grow = (2 * depth + 1, depth + 1);
-        let shrink = (2 * depth, most_released(depth.saturating_sub(1) as u8));
-        let blocks = (grow.0 + grow.1).max(shrink.0 + shrink.1);
-        let bits = grow.1.max(shrink.1) + 2 + more;
-        let used = self.e.plan.images().saturating_sub(images);
-        let limit = usize::from(self.limits.operation.images());
-        let (now_leaves, now_bitmaps) = self.e.plan.tally();
-        used + blocks + 2 + more < limit
-            && now_leaves.saturating_sub(leaves) + 2 <= self.limits.leaves
-            && now_bitmaps.saturating_sub(bitmaps) + bits <= self.limits.bitmaps
+        let (images, leaves, bitmaps) = match step {
+            Change::Items { depth, data } => {
+                let grows = (2 * depth + 1, depth + 1);
+                let shrinks = (2 * depth - 1, 2 * depth - 1);
+                let bitmaps = grows.1.max(shrinks.1) + data;
+                let images = (grows.0 + grows.1).max(shrinks.0 + shrinks.1) + data;
+                (images, 2, bitmaps)
+            }
+            // One leaf loses a part, and the next one grows.
+            Change::Cut { depth } => (3 * depth + 3, 3, depth + 1),
+        };
+        let now = self.e.plan.touched();
+        let most = usize::from(self.limits.operation.images());
+        now.0 + images < most
+            && now.1 + leaves <= self.limits.leaves
+            && now.2 + bitmaps <= self.limits.bitmaps
     }
 
-    /// Whether the plan's tables hold what a step can add: released extents of
-    /// the file and of its tree, runs and conversions.
+    /// Whether the plan's tables hold what a step can add: `extents` released
+    /// extents of the file and those of its tree, `runs` split or new runs and
+    /// those of new tree blocks.
     fn check_tables(&self, extents: usize, runs: usize) -> Outcome<(), D> {
-        let level = self.root().map_or(0, |r| r.level());
-        // A root can grow by one level and give way in the same step.
-        let released = extents + most_released((level + 1).min(7));
+        let level = self.root().map(|r| usize::from(r.level()));
+        // A block on each level, the root with a chain below it, and the leaf.
+        let blocks = level.map_or(0, |l| 2 * l + 1);
+        // A split on each level and a new root, but no ninth level.
+        let new = level.map_or(1, |l| (l + 2).min(MAX_HEIGHT));
+        self.check_slots(extents + blocks, runs + new)
+    }
+
+    fn check_slots(&self, released: usize, runs: usize) -> Outcome<(), D> {
         let slots = self.e.plan.release_slots();
         if released > slots {
             return Err(records(slots, released));
         }
-        let runs = runs + MAX_HEIGHT;
         let slots = self.e.ledger.run_slots();
         if runs > slots {
             return Err(records(slots, runs));
@@ -748,12 +792,7 @@ where
             max: u64::MAX,
             actual: self.record.blocks,
         };
-        let number = self.record.number;
-        let error = record_error(Field::Blocks, problem);
-        Err(self
-            .e
-            .damaged(error, |view, work| recount_file(view, number, work))
-            .into())
+        Err(self.miscounted(record_error(Field::Blocks, problem)))
     }
 
     /// Put `parts` in the place of the items `skip`, and choose the smallest
@@ -764,35 +803,59 @@ where
             self.changed = true;
             if let Some(bytes) = self.parts.inline_bytes(integrity) {
                 self.parts.put(&mut self.record, bytes, integrity);
-                return Ok(());
+                return self.check_count();
             }
             let adds = self.parts.adds(integrity);
             let adds = &adds[..self.parts.count];
             let root = Root::<Extents>::empty(owner_of(&self.record));
-            let change = self.e.splice(1, &root, &Path::EMPTY, 0..0, adds, pool)?;
+            let change = self.e.grow(1, &root, &Path::EMPTY, 0..0, adds, pool)?;
             self.record.set_tree(change.root);
             return self.charge(change.added, 0);
         };
         let left = place.count - skip.len();
-        if root.level() == 0 && self.shorten(place, &skip, left) {
-            return self.contract(place, &root);
+        // A preparation takes no block out of the tree, so that it can be undone.
+        let merges = !self.prepares;
+        if merges && root.level() == 0 && self.shorten(place, &skip, left) {
+            self.contract(place, &root)?;
+            return self.check_count();
         }
         let adds = self.parts.adds(integrity);
         let adds = &adds[..self.parts.count];
-        let change = self.e.splice(1, &root, &place.path, skip, adds, pool)?;
+        // A truncate has counted its blocks without any neighbor.
+        let change = if merges && self.limits.operation != Operation::TruncateStep {
+            self.e.splice(1, &root, &place.path, skip, adds, pool)?
+        } else {
+            self.e.trim(1, &root, &place.path, skip, adds, pool)?
+        };
         self.changed = true;
         self.record.set_tree(change.root);
         self.charge(change.added, change.removed)?;
         // A tree that has lost its upper levels can be short enough now.
         let (Some(root), Some((_, 0)), true) = (self.root(), change.root, root.level() > 0) else {
-            return Ok(());
+            return self.check_count();
         };
         let place = self.locate(0)?;
         self.parts.count = 0;
         if self.shorten(&place, &(0..0), place.count) {
             self.contract(&place, &root)?;
         }
-        Ok(())
+        self.check_count()
+    }
+
+    /// Hold the block count of the changed record against its mapping, as the
+    /// next lookup will: all of it if the inode has the mapping, else the least
+    /// that a tree of this height has. The operation has added and taken away
+    /// what it changed, so a difference was there before.
+    fn check_count(&mut self) -> Outcome<(), D> {
+        let sound = sound_file(&self.record, self.e.plan.sequence(), &self.context);
+        sound.map_err(|error| self.miscounted(error))
+    }
+
+    fn miscounted(&mut self, error: Error) -> FileError<D::Error> {
+        let number = self.record.number;
+        self.e
+            .damaged(error, |view, work| recount_file(view, number, work))
+            .into()
     }
 
     /// Whether the inode holds the mapping of a tree with one leaf, which keeps
@@ -848,8 +911,12 @@ where
         self.charge(0, 1)
     }
 
-    /// Do the changes of a step. If one fails, the plan is of no use.
+    /// Do the changes of a step. If one fails, the plan is of no use. The first
+    /// step that is no preparation ends the time in which a refusal can undo all.
     fn commit_step(&mut self, change: impl FnOnce(&mut Self) -> Outcome<(), D>) -> Outcome<(), D> {
+        if !self.prepares {
+            self.e.plan.settle();
+        }
         let result = change(self);
         if result.is_err() {
             self.e.plan.spoil();
@@ -867,6 +934,18 @@ where
         result
     }
 
+    /// Nothing may lie where an item goes on past the end of its leaf's keys.
+    fn check_after(&mut self, item: &Item) -> Outcome<(), D> {
+        let Some(root) = self.root() else {
+            return Ok(());
+        };
+        self.e.look(|view, work| {
+            let mut cursor = Cursor::seek(view, &root, item.logical, &mut work.paths[0])?;
+            cursor.take(view, 2, |_| ())
+        })?;
+        Ok(())
+    }
+
     /// An item that goes on past the end of its leaf's keys becomes two. The
     /// second part belongs into the next leaf. This writer makes no such item,
     /// but the format allows it.
@@ -876,11 +955,7 @@ where
             return Ok(());
         };
         let high = place.high;
-        // Nothing may lie where the second part goes.
-        self.e.look(|view, work| {
-            let mut cursor = Cursor::seek(view, &root, item.logical, &mut work.paths[0])?;
-            cursor.take(view, 2, |_| ())
-        })?;
+        self.check_after(item)?;
         let (second, mut pool) = self.try_step(|job| {
             job.parts.count = 0;
             let horizon = job.e.plan.sequence();
@@ -903,7 +978,8 @@ where
             Ok((second, pool))
         })?;
         let index = place.index;
-        self.commit_step(|job| {
+        let prepares = core::mem::replace(&mut self.prepares, true);
+        let result = self.commit_step(|job| {
             let [first, rest, ..] = job.parts.adds(integrity);
             let (path, skip) = (&place.path, index..index + 1);
             job.e
@@ -912,7 +988,9 @@ where
             job.changed = true;
             job.record.set_tree(change.root);
             job.charge(change.added, 0)
-        })
+        });
+        self.prepares = prepares;
+        result
     }
 
     /// Fill `a..b`, or a part of it from `a` on that is alike.
@@ -928,11 +1006,17 @@ where
         if stays {
             return Ok(Step::Done(end));
         }
-        if !self.has_room(place.path.depth.max(1), 0) {
+        let depth = place.path.depth.max(1);
+        let crossing = place.item.filter(|i| i.end() > place.high);
+        let step = match crossing {
+            Some(_) => Change::Cut { depth },
+            None => Change::Items { depth, data: 2 },
+        };
+        if !self.has_room(step) {
             return Ok(Step::Full);
         }
         self.check_tables(1, 1)?;
-        if let Some(item) = place.item.filter(|i| i.end() > place.high) {
+        if let Some(item) = crossing {
             self.cut(&place, &item)?;
             return Ok(Step::Done(a));
         }
@@ -981,7 +1065,7 @@ where
                     if data {
                         blocks = job.reserve_pages(blocks)?;
                     }
-                    job.convert(&place, &item.part(0, blocks))?;
+                    blocks = job.convert(&place, &item.part(0, blocks))?;
                     (item.physical, item.allocation_generation)
                 }
                 _ => {
@@ -1024,6 +1108,7 @@ where
         self.commit_step(|job| {
             if data {
                 (0..new.blocks).for_each(|j| job.data.adopt(new.physical + u64::from(j)));
+                job.tail = job.prepares.then_some((new.physical, true));
             }
             if old.is_none() {
                 job.charge(new.blocks.into(), 0)?;
@@ -1060,13 +1145,14 @@ where
 
     /// Allow data for unwritten blocks. Those of an earlier transaction need
     /// evidence, which the plan keeps when they are written, zeroed and
-    /// written again. The plan's own blocks are allowed anyway.
-    fn convert(&mut self, place: &Place, item: &Item) -> Outcome<(), D> {
+    /// written again. The plan's own blocks are allowed anyway. Returns how many
+    /// blocks from the first one on are allowed.
+    fn convert(&mut self, place: &Place, item: &Item) -> Outcome<u32, D> {
         let end = item.physical + u64::from(item.blocks);
         let known = |c: &(u64, u32)| c.0 <= item.physical && end <= c.0 + u64::from(c.1);
         let own = item.allocation_generation == self.e.plan.sequence();
         if own || self.e.plan.converted().iter().any(known) {
-            return Ok(());
+            return Ok(item.blocks);
         }
         let slots = self.e.plan.conversion_slots();
         if slots == 0 {
@@ -1080,8 +1166,7 @@ where
             plan,
             ..
         } = &mut self.e;
-        ledger.convert(&mut **device, *writer, plan, &claim)?;
-        Ok(())
+        Ok(ledger.convert(&mut **device, *writer, plan, &claim)?)
     }
 
     /// Prepare the pages of `new` and its digests. What the range `start..end`
@@ -1153,6 +1238,13 @@ where
         if let Some(block) = blocks.clone().find(|b| self.data.get(*b).is_none()) {
             return Err(PlanError::Data { block }.into());
         }
+        if self.prepares
+            && let Some(page) = self.data.get(new.physical)
+        {
+            // The last block alone.
+            self.e.plan.keep_data(page)?;
+            self.tail = Some((new.physical, false));
+        }
         let size = self.record.size;
         self.commit_step(|job| {
             for (j, block) in (0..).zip(blocks) {
@@ -1199,14 +1291,17 @@ where
     /// budget allows.
     fn free(&mut self, a: u64, b: u64) -> Outcome<Step, D> {
         let place = self.locate(a)?;
-        let depth = place.path.depth;
+        let depth = place.path.depth.max(1);
         if place.item.is_none() && (place.index >= place.count || place.end >= b) {
             return Ok(Step::Done(place.end.min(b)));
         }
-        if !self.has_room(depth.max(1), 0) {
+        let whole = self.limits.operation == Operation::TruncateStep;
+        if !self.has_room(Change::Items { depth, data: 2 }) {
             return Ok(Step::Full);
         }
-        self.check_tables(1, 1)?;
+        if !whole {
+            self.check_tables(1, 1)?;
+        }
         let sequence = self.e.plan.sequence();
         // The items to free, and where the last one is cut.
         let mut stop = a;
@@ -1224,26 +1319,34 @@ where
                 let Some(item) = item.filter(|i| i.logical < b) else {
                     break;
                 };
-                if item.end() > place.high && b >= place.high {
-                    crossing = Some(item);
-                    break;
+                if item.end() > place.high {
+                    if b >= place.high && b < item.end() {
+                        crossing = Some(item);
+                        break;
+                    }
+                    job.check_after(&item)?;
                 }
-                let own = part(&item, item.end().min(b));
-                let blocks_here = own.blocks.min(job.to_boundary(own.physical));
-                let own = own.part(0, blocks_here);
-                if own.allocation_generation == sequence {
-                    runs += 1;
+                let mut own = part(&item, item.end().min(b));
+                if !whole {
+                    // One bitmap block for each part, so that the budget can end
+                    // the step after any of them.
+                    own = own.part(0, own.blocks.min(job.to_boundary(own.physical)));
                 }
-                if i > place.index {
+                let is_new = own.allocation_generation == sequence;
+                runs += usize::from(is_new);
+                if i > place.index && !whole {
                     // The first one has been checked. Each more takes a slot,
-                    // and a bitmap block if it is another one.
-                    let k = (own.physical - job.context.group.start()) / BITS;
-                    let new = usize::from(!job.e.plan.has_bitmap(k, &job.context));
-                    if !job.has_room(depth.max(1), new) || job.check_tables(1, runs + 1).is_err() {
+                    // and can have another bitmap block.
+                    let room = job.has_room(Change::Items { depth, data: 1 });
+                    if !room || job.check_tables(1, runs + 1).is_err() {
                         break;
                     }
                 }
-                if own.allocation_generation != sequence {
+                if is_new {
+                    // Its bits change with the step.
+                    let k = (own.physical - job.context.group.start()) / BITS;
+                    job.e.plan.touch_bitmap(k, &job.context);
+                } else {
                     job.release(&place, &own)?;
                 }
                 blocks += u64::from(own.blocks);
@@ -1295,7 +1398,16 @@ where
     /// Before the file grows past a partial last block, the rest of that block
     /// has to be zero. A truncate leaves the old bytes there. Holes and
     /// unwritten blocks have none.
-    fn clear_tail(&mut self) -> Outcome<(), D> {
+    ///
+    /// Before a write or another change of a range this only `prepares` it.
+    fn clear_tail(&mut self, prepares: bool) -> Outcome<(), D> {
+        self.prepares = prepares;
+        let result = self.clear_last();
+        self.prepares = false;
+        result
+    }
+
+    fn clear_last(&mut self) -> Outcome<(), D> {
         let size = self.record.size;
         if size.is_multiple_of(BLOCK) {
             return Ok(());
@@ -1314,22 +1426,29 @@ where
             match self.fill(at, at + 1, fill)? {
                 Step::Done(done) if done == at => {}
                 Step::Done(_) => return Ok(()),
-                // The first step of a chunk always has room.
-                Step::Full => {
-                    return Err(PlanError::Images {
-                        needed: self.e.plan.images() + 1,
-                        limit: self.e.plan.limit(),
-                    }
-                    .into());
-                }
+                Step::Full => return Err(self.full()),
             }
         }
+    }
+
+    /// The budget of one chunk does not hold its first step. The first step and
+    /// what prepares it fit in trees of six levels at any rate, and in higher ones
+    /// unless two items on the way cross the end of their leaves.
+    fn full(&self) -> FileError<D::Error> {
+        PlanError::Images {
+            needed: self.e.plan.limit() + 1,
+            limit: self.e.plan.limit(),
+        }
+        .into()
     }
 
     /// Promise the images of the operation.
     fn begin(&mut self, limits: Limits) -> Outcome<(), D> {
         self.limits = limits;
         self.e.promise(&Need::operation(limits.operation))?;
+        if limits.operation == Operation::WriteChunk {
+            self.e.plan.save();
+        }
         Ok(())
     }
 
@@ -1374,66 +1493,79 @@ where
     /// Count what a truncate to block `cut` changes, before it changes anything.
     /// Returns whether there is something to free. More than one step may do is
     /// refused.
+    ///
+    /// The truncate goes from leaf to leaf and merges nothing. So it changes the
+    /// path to the last item that stays, and takes out every block right of it.
+    /// Then a root with one child gives way, and one leaf with few items goes
+    /// into the inode. That is what this follows, in the same order.
+    #[inline(never)]
     fn survey(&mut self, cut: u64) -> Outcome<bool, D> {
+        let end = |f: &(u64, u32)| f.0 + u64::from(f.1);
         let mut count = Survey {
             bitmaps: &mut self.parts.bitmaps,
             used: 0,
-            path: [0; MAX_HEIGHT],
             leaves: 0,
-            tree: 0,
-            extents: 0,
+            path: [Node::default(); MAX_HEIGHT],
+            depth: 0,
+            top: 0,
+            stays: [0; MAX_HEIGHT],
+            kept: 0,
+            only: 0,
+            short: false,
+            trims: false,
+            slots: 0,
             runs: 0,
-            next: 0,
-            start: self.context.group.start(),
+            next: self.e.plan.released().last().map_or(0, end),
+            group: self.context.group,
             sequence: self.e.plan.sequence(),
             cut,
         };
         let context = &self.context;
-        let mut level = 0;
+        let mut freed = false;
         let fits = match extent_root(&self.record).map_err(ViewError::Structure)? {
             FileMap::Tree(root) => {
-                level = root.level();
-                self.e.look(|view, work| {
-                    let mut cursor = Cursor::seek(view, &root, cut, &mut work.paths[0])?;
-                    cursor.step_back(view)?;
-                    while let Some(item) = cursor.next(view)?.map(|i| *i.item()) {
-                        if item.end() <= cut {
-                            continue;
-                        }
-                        let path = cursor.path().map(|b| b.address());
-                        if !count.path(path) || !count.item(&item) {
-                            return Ok(false);
-                        }
-                    }
-                    Ok::<_, FileError<D::Error>>(true)
-                })?
+                let Editor {
+                    device,
+                    writer,
+                    ledger,
+                    plan,
+                    work,
+                    counts,
+                } = &mut self.e;
+                let (ledger, plan) = (&**ledger, &**plan);
+                let own = |block| ledger.has_taken(plan, block);
+                let mut view = View::planned(&mut **device, *writer, plan);
+                let result = count.tree(&mut view, &root, work, own, &mut freed);
+                counts.add(&view.counts);
+                result?
             }
             FileMap::Inline => {
                 let items = inline_of(&self.record, count.sequence, context);
                 let items = items.map_err(ViewError::Structure)?;
-                let mut all = (0..items.len()).filter_map(|i| items.item(i, context));
-                all.all(|i| i.item().end() <= cut || count.item(i.item()))
+                let all = (0..items.len()).filter_map(|i| items.item(i, context));
+                let mut gone = all.filter(|i| i.item().end() > cut);
+                gone.all(|i| {
+                    freed = true;
+                    count.item(i.item())
+                })
             }
             FileMap::Empty | FileMap::Target => true,
         };
         let Survey {
             used,
             leaves,
-            tree,
-            extents,
+            slots,
             runs,
             ..
         } = count;
-        if !fits {
+        if !fits || leaves > CHUNK_LEAVES {
             return Err(FileError::Steps {
                 leaves: leaves as u64,
                 bitmaps: used as u64,
             });
         }
-        // Each level can also take in a neighbor, which frees one block more.
-        let extra = if tree > 0 { usize::from(level) } else { 0 };
-        self.check_tables(extents + tree + extra, runs)?;
-        Ok(extents + runs > 0)
+        self.check_slots(slots, runs)?;
+        Ok(freed)
     }
 
     /// End an operation that has come to the size `size`. `result` is the
@@ -1452,6 +1584,10 @@ where
             file.change();
             return result.and(Err(PlanError::Unfinished.into()));
         }
+        if !done && self.e.plan.is_saving() {
+            self.undo();
+        }
+        self.e.plan.settle();
         let size = if done { size } else { self.record.size };
         if self.changed || size != self.record.size {
             file.change();
@@ -1466,8 +1602,39 @@ where
         } else {
             self.e.ledger.rewind(self.e.writer, self.e.plan, &self.mark);
         }
-        if done { Ok(()) } else { result }
+        if done {
+            return Ok(());
+        }
+        result.and(Err(self.full()))
     }
+
+    /// Nothing that the caller asked for has happened, so nothing at all has.
+    /// The changed record is not stored.
+    fn undo(&mut self) {
+        match self.tail {
+            Some((block, true)) => self.data.remove(block, 1),
+            Some((block, false)) => {
+                if let (Some(page), Some(old)) = (self.data.get_mut(block), self.e.plan.kept_data())
+                {
+                    *page = *old;
+                }
+            }
+            None => {}
+        }
+        self.e
+            .ledger
+            .restore(self.e.writer, self.e.plan, &self.mark);
+        self.changed = false;
+    }
+}
+
+/// A block of the path to the item that a survey has come to.
+#[derive(Debug, Clone, Copy, Default)]
+struct Node {
+    address: u64,
+    /// The child taken, and all children or items.
+    index: usize,
+    count: usize,
 }
 
 /// What a truncate will change.
@@ -1475,26 +1642,37 @@ struct Survey<'b> {
     /// Distinct bitmap blocks by index, `used` of them.
     bitmaps: &'b mut [u64; TRUNCATE_BITMAPS],
     used: usize,
-    /// The last path.
-    path: [u64; MAX_HEIGHT],
+    /// Mapping leaves changed or taken out.
     leaves: usize,
-    /// Tree blocks.
-    tree: usize,
-    /// Extents of earlier transactions, neighbors counted once, and of this one.
-    extents: usize,
+    /// The path to the last item, root first.
+    path: [Node; MAX_HEIGHT],
+    depth: usize,
+    /// Blocks at the start of the path that have given way to their only child.
+    top: usize,
+    /// The blocks to the last item that stays, root first. None if none does.
+    stays: [u64; MAX_HEIGHT],
+    kept: usize,
+    /// How many of them, from the root on, keep only one child.
+    only: usize,
+    /// The inode could hold the items that stay in its leaf.
+    short: bool,
+    /// If so, whether that leaf also has something past the cut.
+    trims: bool,
+    /// Slots of the plan's table of released extents.
+    slots: usize,
+    /// Extents that this plan has allocated. Each can split a run of it.
     runs: usize,
-    /// The block after the last extent.
+    /// The block after the last released extent.
     next: u64,
-    start: u64,
+    group: GroupLayout,
     sequence: u64,
     cut: u64,
 }
 
 impl Survey<'_> {
     fn bits(&mut self, block: u64, blocks: u32) -> bool {
-        let first = (block - self.start) / BITS;
-        let last = (block - self.start + u64::from(blocks) - 1) / BITS;
-        for k in first..=last {
+        let start = block - self.group.start();
+        for k in start / BITS..=(start + u64::from(blocks) - 1) / BITS {
             if self.bitmaps[..self.used].contains(&k) {
                 continue;
             }
@@ -1507,32 +1685,197 @@ impl Survey<'_> {
         true
     }
 
-    fn path(&mut self, path: impl Iterator<Item = u64>) -> bool {
-        let mut new = false;
-        for (at, block) in path.enumerate() {
-            new = self.path[at] != block;
-            if new {
-                self.path[at] = block;
-                self.tree += 1;
-                if !self.bits(block, 1) {
-                    return false;
-                }
-            }
+    /// A tree block leaves the tree. `own` says that this plan has allocated it.
+    fn node(&mut self, block: u64, own: bool) -> bool {
+        if !own {
+            self.slots += 1;
+            self.next = block + 1;
         }
-        self.leaves += usize::from(new);
-        self.leaves <= CHUNK_LEAVES
+        self.bits(block, 1)
     }
 
+    /// Free what an item has past the cut.
     fn item(&mut self, item: &Item) -> bool {
         let from = item.logical.max(self.cut);
         let part = item.part((from - item.logical) as u32, (item.end() - from) as u32);
         if part.allocation_generation == self.sequence {
             self.runs += 1;
         } else {
-            self.extents += usize::from(self.next != part.physical);
+            self.slots += usize::from(self.next != part.physical);
             self.next = part.physical + u64::from(part.blocks);
         }
         self.bits(part.physical, part.blocks)
+    }
+
+    /// Whether `node` is on the path that stays.
+    fn is_kept(&self, at: usize, address: u64) -> bool {
+        self.stays[..self.kept].get(at) == Some(&address)
+    }
+
+    /// The blocks of the last path from `from` on are empty now, unless one of
+    /// their items stays.
+    fn leave(&mut self, from: usize, own: impl Fn(u64) -> bool) -> bool {
+        (from.max(self.top)..self.depth).rev().all(|at| {
+            let block = self.path[at].address;
+            self.is_kept(at, block) || self.node(block, own(block))
+        })
+    }
+
+    /// Find the last item that starts at `at` or before.
+    #[inline(never)]
+    fn find_last<D: ReadBlocks>(
+        &mut self,
+        view: &mut View<'_, D>,
+        root: &Root<Extents>,
+        work: &mut Workspace,
+        at: u64,
+    ) -> Outcome<(), D> {
+        let context = *view.context();
+        let pages = &mut work.paths[1];
+        let mut path = descend(view, root, at, pages)?;
+        let first = path.leaf().is_some_and(|l| !l.exact && l.index == 0);
+        if first {
+            // It lies in an earlier leaf, if anywhere.
+            let Some(item) = item_before(view, root, at, &mut work.near)? else {
+                return Ok(());
+            };
+            path = descend(view, root, item.logical, pages)?;
+        }
+        let Some(leaf) = path.leaf() else {
+            return Ok(());
+        };
+        let stay = leaf.index + usize::from(leaf.exact);
+        let page = &pages[path.depth - 1];
+        let (mut bytes, mut end) = (0, 0);
+        for i in 0..stay.min(INLINE_ITEMS) {
+            let Some(item) = Extents::item(page, &leaf.envelope, i, &context) else {
+                break;
+            };
+            let own = item.item();
+            end = own.end();
+            let own = own.part(0, (end.min(self.cut) - own.logical) as u32);
+            bytes += INLINE_KEY + own.payload_len(context.features.integrity());
+        }
+        self.short = stay <= INLINE_ITEMS && bytes <= FORK;
+        self.trims = stay < leaf.count() || end > self.cut;
+        let mut only = true;
+        for stop in (0..path.depth).filter_map(|i| path.stop(i)) {
+            self.stays[self.kept] = stop.envelope.address;
+            self.kept += 1;
+            only &= stop.index == 0 && stop.envelope.level > 0;
+            self.only += usize::from(only);
+        }
+        Ok(())
+    }
+
+    /// Walk through the tree as the truncate will. Returns whether the budget
+    /// holds it.
+    fn tree<D: ReadBlocks>(
+        &mut self,
+        view: &mut View<'_, D>,
+        root: &Root<Extents>,
+        work: &mut Workspace,
+        own: impl Fn(u64) -> bool,
+        freed: &mut bool,
+    ) -> Outcome<bool, D> {
+        let context = *view.context();
+        if let Some(at) = self.cut.checked_sub(1) {
+            self.find_last(view, root, work, at)?;
+        }
+        let pages = &mut work.paths[0];
+        let mut cursor = Cursor::seek(view, root, self.cut, pages)?;
+        cursor.step_back(view)?;
+        while let Some(item) = cursor.next(view)?.map(|i| *i.item()) {
+            if item.end() <= self.cut {
+                continue;
+            }
+            *freed = true;
+            let differs = |(at, node): (usize, (u64, usize, usize))| {
+                at >= self.depth || self.path[at].address != node.0
+            };
+            let same = cursor.places().enumerate().position(differs);
+            if let Some(from) = same {
+                let moves = self.depth > 0;
+                if moves && !self.leave(from, &own) {
+                    return Ok(false);
+                }
+                self.leaves += 1;
+                if self.leaves > CHUNK_LEAVES {
+                    return Ok(false);
+                }
+                self.depth = 0;
+                for (address, index, count) in cursor.places() {
+                    self.path[self.depth] = Node {
+                        address,
+                        index,
+                        count,
+                    };
+                    self.depth += 1;
+                }
+                let alone = moves && self.kept == 0 && from == self.top + 1;
+                if alone && !self.promote(&cursor, &context, &own) {
+                    return Ok(false);
+                }
+            }
+            if !self.item(&item) {
+                return Ok(false);
+            }
+        }
+        if !*freed {
+            return Ok(true);
+        }
+        Ok(self.leave(0, &own) && self.contract(own))
+    }
+
+    /// Nothing stays in the tree, and its root has lost a child. If that leaves
+    /// one, the root gives way before the walk goes on, down to a node with two.
+    /// A leaf with few items gives them to the inode.
+    fn promote(
+        &mut self,
+        cursor: &Cursor<'_, Extents>,
+        context: &Context,
+        own: impl Fn(u64) -> bool,
+    ) -> bool {
+        let root = self.path[self.top];
+        if root.index + 1 < root.count {
+            return true;
+        }
+        let last = self.depth - 1;
+        loop {
+            let block = self.path[self.top].address;
+            if !self.node(block, own(block)) {
+                return false;
+            }
+            self.top += 1;
+            let node = self.path[self.top];
+            if self.top == last {
+                let bytes = (0..node.count).map(|i| cursor.payload(i, context));
+                let bytes: usize = bytes.map(|b| INLINE_KEY + b).sum();
+                if node.count > INLINE_ITEMS || bytes > FORK {
+                    return true;
+                }
+                self.top += 1;
+                return self.node(node.address, own(node.address));
+            }
+            if node.count != 1 {
+                return true;
+            }
+        }
+    }
+
+    /// The same at the end, for the path that stays.
+    fn contract(&mut self, own: impl Fn(u64) -> bool) -> bool {
+        let to_leaf = self.kept > 0 && self.only + 1 == self.kept;
+        let mut gone = self.only;
+        if to_leaf && self.short {
+            // The walk has counted the leaf if it has something past the cut.
+            self.leaves += usize::from(!self.trims);
+            gone += 1;
+        }
+        (0..gone).all(|at| {
+            let block = self.stays[at];
+            self.node(block, own(block))
+        })
     }
 }
 
@@ -1624,9 +1967,8 @@ where
         };
         let capacity = most.min(self.data.capacity());
         let context = *self.writer.context();
+        plan.count_anew();
         let mark = self.ledger.mark(plan);
-        let (leaves, bitmaps) = plan.tally();
-        let before = (plan.images(), leaves, bitmaps);
         let FileWork { tree, parts } = &mut *self.work;
         let mut e = Editor {
             device: &mut *self.device,
@@ -1646,7 +1988,8 @@ where
             capacity,
             limits: RECORD,
             mark,
-            before,
+            prepares: false,
+            tail: None,
             goal: 0,
             changed: false,
         })
@@ -1679,7 +2022,7 @@ where
             bytes: Some(bytes),
         };
         let cleared = if a > size / BLOCK {
-            job.clear_tail()
+            job.clear_tail(true)
         } else {
             Ok(())
         };
@@ -1709,7 +2052,7 @@ where
         let (a, b) = (offset / BLOCK, end.div_ceil(BLOCK));
         job.begin(CHUNK)?;
         let cleared = if !keep_size && end > size {
-            job.clear_tail()
+            job.clear_tail(true)
         } else {
             Ok(())
         };
@@ -1741,7 +2084,7 @@ where
         let (a, b) = (offset / BLOCK, end.div_ceil(BLOCK));
         job.begin(CHUNK)?;
         let cleared = if !keep_size && end > size && a > size / BLOCK {
-            job.clear_tail()
+            job.clear_tail(true)
         } else {
             Ok(())
         };
@@ -1817,7 +2160,7 @@ where
             } else {
                 CHUNK
             })?;
-            let result = job.clear_tail();
+            let result = job.clear_tail(false);
             return job.end(file, result.is_ok(), size, now, result);
         }
         let cut = size.div_ceil(BLOCK);

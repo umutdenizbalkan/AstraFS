@@ -383,6 +383,8 @@ pub struct Mapped {
     pub leaves: u64,
     /// The end of the last item of each leaf.
     pub leaf_ends: Vec<u64>,
+    /// The block of each leaf.
+    pub leaf_blocks: Vec<u64>,
 }
 
 /// All of a group's namespace and its accounting.
@@ -647,6 +649,7 @@ impl State {
                         take_items(ctx, owner, newest, items, &mut read, &mut file);
                         let last = file.items.last().unwrap();
                         file.leaf_ends.push(last.0 + u64::from(last.2));
+                        file.leaf_blocks.push(u64_at(page, 8));
                     }
                     assert!(!file.items.is_empty(), "file {number} keeps an empty tree");
                 } else if fork[18] == 0 {

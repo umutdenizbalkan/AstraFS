@@ -63,9 +63,28 @@ released and converted extents, the pages, the old bytes it keeps, and the exact
 number of new tree blocks. A refusal up to there undoes the step. A failure
 after the first change leaves the plan `Unfinished`, and only an abort follows.
 If a refusal comes after some steps, the chunk ends there with the bytes done,
-and the next call meets the refusal. One detail: a tail that was already cleared
-stays cleared in the plan even if the first step after it is refused. Readers
-cannot see the difference.
+and the next call meets the refusal.
+
+**A refusal with nothing done leaves no trace.** Two kinds of steps only prepare
+a call: clearing the last block before the file grows, and cutting an item at the
+end of its leaf's keys. They change nothing that the caller asked for. If the
+call is refused before its first other step, it undoes them. The inode, the
+mapping, allocations, releases, images, data pages, times, the change counter, the
+mapping sequence and the promises are then as before, and so is every earlier
+operation of the plan.
+
+- Until the first other step, each older image and the one data page that a
+  preparation changes are copied into the last pages of the operation's own
+  promise. That needs no more memory, because the promise has a page for each image
+  that the operation may change.
+- A preparation takes no block out of the tree. So a sparse leaf stays until a
+  later change of it.
+- **The same call can succeed later**, once the shortage or the failed read is gone.
+  The error is that of the refused step. Its numbers say what that step missed.
+- A failure inside a change still ends in `Unfinished`, also in a preparation. After
+  real progress a failed update of the inode does too.
+- A call that returns a number has done exactly these bytes from the start of the
+  range, and the size and times say the same.
 
 **Data set.** `FileData` holds the plan's new blocks, one page each. Later steps
 of the plan change or remove them there, so that the commit gets exactly the
@@ -102,11 +121,31 @@ leaf.
 ## Ownership
 
 The allocator still accepts file data only for blocks that the plan has
-allocated, with one addition: `convert` takes a claim on an existing unwritten
-extent. The claim comes from a checked item of the present view. The blocks must
-be set in the bitmap, not released, and not allocated or claimed by any plan.
-The plan keeps the claim, so blocks that it writes, zeroes and writes again need
-no second one. An arbitrary existing block stays forbidden.
+allocated, with one addition: a conversion takes a claim on an existing unwritten
+extent. The blocks must be set in the bitmap, not released, and not allocated or
+claimed by any plan. The plan keeps the claim, so blocks that it writes, zeroes and
+writes again need no second one. An arbitrary existing block stays forbidden.
+
+**The committed state decides.** Until the commit is durable, a crash brings the
+committed mapping back. A block that it calls written must therefore keep its bytes,
+whatever the plan says about it. The claim alone does not show that when it comes
+from the plan's view.
+
+- A claim from the committed state, or from a tree and a path that the plan has not
+  changed, is the committed item. That costs no read.
+- For any other claim the committed item of the same inode is looked up. For each
+  block it must be unwritten, have the same allocation generation, and map that same
+  physical block at the claim's logical block, or where the plan's record of a moved
+  extent says. The inode's generation is compared too.
+- One committed item can back only a part of a claim, for example after the plan has
+  joined two. A write then converts that part and goes on with the next one. The
+  public `convert_extent` checks every part before it records any.
+- If the evidence is missing, the answer is `PlanError::Data` and only the plan is at
+  fault. A failed check inside the committed state stops the group. A failed read
+  does neither, and the call can be repeated.
+- Blocks that the plan has allocated are no conversions. They pass as before, by the
+  plan's own allocation record. An item with a false generation gains nothing,
+  because the commit compares the data set with both records.
 
 **A new contradiction.** If the bitmap wrongly calls a mapped block free, a plan
 can allocate it before anything looks at the mapping. A claim on that block
@@ -133,6 +172,24 @@ No operation here moves an extent inside its file. Hand-built plans test the
 records. **Limit:** a caller that moves an extent without a record gets the old
 behavior: the plan is blamed and the group goes on.
 
+### Block count of an inode
+
+An inode's block count is the sum of its items and tree blocks. A change adds and
+takes away what it changes, so an older mistake stays. While the mapping is a tree,
+only a scan could show it. When the mapping comes back into the inode or becomes
+empty, the exact count is known. Every change of the mapping now ends with the check
+that the next lookup makes: the exact count for an inode without a tree, and at least
+one block per level and one mapped block for a tree. So no operation publishes a
+record that the next lookup rejects.
+
+A failed check is judged like the others. The committed inode is [recounted within 24
+blocks](format2-namespace.md#operations). If its count is wrong there, the group
+stops. If it is right, or the mapping is too large to tell, only the plan is at fault.
+A plan without edits by hand keeps the count in step, so there the committed state is
+wrong at once. **Limit:** a wrong count in a
+tree that stays a tree is not noticed as long as it passes the minimum. The full
+recount is META2c.5.
+
 ## Mapping query
 
 `map` follows [the contract](format1.md#mapping-query). An answer spans items
@@ -153,6 +210,14 @@ their generations and wherever a leaf ends.
 
 **Sequence.** `OpenFile` holds a 64-bit number in memory. Nothing stores it.
 
+- **A view.** An answer comes from the committed state or from one plan, and
+  `Mapping::plan` says which. It is valid only there. The number alone does not
+  separate the two: while a plan has changed the file, both views are current under
+  one number and can name different blocks. So `is_current` takes the view as well.
+  Readers use the committed state, and only the plan's own work uses the plan's.
+  Every plan has its own number, so an answer never passes to a later plan. The
+  public staging calls of the allocator know no `OpenFile`. Their callers drop
+  the answers themselves.
 - Every change of the mapping, the size or a file block in a plan gives a new
   number. So does the end of that plan, by commit or abort, when the caller calls
   `settle`.
@@ -164,34 +229,73 @@ their generations and wherever a leaf ends.
 
 ## Budgets
 
-`h` is the height, at most 8. Before each step the chunk counts what is staged
-and adds the step's worst case. If a limit could be passed, the chunk ends.
+`h` is the number of levels, at most 8. The limits are unchanged. Before each step
+the chunk takes what it has touched so far and adds the worst case of the step. If a
+limit could be passed, the chunk ends.
 
-| Step | Images at most | New mapping leaves | Bitmap blocks |
+**What counts as touched.** The plan marks each image that the operation changes,
+also one that an earlier operation has staged. A mapping leaf that leaves the tree
+has no image any more, so it is counted on its own. The count starts anew with each
+call. Until the review of PR #49 the chunk counted only the staged images that were
+new since its start, so 40 retired leaves counted as none.
+
+| Step | Tree blocks with an image | Leaves | Bitmap blocks |
 | --- | ---: | ---: | ---: |
-| Growth | `2h + 1` tree blocks, 1 inode leaf, bitmap blocks as at the right | 2 | `h + 1` for the tree, 2 for the old and the new run |
-| Removal | `2h` tree blocks, 1 inode leaf, bitmap blocks as at the right | 2 | `2h - 2` for the tree, 2 for the run |
+| Growth: each block of the path splits, new root | `2h + 1` | 2 | `h + 1` for new blocks, 2 for the old and the new run |
+| Removal: a neighbor on each level below the root changes, one block goes on each | `2h - 1` | 2 | `2h - 1` for freed blocks, 2 for the run |
+| Cut of an item at its leaf's end, two paths | `2h + 2` | 3 | `h + 1` |
 
-| Limit per chunk | Documented | Enforced as | Largest measured |
-| --- | ---: | --- | ---: |
-| Images | 98 | Present images plus `3h + 4` below 98 | 56 |
-| Mapping leaves | 32 | Present leaves plus 2 | 31 |
-| Bitmap blocks | 48 | Present blocks plus the worst case of the step | 44 |
-| New data blocks, `DATA_CHECK` | 256 per transaction | Pages left for the plan | 256 |
-| Images of a truncate | 195 | The survey below, and the plan's promise | 125 |
+- One inode leaf is added to each. With it growth needs `3h + 5` images and removal
+  `4h + 1`. Removal needs the most bitmap blocks, `2h + 1`.
+- **Removal.** The leaf merges with or takes from a neighbor, or goes. Each level
+  above can do the same. That frees at most one block per level below the root. If the
+  root is left with one child, it gives way, and with it a chain of nodes with one
+  child each and in the end the last leaf. A level cannot lose a block both ways, except
+  the ones that the chain passes. In all it is at most `h - 1` merged blocks and `h` of
+  the chain: `2h - 1`. A freed block itself needs no image.
+- **The two leaves** are the one that goes or changes and the neighbor that takes over
+  its items. A leaf that is read and left alone does not count.
+- **Slots for releases.** A step needs one for the file's blocks and one for each freed
+  tree block, `2h` in all, and the table is checked for that before each step.
+- The old run is cut at the end of its bitmap block, and a new run never crosses one. So
+  a step changes at most two bitmap blocks for file data. A punch adds one more bitmap
+  block with each further item, and stops when the budget ends.
+- **The first step always fits** in trees of up to 6 levels, together with the cleared
+  tail and two cuts before it. With 7 or 8 levels it could need more than 98 images, but
+  only if two items on the way pass the ends of their leaves and all nodes on both
+  paths are full. This writer makes no such items. The call is then refused with
+  `Images` and no trace, never cut in the middle. A larger limit was not needed.
+- A chunk can end up to one worst case below a limit. The measured loss is one leaf and
+  two or three bitmap blocks in trees of two levels.
 
-- An old run is cut at the end of its bitmap block, and a new run never crosses
-  one. So a step changes at most two bitmap blocks for file data.
-- With full use of the leaf and bitmap limits a chunk of one range has 32 leaves,
-  48 bitmap blocks, at most two inner blocks for each of 7 levels at the edges
-  of the range, a new root and the inode leaf: 96. That is below 98, and the check
-  before each step enforces 98 whatever the shape is. **No bound had to be changed.**
-- The first step always has room: `3h + 4 = 28` images and 16 bitmap blocks. With
-  a cleared tail before it, two steps need less than 98 and 48.
-- Truncate counts all leaves, bitmap blocks and slots before its first change. More
-  than 32 leaves or 128 bitmap blocks give `Steps`. Tree blocks that it frees are
-  not logged. A caller can punch the range in chunks first and truncate then.
-- A chunk ends after 1,024 steps in any case.
+| Limit per chunk | Documented | Largest measured in the blocks |
+| --- | ---: | ---: |
+| Images | 98 | 55 |
+| Mapping leaves | 32 | 31 |
+| Bitmap blocks | 48 | 46 |
+| New data blocks, `DATA_CHECK` | 256 per transaction | 256 |
+
+**Truncate** is one step and counts everything before its first change. It goes from
+leaf to leaf and merges nothing, so a survey can follow it exactly:
+
+- The survey walks from the cut to the end once, and one more path leads to the last
+  item that stays.
+- For each block right of that path it counts the release, the bitmap block and, for a
+  leaf, the leaf. Blocks on the path stay.
+- A root with one child gives way, during the truncate if nothing stays, else at its end.
+  Then a leaf that the inode can hold goes too. It counts even if the cut left it alone.
+- It counts release slots in the order in which the blocks go. File runs and tree blocks
+  alternate, so adjacent file runs of two leaves need two slots, not one.
+- A right edge that becomes sparse stays sparse. The next change there merges it.
+
+| Limit of a truncate | Documented | Bound of the survey |
+| --- | ---: | --- |
+| Mapping leaves | 32 | Counted, 32 pass and 33 give `Steps` |
+| Bitmap blocks | 128 | Counted, 128 pass and 129 give `Steps` |
+| Images | 195 | 128 bitmap blocks, the path of at most 8 blocks that stays and one inode leaf: 137 |
+
+A caller can punch the range in chunks first and truncate then. Tree blocks that go are
+not logged. A chunk ends after 1,024 steps in any case.
 
 **What survives an interruption.** Each chunk is atomic with its plan. After a
 crash the file has the chunks of the committed transactions, in order: a prefix
@@ -203,17 +307,19 @@ as far as 250 images and the data limit allow.
 
 | Memory | Bytes on a 64-bit target |
 | --- | --- |
-| `FileWork`, from the caller | 81,704: the 77,824 of names, and 3,880 for up to four items with their digests and the survey of a truncate |
+| `FileWork`, from the caller | 81,704, as before: the 77,824 of names, and 3,880 for up to four items with their digests and the survey of a truncate |
+| Copies for the undo | None of their own. They use the operation's promised images |
 | `FileData`, from the caller | One page and 16 bytes for each new block of the plan. Fewer give shorter chunks |
 | `OpenFile` | 32 |
+| Plan | 496, before the corrections 432 |
 | Records of moved extents | 24 each |
-| Stack of any operation, query and read in the crash cases, release build | 13 KiB in steps of 1 KiB, 11 KiB on i686, measured as [before](format2-namespace.md#memory) |
+| Stack of any operation, query and read in the crash cases, release build | 14 KiB in steps of 1 KiB, 12 KiB on i686, measured as [before](format2-namespace.md#memory) |
 
 Nothing depends on the size of the file, its number of items or the volume.
 
 ## Tests
 
-[format2_files.rs](../platform/simulator/tests/format2_files.rs) has 48 tests,
+[format2_files.rs](../platform/simulator/tests/format2_files.rs) has 72 tests,
 and [relocate.rs](../platform/simulator/tests/format2_trees/relocate.rs) 5. They run in
 three modes: two flushes without digests, two flushes with digests, and the
 data-check order with digests.
@@ -241,6 +347,13 @@ known pattern, so any use of them shows.
 | Damage and failed reads, in metadata and in file blocks | [damage](../platform/simulator/tests/format2_files/damage.rs) |
 | Moved extents | [relocate](../platform/simulator/tests/format2_trees/relocate.rs) |
 | Power loss, device errors, lost flushes, decision table | [crash](../platform/simulator/tests/format2_files/crash.rs) |
+| In-place writes only over committed unwritten blocks | [evidence](../platform/simulator/tests/format2_files/evidence.rs), five tests on conversions |
+| Exact block count when a mapping returns to the inode, least count of a tree | `a_wrong_count_*`, `a_tree_keeps_its_least_count` |
+| Refusals with nothing done leave no trace | [bounds](../platform/simulator/tests/format2_files/bounds.rs): `*_leave_no_trace`, four tests |
+| Release slots of a truncate | `a_truncate_counts_its_release_slots`, `truncates_of_any_tree_count_exactly` |
+| Leaves and bitmap blocks of a chunk | `retired_leaves_count_against_the_chunk`, `chunks_end_at_their_limits`, `leaves_of_earlier_operations_count_again`, `the_plan_counts_all_that_changes` |
+| Leaves and bitmap blocks of a truncate | `a_truncate_counts_every_leaf_and_bitmap_block` |
+| Answers belong to their view | `answers_belong_to_their_view` |
 | Costs, memory, stack | [costs](../platform/simulator/tests/format2_files/costs.rs) |
 
 | Generated runs, release build | Amount |
@@ -265,9 +378,9 @@ checkpoint, and a recovery of the last one.
 | Whole blocks lost or kept | **Exhaustive** at 242 of 246 barriers. The other four use prefixes, single blocks, single gaps and random choices. 2,667 sets in all |
 | Torn blocks | 16,956 states: each block at each of 7 sector boundaries, both ways, with and without the others |
 | Random masks | **Sampled:** 3,392, seeds `0x3c21` to `0x3c23` |
-| Device errors, first operation of each case | Each read, write and flush once, before and after its effect: 384 while planning, 6 of them after a finished part, 326 in the commit, 420 in the checkpoint |
+| Device errors, first operation of each case | Each read, write and flush once, before and after its effect: 414 while planning, 18 of them after a finished part, 326 in the commit, 420 in the checkpoint |
 | Failed flushes that lose part of the cache | **Sampled:** 372 random subsets, seed `0x3c24` |
-| Read errors inside an operation in a plan | Each read. 142 plans stayed usable and 29 were spoiled |
+| Read errors inside an operation in a plan | Each read. 160 plans stayed usable and 35 were spoiled. In 255 more calls that begin with a preparation 225 left no trace, and 30 plans were spoiled after progress or inside a change |
 
 Recovery always gave the whole state before or after a transaction, and the
 later one once acknowledged. A second recovery changed nothing.
@@ -287,6 +400,33 @@ reads, and a new write of the block makes the file whole.
 
 This is a selection. The full crash matrix with real operations is META2c.6.
 
+### Limits measured in the blocks
+
+These tests compare the raw blocks of the group before and after the commit. They count
+changed bitmap blocks, and leaves whose block changed or left the tree. They do not ask
+the plan.
+
+| Case | Result |
+| --- | --- |
+| Punch over 40 leaves of one item, few bitmap blocks, 2 and 5 levels | Chunks of 31 and 9 leaves |
+| The same over 36 leaves with 8 levels | 31 and 5 leaves |
+| Punch over 30 to 34 leaves | One chunk up to 31, then two. At most 31 leaves |
+| Leaves that an earlier operation of the plan has staged | They count again. The chunk ends |
+| Punch or overwrite over 43 to 49 bitmap blocks | At most 46 bitmap blocks and 48 images per chunk |
+| Truncate of 31 leaves, a first leaf with one item stays and goes into the inode | 32 leaves pass. 32 leaves of suffix give `Steps` |
+| The same, first leaf keeps three items | 32 leaves of suffix pass, 33 give `Steps` |
+| Truncate over 125, 126 and 127 bitmap blocks of data, one-item first leaf in its own bitmap block | 127 and 128 bitmap blocks pass, 129 give `Steps` |
+| The same, first leaf keeps three items | 126, 127 and 128 data blocks: 127 and 128 pass, 129 give `Steps` |
+
+Release slots, exact in all three modes. One slot less is refused with nothing changed,
+and the plan goes on:
+
+| Truncate | Slots |
+| --- | ---: |
+| Ten leaves with adjacent data, to zero | 21 |
+| The same cases with more levels, a rest in the inode, a chain of only children, fragments, and earlier operations of the plan | 2 to 49, eight cases |
+| 240 planted trees of 1 to 8 levels at random cuts, 187 behind other operations of the plan | The slots used are the least that pass |
+
 ### Attribution
 
 `damage_is_found_behind_the_changes_of_a_plan` clears the bitmap bits of mapped
@@ -301,6 +441,24 @@ write into an item which passes the end of its leaf's keys was taken for a write
 into a hole, and that a chunk promised blocks anew for each run and ran out of
 slots. Both were fixed before this record.
 
+### Review of PR #49
+
+Each finding was first tried on the unchanged core of revision `e1c070c`, with the
+tests of this page. All five were valid. All counts are from the simulator.
+
+| Finding | Result on `e1c070c` | Now |
+| --- | --- | --- |
+| An edit of the plan calls written blocks unwritten | A write went in place. After a power loss before the first flush the old contents were gone | `Data`. The old contents stay |
+| The same for a joined item over a written block, and for a block of another file | Accepted | `Data` |
+| A false allocation generation alone | Refused at the commit already | The same |
+| One page, one byte at offset 4096 of a one-byte file | Refused, but the tail stayed cleared and the page used | Refused, no trace |
+| Failed reads during a preparation | 204 operations undone, 51 plans lost, summed over the three modes | 225 and 30. The 30 follow progress or a change |
+| Three blocks, inode count five instead of four, the last one punched | Published with a count of 3 for 2 blocks. The next lookup refused the inode | The group stops, nothing is published. A healthy file commits and recovers |
+| The same count only in the plan | Published | Only the plan is refused |
+| Ten leaves, 17 release slots | `Records` with 3 left and 5 needed, after changes. The plan was lost | Refused before any change. 21 slots pass |
+| Punch over 40 leaves | One chunk with 40 leaves, counted as none | 31 and 9 |
+| Truncate with 31 leaves and 127 bitmap blocks of data | Committed 129 bitmap blocks | `Steps` |
+
 ### Sensitivity
 
 Each of these 22 faults was put into a scratch copy, one at a time, and removed
@@ -308,27 +466,44 @@ again. Every one fails at least one test:
 
 | Fault | Failing tests, one named |
 | --- | --- |
-| Conversion takes a new allocation generation, or keeps the old data generation | 16 and 19, `b_unwritten_conversion` |
-| Overwrite in place | 24, `a_inline_to_tree_by_copy_on_write` |
-| Old blocks are not released | 20, `a_inline_to_tree_by_copy_on_write` |
-| The tail is not cleared before growth, or bytes past the size are kept | 10 and 9, `d_sparse_large_file` |
-| The rest of a block comes from unwritten storage | 10, `b_unwritten_conversion` |
-| A conversion needs no evidence | 19, `b_unwritten_conversion` |
+| Conversion takes a new allocation generation, or keeps the old data generation | 18 and 24, `b_unwritten_conversion` |
+| Overwrite in place | 34, `a_inline_to_tree_by_copy_on_write` |
+| Old blocks are not released | 30, `a_inline_to_tree_by_copy_on_write` |
+| The tail is not cleared before growth, or bytes past the size are kept | 14 and 12, `d_sparse_large_file` |
+| The rest of a block comes from unwritten storage | 11, `b_unwritten_conversion` |
+| A conversion needs no evidence | 24, `b_unwritten_conversion` |
 | A block taken from a live tree is not judged | 1, `damage_is_found_behind_the_changes_of_a_plan` |
 | Records of moved extents are ignored | 4, `a_moved_extent_keeps_its_committed_owner` |
-| Queries merge across a physical gap, or across states | 18 and 16, `e_query_stops_at_each_border` for the second |
-| Queries do not merge | 15, `e_query_merges_across_items_and_leaves` |
+| Queries merge across a physical gap, or across states | 23 and 18, `e_query_stops_at_each_border` for the second |
+| Queries do not merge | 19, `e_query_merges_across_items_and_leaves` |
 | Queries have no leaf limit | 2, `e_query_limit_with_planted_leaves` |
-| Queries do not look at the leaf before | 23, `e_query_through_nested_gaps` |
-| Items join on disk with different generations | 11, `neighbors_join_within_one_transaction` |
+| Queries do not look at the leaf before | 31, `e_query_through_nested_gaps` |
+| Items join on disk with different generations | 15, `neighbors_join_within_one_transaction` |
 | Digests are not checked | 1, `a_damaged_file_block_fails_alone` |
-| The sequence stays after a change | 1, `several_operations_in_one_plan` |
+| The sequence stays after a change | 2, `several_operations_in_one_plan` |
 | New tree blocks are not charged | 5, `a_nearly_full_group_overwrites_and_deletes` |
-| Zeroed blocks stay in the data set | 2, `repeated_changes_in_one_plan` |
+| Zeroed blocks stay in the data set | 3, `repeated_changes_in_one_plan` |
 | Bitmap blocks are not counted | 2, `chunks_stay_within_their_budget` |
-| An item from an earlier leaf is not found by a write | 4, `trees_of_any_legal_shape_plain` |
+| An item from an earlier leaf is not found by a write | 8, `trees_of_any_legal_shape_plain` |
 
-The cost and crash tests were left out of these runs.
+The cost and crash tests were left out of these runs. The counts are from the corrected
+core, except that of the moved extents, which was not repeated.
+
+The corrections of PR #49 were tried in the same way, with one fault for each check:
+
+| Area | Faults | Found by |
+| --- | --- | --- |
+| Evidence | The plan's claim is enough. State, generation or place not compared. One item backs a whole claim. A record of a move is ignored, or backs more than its own blocks. Damage found on the way does not stop the group | All 8, by tests in [evidence](../platform/simulator/tests/format2_files/evidence.rs) |
+| Undo | None at all. The new tail page stays, the old tail bytes, the older images are not restored or saved too late. A preparation merges. Copies may be overwritten by new images | All 7, by `refusals_*` |
+| Block count | Not checked after a contraction, for a tree that stays, or at the end | 3 of 4 |
+| Slots of a truncate | Runs always joined, tree blocks between them forgotten, last leaf, contraction, promotion or the plan's last release not counted, no check at all | All 7, by the two slot tests |
+| Leaves and bitmap blocks | Retired leaves forgotten, older images or moved ones not marked, own bits not counted ahead, contracted leaf not counted, each limit too high, a truncate that merges | All 9, by tests in [bounds](../platform/simulator/tests/format2_files/bounds.rs) |
+| View | The view of an answer is ignored | `answers_belong_to_their_view` |
+
+One fault is not found: no count check when the mapping was in the inode before and stays
+there. Each operation starts with a lookup that makes the same exact check, so the second
+one cannot fail there. It is kept as a guard. Nine other faults passed at first. They led
+to four new tests, three new cases and the removal of a needless copy.
 
 ## Costs
 
@@ -348,10 +523,16 @@ stand.
 | 1 MiB preallocation | 4, 5 | 8, 9 | 0 | 3, 5 with a leaf split | 0 | 4, 6 |
 | 4 KiB zero | 4 | 8 | 0 | 3 | 0 | 4 |
 | 4 KiB punch | 4 | 7 | 0 | 3 | 0 | 4 |
-| Truncate by 256 blocks | 8 | 10 | 0 | 3 | 0 | 4 |
+| Truncate by 256 blocks | 10 | 12 | 0 | 3 | 0 | 4 |
 | Query | 3 | 4 | 0 | | | |
 | Read 4 KiB | 3 | 5 | 1 | | | |
 | Read 256 KiB | 3 | 68 | 64 | | | |
+
+The corrections of PR #49 cost reads only in the truncate: two more, for the path to the
+last item that stays. All other rows are unchanged. A conversion pays for the search for
+evidence only if the same plan has changed the file's tree or its inode before. That is
+the walk to the committed inode and one path of the committed tree, two if the block lies in
+a gap.
 
 A commit with data has two flushes in the two-flush order and one in the
 data-check order. One without data has one flush in both. Device writes include the
@@ -390,6 +571,10 @@ On a damaged group it edits records, bitmap and mapping blocks and usually seals
 them again. Then queries end within their bound, each answer covers its offset
 and continues, and a refused operation writes nothing.
 
+Runs of `format2_tree_walk` with other seeds found one mistake in that target, not in the
+core: it can look up the name `.` and then expected the parent. The unchanged core gives
+the same correct answer, the directory itself. The target now expects that.
+
 ## Points for review
 
 1. A truncate of more than one step is refused with its counts. It does not free a
@@ -403,6 +588,19 @@ and continues, and a refused operation writes nothing.
 6. A file block that fails its digest or its read does not stop the group.
 7. A mapped block that an open plan has allocated counts as damage of the
    bitmap if the claim is older than the plan.
+
+**Approved in the review of PR #49:** 1, with a wait for META2c.4. 2, where the other
+intents can show allocated ranges behind the size. 3. 4, which returns the bytes done. 5,
+for a truncate that changes nothing. 6. Confirmed contradictions between the committed
+state and its bitmap stop the group, as in 7.
+
+New in the corrections and open for review:
+
+8. A truncate can leave its right edge sparse.
+9. In trees of 7 or 8 levels a call can be refused if two items of another writer pass
+   the ends of their full leaves ([budgets](#budgets)).
+10. `convert_extent` refuses what the committed state does not back, also for callers
+    that build plans by hand.
 
 ## Open
 
@@ -420,14 +618,14 @@ and continues, and a refused operation writes nothing.
 | --- | --- |
 | `cargo fmt --check`, workspace and fuzz | Pass |
 | Clippy with `-D warnings`, workspace and fuzz, CI toolchain 1.100.0 | Pass |
-| `cargo test --workspace --locked`, debug | 626 passed, 0 failed, 35 ignored. The ignored tests need `/dev/fuse`, host tools or a large disposable image |
-| Release: codecs, journal, trees, names, files | 77, 78, 90, 75 and 48 passed |
-| i686 in release, the same | 77, 78, 90, 75 and 48 passed |
+| `cargo test --workspace --locked`, debug | 650 passed, 0 failed, 35 ignored. The ignored tests need `/dev/fuse`, host tools or a large disposable image |
+| Release: codecs, journal, trees, names, files | 77, 78, 90, 75 and 72 passed |
+| i686 in release, the same | 77, 78, 90, 75 and 72 passed |
 | Core without default features, three no-OS builds, API docs with `-D warnings` | Pass |
 | Comparison of the 71 dumped blocks | Pass |
-| All 18 fuzz targets, 4,096 runs with the CI flags | Pass |
+| All 18 fuzz targets, 4,096 runs with the CI flags | Pass. `format2_tree_walk` also with three more seeds, after the [correction of the target](#fuzzing) |
 
 Not run here: the mounted, fstests and performance suites, because nothing in
 their paths changed. CI runs its mounted and performance jobs. The new tests
-lengthen two jobs, so the time limits of `core` and `fuzz` rise from 15 to 20
-minutes.
+lengthen two jobs, so the time limits of `core` and `fuzz` are 20 minutes instead of
+15.
