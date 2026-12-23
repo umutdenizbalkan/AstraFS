@@ -386,6 +386,8 @@ where
     /// is done so far is a result, and a cut for more than that could not be
     /// undone.
     advanced: bool,
+    /// Steps that the call may still take, whatever they are for.
+    steps: usize,
     /// What the last step that was asked for could need at most, with all that the
     /// call had changed: images, mapping leaves and bitmap blocks.
     needs: (usize, usize, usize),
@@ -1459,6 +1461,11 @@ where
             if place.item.is_none_or(|i| i.state != State::Written) {
                 return Ok(false);
             }
+            // Without a step left the last block and the size stay as they are for
+            // the next call. Only a preallocation can have used them all.
+            if !self.take_step() {
+                return Err(self.full());
+            }
             match self.fill(at, at + 1, fill)? {
                 Step::Done(done) if done == at => {}
                 Step::Done(_) => return Ok(true),
@@ -1508,8 +1515,16 @@ where
         })
     }
 
-    /// Repeat steps from block `a` to `b`. Returns where they ended. Stops at
-    /// the first refusal and gives it back with the position.
+    /// One step less for the rest of the call. Returns whether there was one.
+    const fn take_step(&mut self) -> bool {
+        let left = self.steps > 0;
+        self.steps -= left as usize;
+        left
+    }
+
+    /// Repeat steps from block `a` to `b`, as many as the call has left. Returns
+    /// where they ended. Stops at the first refusal and gives it back with the
+    /// position.
     fn run(
         &mut self,
         a: u64,
@@ -1517,10 +1532,7 @@ where
         mut step: impl FnMut(&mut Self, u64) -> Outcome<Step, D>,
     ) -> (u64, Outcome<(), D>) {
         let mut at = a;
-        for _ in 0..STEPS {
-            if at >= b {
-                break;
-            }
+        while at < b && self.take_step() {
             match step(self, at) {
                 Ok(Step::Done(next)) => {
                     self.advanced |= next > at;
@@ -2039,6 +2051,7 @@ where
             prepares: false,
             tail: None,
             advanced: false,
+            steps: STEPS,
             needs: (0, 0, 0),
             goal: 0,
             changed: false,
