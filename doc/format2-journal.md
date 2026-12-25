@@ -234,8 +234,8 @@ images.
   nothing was written or flushed and that no byte changed. A stop in phase 2
   is counted apart, and none occurs in this table.
 - *Stale home* means that a checkpointed home kept an older valid version.
-  Recovery never reads such homes. Only a check across blocks (META2c's
-  FSCK) can find it.
+  Recovery never reads such homes. Only a check across blocks can find it:
+  [FSCK](format2-fsck.md#stale-homes).
 - *Damaged home* means that the next read of that home fails its checks.
 - No ring or tail fault left a wrong home, unless the write itself landed
   on one.
@@ -520,6 +520,7 @@ inputs reach that branch 8 times. CI runs 4,096 inputs with seed 13.
 [META2c.3](format2-mappings.md) real file data in both commit orders.
 [META2c.1](format2-trees.md) adds tree walks and allocation. It also lets a
 metadata error found by a reader stop the writer, which `is_stopped` now
-reports. The rest of META2c: FSCK across blocks, the Linux mount, and the crash
-matrix with transactions from real tree code. INTEGRITY1: timing and the
-default. The [freeze conditions](format1.md#implementation-plan) list what remains.
+reports. [META2c.5](format2-fsck.md) checks across blocks. The rest of META2c:
+the Linux mount, and the crash matrix with transactions from real tree code.
+INTEGRITY1: timing and the default. The [freeze
+conditions](format1.md#implementation-plan) list what remains.

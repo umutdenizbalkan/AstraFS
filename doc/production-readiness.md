@@ -20,27 +20,28 @@ track](roadmap.md#mainline-track) adds the [kernel entry gates](#mainline-entry)
   limits](harden5.md#recovery-admission). Extend testing beyond these
   fixtures and address concurrent backing changes before marking this complete.
 - [ ] Bound the parsing of every new on-disk structure. Each structure in
-  [format 2](format1.md#untrusted-images) needs its listed decoder checks,
-  a fuzz target, golden images and FSCK cases before an image in that
-  format is accepted from untrusted media. Corrupt input must return an
-  error without a panic, a hang, unbounded allocation or out-of-bounds
-  access. Probe must refuse `J * N` above 65,536 before replay
-  ([recovery bounds](format1.md#recovery-bounds)), and unsupported feature
-  and digest algorithm combinations ([feature flags](format1.md#feature-flags)).
-  Tail slots must be checked for state, floor bound and pair rules before
-  the ring is read ([selecting a tail](format1.md#selecting-a-tail)).
-  META2a adds [provisional decoders](format2-codecs.md) for single blocks
-  and the two header copies, with typed errors, golden blocks and nine
-  short fuzz targets. META2b's simulator [recovery](format2-journal.md)
-  uses them and checks the ring limit before journal I/O, with one more fuzz
-  target. META2c.1 adds bounded [tree walks](format2-trees.md) with typed
-  errors and a fuzz target. META2c.2 adds [checks between
-  trees](format2-namespace.md#operations) and bounded parent walks to it, and
-  META2c.3 [bounded mapping queries](format2-mappings.md#mapping-query) with a
-  second fuzz target. META2c.4 checks [orphan records](format2-orphans.md#checks-between-records)
-  against their inodes, with a third one. No
-  probe or mount uses them. FSCK cases, golden images
-  of whole volumes and the freeze remain open, so this gate stays open.
+  [format 2](format1.md#untrusted-images) needs its listed decoder checks, a
+  fuzz target, golden images and FSCK cases before an image in that format is
+  accepted from untrusted media. Corrupt input must return an error without a
+  panic, a hang, unbounded allocation or out-of-bounds access. Probe must
+  refuse `J * N` above 65,536 before replay ([recovery
+  bounds](format1.md#recovery-bounds)), and unsupported feature and digest
+  algorithm combinations ([feature flags](format1.md#feature-flags)). Tail
+  slots must be checked for state, floor bound and pair rules before the ring
+  is read ([selecting a tail](format1.md#selecting-a-tail)). META2a adds
+  [provisional decoders](format2-codecs.md) for single blocks and the two
+  header copies, with typed errors, golden blocks and nine short fuzz targets.
+  META2b's simulator [recovery](format2-journal.md) uses them and checks the
+  ring limit before journal I/O, with one more fuzz target. META2c.1 adds
+  bounded [tree walks](format2-trees.md) with typed errors and a fuzz target.
+  META2c.2 adds [checks between trees](format2-namespace.md#operations) and
+  bounded parent walks to it, and META2c.3 [bounded mapping
+  queries](format2-mappings.md#mapping-query) with a second fuzz target.
+  META2c.4 checks [orphan records](format2-orphans.md#checks-between-records)
+  against their inodes, with a third one. No mount uses them. META2c.5 opens
+  whole images offline with a [checker](format2-fsck.md) that has bounded
+  reads and memory, a damage case for each rule, golden images and a fuzz
+  target. A mount and the freeze remain open, so this gate stays open.
 - [ ] Demonstrate atomic publication, restart and safe block reuse for
   multi-page metadata and incremental transactions. [CORE8](core8.md#verification)
   covers bounded full snapshots in the simulator and Linux image tests.

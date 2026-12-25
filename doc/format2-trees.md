@@ -22,7 +22,7 @@ results are bounded simulator runs, not a proof, and nothing was timed.
 | META2c.2 | Inode and directory changes, split and merge, names, parents | [Done in the simulator](format2-namespace.md) |
 | META2c.3 | File mappings, copy on write, unwritten blocks, tails, merging queries | [Done in the simulator](format2-mappings.md) |
 | META2c.4 | Orphans, multi-step truncate, reclamation | [Done in the simulator](format2-orphans.md) |
-| META2c.5 | Format 2 FSCK, ownership, whole-volume golden images | Open |
+| META2c.5 | Format 2 FSCK, ownership, summary repair, whole-volume golden images | [Done offline](format2-fsck.md) |
 | META2c.6 | The META2b crash matrix and costs with real trees | Open |
 | META2c.7 | Opt-in Linux mount without the fixed tables | Open |
 
@@ -159,7 +159,7 @@ cursor. A traversal reserves nothing else.
   damage.
 - The mapping cursor also refuses extents that overlap across leaves.
 - **Not checked:** other subtrees of a lookup, bitmap ownership, counters
-  and references between trees. FSCK (META2c.5) owns these.
+  and references between trees. [FSCK](format2-fsck.md) checks these.
 
 ## Allocation
 
@@ -273,8 +273,9 @@ is read-only:
   that it installs. An entry of any other bitmap block stays as it is, even
   when its summary block is rewritten for a neighbor. If the summary block
   fails its own checks, the rewrite rebuilds all of its entries, as before.
-- Explicit repair of untouched entries belongs to the offline format 2 FSCK
-  in META2c.5, with a preview by default and an explicit apply.
+- Explicit repair of untouched entries belongs to the offline
+  [format 2 FSCK](format2-fsck.md#summary-repair), with a preview by default and an
+  explicit apply.
 
 `untouched_entries_stay_wrong` in
 [allocate.rs](../platform/simulator/tests/format2_trees/allocate.rs) shows
@@ -421,7 +422,8 @@ parent walks](format2-namespace.md#fuzzing).
 
 ## Open points
 
-- Offline repair of untouched summary entries, in META2c.5.
+- Offline repair of untouched summary entries, [done in
+  META2c.5](format2-fsck.md#summary-repair).
 - The shares of the reserve, once later stages supply needs.
 - A caller cannot give back a single fresh block. Only an abort does. The
   [tree engine](format2-namespace.md#changing-a-tree) of META2c.2 can.

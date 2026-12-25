@@ -2697,6 +2697,12 @@ it checks:
 - bitmap rebuild from ownership, only when every tree validates;
 - offline orphan reclamation.
 
+**State on 2026-12-25.** [META2c.5](format2-fsck.md) implements the check with
+all of its points, and the rebuild of summaries. The free count is reported
+and stays, because it is advisory and the anchor is not derived data. Header
+repair, replay, the free count, the bitmap rebuild and orphan reclamation have
+entries in the [checklist](TODO.md).
+
 Rebuilding damaged trees from typed blocks, reconnecting unreachable
 inodes and detaching damaged data are later work. The envelope's type,
 owner and generation fields make that salvage possible.
@@ -3735,14 +3741,16 @@ tests. No stage changes the default format until its guardrails pass.
    [record](format2-journal.md) gives the results, the behavior after
    journal damage and the points for review.
 3. **META2c: trees and data.** Inode, directory, mapping and orphan trees
-   loaded on demand. Copy on write, unwritten blocks and the merging
-   mapping query. FSCK for format 2. Linux mount behind an option. Remove
-   the fixed tables on that path. Check the deterministic limits in both
-   orders. The work has seven parts. The first three,
-   [traversal and allocation](format2-trees.md),
-   [inode and directory trees](format2-namespace.md) and
-   [file mappings](format2-mappings.md), run in the simulator. They have no
-   orphans, no FSCK and no mount.
+   loaded on demand. Copy on write, unwritten blocks and the merging mapping
+   query. FSCK for format 2. Linux mount behind an option. Remove the fixed
+   tables on that path. Check the deterministic limits in both orders. The
+   work has seven parts. The first four, [traversal and
+   allocation](format2-trees.md), [inode and directory
+   trees](format2-namespace.md), [file mappings](format2-mappings.md) and
+   [orphans](format2-orphans.md), run in the simulator. The fifth is the
+   [offline check](format2-fsck.md) with golden images. Next come the crash
+   matrix with real operations (META2c.6) and the mount (META2c.7), in this
+   order.
 4. **INTEGRITY1.** Digests and binding on the Linux path, verification on
    read, `check --data`, damage reporting, the integrity flag and
    `mkfs --no-integrity`. Implement XXH64 in safe Rust, usable without

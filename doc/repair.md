@@ -6,6 +6,10 @@ copy of a disposable test image. Stop all mounts and other writers first.
 one action by default. Adding a final `--apply` changes the supplied file
 **in place**. The command does not create a backup or choose a new path.
 
+The actions below are for the formats that `mkfs` writes. For the provisional
+format 2 there is one other action, `repair COPY --summaries`, which rewrites
+[summary blocks](format2-fsck.md#summary-repair) and nothing else.
+
 ## Try a header repair
 
 Run from the repository root on Linux with procfs and stable Rust. This

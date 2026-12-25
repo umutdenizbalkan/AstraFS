@@ -7,14 +7,15 @@ the [view, claims and allocator](format2-trees.md) of META2c.1 and commit
 through [journal 5](format2-journal.md). Everything runs in the simulator. No
 mount, CLI, probe or default uses it, and the layout is unchanged.
 
-**Limits first.** Files stay empty in this part: no operation writes, truncates
-or frees file data. [META2c.3](format2-mappings.md) adds that. The last name of an open file, or of a file with blocks, was refused
-in this part. [META2c.4](format2-orphans.md) keeps such a file as an orphan. There is no format 2 FSCK, no mount and no
-operation across groups. The [Q6 and Q7 outcomes](format2-journal.md#journal-damage) apply unchanged. The figures
-below are older than the [tail change of 2026-12-25](q6-q7-outcome.md): a checkpoint now
-writes two blocks more, and a commit the same. META1, META2, the
-rest of META2c and the freeze stay open. The results are bounded simulator
-runs, not a proof, and nothing was timed.
+**Limits first.** Files stay empty in this part: no operation writes, truncates or frees
+file data. [META2c.3](format2-mappings.md) adds that. The last name of an open file, or
+of a file with blocks, was refused in this part. [META2c.4](format2-orphans.md) keeps
+such a file as an orphan. [META2c.5](format2-fsck.md) adds an offline check. There is no
+mount and no operation across groups. The [Q6 and Q7
+outcomes](format2-journal.md#journal-damage) apply unchanged. The figures below are
+older than the [tail change of 2026-12-25](q6-q7-outcome.md): a checkpoint now writes
+two blocks more, and a commit the same. META1, META2, the rest of META2c and the freeze
+stay open. The results are bounded simulator runs, not a proof, and nothing was timed.
 
 ## Code
 
@@ -183,7 +184,7 @@ one of at most 24 blocks. **Limit:** a wrong counter of a larger tree can need
 several operations in one plan to show. If the caller has also staged blocks
 itself, and the bounded count finds nothing wrong, the operation fails and the
 plan has to be dropped, but the group goes on. The next plan without own edits
-stops it. Recounting everything is FSCK's work.
+stops it. Recounting everything is [FSCK](format2-fsck.md)'s work.
 
 ## Budgets
 
@@ -519,7 +520,8 @@ Given on 2026-12-22 in the first review of PR #48:
   operations [take 14 KiB](format2-mappings.md#memory).
 - The [limit](#operations) for counters of large trees beside the caller's own
   edits.
-- META2c.5: FSCK, which recounts links, sizes, parents and buckets.
+- META2c.5: [FSCK](format2-fsck.md), which recounts links, sizes, parents and buckets.
+  Done.
 - META2c.6: the full crash matrix with real operations.
 - Operations across groups, permissions and hard links between groups.
 

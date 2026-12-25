@@ -156,22 +156,23 @@ shutdown identifies the journal phase and warns about ambiguous commits.
 [HARDEN1](hardening.md) covers image admission and partial persistence.
 
 The [mainline track](roadmap.md#mainline-track) has its [fstests
-baseline](fstests1.md). The FORMAT1 implementation stages have begun:
-META2a's [provisional codecs](format2-codecs.md) encode and decode format 2
-blocks, and META2b adds a [formatter and journal 5](format2-journal.md) in
-the simulator. META2c.1 adds [tree traversal and group
-allocation](format2-trees.md), META2c.2 [inode and directory
-trees](format2-namespace.md) that grow and shrink, META2c.3 [file
-contents and mappings](format2-mappings.md), and META2c.4 [orphans, long
-truncates and reclamation](format2-orphans.md). Nothing mounts format 2, and known
-journal damage cases stay open. The owner accepted the
-[checksum coverage](format1.md#checksum-coverage) correction and
-[amendment A1](format1.md#a1-review-follow-up) before this stage began.
-The [production roadmap](roadmap.md#production-roadmap)
-separates the disposable USB trial from long-duration and physical
-power-loss qualification.
-See the [work checklist](TODO.md) for milestone scopes and the
-[production readiness checklist](production-readiness.md) for open gates.
+baseline](fstests1.md). The FORMAT1 implementation stages have begun: META2a's
+[provisional codecs](format2-codecs.md) encode and decode format 2 blocks, and
+META2b adds a [formatter and journal 5](format2-journal.md) in the simulator.
+META2c.1 adds [tree traversal and group allocation](format2-trees.md),
+META2c.2 [inode and directory trees](format2-namespace.md) that grow and
+shrink, META2c.3 [file contents and mappings](format2-mappings.md), and
+META2c.4 [orphans, long truncates and reclamation](format2-orphans.md).
+META2c.5 [checks whole volumes](format2-fsck.md) offline, from the same
+commands as the older formats, and stores ten golden images. Nothing mounts
+format 2, and the newest acknowledged transaction can be lost to [journal
+damage](q6-q7-outcome.md#policy). The owner accepted the [checksum
+coverage](format1.md#checksum-coverage) correction and [amendment
+A1](format1.md#a1-review-follow-up) before this stage began. The [production
+roadmap](roadmap.md#production-roadmap) separates the disposable USB trial
+from long-duration and physical power-loss qualification. See the [work
+checklist](TODO.md) for milestone scopes and the [production readiness
+checklist](production-readiness.md) for open gates.
 
 ## Licensing and contributions
 
@@ -243,6 +244,9 @@ cargo test --workspace
 - [Format 2 orphans](format2-orphans.md) record META2c.4: the states of an
   unlinked or shortened file, open references, long truncates, the reclaimer,
   their budgets, near-full groups, tests, costs and the points for review.
+- [Format 2 FSCK](format2-fsck.md) records META2c.5: the rules of the offline
+  checker with a test for each, its memory, the summary repair, the golden
+  images and the stack ceilings.
 - [Format 2 restart model](format1-model.md) gives the assumptions,
   transitions, results and counterexamples of the small state model behind
   the replay rules of amendment A1, and its extension to the decided rules
@@ -281,7 +285,10 @@ Then it runs two balanced smoke pairs and checks their pair coverage.
 It checks the syntax and source headers of the [fstests harness](fstests1.md#harness-design),
 which needs root and does not run in CI. It compares every block the
 [format 2 codec](format2-codecs.md) tests write with an
-[independent Python encoder](../tools/format2_vectors.py).
+[independent Python encoder](../tools/format2_vectors.py). It unpacks the
+[golden images](format2-fsck.md#golden-images) with [another
+script](../tools/format2_golden.py), and fails if the measured
+[stacks of format 2](format2-fsck.md#stack-ceilings) grow.
 These checks run on pull requests and pushes to main.
 
 ```sh
@@ -309,7 +316,7 @@ keeps nightly instrumentation separate.
 | --- | --- | --- |
 | `core/` | device, checksum, header, volume, allocator, btree, inode, directory, file extents, transaction, journal, recovery, header repair, file operations, paged catalog, incremental updates, shared positional reads, storage groups, offline diagnosis and repair; [provisional format 2 codecs](format2-codecs.md) | [format 2](format1.md): dynamic metadata, data digests, POSIX attributes; later snapshots |
 | `platform/` | simulator, Linux file images, FUSE read workers, parallel group writers, [performance experiments](../platform/linux/examples/perf/main.rs), [read handoff comparison](../platform/linux/examples/read1/main.rs) | yarm |
-| `fuzz/` | header, compact and paged catalogs, recovery, incremental publication, grouped repair, format 2 codecs, tree walks and names | broader metadata graphs |
+| `fuzz/` | header, compact and paged catalogs, recovery, incremental publication, grouped repair, format 2 codecs, tree walks, names, files, orphans and whole-volume checks | broader metadata graphs |
 | Management | [Unified image CLI](../platform/linux/src/cli.rs), `astrafs-linux` compatibility and [Linux helpers](management.md#compatibility-gate) | device and boot qualification |
 | `tests/` | File, metadata, tree, allocator, crash, corruption, group isolation and concurrent reader and writer tests | sustained pressure and cancellation |
 

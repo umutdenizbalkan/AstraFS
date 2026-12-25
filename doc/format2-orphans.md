@@ -190,7 +190,7 @@ a plan ends that plan, and a failed read decides neither.
 **What this cannot see.** An inode with links 0 that no operation meets, a wrong count of
 blocks in a file that stays, a block with two owners, and a leaf of records that the
 bitmap calls free while it only changes in place. A scan of the whole volume finds
-them, which is META2c.5.
+them, which is [META2c.5](format2-fsck.md).
 
 ## Recovery and read-only mounts
 
@@ -448,8 +448,9 @@ not in this stage.
 - No name for an `O_TMPFILE` inode.
 - Extended attributes do not exist yet. Their blocks must join the removal.
 - A crash loses the unlinked files that were in use. Every file system does.
-- Whole-volume ownership, a count of all links and orphans that nobody can reach through a
-  record are META2c.5. The full crash matrix is META2c.6. The stack is AFS-KCORE1.
+- Whole-volume ownership, a count of all links and orphans that nobody can reach through
+  a record are [META2c.5](format2-fsck.md). The full crash matrix is META2c.6. The stack
+  is AFS-KCORE1.
 
 ## For the owner to decide
 

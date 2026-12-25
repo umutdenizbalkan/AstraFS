@@ -7,16 +7,17 @@ extent trees and inodes change through the [allocator](format2-trees.md), the
 5](format2-journal.md) of the parts before. Everything runs in the simulator.
 No mount, CLI, probe or default uses it, and the layout is unchanged.
 
-**Limits first.** A truncate that needs more than one transaction was refused
-in this part, and so was the last unlink of a file with blocks. [META2c.4](format2-orphans.md)
+**Limits first.** A truncate that needs more than one transaction was refused in this
+part, and so was the last unlink of a file with blocks. [META2c.4](format2-orphans.md)
 adds both. Where this page says `Steps`, the truncate now goes on in more transactions,
-and the count that led to it is the same. There is no format 2 FSCK, no mount, no background writeback and no
-operation across groups. NOCOW, hybrid data images, snapshots, reflinks and
-delayed allocation are not part of this. The [Q6 and Q7 outcomes](format2-journal.md#journal-damage) apply unchanged. The figures
+and the count that led to it is the same. [META2c.5](format2-fsck.md) adds an offline
+check. There is no mount, no background writeback and no operation across groups. NOCOW,
+hybrid data images, snapshots, reflinks and delayed allocation are not part of this. The
+[Q6 and Q7 outcomes](format2-journal.md#journal-damage) apply unchanged. The figures
 below are older than the [tail change of 2026-12-25](q6-q7-outcome.md): a checkpoint now
-writes two blocks more, and a commit the same. META1, META2, the
-rest of META2c, the default commit order and the freeze stay open. The results
-are bounded simulator runs, not a proof. Nothing was timed.
+writes two blocks more, and a commit the same. META1, META2, the rest of META2c, the
+default commit order and the freeze stay open. The results are bounded simulator runs,
+not a proof. Nothing was timed.
 
 ## Code
 
@@ -231,7 +232,7 @@ own images. The commit reads nothing for it, so these stay open:
 
 | Not noticed at the commit | Belongs to |
 | --- | --- |
-| A mapping outside the plan's images names a block that the plan releases, or shares one with a staged mapping | META2c.5 |
+| A mapping outside the plan's images names a block that the plan releases, or shares one with a staged mapping | [META2c.5](format2-fsck.md) |
 | Two mappings from before the plan name one old block, also if both are staged and the plan does not touch that block | META2c.5 |
 | An old mapping that the plan never converted gets another place, allocation or state by hand | META2c.5. The old contents of the block are not touched |
 | A block that the plan has allocated for data and no mapping names. It is lost, not shared | META2c.5. The check could count it, but plans that only allocate are legal today |
@@ -285,7 +286,7 @@ stops. If it is right, or the mapping is too large to tell, only the plan is at 
 A plan without edits by hand keeps the count in step, so there the committed state is
 wrong at once. **Limit:** a wrong count in a
 tree that stays a tree is not noticed as long as it passes the minimum. The full
-recount is META2c.5.
+recount is [META2c.5](format2-fsck.md).
 
 ## Mapping query
 
@@ -1022,7 +1023,8 @@ scope, with the changed test of claims. The `core` job keeps `opt-level = 1`.
 - Stack: see [KCORE1](TODO.md). A kernel build needs less than this.
 - Each run in a hole takes a slot in the allocator's table until the plan ends. A
   small table shortens plans with many holes.
-- META2c.5: FSCK, which recounts blocks and owners of whole trees.
+- META2c.5: [FSCK](format2-fsck.md), which recounts blocks and owners of whole trees.
+  Done.
 - META2c.6: the full crash matrix with real operations.
 - Clearing of set-user-ID bits on a write belongs to the mount.
 

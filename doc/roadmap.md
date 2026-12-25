@@ -26,22 +26,22 @@ combined sparse mapping schedule in both cache modes. It found no
 production defect. Real hardware, sustained reclaim, forced teardown and
 physical power loss remain open.
 
-[AFS-FORMAT1](format1.md) specifies one versioned on-disk layout for
-dynamic metadata, file data outside the journal, per-block data digests and
-POSIX attributes. The owner recorded its [decisions](format1.md#decisions)
-on 2026-12-18 and accepted the coverage correction and amendment A1 on
-2026-12-21 ([A1 decisions](format1.md#a1-decisions)). The owner decided the damage
-policy Q6 and the tail fallback Q7 on 2026-12-25 ([record](q6-q7-outcome.md)).
-The format stays provisional until its
-[freeze conditions](format1.md#implementation-plan) hold.
-META2a's [provisional codecs](format2-codecs.md) now encode and decode its
-blocks without a mount path, and META2b runs its
-[formatter and journal](format2-journal.md) in the simulator. META2c.1 adds
-[tree traversal and allocation](format2-trees.md) there, META2c.2
-[inode and directory trees](format2-namespace.md), META2c.3
-[file contents and mappings](format2-mappings.md), and META2c.4
-[orphans and reclamation](format2-orphans.md). See the [mainline track](#mainline-track) for
-its place in the order.
+[AFS-FORMAT1](format1.md) specifies one versioned on-disk layout for dynamic
+metadata, file data outside the journal, per-block data digests and POSIX
+attributes. The owner recorded its [decisions](format1.md#decisions) on
+2026-12-18 and accepted the coverage correction and amendment A1 on 2026-12-21
+([A1 decisions](format1.md#a1-decisions)). The owner decided the damage policy
+Q6 and the tail fallback Q7 on 2026-12-25 ([record](q6-q7-outcome.md)). The
+format stays provisional until its [freeze
+conditions](format1.md#implementation-plan) hold. META2a's [provisional
+codecs](format2-codecs.md) now encode and decode its blocks without a mount
+path, and META2b runs its [formatter and journal](format2-journal.md) in the
+simulator. META2c.1 adds [tree traversal and allocation](format2-trees.md)
+there, META2c.2 [inode and directory trees](format2-namespace.md), META2c.3
+[file contents and mappings](format2-mappings.md), and META2c.4 [orphans and
+reclamation](format2-orphans.md). META2c.5 adds an [offline checker and golden
+images](format2-fsck.md). See the [mainline track](#mainline-track) for its
+place in the order.
 
 [AFS-TOOLS1 · #28](https://github.com/umutdenizbalkan/AstraFS/pull/28) adds the [unified image CLI](management.md). It shares the
 Linux operations with `astrafs-linux` and preserves the legacy command grammar.
@@ -54,28 +54,28 @@ changing publication, drain or sync boundaries.
 
 ## Production roadmap
 
-**AFS-LINUX2, the [FORMAT1](format1.md) specification and the
-[FSTESTS1 baseline](fstests1.md) are complete. The FORMAT1 implementation
-stages have begun: META2a's [provisional codecs](format2-codecs.md) are
-merged, and so are META2b's [formatter and journal 5](format2-journal.md).
-META2c.1 adds [tree traversal and group allocation](format2-trees.md),
-META2c.2 [inode and directory trees](format2-namespace.md), META2c.3
-[file contents and mappings](format2-mappings.md) and META2c.4
-[orphans and reclamation](format2-orphans.md).  The owner
-accepted the [checksum coverage correction](format1.md#checksum-coverage)
-and [amendment A1](format1.md#a1-review-follow-up) on 2026-12-21 and chose
-R2 and F1 ([A1 decisions](format1.md#a1-decisions)). Q6 and Q7 were decided on
-2026-12-25 and are implemented in the simulator: mirrored tails, a tail repair
-and gap evidence ([record](q6-q7-outcome.md)). The newest acknowledged
-transaction keeps an accepted window. Q8, retaining
-or rereading images in recovery, was decided on 2026-12-21: retention,
-which changes no layout.** The
-[mainline track](#mainline-track) sets the current order. The tables below
-show dependencies between the qualification milestones. META1, META2,
-INTEGRITY1 and POSIX1 now implement the FORMAT1 design. A device or
-performance milestone can wait for hardware while independent design work
-continues. Check off only the evidence actually obtained in the
-[work checklist](TODO.md).
+**AFS-LINUX2, the [FORMAT1](format1.md) specification and the [FSTESTS1
+baseline](fstests1.md) are complete. The FORMAT1 implementation stages have
+begun: META2a's [provisional codecs](format2-codecs.md) are merged, and so are
+META2b's [formatter and journal 5](format2-journal.md). META2c.1 adds [tree
+traversal and group allocation](format2-trees.md), META2c.2 [inode and
+directory trees](format2-namespace.md), META2c.3 [file contents and
+mappings](format2-mappings.md), META2c.4 [orphans and
+reclamation](format2-orphans.md) and META2c.5 an [offline checker with golden
+images](format2-fsck.md). META2c.6, the crash matrix with real operations, and
+META2c.7, an opt-in mount, follow in this order. The owner accepted the
+[checksum coverage correction](format1.md#checksum-coverage) and [amendment
+A1](format1.md#a1-review-follow-up) on 2026-12-21 and chose R2 and F1 ([A1
+decisions](format1.md#a1-decisions)). Q6 and Q7 were decided on 2026-12-25 and
+are implemented in the simulator: mirrored tails, a tail repair and gap
+evidence ([record](q6-q7-outcome.md)). The newest acknowledged transaction
+keeps an accepted window. Q8, retaining or rereading images in recovery, was
+decided on 2026-12-21: retention, which changes no layout.** The [mainline
+track](#mainline-track) sets the current order. The tables below show
+dependencies between the qualification milestones. META1, META2, INTEGRITY1
+and POSIX1 now implement the FORMAT1 design. A device or performance milestone
+can wait for hardware while independent design work continues. Check off only
+the evidence actually obtained in the [work checklist](TODO.md).
 
 ### Linux and removable media
 
