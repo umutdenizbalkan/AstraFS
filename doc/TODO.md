@@ -218,24 +218,30 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   the accepted window stays, and faults outside the scope carry no guarantee.
 - [x] Owner approval of items 1 to 4 of the META2c.4
   [decisions](format2-orphans.md#for-the-owner-to-decide), given on 2026-12-25.
-  Item 5, `linkat` for `O_TMPFILE`, stays open below.
+  Item 5, `linkat` for `O_TMPFILE`, was decided later that day, as below.
+- [x] Owner decisions of 2026-12-25 on the idle checkpoint, `linkat` for
+  `O_TMPFILE`, the Linux error for `Chunk` and the freeze,
+  [recorded](format1.md#decisions-of-2026-12-25). This records them only. Their
+  implementation has open entries below.
 - [ ] **AFS-FORMAT1 format frozen** — Q6 and Q7 are [decided](q6-q7-outcome.md)
-  and implemented, so two of the three
-  [freeze conditions](format1.md#implementation-plan) hold. What still blocks
-  the freeze:
+  and implemented, so two of the
+  [freeze conditions](format1.md#implementation-plan) hold. The owner
+  [decided](format1.md#decisions-of-2026-12-25) that the freeze comes no earlier
+  than META2c.6, META2c.7 and a tested POSIX1. What still blocks it:
   - the first condition, evidence for the layout: META2a's codecs and vectors,
     including the [tail
     vectors](format1-crc.md#epoch-and-install-floor-vectors), cover single
     blocks, and META2c.5's [golden images](format2-fsck.md#golden-images)
     whole volumes. The crash matrix of real metadata operations with the new
     tails (META2c.6) and a mount that uses the format (META2c.7) are open;
-  - points that the records want settled first: the
-    [refusal in trees of 8 levels](format2-mappings.md#the-largest-first-step)
-    and the Linux error for [`Chunk`](format2-mappings.md#operations);
-  - the owner's decision to freeze. It has to say whether the parts that no
-    code writes yet may still change: owners, modes and times (POSIX1),
-    xattrs and quotas (POSIX2), and
-    [hybrid images](format1.md#raw-hybrid-images-at-the-expected-cursor).
+  - POSIX1: owners, modes and times, implemented and tested;
+  - the owner's decision to freeze, after these.
+
+  Xattrs, quotas (POSIX2) and [hybrid
+  images](format1.md#raw-hybrid-images-at-the-expected-cursor) block nothing.
+  They may change behind their feature bits until their first use. Hybrid
+  images have [no bit yet](format1.md#decisions-of-2026-12-25). The refusal in
+  trees of 8 levels stays, and `Chunk` is `EIO`.
 - [ ] **AFS-KCORE1** — Make the core usable inside a kernel module.
   Support format 2 only, use fallible allocation everywhere, bound stack
   use and keep input paths free of panics. Settle the
@@ -536,8 +542,8 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   of a plan's records. The
   [proposal](format2-mappings.md#work-of-the-check-at-the-commit) compares four ways.
   Performance only, after META2c.7 shows how many records real plans have.
-- [ ] Review the refusal in trees of 8 levels again before the format freeze. It is
-  accepted provisionally, with 98 images for a chunk.
+- [x] Review the refusal in trees of 8 levels before the format freeze. The owner
+  [keeps it](format1.md#decisions-of-2026-12-25), with 98 images for a chunk.
 - [x] META2c.4: orphans, truncates of more than one transaction and reclamation in the
   simulator ([record](format2-orphans.md),
   [tests](../platform/simulator/tests/format2_orphans.rs)). Verifies the state machine of
@@ -546,15 +552,18 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   after a power loss at each of its barriers, near-full groups, and files beyond 4 GiB on
   32-bit targets. Excludes a mount and its worker, FSCK, the full crash matrix, names for
   `O_TMPFILE` inodes, extended attributes and operations across groups.
-- [ ] Give an `O_TMPFILE` inode a name. It needs [41 images](format2-orphans.md#open-references),
-  more than the limit of a link, so the owner has to decide with the system call.
+- [ ] Give an `O_TMPFILE` inode a name. It needs [41
+  images](format2-orphans.md#open-references), more than the 28 of a link. The
+  owner [granted](format1.md#decisions-of-2026-12-25) 41 for this call alone.
+  Add the budget with the system call.
 - [ ] Keep the decoded bitmap block between two releases of one plan. It takes [most of the
   processor time](format2-orphans.md#costs) of reclamation. Performance only.
 - [x] META2c.5: an offline [checker for format 2](format2-fsck.md) in the
   [core](../core/src/format2/fsck.rs), behind `astrafs check` and
   `fsck.astrafs`, selected by the header. Verifies each rule with a [damaged
   image](../platform/simulator/tests/format2_fsck/cases.rs), its exact
-  findings and [both exit codes](../platform/linux/tests/format2_check.rs),
+  findings and [both exit codes](../platform/linux/tests/format2_check.rs), the
+  [order of the status](format2-fsck.md#results) with too little memory,
   the checks that the earlier parts [left to
   it](format2-fsck.md#checks-that-earlier-records-left-to-this-milestone),
   bounded memory and reads, valid sparse trees, and agreement with the
@@ -577,13 +586,17 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   barriers. The checker of META2c.5 can judge each result. `format2_xattr`
   waits for POSIX2 and `format2_migrate` for migration.
 - [ ] META2c.7, after META2c.6: an opt-in Linux mount without the fixed tables, with
-  end-to-end tests. Choose the Linux error for
-  [`Chunk`](format2-mappings.md#operations) before the format freeze.
-  - [ ] **Open owner decision:** a checkpoint when a group is idle. It would
-    shorten the [accepted window](q6-q7-outcome.md#policy) in which the newest
-    acknowledged transaction rests on one copy. Without it an idle group stays
-    in the window until its next commit or checkpoint. The cost is 8 KiB more
-    and the flushes of a checkpoint for each idle period.
+  end-to-end tests.
+  - [ ] Return `EIO` for [`Chunk`](format2-mappings.md#operations), as
+    [decided](format1.md#decisions-of-2026-12-25).
+  - [ ] Keep `mkfs` from writing version 2 without an explicit experimental
+    option, until the freeze. No public command writes it today.
+  - [ ] Run one checkpoint in a group after 5 seconds idle, only if it has
+    live transactions ([decided](format1.md#decisions-of-2026-12-25)). Make
+    the interval configurable, and measure its writes and flushes. It shortens
+    the [accepted window](q6-q7-outcome.md#policy) in which the newest
+    acknowledged transaction rests on one copy. Until then an idle group stays
+    in the window until its next commit or checkpoint.
 - [x] **AFS-CORE4** — Implement [volatile inode records](../core/src/metadata.rs),
   nonzero 64-bit identities and B+ tree lookup. Evaluate fixed and variable
   records in the [metadata guide](metadata.md#representation-choices).

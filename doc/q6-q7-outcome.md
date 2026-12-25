@@ -23,6 +23,8 @@ It replaces the literal policy that no candidate of the paper met.
   checkpoint proves it. Its bytes then equal those of an interrupted commit,
   so nothing on the device can tell the two apart. On an idle group this
   window stays open until the next commit or checkpoint, however long that is.
+  META2c.7 will add a [checkpoint after 5 idle
+  seconds](format1.md#decisions-of-2026-12-25).
 - **Ordinary crashes** with honest flushes never cause a refusal.
 - **Outside the scope** there is no guarantee. Two lost blocks at once can
   lose acknowledged history in silence.

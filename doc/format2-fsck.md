@@ -56,10 +56,18 @@ The exit codes are [those of the legacy checker](fsck.md#results).
 | `degraded` | 1 | 4 | Only a redundant or derived block is wrong |
 | `replay_required` | 2 | 4 | The ring has transactions to install, or one to discard. The state after recovery is right |
 | `replay_required_degraded` | 3 | 4 | Both |
-| `corrupt` | 4 | 4 | Any other rule is broken, or a part was left out because of it |
 | `unsupported` | 8 | 8 | Unknown features or a hybrid image, and nothing worse |
-| `resource_limit` | 16 | 8 | Memory did not suffice and nothing worse was found |
+| `resource_limit` | 16 | 8 | Memory did not suffice, and no broken rule was found before that |
+| `corrupt` | 4 | 4 | Any other rule is broken, also if memory ran out |
 | `io_error` | 32 | 8 | A read failed. The partial report is not shown |
+
+**The worst finding decides,** in the order of the table up to `corrupt`: a broken rule outranks a
+shortage of memory, and a shortage outranks an unknown feature, a pending replay and
+damage to redundant blocks. The volume and each of its groups follow the same order, so
+one corrupt group makes the volume `corrupt` even if another group ran out of memory. The
+report keeps the `resource` finding and the `unchecked` part in every case. A
+shortage can hide damage that the check did not reach, so `resource_limit` says
+nothing about the rest.
 
 A line of the report names the rule, the group, and the block and the inode where they
 are known:
@@ -125,8 +133,8 @@ the lines, the two exit codes and that the file is unchanged.
 | `clean_flag` | A tail promises an exact free count, and it is not | degraded | clean flag |
 | `free_count` | The advisory count of the anchor is behind. A note, because an allocation does not log the anchor | none | free count behind |
 | `digest` | A file block fails its digest, only with `--data` | corrupt | file data; the same damage without `--data` as a control |
-| `unchecked` | A part was left out | never clean | each case with hidden parts |
-| `resource` | Memory did not suffice | `resource_limit` | `too_little_memory_is_never_clean` in [bounds.rs](../platform/simulator/tests/format2_fsck/bounds.rs) |
+| `unchecked` | A part was left out. Another finding gives the reason and the status | never clean | each case with hidden parts |
+| `resource` | Memory did not suffice | `resource_limit`, or `corrupt` with a broken rule | `too_little_memory_is_never_clean`, `damage_with_too_little_memory`, `a_corrupt_group_next_to_a_shortage` in [bounds.rs](../platform/simulator/tests/format2_fsck/bounds.rs) |
 
 Fields inside one block are checked by the codecs, and the
 [codec tests](format2-codecs.md) break each of those rules alone. Here such damage is one of
@@ -174,7 +182,8 @@ right one.
 
 ## Memory and work
 
-The caller owns all memory. A table that cannot grow ends with `resource_limit`.
+The caller owns all memory. A table that cannot grow ends the check of its
+group with a `resource` finding.
 
 | Part | Size | For the smallest ring, J = 512 |
 | --- | --- | --- |
@@ -187,9 +196,15 @@ The caller owns all memory. A table that cannot grow ends with `resource_limit`.
 
 Each group uses the same memory again, so the largest group decides. The need for inodes is
 exact: `too_little_memory_is_never_clean` tries every smaller table on every golden
-image. The Linux command takes its tables from the heap. A refused allocation gives
-`resource_limit`. **Not run:** a refused allocation in the real command. The
-status and its exit codes are tested through the core and the table above.
+image. The Linux command takes its tables from the heap. A refused allocation gives a `resource`
+finding. `refused_memory` shows it with both real commands, limited to 64 MiB, on a sparse
+image that claims 4 TiB: `resource_limit` for a sound journal, and `corrupt`, 4 and 4, for
+one whose epoch has no next value.
+
+`damage_with_too_little_memory` runs every [damaged image](#rules-and-their-tests) with
+smaller tables of inodes, owners, images and records. The status is `corrupt` exactly
+where a broken rule was met, and else `resource_limit`. A broken rule that
+a short check reports is in the full report too. The fuzz target asserts the same.
 
 | Blocks | Read |
 | --- | --- |

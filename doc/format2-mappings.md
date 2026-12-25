@@ -112,7 +112,7 @@ refuses any difference.
 | `TooLarge` | `EFBIG` |
 | `Damaged`, `Unread` | `EIO`, for this block. The group goes on |
 | `Pending` | None. The caller lets the [reclaimer](format2-orphans.md#operations-and-transactions) go on and tries again. It takes the place of `Steps` |
-| `Chunk` | None yet. The mount has to choose one before the [format freeze](#points-for-review) |
+| `Chunk` | `EIO`, [decided 2026-12-25](format1.md#decisions-of-2026-12-25) for the mount of META2c.7 |
 | `Inode` | As for [names](format2-namespace.md#operations) |
 
 **What the numbers of a refusal mean**
@@ -1013,6 +1013,12 @@ review named 7 and 8 levels for 9. Only 8 can happen.
 - 10 stays: conversions of plans built by hand follow the strict rules.
 - A further call for an item that passes the end of its leaf is acceptable.
 - The Linux error for `Chunk` belongs to META2c.7 and must be settled before the format freeze.
+
+**Decided 2026-12-25:** `Chunk` is `EIO`, and the refusal at 8 levels
+[stays](format1.md#decisions-of-2026-12-25).
+
+**Also from the third review:**
+
 - The owners of all blocks are for META2c.5, and less stack for AFS-KCORE1.
 
 **Decided in the fourth review of PR #49:** the corrections of the third are accepted within their

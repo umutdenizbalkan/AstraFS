@@ -1744,8 +1744,8 @@ which no tested mechanism met.
 Where the bytes are identical, no rule that reads only those bytes can keep
 ordinary power cuts usable and also keep acknowledged history. That is why the
 window stays. On an idle group it can last long. A checkpoint after an idle
-interval would close it. It is an open decision for META2c.7
-([risks](#risks)).
+interval would close it. The owner [chose one](#decisions-of-2026-12-25) for
+META2c.7, after 5 seconds. It is not implemented.
 
 A search past a gap supplies evidence for a refusal and never authority to
 replay across it: replay cannot verify the missing descriptor's chain or
@@ -2344,6 +2344,7 @@ bitmap blocks. These are bounds, not measurements.
 | Create, mknod, mkdir or inline symlink | 54 |
 | Long symlink | 56, plus one data block outside the log |
 | Link | 28 |
+| Name for an `O_TMPFILE` inode (`linkat`), [decided](#decisions-of-2026-12-25), not implemented | 41 |
 | Unlink or rmdir | 53 |
 | Rename that replaces a target in another directory | 81 |
 | Attribute change | 1 |
@@ -3311,6 +3312,31 @@ Q8, the choice between retaining and rereading images during recovery, was
 decided on 2026-12-21: retention ([recovery bounds](#recovery-bounds)). It
 changes no layout. META1, META2a and production readiness stay open.
 
+### Decisions of 2026-12-25
+
+The owner decided Q6 and Q7 that day ([record](q6-q7-outcome.md)) and then the
+points below. **The code for points 1 to 3 is not written yet.** The refusal at
+8 levels exists already, and no public command formats version 2 today.
+
+1. **Idle checkpoint: yes, in META2c.7.** The mount runs one checkpoint in a
+   group after 5 seconds without activity, and only if the group has live
+   transactions. The interval is configurable. META2c.7 measures the writes and
+   flushes this adds. It shortens the accepted window for the
+   [newest transaction](#journal-damage-after-acknowledgement) on an idle group
+   and changes no bytes on disk.
+2. **`linkat` for `O_TMPFILE`: 41 images.** The [budget](#budgets) comes with
+   the system call. An ordinary link keeps 28.
+3. **`Chunk` is `EIO` in the Linux mount.** The refusal in
+   [trees of 8 levels](format2-mappings.md#the-largest-first-step) stays, with 98
+   images for a chunk.
+4. **Freeze: no earlier than META2c.6, META2c.7 and a tested POSIX1.** Extended
+   attributes, quotas and hybrid images may change behind their
+   [feature bits](#feature-flags) until their first use. `XATTR` and `QUOTA`
+   have a bit. Hybrid images have none so far, so they need a new incompat bit
+   before their first use.
+5. **No public formatter by default.** Until the freeze, no public command
+   formats a version 2 volume without an explicit experimental option.
+
 ### Open review items
 
 The [checksum coverage](#checksum-coverage) correction of 2026-12-21
@@ -3722,11 +3748,13 @@ tests. No stage changes the default format until its guardrails pass.
    the freeze: they may be written and reviewed now, but a later review may
    still change the layout. The [codec notes](format2-codecs.md) map each
    structure to its tests and name the checks left to META2b and META2c.
-   The format freezes only when all three hold:
+   The format freezes only when all of these hold:
    - the codecs and golden vectors confirm the layout;
    - a reviewed mechanism meets the Q6 policy (met, 2026-12-25);
    - a tail-fallback policy is documented with restart evidence (Q7) (met,
-     2026-12-25).
+     2026-12-25);
+   - META2c.6, META2c.7 and a tested POSIX1 are done
+     ([decided 2026-12-25](#decisions-of-2026-12-25)).
 
    The [work checklist](TODO.md) lists what still blocks the freeze.
 2. **META2b: journal 5.** Ring commit in both orders, replay with
@@ -3785,17 +3813,17 @@ stable pages and verification before up-to-date folios
   cannot match their `fdatasync` cost per overwrite. Only `NOCOW`, which is
   reserved, would remove the commit.
 - **Data-check window.** With `DATA_CHECK`, an acknowledged transaction is
-  lost only while it is the newest in its group. Its new data must be
-  damaged before the group's next commit or checkpoint, and the system
-  must restart before either happens. Replay then discards it with every
-  operation that shared it, and reports the discard. Two-flush order would
-  return `EIO` on the damaged blocks instead. Once a valid descriptor
-  follows or a durable floor covers it, the transaction is safe against a
-  data failure: replay installs it and reports the damaged blocks. On an idle group the window can last until the next
-  `syncfs` or unmount, because no other checkpoint trigger fires. A
-  checkpoint after an idle interval would close it. That trigger is not
-  decided; META2b can measure its cost. The commit-order choice should
-  weigh this window.
+  lost only while it is the newest in its group. Its new data must be damaged
+  before the group's next commit or checkpoint, and the system must restart
+  before either happens. Replay then discards it with every operation that
+  shared it, and reports the discard. Two-flush order would return `EIO` on
+  the damaged blocks instead. Once a valid descriptor follows or a durable
+  floor covers it, the transaction is safe against a data failure: replay
+  installs it and reports the damaged blocks. On an idle group the window can
+  last until the next `syncfs` or unmount, because no other checkpoint trigger
+  fires. A checkpoint after an idle interval would close it. It is
+  [decided](#decisions-of-2026-12-25) for META2c.7, which measures its cost.
+  The commit-order choice should weigh this window.
 - **Fragmentation.** Random overwrites can leave one item per block.
   Large files then cost more metadata and lose sequential read speed until
   defragmentation exists.
@@ -3828,7 +3856,8 @@ stable pages and verification before up-to-date folios
 - **Journal damage after acknowledgement.** A damaged descriptor or image of
   the newest acknowledged transaction can lose that transaction until the next
   commit or checkpoint. On an idle group that can take long. A checkpoint
-  after an idle interval would shorten it, which META2c.7 decides. Damage to
+  after 5 idle seconds, [decided](#decisions-of-2026-12-25) for META2c.7, will
+  shorten it. Damage to
   an older transaction refuses, which costs availability
   ([policy](#journal-damage-after-acknowledgement)).
 - **Two lost blocks.** Faults outside the agreed scope, such as both copies of

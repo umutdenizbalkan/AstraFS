@@ -63,7 +63,10 @@ directory trees](format2-namespace.md), META2c.3 [file contents and
 mappings](format2-mappings.md), META2c.4 [orphans and
 reclamation](format2-orphans.md) and META2c.5 an [offline checker with golden
 images](format2-fsck.md). META2c.6, the crash matrix with real operations, and
-META2c.7, an opt-in mount, follow in this order. The owner accepted the
+META2c.7, an opt-in mount, follow in this order. The mount adds one checkpoint
+after 5 idle seconds and returns `EIO` for `Chunk`, and the freeze waits for
+both and for a tested POSIX1 ([decisions of
+2026-12-25](format1.md#decisions-of-2026-12-25)). The owner accepted the
 [checksum coverage correction](format1.md#checksum-coverage) and [amendment
 A1](format1.md#a1-review-follow-up) on 2026-12-21 and chose R2 and F1 ([A1
 decisions](format1.md#a1-decisions)). Q6 and Q7 were decided on 2026-12-25 and
@@ -243,7 +246,12 @@ These observations date from 2026-12-17.
    [Q6 policy](format1.md#journal-damage-after-acknowledgement) and the
    [tail fallback](format1.md#tail-fallback) were decided on 2026-12-25
    ([record](q6-q7-outcome.md)). The
-   [freeze conditions](format1.md#implementation-plan) name what remains.
+   [freeze conditions](format1.md#implementation-plan) name what remains: the
+   freeze comes no earlier than META2c.6, META2c.7 and a tested POSIX1. Until
+   then no public command formats a version 2 volume without an explicit
+   experimental option. Xattrs, quotas and hybrid images may change behind their
+   feature bits until first use
+   ([decided 2026-12-25](format1.md#decisions-of-2026-12-25)).
    - Verifies the recorded decisions now and the frozen layout after those
      conditions hold. Each implementation stage verifies its own
      crash matrix, fuzz targets, golden images and guardrails.
