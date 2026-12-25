@@ -504,7 +504,7 @@ mod tests {
         let tail = Tail {
             k: 1,
             c: u64::MAX - 2,
-            next: start + 65_533,
+            next: start + 65_531,
             chain: 0,
             flags: 0,
             epoch: 1,
@@ -514,7 +514,7 @@ mod tests {
         let mut records = [Record::default(); 4];
         // Distinct values, so that no two fields can be exchanged.
         let cases = [
-            (0, 0, 1, 2, 3, 4, u64::MAX - 1, start + 65_533),
+            (0, 0, 1, 2, 3, 4, u64::MAX - 1, start + 65_531),
             (1, 65_000, 250, 256, most, 255, u64::MAX, start + 65_000),
         ];
         for (q, first_image, images, data_count, first_damage, damage, sequence, position) in cases

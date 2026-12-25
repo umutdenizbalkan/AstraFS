@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 # Copyright 2026 Umut Deniz Balkan
 """Unpack the golden images of format 2 and check them without the Rust code.
