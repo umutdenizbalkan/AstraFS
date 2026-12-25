@@ -191,22 +191,19 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   lower bound for every mechanism. Verifies a scratch
   trace engine and arithmetic only. Excludes any mechanism choice, codec,
   code, CI, dependency or threshold change and any policy change.
-- [ ] **AFS-FORMAT1 Q6 mechanism and tail fallback (owner decision)** —
-  Decide the Q6 mechanism, the Q7 fallback policy and the
-  [owner decisions](q6-q7-decision.md#owner-decisions) the paper lists.
-  Unfinished until the owner chooses. The original scope follows. Evaluate
-  independent durable commit evidence against redundancy for
-  [journal damage after acknowledgement](format1.md#journal-damage-after-acknowledgement)
-  ([Q6](format1.md#open-review-items)), and settle the
-  [tail-fallback](format1.md#tail-fallback) policy (Q7). State the failure
-  assumptions and the write and flush order. Count false refusals on
-  ordinary crashes, which must stay zero. Bound the reads, and give byte and
-  flush budgets per commit, checkpoint and recovery. Cover tail fallback,
-  the stale-slot and torn-slot cases the model found, and repeated
-  recovery. A search past a gap may supply evidence for a refusal, never
-  authority to replay across it, and raw kind-2 payloads can resemble
-  descriptors. Check the result against restart traces. This item approves
-  no protocol and relaxes no guardrail; the owner decides the outcome.
+- [x] **AFS-FORMAT1 Q6 mechanism and tail fallback (owner decision)** —
+  Decided 2026-12-25: gap evidence, mirrored tails and a tail repair, under a
+  fault scope of one block between two completed recoveries
+  ([decision and evidence](q6-q7-outcome.md)). The newest acknowledged
+  transaction keeps an [accepted window](q6-q7-outcome.md#policy). Verified
+  before the code changed with the owner's model and with an
+  [independent model](../platform/simulator/tests/format2_restart_model.rs)
+  that adds `DATA_CHECK`, variable lengths, wrap and kernel crashes. Both show
+  that each part is necessary, and no violation or false refusal with all
+  three. Verifies a bounded abstract model only.
+- [ ] **AFS-FORMAT1 Q6 and Q7 implementation** — Write the decided mechanism
+  into the specification, the codecs, `mkfs`, recovery, writer, checkpoint,
+  fuzz targets and vectors, with tests of each counterexample on the real code.
 - [ ] **AFS-FORMAT1 format frozen** — Freeze format 2 only when all three
   hold: META2a's codecs and golden vectors confirm the layout, including
   the [tail vectors](format1-crc.md#epoch-and-install-floor-vectors); a
