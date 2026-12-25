@@ -1,0 +1,10 @@
+status=replay_required format=2
+volume=000102030405060708090a0b0c0d0e0f blocks=817 groups=1 headers=both access=read_write
+group=1 range=2..817 data_start=517
+tail=3 state=valid k=6 c=9 epoch=3 floor=0 flags=0 selected=true
+tail=4 state=valid k=5 c=9 epoch=2 floor=0 flags=0 selected=false
+tail=513 state=valid k=6 c=9 epoch=3 floor=0 flags=0 selected=true
+tail=514 state=valid k=5 c=9 epoch=2 floor=0 flags=0 selected=false
+sequence=13 pending_transactions=4 pending_images=15
+inodes=32 directories=3 files=29 entries=33 orphans=1
+tree_blocks=12 data_blocks=28 free_blocks=260 mappings=19 digests=18 reads=543

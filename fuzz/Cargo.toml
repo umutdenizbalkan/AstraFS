@@ -156,3 +156,10 @@ path = "fuzz_targets/format2_orphans.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "format2_fsck"
+path = "fuzz_targets/format2_fsck.rs"
+test = false
+doc = false
+bench = false

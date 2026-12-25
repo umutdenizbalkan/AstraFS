@@ -1,0 +1,26 @@
+status=replay_required format=2
+volume=4d45544132422d53494d554c41544544 blocks=2102 groups=3 headers=both access=read_write
+group=1 range=2..702 data_start=517
+tail=3 state=valid k=4 c=5 epoch=1 floor=0 flags=0 selected=true
+tail=4 state=valid k=3 c=1 epoch=1 floor=5 flags=0 selected=false
+tail=513 state=valid k=4 c=5 epoch=1 floor=0 flags=0 selected=true
+tail=514 state=valid k=3 c=1 epoch=1 floor=5 flags=0 selected=false
+sequence=5 pending_transactions=0 pending_images=0
+inodes=5 directories=2 files=2 entries=3 orphans=1
+tree_blocks=3 data_blocks=7 free_blocks=175 mappings=4 digests=4 reads=527
+group=2 range=702..1402 data_start=1217
+tail=703 state=valid k=4 c=2 epoch=1 floor=0 flags=0 selected=true
+tail=704 state=valid k=3 c=1 epoch=1 floor=2 flags=0 selected=false
+tail=1213 state=valid k=4 c=2 epoch=1 floor=0 flags=0 selected=true
+tail=1214 state=valid k=3 c=1 epoch=1 floor=2 flags=0 selected=false
+sequence=3 pending_transactions=1 pending_images=4 discarded=4 cause=Image { entry: 3, home: 1218, error: Error { structure: Image, address: Some(1218), index: None, field: Checksum, problem: Checksum { stored: 1329910080, computed: 2173377539 } } }
+inodes=3 directories=1 files=2 entries=2 orphans=0
+tree_blocks=2 data_blocks=2 free_blocks=181 mappings=2 digests=2 reads=520
+group=3 range=1402..2102 data_start=1917
+tail=1403 state=blank
+tail=1404 state=valid k=1 c=1 epoch=0 floor=0 flags=0 selected=true
+tail=1913 state=blank
+tail=1914 state=valid k=1 c=1 epoch=0 floor=0 flags=0 selected=true
+sequence=1 pending_transactions=0 pending_images=0
+inodes=1 directories=1 files=0 entries=0 orphans=0
+tree_blocks=1 data_blocks=0 free_blocks=184 mappings=0 digests=0 reads=521
