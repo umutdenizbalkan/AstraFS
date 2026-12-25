@@ -128,7 +128,7 @@ fn working_memory_is_fixed() {
 #[test]
 fn stack_use() {
     let used = stack::measure("costs::stack_child");
-    assert!(used <= if cfg!(debug_assertions) { 128 } else { 24 });
+    stack::assert_within(used, 13, 12);
 }
 
 /// The operations of all crash cases, a query and a read, on a thread with some

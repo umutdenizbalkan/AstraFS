@@ -180,6 +180,9 @@ jobs:
         # The workspace step runs the same tests in debug at a smaller recovery
         # depth. Rows marked LIMIT, Lost or StaleHome are known limitations.
         run: cargo test --locked --release -p astrafs-simulator --test format2 --test format2_trees --test format2_names --test format2_files --test format2_orphans --test format2_fsck --test device -- --nocapture
+      - name: Keep the format 2 stacks within their ceilings
+        # The limits are in the stack_use tests, for release builds.
+        run: cargo test --locked --release -p astrafs-simulator --test format2_names --test format2_files --test format2_orphans --test format2_fsck stack_use -- --nocapture
       - name: Verify private Linux helper discovery, flags, exit codes and systemd gates
         run: |
           /usr/sbin/fsck --version

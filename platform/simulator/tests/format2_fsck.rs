@@ -31,6 +31,8 @@ mod plant;
 #[allow(dead_code)]
 #[path = "format2/rig.rs"]
 mod rig;
+#[path = "format2/stack.rs"]
+mod stack;
 #[path = "format2_names/volume.rs"]
 mod volume;
 #[allow(dead_code)]

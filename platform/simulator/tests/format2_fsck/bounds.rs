@@ -7,8 +7,12 @@ use crate::{
     cases::{Edit, golden, image_of},
     gallery::GALLERY,
     hostile::{edit, judge, metadata},
-    rig::{Rng, poke},
-    world::check::{Desk, Findings, check, check_on, still},
+    rig::{Rng, peek, poke, store},
+    stack,
+    world::{
+        check::{Desk, Findings, check, check_on, still},
+        recovered,
+    },
 };
 use astrafs_core::format2::{
     fsck::{self, Code, Detail, Options, Part, Shortage, Status},
@@ -223,4 +227,81 @@ fn random_damage_integrity() {
 #[test]
 fn random_damage_others() {
     random_damage(&["pending-data-check", "orphans", "groups", "sparse-trees"]);
+}
+
+/// Each home of a checkpoint in its older, valid state, as after a lost write. Where a
+/// check finds nothing, the raw-block reader accepts the volume too, so no rule of the
+/// format sees it. The counts are in `doc/format2-fsck.md`.
+#[test]
+fn stale_homes() {
+    let mut seen = std::collections::BTreeMap::new();
+    for name in ["pending-plain", "pending-digests", "pending-data-check"] {
+        let old = image_of(&golden(name));
+        let ctx = Edit::new(name).ctx;
+        let g = ctx.group;
+        let new = recovered(&old, &ctx).1;
+        let homes = std::iter::once(g.start()).chain(g.bitmap_start()..g.end());
+        for home in homes.filter(|b| peek(&old, *b) != peek(&new, *b)) {
+            let kind = match peek(&new, home) {
+                page if page.starts_with(b"AFS2") => {
+                    String::from_utf8_lossy(&page[..8]).into_owned()
+                }
+                _ => continue,
+            };
+            let before = peek(&old, home) == [0; 4096];
+            let status = judge(&store(&new, &[(home, peek(&old, home))])).unwrap();
+            if before {
+                assert_eq!(status, Status::Corrupt, "{kind} was never written");
+            }
+            *seen
+                .entry((kind, before, format!("{status:?}")))
+                .or_insert(0) += 1;
+        }
+    }
+    println!("STALE,{seen:#?}");
+    let of = |status: Status| {
+        let status = format!("{status:?}");
+        let all = seen.iter().filter(|((.., s), _)| *s == status);
+        all.map(|(_, n)| *n).sum::<u32>()
+    };
+    assert!(of(Status::Corrupt) > 0);
+}
+
+#[test]
+fn stack_use() {
+    let used = stack::measure("bounds::stack_child");
+    stack::assert_within(used, 13, 12);
+}
+
+/// A check with data of all golden images and a repair, on a thread with some of its
+/// stack taken. Runs only as a child of [`stack_use`].
+#[test]
+fn stack_child() {
+    if !stack::is_child() {
+        return;
+    }
+    let mut images: Vec<_> = GALLERY.iter().map(|p| image_of(&golden(p.name))).collect();
+    let mut edit = Edit::new("filled-plain");
+    let home = edit.ctx.group.summary_start();
+    edit.image = poke(&edit.image, home, |b| b[70] ^= 1);
+    images.push(edit.image);
+    let options = Options {
+        data: true,
+        ..Options::default()
+    };
+    for image in images {
+        let mut sim = Simulator::reopen(image);
+        let choice = mkfs::open(&mut sim).unwrap();
+        let mut desk = Desk::new(&choice);
+        let mut found = Findings::default();
+        stack::on_thread(|| {
+            let memory = &mut desk.memory();
+            let result = fsck::check(&mut sim, &choice, memory, options, &mut found);
+            if result.unwrap().status() == Status::Degraded {
+                let planned = &mut |_, _| ();
+                let sink = &mut found;
+                fsck::repair_summaries(&mut sim, &choice, memory, true, sink, planned).unwrap();
+            }
+        });
+    }
 }
