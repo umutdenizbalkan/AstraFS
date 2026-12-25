@@ -347,3 +347,22 @@ and flushes once more only when a copy is lost.
   a feature that this code does not know is `unsupported`, and leaks are not judged
   there.
 - All results are simulator runs and image files. No device and no timing.
+
+## Checks run
+
+| Check | Result |
+| --- | --- |
+| `cargo fmt --check`, workspace and fuzz | Pass |
+| Clippy with `-D warnings`, workspace and fuzz, CI toolchain 1.100.0 | Pass |
+| `cargo test --workspace --locked`, without optimization | 800 passed, 0 failed, 36 ignored. The ignored tests need `/dev/fuse`, host tools, a large disposable image or a long model search |
+| Format 2 in release: codecs, journal, trees, names, files, orphans, check | 80, 79, 90, 75, 112, 60 and 33 passed |
+| The same on i686 | The same numbers passed |
+| Core without default features, three no-OS builds, API docs with `-D warnings` | Pass |
+| Comparison of the 73 dumped blocks, and of the ten golden images | Pass |
+| All 20 fuzz targets, 4,096 runs with the CI flags | Pass |
+| `format2_orphans` and `format2_files` with the seeds 116 to 119, `format2_fsck` and `format2_tree_walk` with 116 to 118, 4,096 runs each | Pass |
+| Relative links in `doc/`, `git diff --check` | Pass |
+
+**Not run locally:** the mounted, PERF and READ1 jobs, which this change does not touch, and
+the real `fsck` dispatcher with the helpers, which CI runs. The workspace step takes 343 s with the
+`opt-level` of CI, build included. No existing workload changed.
