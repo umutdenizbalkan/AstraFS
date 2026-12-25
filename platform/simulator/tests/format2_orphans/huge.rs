@@ -11,7 +11,7 @@ use crate::{
     lab::{lab, restart_and_finish, unlink},
     model::{BLOCK, FileOp},
     rig::{Rng, store},
-    world::state_of,
+    world::recovered,
 };
 use astrafs_core::format2::{inode::MAX_SIZE, reclaim::Reclaimed};
 use astrafs_simulator::Image;
@@ -74,7 +74,7 @@ fn a_sparse_file_beyond_four_gib() {
             before
         });
         let mut parts = 1;
-        while !crate::world::recovered(&image, &ctx).0.orphans.is_empty() {
+        while !recovered(&image, &ctx).0.orphans.is_empty() {
             (_, image) = lab(&image, &ctx, mode, |l| l.checked());
             parts += 1;
         }
@@ -125,7 +125,7 @@ fn a_sparse_file_beyond_four_gib() {
         // after each part.
         let mut open: Image = run(false).1;
         let mut finals = 0;
-        while !crate::world::recovered(&open, &ctx).0.orphans.is_empty() {
+        while !recovered(&open, &ctx).0.orphans.is_empty() {
             (_, open) = lab(&open, &ctx, mode, |l| {
                 assert!(l.checked() != Reclaimed::Idle);
             });
@@ -133,7 +133,7 @@ fn a_sparse_file_beyond_four_gib() {
         }
         let (state, steps, _) = restart_and_finish(&open, &ctx, mode);
         assert!(steps == 0 && state == end);
-        assert!(state_of(&open, &ctx).inodes.contains_key(&1));
+        assert!(recovered(&open, &ctx).0.inodes.contains_key(&1));
         println!("HUGE,{mode:?},parts of the truncate={parts},parts of the removal={finals}");
         assert!(parts >= 4 && finals >= 2);
     }

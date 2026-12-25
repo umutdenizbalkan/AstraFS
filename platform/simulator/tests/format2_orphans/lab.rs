@@ -436,7 +436,7 @@ pub fn unlink(name: &str) -> Op {
 }
 
 /// `leaves` leaves with `items` blocks each, every second one a hole or unwritten.
-fn fragments(ctx: &Context, leaves: u64, items: u64) -> Shape {
+pub fn fragments(ctx: &Context, leaves: u64, items: u64) -> Shape {
     let first = ctx.group.data_start() + 60;
     let leaf = |i: u64| {
         let own = (0..items).map(|j| -> Ext {

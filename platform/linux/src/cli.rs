@@ -3,6 +3,7 @@
 
 //! Shared command boundary. Each executable selects its grammar explicitly.
 //! All storage access goes through the Linux image and mount APIs.
+mod format2;
 mod helpers;
 pub use helpers::{fsck_helper, mkfs_helper};
 mod repair;
@@ -46,13 +47,15 @@ const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "check",
-        "astrafs check IMAGE
-    Check every group offline, read-only. Never replay or repair.",
+        "astrafs check IMAGE [--data]
+    Check every group offline, read-only. Never replay or repair.
+    --data also compares file digests, for format 2 only.",
     ),
     (
         "repair",
         "astrafs repair COPY --header [--apply]
   astrafs repair COPY (--replay | --catalog) [--group ID] [--apply]
+  astrafs repair COPY --summaries [--apply]    (format 2 only)
     Preview one action on an independent offline copy. Only a final --apply writes.",
     ),
     (
@@ -95,8 +98,9 @@ impl Layout {
 enum Command<'a> {
     Format(&'a Path, u64, Layout),
     Inspect(&'a Path),
-    Check(&'a Path),
+    Check(&'a Path, bool),
     Repair(&'a Path, Action, bool),
+    Summaries(&'a Path, bool),
     Mount(&'a Path, &'a Path, Option<u32>, CacheMode),
     Groups(&'a Path, Vec<(u32, &'a Path)>, CacheMode),
 }
@@ -156,10 +160,19 @@ impl Program {
                 Some(Command::Format(image, blocks, layout))
             }
             ("inspect", []) => Some(Command::Inspect(image)),
-            ("check", []) if self == Self::Astrafs => Some(Command::Check(image)),
-            ("fsck", []) if self == Self::Legacy && !path.as_encoded_bytes().starts_with(b"-") => {
-                Some(Command::Check(image))
+            ("check", []) if self == Self::Astrafs => Some(Command::Check(image, false)),
+            ("check", [f]) if self == Self::Astrafs && f == "--data" => {
+                Some(Command::Check(image, true))
             }
+            ("fsck", []) if self == Self::Legacy && !path.as_encoded_bytes().starts_with(b"-") => {
+                Some(Command::Check(image, false))
+            }
+            ("repair", [f, opts @ ..]) if self == Self::Astrafs && f == "--summaries" => match opts
+            {
+                [] => Some(Command::Summaries(image, false)),
+                [flag] if flag == "--apply" => Some(Command::Summaries(image, true)),
+                _ => None,
+            },
             ("repair", opts) if !path.as_encoded_bytes().starts_with(b"-") => {
                 let (action, apply) = repair::parse(opts)?;
                 Some(Command::Repair(image, action, apply))
@@ -240,8 +253,8 @@ impl Command<'_> {
                 writeln!(io::stdout(), "Created {blocks} blocks")?;
             }
             Self::Inspect(path) => report::inspect(path)?,
-            Self::Check(path) => {
-                return report::check(path).or_else(|e| {
+            Self::Check(path, data) => {
+                return report::check(path, data).or_else(|e| {
                     let _ = writeln!(io::stderr(), "status=io_error output={e}");
                     Ok(ExitCode::from(32))
                 });
@@ -254,6 +267,16 @@ impl Command<'_> {
                     );
                     Ok(ExitCode::from(32))
                 });
+            }
+            Self::Summaries(path, apply) => {
+                return format2::repair(crate::format2::repair_summaries(path, apply), apply)
+                    .or_else(|e| {
+                        let _ = writeln!(
+                            io::stderr(),
+                            "status=io_error output={e} Recheck the copy before reuse."
+                        );
+                        Ok(ExitCode::from(32))
+                    });
             }
             Self::Mount(image, dir, group, mode) => match group {
                 Some(id) => mount_group(image, dir, mode, id),

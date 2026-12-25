@@ -10,6 +10,7 @@
 pub mod perf;
 
 pub mod cli;
+pub mod format2;
 mod image;
 mod mount;
 pub use image::{GroupVolume, GroupWriter, Image, ReadOnlyImage};
