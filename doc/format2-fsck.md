@@ -369,8 +369,8 @@ and flushes once more only when a copy is lost.
 | --- | --- |
 | `cargo fmt --check`, workspace and fuzz | Pass |
 | Clippy with `-D warnings`, workspace and fuzz, CI toolchain 1.100.0 | Pass |
-| `cargo test --workspace --locked`, without optimization | 800 passed, 0 failed, 36 ignored. The ignored tests need `/dev/fuse`, host tools, a large disposable image or a long model search |
-| Format 2 in release: codecs, journal, trees, names, files, orphans, check | 80, 79, 90, 75, 112, 60 and 33 passed |
+| `cargo test --workspace --locked`, without optimization | 804 passed, 0 failed, 36 ignored. The ignored tests need `/dev/fuse`, host tools, a large disposable image or a long model search |
+| Format 2 in release: codecs, journal, trees, names, files, orphans, check | 80, 79, 90, 75, 112, 60 and 36 passed |
 | The same on i686 | The same numbers passed |
 | Core without default features, three no-OS builds, API docs with `-D warnings` | Pass |
 | Comparison of the 73 dumped blocks, and of the ten golden images | Pass |
