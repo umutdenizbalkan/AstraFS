@@ -98,8 +98,8 @@ fn five_hundred_retained_images() {
     for repeated in [false, true] {
         let (image, ctx, txns) = full(repeated);
         let g = ctx.group;
-        let ring = move |b| b >= g.ring_start() && b < g.bitmap_start();
-        let tail = move |b| b > g.start() && b < g.ring_start();
+        let ring = move |b| g.ring_index(b).is_some();
+        let tail = move |b| g.is_tail(b);
         let mut sim = Simulator::reopen(image.clone());
         let mut memory = Memory::new(&ctx);
         let r = recover(&mut sim, &ctx, &mut memory.storage()).unwrap();
@@ -107,13 +107,13 @@ fn five_hundred_retained_images() {
         let trace = sim.trace();
         let phase2 = trace.iter().position(|o| *o == Operation::Flush).unwrap();
         assert_eq!((c.images, c.transactions), (500, 2));
-        assert_eq!((reads(trace, ring), reads(trace, tail)), (503, 2));
+        assert_eq!((reads(trace, ring), reads(trace, tail)), (508, 4));
         assert_eq!(reads(&trace[phase2..], |_| true), 0);
-        assert_eq!((c.reads.ring, c.reads.tails, c.reads.data), (503, 2, 0));
+        assert_eq!((c.reads.ring, c.reads.tails, c.reads.data), (508, 4, 0));
         // Fence, floor, 500 homes in transaction order, final tail.
         assert_eq!(
             (r.traffic.reads, r.traffic.writes, r.traffic.flushes),
-            (0, 502, 4)
+            (0, 504, 4)
         );
         let writes: Vec<_> = trace
             .iter()
@@ -223,7 +223,7 @@ fn the_combined_budget_covers_every_ring() {
     let decoded = format(&mut sim, &config(1 << 20, 1, 512, Integrity::Off)).unwrap();
     let ctx = Context::new(&decoded, 1).unwrap();
     let limits = Limits::for_group(&ctx);
-    assert_eq!((limits.bytes, limits.images), (2_121_792, 507));
+    assert_eq!((limits.bytes, limits.images), (2_113_568, 505));
     for journal in [512, 513, 1024, 4096, 65_536] {
         let blocks = 1 << 20;
         let mut sim = Simulator::new(blocks).unwrap();
@@ -235,7 +235,7 @@ fn the_combined_budget_covers_every_ring() {
         let mut most = 0;
         for t in k..=r / 2 {
             // Every pending data block damaged, at most 256 a transaction.
-            let damage = r.min(256 * t);
+            let damage = ctx.group.data_cap().min(256 * t);
             let images = r - t;
             assert!(images <= limits.images);
             most = most.max(4112 * images + 64 * t + 24 * damage + FIXED_BYTES);
@@ -416,6 +416,6 @@ fn the_largest_ring() {
     let c = r.classification;
     assert_eq!(c.transactions, 501);
     assert!(matches!(c.stop.reason, StopReason::End(_)));
-    assert_eq!(c.reads.ring, 1 + 1 + create.images.len() as u64 + 1000);
+    assert_eq!(c.reads.ring, 65_532);
     v.check(&mut reader(&sim.into_durable()), &[]).unwrap();
 }

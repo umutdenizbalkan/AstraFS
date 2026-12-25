@@ -202,7 +202,9 @@ them, which is META2c.5.
   on top of the read-only classification. `reclaim::orphans` lists inode, kind,
   cursor, size and blocks from there. It takes 42 to 47 device reads in the test, no
   write and no flush.
-- Q6, Q7, hybrid eligibility and the install floor are as they were.
+- Hybrid eligibility and the install floor are as they were. Q6 and Q7 were decided
+  [later](q6-q7-outcome.md). Since then a checkpoint writes two blocks more, a commit the
+  same, and every open reads the whole ring. The figures on this page are older.
 
 ## Budgets
 
@@ -451,7 +453,7 @@ not in this stage.
 
 ## For the owner to decide
 
-Nothing here is approved yet.
+**The owner approved items 1 to 4 on 2026-12-25.** Item 5 stays open.
 
 1. A record is also written for a **closed file that still holds blocks**. The
    specification asks for one only while the file is open.

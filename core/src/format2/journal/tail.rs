@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 // Copyright 2026 Umut Deniz Balkan
 
-//! Tail records A and B, their slot states and the adjacent-publication
-//! rules for two valid slots.
+//! Tail records A and B with their mirrors, the states of the four blocks and
+//! the adjacent-publication rules.
 //!
-//! A valid pair is consistent, not fresh: neither slot shows that no newer
-//! slot existed. The sole-tail and older-tail policy (Q7) is open, so
-//! [`select_tail`] reports a sole tail as [`TailSelection::Sole`] and leaves the
-//! fallback decision to the caller.
+//! Each publication is two blocks that one flush covers. So a single fault
+//! after the flush leaves one copy, and the largest valid `k` is the newest
+//! publication. Recovery restores a lost copy before it writes anything else.
+//! Without that, an interrupted final tail and one more fault could bring an
+//! older tail back. Two faults, or one beside an interrupted publication that
+//! recovery did not yet see, can still hide a tail: the scan's gap evidence is
+//! the only other sign.
 //!
 //! **T1:** the clean flag asserts that the summaries and
 //! the anchor's free count are durable and exact for the state installed
@@ -16,8 +19,8 @@
 //! skipped. Only a checkpoint tail that completes an installation at the same
 //! epoch may set it. That completion clears a floor `a` and has `c = a`, which
 //! is above an older `c >= 1`, so a set flag implies `floor == 0` and `c > 1`.
-//! A sealed tail that breaks this contradicts itself, and [`select_tail`]
-//! refuses instead of falling back to the other slot. The condition is
+//! A sealed tail that breaks this contradicts itself, and [`Tails::select`]
+//! refuses instead of falling back to another block. The condition is
 //! necessary, not sufficient. A sole tail does not show which publication
 //! wrote it, and that the summaries really are durable is the writer's proof
 //! (META2b).
@@ -78,10 +81,16 @@ impl Tail {
         TailSlot::for_count(self.k)
     }
 
-    /// Encode into the slot that `k` names.
+    /// Encode the copy for the primary slot that `k` names.
     pub fn encode(&self, context: &Context, out: &mut Block) -> Result<()> {
+        self.encode_at(self.slot(), context, out)
+    }
+
+    /// Encode the copy for `slot`, which must have the parity of `k`. The
+    /// copies differ in their address and checksum only.
+    pub fn encode_at(&self, slot: TailSlot, context: &Context, out: &mut Block) -> Result<()> {
         out.fill(0);
-        let address = context.group.tail_address(self.slot());
+        let address = context.group.tail_address(slot);
         Envelope {
             magic: Magic::Tail,
             address,
@@ -100,7 +109,6 @@ impl Tail {
         out[84..88].copy_from_slice(&self.flags.to_le_bytes());
         out[88..96].copy_from_slice(&self.epoch.to_le_bytes());
         out[96..104].copy_from_slice(&self.floor.to_le_bytes());
-        let slot = self.slot();
         finish(out, |block| Tail::decode(block, slot, context).map(|_| ()))
     }
 
@@ -152,7 +160,7 @@ impl Tail {
             floor: read(96),
         };
         range(T, Field::PublicationCount, 1, u64::MAX, tail.k)?;
-        if tail.slot() != slot {
+        if tail.slot() != slot.primary() {
             return Err(Error::new(
                 T,
                 Field::PublicationCount,
@@ -386,65 +394,136 @@ pub struct PairError {
     pub error: Error,
 }
 
+/// The first field in which two copies of one publication differ.
+fn compare_copies(first: &Tail, second: &Tail) -> Result<()> {
+    for (field, a, b) in [
+        (Field::PublicationCount, first.k, second.k),
+        (Field::Generation, first.c, second.c),
+        (Field::NextPosition, first.next, second.next),
+        (Field::Chain, first.chain.into(), second.chain.into()),
+        (Field::TailFlags, first.flags.into(), second.flags.into()),
+        (Field::Epoch, first.epoch, second.epoch),
+        (Field::InstallFloor, first.floor, second.floor),
+    ] {
+        expect(P, field, a, b)?;
+    }
+    Ok(())
+}
+
 /// The outcome of tail selection. Only the first two variants give a tail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TailSelection {
-    /// Two valid slots that form a permitted transition. Consistent only.
+    /// The newest publication and the one before it, a permitted transition.
     Pair {
         selected: CheckedTail,
         stale: CheckedTail,
         transition: Transition,
     },
-    /// One valid slot. What a sole tail proves is limited, and the Q7 policy
-    /// for using it is open.
-    Sole { tail: CheckedTail, other: SlotState },
-    /// Both slots are blank: the group is not formatted.
+    /// No block holds publication `k - 1`. The state after format, after a
+    /// torn publication that recovery has not repaired, or after a fault.
+    Sole { tail: CheckedTail },
+    /// All four blocks are blank: the group is not formatted.
     Unformatted,
-    /// No valid slot, and not both blank. Replay refuses.
-    NoValidSlot { a: SlotState, b: SlotState },
-    /// At least one slot is sealed and its clean flag contradicts its own
-    /// floor or `c`. Replay refuses, whatever the other slot holds and
-    /// whichever is newer.
-    CleanContradiction { a: SlotState, b: SlotState },
-    /// Two valid slots that are not adjacent publications. Replay refuses.
+    /// No valid block, and not all blank. Replay refuses.
+    NoValidSlot,
+    /// At least one block is sealed and its clean flag contradicts its own
+    /// floor or `c`. Replay refuses, whatever the others hold and whichever
+    /// is newer.
+    CleanContradiction,
+    /// Publications `k` and `k - 1` are not adjacent. Replay refuses.
     Contradictory {
         selected: CheckedTail,
         stale: CheckedTail,
         reason: PairError,
     },
+    /// Two valid copies of publication `k` or `k - 1` differ. Replay refuses.
+    CopiesDiffer { k: u64, error: Error },
 }
 
-/// Classify both slots and apply the pair rules. Reads no ring block and
-/// decides nothing about freshness or fallback.
-pub fn select_tail(a: &Block, b: &Block, context: &Context) -> TailSelection {
-    let sa = classify_slot(a, TailSlot::A, context);
-    let sb = classify_slot(b, TailSlot::B, context);
-    match (sa, sb) {
-        (a @ SlotState::CleanContradiction { .. }, b)
-        | (a, b @ SlotState::CleanContradiction { .. }) => {
-            TailSelection::CleanContradiction { a, b }
+/// The four tail blocks of a group and what they select.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tails {
+    /// In the order of [`TailSlot::ALL`].
+    pub slots: [SlotState; TailSlot::ALL.len()],
+    pub selection: TailSelection,
+}
+
+impl Tails {
+    /// Apply the selection rules to the states of all four blocks. Reads no
+    /// ring block. A valid copy older than `k - 1` is ignored: the next
+    /// publications replace it.
+    pub fn select(slots: [SlotState; TailSlot::ALL.len()]) -> Self {
+        Self {
+            slots,
+            selection: choose(&slots),
         }
-        (SlotState::Blank, SlotState::Blank) => TailSelection::Unformatted,
-        (SlotState::Valid(tail), other) | (other, SlotState::Valid(tail))
-            if !matches!(other, SlotState::Valid(_)) =>
-        {
-            TailSelection::Sole { tail, other }
+    }
+
+    pub const fn slot(&self, slot: TailSlot) -> &SlotState {
+        &self.slots[slot as usize]
+    }
+
+    /// The selected tail, if the rules give one.
+    pub const fn selected(&self) -> Option<&CheckedTail> {
+        match &self.selection {
+            TailSelection::Pair { selected, .. } | TailSelection::Sole { tail: selected } => {
+                Some(selected)
+            }
+            _ => None,
         }
-        (SlotState::Valid(x), SlotState::Valid(y)) => {
-            let (selected, stale) = if x.k > y.k { (x, y) } else { (y, x) };
-            match check_pair(&stale, &selected) {
-                Ok(transition) => TailSelection::Pair {
-                    selected,
-                    stale,
-                    transition,
-                },
-                Err(reason) => TailSelection::Contradictory {
-                    selected,
-                    stale,
-                    reason,
-                },
+    }
+
+    /// The copies of the selected tail that are missing or stale, for
+    /// recovery to restore.
+    pub fn lost_copies(&self) -> impl Iterator<Item = TailSlot> + '_ {
+        self.selected().into_iter().flat_map(|tail| {
+            let copies = tail.slot().copies().into_iter();
+            copies.filter(|slot| *self.slot(*slot) != SlotState::Valid(*tail))
+        })
+    }
+}
+
+fn choose(slots: &[SlotState]) -> TailSelection {
+    if slots
+        .iter()
+        .any(|s| matches!(s, SlotState::CleanContradiction { .. }))
+    {
+        return TailSelection::CleanContradiction;
+    }
+    let valid = || {
+        slots.iter().filter_map(|s| match s {
+            SlotState::Valid(tail) => Some(tail),
+            _ => None,
+        })
+    };
+    let Some(selected) = valid().max_by_key(|t| t.k) else {
+        return match slots.iter().all(|s| *s == SlotState::Blank) {
+            true => TailSelection::Unformatted,
+            false => TailSelection::NoValidSlot,
+        };
+    };
+    let stale = valid().find(|t| t.k == selected.k - 1);
+    for one in [Some(selected), stale].into_iter().flatten() {
+        for other in valid().filter(|t| t.k == one.k) {
+            if let Err(error) = compare_copies(one, other) {
+                return TailSelection::CopiesDiffer { k: one.k, error };
             }
         }
-        (a, b) => TailSelection::NoValidSlot { a, b },
+    }
+    let selected = *selected;
+    let Some(&stale) = stale else {
+        return TailSelection::Sole { tail: selected };
+    };
+    match check_pair(&stale, &selected) {
+        Ok(transition) => TailSelection::Pair {
+            selected,
+            stale,
+            transition,
+        },
+        Err(reason) => TailSelection::Contradictory {
+            selected,
+            stale,
+            reason,
+        },
     }
 }

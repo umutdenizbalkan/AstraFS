@@ -96,28 +96,27 @@ the surviving bytes. A second root reports the shared failure. A combined
 sparse schedule checks dirty mappings, truncation, regrowth and refused
 hole punches against a byte oracle across remount. No production code changed.
 
-[AFS-FORMAT1](format1.md) designs format 2, the candidate for a format
-freeze. Metadata moves into on-disk trees loaded on demand. File data
-leaves the journal and gains a digest per 4 KiB block. Inodes store POSIX
-attributes. The design lists byte layouts, limits, crash states,
-migration and pre-registered performance guardrails. It changes no code
-or image. The owner recorded its [decisions](format1.md#decisions) on
-2026-12-18. On 2026-12-21 the owner accepted the
-[checksum coverage](format1.md#checksum-coverage) correction, with its
-[reference vectors](format1-crc.md), and
-[amendment A1](format1.md#a1-review-follow-up): XXH64 data digests,
-refusal of chain conflicts, an epoch that retires discarded history and an
-install floor that covers installation
-([A1 decisions](format1.md#a1-decisions)). A
-[restart model](format1-model.md) checks the restart rules. The format
-freezes only when the first codecs and golden vectors confirm the layout, a
-reviewed mechanism meets the policy for journal damage after
-acknowledgement (Q6), and a tail-fallback policy (Q7) is documented with
-restart evidence. The PR #40 review corrections make the install floor
-authoritative through one decision table, tighten the two-slot checks,
-bound recovery memory and reads, and qualify hybrid-image claims. Q8,
-retaining or rereading images during recovery, was decided on 2026-12-21:
-retention, one group at a time, with a typed resource error and no fallback.
+[AFS-FORMAT1](format1.md) designs format 2, the candidate for a format freeze.
+Metadata moves into on-disk trees loaded on demand. File data leaves the
+journal and gains a digest per 4 KiB block. Inodes store POSIX attributes. The
+design lists byte layouts, limits, crash states, migration and pre-registered
+performance guardrails. It changes no code or image. The owner recorded its
+[decisions](format1.md#decisions) on 2026-12-18. On 2026-12-21 the owner
+accepted the [checksum coverage](format1.md#checksum-coverage) correction,
+with its [reference vectors](format1-crc.md), and [amendment
+A1](format1.md#a1-review-follow-up): XXH64 data digests, refusal of chain
+conflicts, an epoch that retires discarded history and an install floor that
+covers installation ([A1 decisions](format1.md#a1-decisions)). A [restart
+model](format1-model.md) checks the restart rules. The owner decided the
+policy for journal damage (Q6) and the tail fallback (Q7) on 2026-12-25: two
+copies of every tail, a repair of a lost copy and a refusal on evidence of a
+gap ([record](q6-q7-outcome.md)). The format is still provisional. The [freeze
+conditions](format1.md#implementation-plan) list what remains. The PR #40
+review corrections make the install floor authoritative through one decision
+table, tighten the two-slot checks, bound recovery memory and reads, and
+qualify hybrid-image claims. Q8, retaining or rereading images during
+recovery, was decided on 2026-12-21: retention, one group at a time, with a
+typed resource error and no fallback.
 
 [AFS-FSTESTS1](fstests1.md) runs the 801 generic tests in fstests' `auto`
 group against the FUSE mount, with an ext4 control on loop devices. 80
@@ -218,10 +217,9 @@ cargo test --workspace
 - [Volume format and crash model](v0.md) specifies the byte layout,
   selection rules, durability assumptions and expected failure outcomes.
 - [Format 2 design](format1.md) proposes the next on-disk layout: dynamic
-  metadata, data outside the journal, data digests, POSIX attributes,
-  feature flags and migration. Its decisions are recorded. It freezes
-  after the first codecs and golden vectors, a reviewed Q6 mechanism and a
-  tail-fallback policy.
+  metadata, data outside the journal, data digests, POSIX attributes, feature
+  flags and migration. Its decisions are recorded. It is provisional until its
+  [freeze conditions](format1.md#implementation-plan) hold.
 - [Format 2 checksum coverage vectors](format1-crc.md) give fixtures,
   reference values and negative cases for the accepted coverage correction,
   the XXH64 digest vectors of amendment A1, and the epoch and install floor
@@ -232,7 +230,7 @@ cargo test --workspace
   mount nothing and freeze nothing.
 - [Format 2 mkfs and journal 5](format2-journal.md) record META2b: the
   formatter, writer, checkpoint and recovery, their test coverage, costs,
-  memory, known Q6 and Q7 limits and findings for review.
+  memory, the behavior after journal damage and findings for review.
 - [Format 2 tree traversal and allocation](format2-trees.md) records
   META2c.1: the coherent view, the walks, the allocator's rules, their
   tests, costs and limits, and the open points for review.

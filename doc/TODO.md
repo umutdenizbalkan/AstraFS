@@ -53,8 +53,10 @@ allocation](format2-trees.md) in the simulator, and META2c.2 adds
 [inode and directory trees](format2-namespace.md). The owner accepted the
 [checksum coverage correction](format1.md#checksum-coverage) and
 [amendment A1](format1.md#a1-review-follow-up) on 2026-12-21, with R2 and
-F1 ([A1 decisions](format1.md#a1-decisions)). The format freeze still
-waits for a Q6 mechanism, a tail-fallback policy and the layout evidence.
+F1 ([A1 decisions](format1.md#a1-decisions)). Q6 and Q7
+were [decided](q6-q7-outcome.md) on 2026-12-25 and are implemented in the
+simulator. The format freeze still waits for the conditions under
+**AFS-FORMAT1 format frozen**.
 Dedicated read
 qualification, dispatcher tuning, MEDIA1 and MEDIA2 are
 [deferred](roadmap.md#deferred-work).
@@ -201,17 +203,38 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   that adds `DATA_CHECK`, variable lengths, wrap and kernel crashes. Both show
   that each part is necessary, and no violation or false refusal with all
   three. Verifies a bounded abstract model only.
-- [ ] **AFS-FORMAT1 Q6 and Q7 implementation** — Write the decided mechanism
-  into the specification, the codecs, `mkfs`, recovery, writer, checkpoint,
-  fuzz targets and vectors, with tests of each counterexample on the real code.
-- [ ] **AFS-FORMAT1 format frozen** — Freeze format 2 only when all three
-  hold: META2a's codecs and golden vectors confirm the layout, including
-  the [tail vectors](format1-crc.md#epoch-and-install-floor-vectors); a
-  reviewed mechanism meets the [Q6 policy](format1.md#journal-damage-after-acknowledgement);
-  and a tail-fallback policy is documented with restart evidence. Until
-  then the specification is a freeze candidate, and META2a's
-  [codecs](format2-codecs.md) are provisional. META2, INTEGRITY1 and POSIX1
-  implement it.
+- [x] **AFS-FORMAT1 Q6 and Q7 implementation** — Write the decided mechanism
+  into the [specification](format1.md#gap-evidence), the
+  [layout](../core/src/format2/layout.rs), the
+  [tail](../core/src/format2/journal/tail.rs) and descriptor codecs,
+  [`mkfs`](../core/src/format2/mkfs.rs), the
+  [scan](../core/src/format2/journal/scan.rs), the
+  [recovery](../core/src/format2/journal/recover.rs), the checkpoint, the fuzz
+  targets and the [vectors](../tools/format2_vectors.py). The
+  [simulator tests](../platform/simulator/tests/format2/limits.rs) run each
+  counterexample of the search on the real code: lost and garbage tails,
+  descriptors and images, cuts at the new barriers and repeated recovery. Each
+  part removed alone [fails a test](format2-journal.md#journal-damage). Verifies
+  the simulator only. The loss of the newest acknowledged transaction inside
+  the accepted window stays, and faults outside the scope carry no guarantee.
+- [x] Owner approval of items 1 to 4 of the META2c.4
+  [decisions](format2-orphans.md#for-the-owner-to-decide), given on 2026-12-25.
+  Item 5, `linkat` for `O_TMPFILE`, stays open below.
+- [ ] **AFS-FORMAT1 format frozen** — Q6 and Q7 are [decided](q6-q7-outcome.md)
+  and implemented, so two of the three
+  [freeze conditions](format1.md#implementation-plan) hold. What still blocks
+  the freeze:
+  - the first condition, evidence for the layout: META2a's codecs and vectors,
+    including the [tail vectors](format1-crc.md#epoch-and-install-floor-vectors),
+    cover single blocks. The crash matrix of real metadata operations with the
+    new tails (META2c.6) and a mount that uses the format (META2c.7) are open;
+  - points that the records want settled first: the
+    [refusal in trees of 8 levels](format2-mappings.md#the-largest-first-step)
+    and the Linux error for [`Chunk`](format2-mappings.md#operations);
+  - the owner's decision to freeze. It has to say whether the parts that no
+    code writes yet may still change: owners, modes and times (POSIX1),
+    xattrs and quotas (POSIX2), and
+    [hybrid images](format1.md#raw-hybrid-images-at-the-expected-cursor).
 - [ ] **AFS-KCORE1** — Make the core usable inside a kernel module.
   Support format 2 only, use fallible allocation everywhere, bound stack
   use and keep input paths free of panics. Settle the
@@ -337,12 +360,11 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   [restart rules of 2026-12-21](format1-model.md#decided-rules-2026-12-21),
   the recovery bounds and documented faults, all in bounded simulator runs.
   The metadata images are fixture-supplied. It excludes tree algorithms,
-  FSCK, a mount, hybrid images and timing, and does not meet the Q6 policy.
+  FSCK, a mount, hybrid images and timing.
 - [x] Run the four Q6 cases and the Q7 tail-fallback test on the real
-  engine as [known limits](format2-journal.md#known-limits). Three Q6 cases
-  lose acknowledged transactions. The fourth refuses, which the policy
-  allows, and loses availability. The Q7 test brings discarded history back.
-  Q6 and Q7 stay open.
+  engine as known limits. Three Q6 cases lost acknowledged transactions, one
+  refused, and the Q7 test brought discarded history back. The
+  [decision of 2026-12-25](format2-journal.md#journal-damage) changed all five.
 - [x] Correct the four defects of the first PR #44 review: read-only
   features and a shared failure at the entry of recovery, root times before
   any `mkfs` I/O, the ring overlap before any charge, and summary work
@@ -363,7 +385,7 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
 - [x] Owner confirmation of both rules, given on 2026-12-22 for provisional
   format 2 as reviewed at `6ebd213`
   ([record](format2-journal.md#findings-for-review)). The dropped floor
-  record stays open under Q7.
+  record was settled with Q7 on 2026-12-25.
 - [ ] Commit a golden image of a whole format 2 volume with its expected
   check output.
 - [x] **AFS-META2c.1** — Add a [coherent view](../core/src/format2/view.rs)

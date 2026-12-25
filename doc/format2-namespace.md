@@ -10,8 +10,9 @@ mount, CLI, probe or default uses it, and the layout is unchanged.
 **Limits first.** Files stay empty in this part: no operation writes, truncates
 or frees file data. [META2c.3](format2-mappings.md) adds that. The last name of an open file, or of a file with blocks, was refused
 in this part. [META2c.4](format2-orphans.md) keeps such a file as an orphan. There is no format 2 FSCK, no mount and no
-operation across groups. The known [Q6 and Q7
-outcomes](format2-journal.md#known-limits) apply unchanged. META1, META2, the
+operation across groups. The [Q6 and Q7 outcomes](format2-journal.md#journal-damage) apply unchanged. The figures
+below are older than the [tail change of 2026-12-25](q6-q7-outcome.md): a checkpoint now
+writes two blocks more, and a commit the same. META1, META2, the
 rest of META2c and the freeze stay open. The results are bounded simulator
 runs, not a proof, and nothing was timed.
 

@@ -196,8 +196,8 @@ const STEPS: usize = 5;
 fn region(w: &Workload, block: u64) -> &'static str {
     let g = &w.ctx.group;
     match block {
-        b if b == g.tail_address(TailSlot::A) || b == g.tail_address(TailSlot::B) => "tail",
-        b if b >= g.ring_start() && b < g.bitmap_start() => "ring",
+        b if g.is_tail(b) => "tail",
+        b if g.ring_index(b).is_some() => "ring",
         b if b >= g.summary_start() && b < g.data_start() => "summary",
         b if w.txns.iter().flat_map(|t| &t.data).any(|d| d.0 == b) => "external data",
         _ => "home",
@@ -329,9 +329,10 @@ fn bit_flips() {
         all("stale tail", Verdict::Exact);
         all("selected tail", Verdict::Exact);
         all("image of 5", Verdict::Refused);
-        // Q6: these look like a torn commit or an empty slot.
+        // Descriptor 6 is intact behind the gap.
+        all("descriptor 5", Verdict::Refused);
+        // The accepted window: these look like a torn commit or an empty slot.
         all("image of 6", Verdict::Lost);
-        all("descriptor 5", Verdict::Lost);
         all("descriptor 6", Verdict::Lost);
         all("data of 5", Verdict::ReadError);
         let newest = match order {
@@ -431,16 +432,17 @@ fn stale_ring_blocks() {
                 let position = g.ring_start() + (at + i - g.ring_start()) % g.ring_len();
                 let bad = store(&live, &[(position, peek(&image, position))]);
                 let result = reopen(&bad, &ctx);
-                if i > 0 && n < 2 {
+                if n < 2 {
                     let error = result.unwrap_err();
-                    assert!(matches!(
-                        error.refusal(),
-                        Some(Refusal::FollowedImage { .. })
-                    ));
+                    match error.refusal() {
+                        Some(Refusal::FollowedImage { .. }) => assert!(i > 0),
+                        Some(Refusal::GapEvidence { .. }) => assert_eq!(i, 0),
+                        other => panic!("{other:?}"),
+                    }
                     *stops.entry("refused").or_insert(0) += 1;
                     continue;
                 }
-                // The descriptor, or the newest transaction: a prefix.
+                // The newest transaction: a prefix.
                 let (r, end, _) = result.unwrap();
                 let c = r.classification;
                 assert_eq!(c.transactions, n);

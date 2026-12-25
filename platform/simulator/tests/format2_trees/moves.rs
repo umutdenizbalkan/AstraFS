@@ -249,7 +249,7 @@ fn reference_b_views_and_costs() {
 
         let from = sim.trace().len();
         let done = writer.checkpoint(sim, Clean::Never).unwrap();
-        assert_eq!((done.traffic.writes, done.traffic.flushes), (7, 3));
+        assert_eq!((done.traffic.writes, done.traffic.flushes), (9, 3));
         println!("COST,checkpoint,{:?}", done.traffic);
         let written: Vec<_> = sim.trace()[from..]
             .iter()
@@ -258,8 +258,8 @@ fn reference_b_views_and_costs() {
                 _ => None,
             })
             .collect();
-        // Two tails around four homes and the summary.
-        let mut homes = written[1..6].to_vec();
+        // Two tails, each twice, around four homes and the summary.
+        let mut homes = written[2..7].to_vec();
         homes.sort_unstable();
         assert_eq!(homes, [2, 515, 516, 518, 519]);
         assert!(writer.pinned(2).is_none());
@@ -277,7 +277,7 @@ fn reference_b_views_and_costs() {
     let before = &history.finished;
     assert_eq!(summary_home(before, &ctx, 0), entry(63, 63));
     let (recovery, recovered, _) = reopen(before, &ctx).unwrap();
-    assert_eq!((recovery.traffic.writes, recovery.traffic.flushes), (9, 4));
+    assert_eq!((recovery.traffic.writes, recovery.traffic.flushes), (11, 4));
     println!("COST,recovery,{:?}", recovery.traffic);
     assert_eq!(recovery.classification.images, 6);
     let mut memory = Memory::new(&ctx);
@@ -590,15 +590,16 @@ fn full_ring_asks_for_a_checkpoint_first() {
     session(&mut sim, &ctx, |sim, writer, ledger| {
         let mut block = 517;
         let mut commits = 0;
-        // 4 of 510 ring blocks each, without the half-ring policy.
-        while writer.ring_used() + 4 <= 510 {
+        // 4 of 508 ring blocks each, without the half-ring policy. A plan asks
+        // for room for its most images, which is one more than a move needs.
+        while writer.ring_used() + 5 <= 508 {
             block = 517 + (block - 517 + 1) % 60;
             assert_eq!(move_root(sim, writer, ledger, block), Ok(block));
             commits += 1;
         }
-        assert_eq!((commits, writer.ring_used()), (127, 508));
+        assert_eq!((commits, writer.ring_used()), (126, 504));
         let from = sim.trace().len();
-        let mut sheets = Sheets::new(3, 1);
+        let mut sheets = Sheets::new(4, 1);
         let refused = plan_move(sim, writer, ledger, &mut sheets, block + 1);
         assert_eq!(
             refused.err(),
@@ -606,7 +607,7 @@ fn full_ring_asks_for_a_checkpoint_first() {
         );
         assert_eq!(mutations(&sim.trace()[from..]), 0);
         let done = writer.checkpoint(sim, Clean::Never).unwrap();
-        assert_eq!(done.transactions, 127);
+        assert_eq!(done.transactions, 126);
         let from = sim.trace().len();
         move_root(sim, writer, ledger, block + 1).unwrap();
         assert_eq!(mutations(&sim.trace()[from..]), 5);

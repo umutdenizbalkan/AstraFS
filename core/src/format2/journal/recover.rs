@@ -3,8 +3,8 @@
 
 //! Phase 2: the writes of a writable recovery, for one group.
 //!
-//! The order is fixed: preflight, fence, floor record, homes and summaries,
-//! final recovery tail. Each write step is flushed before the next starts.
+//! The order is fixed: preflight, fence, tail repair, floor record, homes and
+//! summaries, final recovery tail. Each write step is flushed before the next starts.
 //! A preflight refusal writes and flushes nothing. After the fence starts,
 //! the first error ends the recovery: it is returned as it was, nothing more
 //! is issued, and no [`Admission`] exists. The next open classifies the
@@ -83,6 +83,8 @@ impl Admission {
 pub struct Recovery {
     pub admission: Admission,
     pub classification: Classification,
+    /// Copies of the selected tail that were missing or stale and restored.
+    pub tail_repairs: u64,
     /// Phase 2 only. The reads are summary and bitmap homes, never the ring.
     pub traffic: Traffic,
     /// Summary blocks that were torn or damaged and rebuilt from bitmaps.
@@ -120,6 +122,15 @@ pub fn recover<D: BlockDevice, P: Pages + ?Sized>(
     };
     io.flush(Step::Fence)?;
     let mut tail = classification.tail;
+    // The next publications overwrite the other parity. Until then, a lost
+    // copy leaves the selected tail one fault away from an older one.
+    let lost = classification.tails.lost_copies();
+    let page = &mut storage.buffers.shared[1];
+    io.write_tails(Step::TailRepair, &tail, lost, context, page)?;
+    let tail_repairs = io.traffic.writes;
+    if tail_repairs != 0 {
+        io.flush(Step::TailRepairFlush)?;
+    }
     if classification.needs_floor() {
         tail = Tail {
             k: tail.k + 1,
@@ -165,6 +176,7 @@ pub fn recover<D: BlockDevice, P: Pages + ?Sized>(
             tail,
         },
         classification,
+        tail_repairs,
         traffic: io.traffic,
         summaries_rebuilt,
     })

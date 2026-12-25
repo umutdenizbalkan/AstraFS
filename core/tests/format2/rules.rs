@@ -8,7 +8,7 @@
 //! Blocks named `case_*` are also built by `tools/format2_vectors.py`.
 
 use super::fixtures::{self, C2_A, descriptor_at, metadata, tail};
-use super::journal::{checked, data_entry, decoded, pair_error, tail_error};
+use super::journal::{checked, data_entry, decoded, pair_error, select_tail, tail_error};
 use super::support::*;
 use astrafs_core::{
     Block,
@@ -59,9 +59,9 @@ fn select(first: &Tail, second: &Tail) -> TailSelection {
     let c = ctx();
     // The addresses name the slots: block 3 is A, block 4 is B.
     if first[8] == 3 {
-        tail::select_tail(&first, &second, &c)
+        select_tail(&first, &second, &c)
     } else {
-        tail::select_tail(&second, &first, &c)
+        select_tail(&second, &first, &c)
     }
 }
 
@@ -124,10 +124,7 @@ fn clean_flag_across_every_transition() {
                 let row = format!("{transition:?} k {k} clean {was} -> {is}: {got:?}");
                 // An active floor may never be clean, on either side.
                 if (was && stale.floor != 0) || (is && newer.floor != 0) {
-                    assert!(
-                        matches!(got, TailSelection::CleanContradiction { .. }),
-                        "{row}"
-                    );
+                    assert!(matches!(got, TailSelection::CleanContradiction), "{row}");
                     outcomes[0] += 1;
                 } else if is && !may_be_clean {
                     let reason = pair_error(
@@ -235,24 +232,17 @@ fn a_clean_floor_never_exposes_the_other_slot() {
     let completed = tail(4, 6, 9, 0xa0ee_e6eb, 0, 0);
     // An older tail, a blank slot, a damaged one and a completion.
     for other in [older, [0; 4096], damaged, completed] {
-        let a = tail::classify_slot(&other, A, &c);
         assert_eq!(
-            tail::select_tail(&other, &block, &c),
-            TailSelection::CleanContradiction { a, b: state }
+            select_tail(&other, &block, &c),
+            TailSelection::CleanContradiction
         );
     }
     // The same in slot A, with the sole-slot cases in B.
     let in_a = sealed(&Tail { k: 4, ..clean });
     for other in [[0; 4096], tail(3, 5, 7, C2_A, 0, 6), tail(5, 6, 9, 7, 1, 0)] {
         assert!(matches!(
-            tail::select_tail(&in_a, &other, &c),
-            TailSelection::CleanContradiction {
-                a: SlotState::CleanContradiction {
-                    reason: CleanContradiction::ActiveFloor,
-                    ..
-                },
-                ..
-            }
+            select_tail(&in_a, &other, &c),
+            TailSelection::CleanContradiction
         ));
     }
     // Only an otherwise well-formed floor counts. Unsealed bytes, another
@@ -261,7 +251,7 @@ fn a_clean_floor_never_exposes_the_other_slot() {
     unsealed[84] = 0;
     let bad_next = sealed(&Tail { next: 4, ..clean });
     let past = sealed(&Tail {
-        floor: 517,
+        floor: 516,
         ..clean
     });
     let mut trailing = block;
@@ -269,11 +259,8 @@ fn a_clean_floor_never_exposes_the_other_slot() {
     reseal(&mut trailing);
     for other in [unsealed, bad_next, past, trailing] {
         assert!(matches!(
-            tail::select_tail(&older, &other, &c),
-            TailSelection::Sole {
-                other: SlotState::Invalid(_),
-                ..
-            }
+            select_tail(&older, &other, &c),
+            TailSelection::Sole { .. }
         ));
     }
 }
@@ -352,15 +339,13 @@ fn the_clean_flag_needs_a_completed_checkpoint() {
         if t.k > 1 {
             peers.push(sealed(&FIRST));
         }
-        let other_slot = if slot == A { B } else { A };
         for other in peers {
-            let peer_state = tail::classify_slot(&other, other_slot, &c);
-            let (got, a, b) = if slot == A {
-                (tail::select_tail(&block, &other, &c), state, peer_state)
+            let got = if slot == A {
+                select_tail(&block, &other, &c)
             } else {
-                (tail::select_tail(&other, &block, &c), peer_state, state)
+                select_tail(&other, &block, &c)
             };
-            assert_eq!(got, TailSelection::CleanContradiction { a, b });
+            assert_eq!(got, TailSelection::CleanContradiction);
         }
         // With the flag clear, the same successors are legal.
         for (newer, transition) in [
@@ -368,9 +353,9 @@ fn the_clean_flag_needs_a_completed_checkpoint() {
             (&floor, Transition::FloorRecord),
         ] {
             let got = if slot == A {
-                tail::select_tail(&plain, newer, &c)
+                select_tail(&plain, newer, &c)
             } else {
-                tail::select_tail(newer, &plain, &c)
+                select_tail(newer, &plain, &c)
             };
             assert!(
                 matches!(got, TailSelection::Pair { transition: t, .. } if t == transition),
@@ -426,15 +411,14 @@ fn the_clean_flag_needs_a_completed_checkpoint() {
         );
         let (block, blank) = (sealed(&two), [0; 4096]);
         let got = if slot == A {
-            tail::select_tail(&block, &blank, &c)
+            select_tail(&block, &blank, &c)
         } else {
-            tail::select_tail(&blank, &block, &c)
+            select_tail(&blank, &block, &c)
         };
         assert_eq!(
             got,
             TailSelection::Sole {
-                tail: checked(&two),
-                other: SlotState::Blank
+                tail: checked(&two)
             }
         );
     }
@@ -489,7 +473,7 @@ fn a_commit_after_a_clean_checkpoint_keeps_its_tail() {
     ));
 }
 
-/// `c < a <= c + 511` at `J = 1024`, with the bound computed in `u128`.
+/// `c < a <= c + 510` at `J = 1024`, with the bound computed in `u128`.
 #[test]
 fn install_floor_bound_up_to_the_largest_sequence() {
     let c = ctx();
@@ -522,28 +506,28 @@ fn install_floor_bound_up_to_the_largest_sequence() {
     let accepted = [
         (MAX - 100, MAX - 50),
         (MAX - 100, MAX),
-        (MAX - 511, MAX),
-        (MAX - 511, MAX - 510),
-        (MAX - 512, MAX - 1),
+        (MAX - 510, MAX),
+        (MAX - 510, MAX - 509),
+        (MAX - 511, MAX - 1),
         (MAX - 1, MAX),
         (MAX, 0),
         (MAX - 1, 0),
         (5, 6),
-        (5, 516),
+        (5, 515),
     ];
     let refused = [
         (MAX - 100, MAX - 100),
         (MAX - 100, MAX - 101),
         (MAX - 100, 1),
-        (MAX - 512, MAX),
-        (MAX - 513, MAX - 1),
+        (MAX - 511, MAX),
+        (MAX - 512, MAX - 1),
         (MAX - 1, MAX - 1),
         (MAX, MAX),
         (MAX, MAX - 1),
         (MAX, 1),
         (5, 5),
         (5, 4),
-        (5, 517),
+        (5, 516),
         (5, MAX),
     ];
     for (sequence, floor) in accepted {
@@ -551,7 +535,7 @@ fn install_floor_bound_up_to_the_largest_sequence() {
     }
     for (sequence, floor) in refused {
         let (wide, a) = (u128::from(sequence), u128::from(floor));
-        assert!(!(wide < a && a <= wide + 511), "the table");
+        assert!(!(wide < a && a <= wide + 510), "the table");
         let problem = if sequence == MAX {
             // No larger value exists, so there is no range to print.
             Problem::Order {
@@ -561,7 +545,7 @@ fn install_floor_bound_up_to_the_largest_sequence() {
         } else {
             Problem::Range {
                 min: sequence + 1,
-                max: (wide + 511).min(MAX.into()) as u64,
+                max: (wide + 510).min(MAX.into()) as u64,
                 actual: floor,
             }
         };
@@ -579,7 +563,7 @@ fn install_floor_bound_up_to_the_largest_sequence() {
 fn a_second_floor_at_the_largest_sequence_contradicts() {
     let stale = Tail {
         k: 2,
-        c: MAX - 511,
+        c: MAX - 510,
         next: 7,
         chain: 5,
         flags: 0,
@@ -588,7 +572,7 @@ fn a_second_floor_at_the_largest_sequence_contradicts() {
     };
     let newer = Tail { k: 3, ..stale };
     let (a, b) = (sealed(&stale), sealed(&newer));
-    assert_eq!((stored(&a), stored(&b)), (0x9e11_e26b, 0x434f_fad8));
+    assert_eq!((stored(&a), stored(&b)), (0xbace_dff0, 0x6790_c743));
     dump("case_floor_max_a", &a);
     dump("case_floor_max_b", &b);
     let refused = |actual| {
@@ -602,7 +586,7 @@ fn a_second_floor_at_the_largest_sequence_contradicts() {
         )
     };
     assert_eq!(
-        tail::select_tail(&a, &b, &ctx()),
+        select_tail(&a, &b, &ctx()),
         TailSelection::Contradictory {
             selected: decoded(&b, B),
             stale: decoded(&a, A),
@@ -661,15 +645,15 @@ fn a_second_floor_at_the_largest_sequence_contradicts() {
 
 type Change<'a> = &'a dyn Fn(&mut Block);
 
-/// `1027` is the bitmap, one block past the ring `5 ..= 1026`.
+/// `1025` is the mirror of tail A, one block past the ring `5 ..= 1024`.
 #[test]
 fn a_cursor_outside_the_ring_is_never_a_successor() {
     let c = ctx();
     let mut block = descriptor_at(5, 5, 0x1122_3344, 0, &[metadata(1027, 0x2bc2_aa2e)]);
-    put64(&mut block, 8, 1027);
+    put64(&mut block, 8, 1025);
     reseal(&mut block);
-    assert_eq!(stored(&block), 0x7949_11aa);
-    dump("case_descriptor_1027", &block);
+    assert_eq!(stored(&block), 0x6336_ae1d);
+    dump("case_descriptor_1025", &block);
     let at = |position| Expected {
         position,
         sequence: 5,
@@ -683,13 +667,15 @@ fn a_cursor_outside_the_ring_is_never_a_successor() {
         field: Field::Position,
         problem: Problem::Range {
             min: 5,
-            max: 1026,
+            max: 1024,
             actual: position,
         },
     };
     let mut noise = block;
     noise[4000] ^= 1;
-    for position in [0, 1, 2, 3, 4, 1027, 1028, 1029, 32_225, 32_226, MAX] {
+    for position in [
+        0, 1, 2, 3, 4, 1025, 1026, 1027, 1028, 1029, 32_225, 32_226, MAX,
+    ] {
         for bytes in [&block, &[0; 4096], &noise, &[0xff; 4096]] {
             assert_eq!(
                 descriptor::classify(bytes, &at(position), &c).err(),
@@ -719,13 +705,13 @@ fn a_cursor_outside_the_ring_is_never_a_successor() {
     }
     // At a valid cursor the stored address is another matter: the block
     // fails its envelope there, an incomplete end.
-    for position in [5, 1026] {
+    for position in [5, 1024] {
         assert!(matches!(
             descriptor::classify(&block, &at(position), &c),
             Ok(Successor::End(End::Incomplete(Error {
                 structure: Structure::Envelope,
                 field: Field::Address,
-                problem: Problem::Expected { actual: 1027, expected },
+                problem: Problem::Expected { actual: 1025, expected },
                 ..
             }))) if expected == position
         ));

@@ -1296,8 +1296,10 @@ impl Far {
             epoch: 1,
             floor: 0,
         };
-        tail.encode(&ctx, &mut block).unwrap();
-        blocks.insert(g.tail_address(tail.slot()), block);
+        for slot in tail.slot().copies() {
+            tail.encode_at(slot, &ctx, &mut block).unwrap();
+            blocks.insert(g.tail_address(slot), block);
+        }
         assert_eq!(tail.slot(), TailSlot::B);
         let anchor = Anchor {
             inode_root: g.data_start(),

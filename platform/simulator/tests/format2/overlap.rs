@@ -11,8 +11,8 @@ use crate::{
     replay::redo_in,
     resources::{copies, full, full_then, metadata},
     rig::{
-        Memory, commit, diagnose, formatted, mutations, peek, poke, refusal, reopen, ring_reads,
-        selected, sole_tail, store,
+        Memory, both, commit, diagnose, formatted, mutations, peek, poke, refusal, reopen,
+        ring_reads, selected, sole_tail, store,
     },
 };
 use astrafs_core::format2::{
@@ -29,7 +29,7 @@ use astrafs_core::format2::{
 };
 use astrafs_simulator::{Image, Simulator};
 
-/// Transactions 3 and 4 with 250 images each. Eight positions stay free.
+/// Transactions 3 and 4 with 250 images each. Six positions stay free.
 struct Ring {
     image: Image,
     ctx: Context,
@@ -74,11 +74,11 @@ impl Ring {
         })
     }
 
-    /// The hand-made transaction 5 of eight images, seven of them present.
+    /// The hand-made transaction 5 of six images, five of them present.
     fn overlapping(&self, change: impl FnOnce(&mut Header)) -> Image {
-        let txn = self.next(8);
+        let txn = self.next(6);
         let mut blocks = vec![(self.at(502), self.descriptor(&txn, change))];
-        for (n, (_, bytes)) in (503..510).zip(&txn.images) {
+        for (n, (_, bytes)) in (503..508).zip(&txn.images) {
             blocks.push((self.at(n), **bytes));
         }
         store(&self.image, &blocks)
@@ -92,7 +92,7 @@ impl Ring {
         };
         let mut block = [0; 4096];
         tail.encode(&self.ctx, &mut block).unwrap();
-        store(image, &[(self.ctx.group.tail_address(tail.slot()), block)])
+        store(image, &both(&self.ctx, tail.slot(), block))
     }
 }
 
@@ -107,8 +107,8 @@ fn entries_of(images: &[(u64, Bytes)]) -> Vec<Entry> {
         .collect()
 }
 
-/// Nine positions for eight free ones. The image budget is 507 pages and the
-/// transaction would need 508, so a check after the charge would give a
+/// Seven positions for six free ones. The image budget is 505 pages and the
+/// transaction would need 506, so a check after the charge would give a
 /// resource error for recovery and a discard for diagnostics.
 #[test]
 fn an_overlap_refuses_before_any_charge() {
@@ -117,8 +117,8 @@ fn an_overlap_refuses_before_any_charge() {
     let want = Refusal::RingOverlap {
         position: r.at(502),
         sequence: 5,
-        required: 9,
-        remaining: 8,
+        required: 7,
+        remaining: 6,
     };
     // Without a floor, with one over transaction 4, and with one over 5.
     for image in [bad.clone(), r.with_floor(&bad, 4), r.with_floor(&bad, 5)] {
@@ -133,10 +133,10 @@ fn an_overlap_refuses_before_any_charge() {
         assert_eq!(ring_reads(sim.trace(), &r.ctx), 503);
         assert_eq!((memory.heap.pages.len(), mutations(sim.trace())), (500, 0));
     }
-    println!("OVERLAP,required=9,remaining=8,ring reads=503,mutations=0");
+    println!("OVERLAP,required=7,remaining=6,ring reads=503,mutations=0");
     // It outranks a failed image of its predecessor, like every refusal of
     // the block after a transaction. The predecessor is not accepted, but its
-    // whole span counts: 8 positions are left, and not 510 - 251 = 259.
+    // whole span counts: 6 positions are left, and not 508 - 251 = 257.
     let both = poke(&bad, r.at(400), |b| b[700] ^= 1);
     assert_eq!(refusal(&both, &r.ctx), want);
     // A covered failure is found first and also refuses.
@@ -148,16 +148,15 @@ fn an_overlap_refuses_before_any_charge() {
 }
 
 /// The span counts only for a successor. The rules that come before it keep
-/// their outcomes for the same eight entries.
+/// their outcomes for the same six entries.
 #[test]
 fn other_descriptors_keep_their_rules() {
     let r = ring();
     let epoch = r.tail.epoch;
     type Change = fn(&mut Header);
-    let stops: [(End, Change); 3] = [
+    let stops: [(End, Change); 2] = [
         (End::Retired { epoch: epoch - 1 }, |h| h.epoch -= 1),
         (End::EarlierLap { sequence: 2 }, |h| h.sequence = 2),
-        (End::LargerSequence { sequence: 6 }, |h| h.sequence = 6),
     ];
     for (end, change) in stops {
         let image = r.overlapping(change);
@@ -169,6 +168,7 @@ fn other_descriptors_keep_their_rules() {
     let refusals = [
         r.overlapping(|h| h.epoch += 1),
         r.overlapping(|h| h.chain ^= 1),
+        r.overlapping(|h| h.sequence = 6),
     ]
     .map(|image| match refusal(&image, &r.ctx) {
         Refusal::Descriptor { refusal, .. } => refusal,
@@ -176,9 +176,10 @@ fn other_descriptors_keep_their_rules() {
     });
     assert!(matches!(refusals[0], Bad::FutureEpoch { .. }));
     assert!(matches!(refusals[1], Bad::ChainConflict { .. }));
+    assert!(matches!(refusals[2], Bad::LargerSequence { actual: 6, .. }));
 }
 
-/// Exactly fitting: seven images fill the ring, across its end.
+/// Exactly fitting: five images fill the ring, across its end.
 #[test]
 fn an_exact_fit_fills_the_ring() {
     let r = exact_fit();
@@ -187,8 +188,8 @@ fn an_exact_fit_fills_the_ring() {
         let mut sim = Simulator::reopen(image.clone());
         let done = recover(&mut sim, &r.ctx, &mut Memory::new(&r.ctx).storage()).unwrap();
         let c = done.classification;
-        assert_eq!((c.transactions, c.images, c.reads.ring), (3, 507, 510));
-        assert_eq!(ring_reads(sim.trace(), &r.ctx), 510);
+        assert_eq!((c.transactions, c.images, c.reads.ring), (3, 505, 508));
+        assert_eq!(ring_reads(sim.trace(), &r.ctx), 508);
         assert_eq!(c.stop.reason, StopReason::RingFull);
         assert_eq!(
             (c.next, done.admission.tail().next),
@@ -196,27 +197,27 @@ fn an_exact_fit_fills_the_ring() {
         );
     }
     // A failed image inside the ring stays with the decision table.
-    let bad = poke(&r.image, r.at(509), |b| b[700] ^= 1);
+    let bad = poke(&r.image, r.at(507), |b| b[700] ^= 1);
     for retention in [Retention::Retain, Retention::Release] {
         let (c, _) = diagnose(&bad, &r.ctx, retention).unwrap();
-        assert_eq!((c.images, c.reads.ring), (500, 510));
+        assert_eq!((c.images, c.reads.ring), (500, 508));
         assert!(matches!(
             c.discarded.unwrap().cause,
-            DiscardCause::Image { entry: 6, .. }
+            DiscardCause::Image { entry: 4, .. }
         ));
     }
     assert!(matches!(
         refusal(&r.with_floor(&bad, 5), &r.ctx),
         Refusal::CoveredImage {
             sequence: 5,
-            entry: 6,
+            entry: 4,
             ..
         }
     ));
 }
 
-/// Transactions 3 to 5 with 250, 250 and seven images. The writer refuses an
-/// eighth image without any I/O.
+/// Transactions 3 to 5 with 250, 250 and five images. The writer refuses a
+/// sixth image without any I/O.
 fn exact_fit() -> Ring {
     let (image, ctx, txns) = full_then(false, |w, sim, txns| {
         let next = |count| {
@@ -225,12 +226,12 @@ fn exact_fit() -> Ring {
         };
         let before = sim.trace().len();
         assert_eq!(
-            commit(w, sim, &next(8)),
+            commit(w, sim, &next(6)),
             Err(WriteError::CheckpointRequired(Trigger::RingSpace))
         );
         assert_eq!(sim.trace().len(), before);
-        commit(w, sim, &next(7)).unwrap();
-        assert_eq!((w.ring_used(), w.usage().images), (510, 507));
+        commit(w, sim, &next(5)).unwrap();
+        assert_eq!((w.ring_used(), w.usage().images), (508, 505));
     });
     let tail = selected(&image, &ctx);
     Ring {
@@ -241,7 +242,7 @@ fn exact_fit() -> Ring {
     }
 }
 
-/// The 507-image history for the reservation tests.
+/// The 505-image history for the reservation tests.
 pub fn largest() -> (Image, Context) {
     let r = exact_fit();
     (r.image, r.ctx)
@@ -296,8 +297,8 @@ fn an_independent_byte_reference() {
     for (position, sequence, count, checksum) in [
         (5, 2, 250, 0x938e_31d2),
         (256, 3, 250, 0x70b8_a325),
-        (507, 4, 7, 0x536c_85c5),
-        (507, 4, 8, 0xfcc9_2f97),
+        (507, 4, 5, 0x7c69_ef55),
+        (507, 4, 6, 0x1620_4328),
     ] {
         let images: Vec<_> = (home..home + count).map(|h| leaf(h, sequence)).collect();
         let header = Header {
@@ -317,11 +318,11 @@ fn an_independent_byte_reference() {
             chain = sealed;
             home += count;
         }
-        if count != 8 {
+        if count != 6 {
             blocks.extend((position + 1..).zip(images.iter().map(|i| *i.1)));
         }
     }
-    // The last block is the eight-entry descriptor, over the same position.
+    // The last block is the six-entry descriptor, over the same position.
     let large = blocks.pop().unwrap();
     let tail = Tail {
         k: 1,
@@ -334,17 +335,17 @@ fn an_independent_byte_reference() {
     };
     let fits = store(&sole_tail(&image, &ctx, &tail), &blocks);
     let (c, _) = diagnose(&fits, &ctx, Retention::Retain).unwrap();
-    assert_eq!((c.images, c.reads.ring, c.next), (507, 510, 5));
+    assert_eq!((c.images, c.reads.ring, c.next), (505, 508, 5));
     assert_eq!(
         refusal(&store(&fits, &[large]), &ctx),
         Refusal::RingOverlap {
             position: 507,
             sequence: 4,
-            required: 9,
-            remaining: 8
+            required: 7,
+            remaining: 6
         }
     );
-    // The first descriptor lies where the eighth image would.
+    // The first descriptor lies where the sixth image would.
     assert!(matches!(
         reopen(&store(&fits, &[large]), &ctx),
         Err(RecoverError::Scan(_))

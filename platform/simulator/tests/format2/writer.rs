@@ -84,7 +84,7 @@ fn flush_order_and_costs() {
 }
 
 /// A checkpoint writes one floor record, one home per block however often it
-/// changed, the summaries and one tail, with three flushes.
+/// changed, the summaries and one tail, both tails twice, with three flushes.
 #[test]
 fn checkpoint_costs_and_shared_homes() {
     let (image, ctx, mut v) = formatted(CommitOrder::TwoFlush, 64);
@@ -113,7 +113,7 @@ fn checkpoint_costs_and_shared_homes() {
             done.traffic,
             Traffic {
                 reads: 1,
-                writes: homes + 3,
+                writes: homes + 5,
                 flushes: 3
             }
         );
@@ -123,8 +123,8 @@ fn checkpoint_costs_and_shared_homes() {
             .filter(|(_, op)| **op == Operation::Flush)
             .map(|(i, _)| i)
             .collect();
-        assert_eq!(order[0], 1);
-        assert_eq!(order[2], order[1] + 2);
+        assert_eq!(order[0], 2);
+        assert_eq!(order[2], order[1] + 3);
         // Nothing to install costs nothing. So does an idle syncfs.
         let idle = w.checkpoint(sim, Clean::Never).unwrap();
         assert_eq!(idle.traffic, Traffic::default());
@@ -148,7 +148,7 @@ fn unmount_is_one_checkpoint() {
     v.check(&mut reader(&image), &[]).unwrap();
     // The next open still runs a whole recovery.
     let (r, ..) = reopen(&image, &ctx).unwrap();
-    assert_eq!((r.classification.reads.ring, r.traffic.flushes), (1, 2));
+    assert_eq!((r.classification.reads.ring, r.traffic.flushes), (508, 2));
 }
 
 /// Fill the ring to its last block, fail to add one more, and recover all.
@@ -156,11 +156,11 @@ fn unmount_is_one_checkpoint() {
 fn exact_fit_and_no_space() {
     let (image, ctx, mut v) = formatted(CommitOrder::TwoFlush, 64);
     let ring = ctx.group.ring_len();
-    assert_eq!(ring, 510);
+    assert_eq!(ring, 508);
     // Two blocks per transaction after a first one of an even length.
     let first = v.apply(&[Op::Create("a"), Op::Write("a", 0, vec![1])]);
     assert_eq!(first.images.len(), 4);
-    let touches: Vec<_> = (0..252).map(|_| v.apply(&[Op::Touch("a")])).collect();
+    let touches: Vec<_> = (0..251).map(|_| v.apply(&[Op::Touch("a")])).collect();
     let last = v
         .clone()
         .apply(&[Op::Touch("a"), Op::Write("a", 1, vec![2])]);
@@ -172,7 +172,7 @@ fn exact_fit_and_no_space() {
             assert_eq!(w.checkpoint_due(), due.then_some(Trigger::RingHalf));
             commit(w, sim, t).unwrap();
         }
-        assert_eq!(w.ring_used(), 509);
+        assert_eq!(w.ring_used(), 507);
         let before = sim.trace().len();
         assert_eq!(
             commit(w, sim, &last),
@@ -183,29 +183,29 @@ fn exact_fit_and_no_space() {
     });
     let (r, end, _) = reopen(&cut, &ctx).unwrap();
     let c = r.classification;
-    assert_eq!((c.transactions, c.reads.ring), (253, 510));
+    assert_eq!((c.transactions, c.reads.ring), (252, 508));
     v.check(&mut reader(&end), &[]).unwrap();
 
-    // One block shorter first, so that the last one fills position 510.
+    // One block shorter first, so that the last one fills position 508.
     let (image, ctx, mut v) = formatted(CommitOrder::TwoFlush, 64);
     let mkdir = v.apply(&[Op::Create("a")]);
     assert_eq!(mkdir.images.len(), 4);
     let odd = v.apply(&[Op::Create("b")]);
     assert_eq!(odd.images.len(), 3);
-    let touches: Vec<_> = (0..249).map(|_| v.apply(&[Op::Touch("a")])).collect();
+    let touches: Vec<_> = (0..248).map(|_| v.apply(&[Op::Touch("a")])).collect();
     let fit = v.apply(&[Op::Write("a", 0, vec![1])]);
     assert_eq!(fit.images.len(), 2);
     let ((), cut) = session(&image, &ctx, |w, sim| {
         for t in [&mkdir, &odd].into_iter().chain(&touches).chain([&fit]) {
             commit(w, sim, t).unwrap();
         }
-        assert_eq!(w.ring_used(), 510);
+        assert_eq!(w.ring_used(), 508);
     });
     let (r, end, _) = reopen(&cut, &ctx).unwrap();
     let c = r.classification;
     // The end needs no probe: every position was read once.
     assert_eq!(c.stop.reason, StopReason::RingFull);
-    assert_eq!((c.transactions, c.reads.ring), (252, 510));
+    assert_eq!((c.transactions, c.reads.ring), (251, 508));
     assert_eq!(c.next, r.admission.tail().next);
     assert_eq!(c.next, ctx.group.ring_start());
     v.check(&mut reader(&end), &[]).unwrap();
@@ -231,8 +231,8 @@ fn wrap_with_policy_checkpoints() {
                 for i in 0..130 {
                     let txn = v.apply(&[Op::Write("a", 0, vec![lap * 1000 + i])]);
                     let from = w.tail().next + w.ring_used() - ctx.group.ring_start();
-                    let end = from % 510 + txn.images.len() as u64;
-                    crossed += u64::from(end >= 510);
+                    let end = from % 508 + txn.images.len() as u64;
+                    crossed += u64::from(end >= 508);
                     let (checkpoint, _) =
                         crate::rig::borrow(&txn, |t| w.submit(sim, t, Clean::Never)).unwrap();
                     if checkpoint.is_some() {
@@ -477,7 +477,7 @@ fn peek_sim(sim: &mut Simulator, block: u64) -> astrafs_core::Block {
     out
 }
 
-/// Two transactions of 256 blocks exceed R = 510, and 257 never fit.
+/// Two transactions of 256 blocks exceed J - 2 = 510, and 257 never fit.
 #[test]
 fn data_count_and_memory_triggers() {
     let (image, ctx, mut v) = formatted(CommitOrder::DataCheck, 900);

@@ -152,11 +152,11 @@ checks a refusal of each block encoder.
 | Binding and C8 | 64-byte binding, XXH64 seed 0, `LE64` at the payload-relative offset; a data-generation change alone keeps the binding; no binding for a block address that would overflow | F: `n11_codeword_controls_and_xxh64_digests`, `binding_fields_each_change_the_digest`; D: `a_binding_never_wraps_an_address`; J: `kind_two_binding_in_isolation` | `format2_extent_leaf`, `format2_inode` | Verification on read, `check --data` (INTEGRITY1) |
 | Bitmap | Fixed bits of anchor, journal, bitmap and summary; bits past the group end; count 0 | B: `bitmap_and_summary_bodies` | `format2_bitmap` | Ownership against the trees (META2c) |
 | Summary | Entry bounds, the count from geometry and zero bytes after it (S1); comparison with a bitmap block of the same volume and group only when supplied | B: `bitmap_and_summary_bodies`; D: `summary_counts_follow_the_geometry`, `a_summary_compares_only_with_its_own_group` | `format2_bitmap` | Rebuild and report (META2b replay, META2c FSCK) |
-| Tail record and selection | Slot parity, floor bound up to `u64::MAX`, counters, reserved bytes; slot states; the three transitions; contradictory pairs; the clean flag against the floor, `c` and the transition (T1) | J: `epoch_and_floor_vectors`, `tail_slot_states`, `every_listed_pair_outcome`, `pair_rules_beyond_the_vectors`, `transition_predicate_over_the_five_tails`, `reachable_history_from_format`; R: `clean_flag_across_every_transition`, `a_clean_floor_never_exposes_the_other_slot`, `the_clean_flag_needs_a_completed_checkpoint`, `a_commit_after_a_clean_checkpoint_keeps_its_tail`, `install_floor_bound_up_to_the_largest_sequence`, `a_second_floor_at_the_largest_sequence_contradicts`, `slots_are_named_by_parity` | `format2_journal` | Fallback to an older tail (Q7), freshness, publication order, the writer's proof for CLEAN (META2b) |
+| Tail record and selection | Slot parity, floor bound up to `u64::MAX`, counters, reserved bytes; slot states; the three transitions; contradictory pairs; both copies of a publication and their agreement (2026-12-25); the clean flag against the floor, `c` and the transition (T1) | J: `epoch_and_floor_vectors`, `tail_slot_states`, `every_listed_pair_outcome`, `pair_rules_beyond_the_vectors`, `transition_predicate_over_the_five_tails`, `reachable_history_from_format`; R: `clean_flag_across_every_transition`, `a_clean_floor_never_exposes_the_other_slot`, `the_clean_flag_needs_a_completed_checkpoint`, `a_commit_after_a_clean_checkpoint_keeps_its_tail`, `install_floor_bound_up_to_the_largest_sequence`, `a_second_floor_at_the_largest_sequence_contradicts`, `slots_are_named_by_parity` | `format2_journal` | Repair of a lost copy ([2026-12-25](q6-q7-outcome.md)), freshness, publication order, the writer's proof for CLEAN (META2b) |
 | Descriptor | Count, homes, addresses, generations, kinds, padding, parity, epoch, data-check fields, ring budget | J: `descriptor_bodies`, `data_check_ring_budget` | `format2_journal` | Writing descriptors and the commit orders (META2b) |
-| Expected position | Invalid cursor, empty, incomplete, invalid body (META2a D1), retired, earlier lap, larger sequence, future epoch, chain conflict | J: `successors_after_each_pair`, `successor_classification_order`; R: `a_cursor_outside_the_ring_is_never_a_successor`, `a_sealed_descriptor_with_an_invalid_body_refuses`; F: `n9_wrong_predecessor_is_a_typed_chain_conflict` | `format2_journal` | The scan, the decision table and installation (META2b); raw hybrid images at the cursor (Q6, Q7) |
+| Expected position | Invalid cursor, empty, incomplete, invalid body (META2a D1), retired, earlier lap, larger sequence, future epoch, chain conflict | J: `successors_after_each_pair`, `successor_classification_order`; R: `a_cursor_outside_the_ring_is_never_a_successor`, `a_sealed_descriptor_with_an_invalid_body_refuses`; F: `n9_wrong_predecessor_is_a_typed_chain_conflict` | `format2_journal` | The scan, the decision table and installation (META2b); gap evidence ([2026-12-25](q6-q7-outcome.md)); raw hybrid images at the cursor |
 | Images, C6 and C7 | Recomputed, stored and entry values all equal; type checks of each image; the raw final byte | B: `journal_image_bodies_use_their_type_checks`; J: `hybrid_images_with_data_check`; F: `n1_substituted_image`, `n4_n4b_trailer_and_body_damage`, `n8_raw_data_image_final_byte`, `generation_two_pair_and_isolated_mismatch` | `format2_journal` | Judging failures by coverage and successor (META2b) |
-| Kind-2 binding | Every image first, then the binding; missing images as failures; a failed C8 before any contradiction, in every entry order; a complete set that contradicts its binding as a contradiction; C7 alone never binds | J: `kind_two_binding_in_isolation`, `hybrid_images_with_data_check`; R: `image_failure_outranks_a_contradiction_in_both_orders`, `the_entry_order_never_changes_the_class` | `format2_journal` | Hybrid enablement (open under Q6 and Q7) |
+| Kind-2 binding | Every image first, then the binding; missing images as failures; a failed C8 before any contradiction, in every entry order; a complete set that contradicts its binding as a contradiction; C7 alone never binds | J: `kind_two_binding_in_isolation`, `hybrid_images_with_data_check`; R: `image_failure_outranks_a_contradiction_in_both_orders`, `the_entry_order_never_changes_the_class` | `format2_journal` | Hybrid enablement (disabled, [requirement](format1.md#raw-hybrid-images-at-the-expected-cursor)) |
 | Data-check set | Block list, duplicates, generation and digest checks | J: `data_check_block_sets`, `data_check_ring_budget` | `format2_journal` | Reading the data blocks during replay (META2b) |
 
 ## Checksums
@@ -230,9 +230,9 @@ pair and keeps the isolated first-after-format descriptor as a mismatch.
 | Floor equal to `c`, or past the bound | `Invalid` slot, field install floor; `Sole` with the existing tail |
 
 A `Pair` is consistent and nothing more: it carries no freshness
-guarantee. `Sole` reports one valid slot and leaves the fallback decision
-to the caller, because Q7 is open. Replay is not implemented, so no test
-claims that a valid pair leads to a safe recovery.
+guarantee. `Sole` reports a selected publication without a valid
+predecessor. Since [2026-12-25](q6-q7-outcome.md) each publication has two
+copies, and recovery restores a lost one before it goes on.
 
 ### Arithmetic fixtures and reachable history
 
@@ -403,8 +403,7 @@ The local condition is necessary, not sufficient. At `c > 1` with floor 0 and
 no valid predecessor, `select_tail` returns `Sole` for a tail with CLEAN set:
 the bytes do not show whether a completion or a final recovery wrote it. The
 rule for final recovery tails is checked only against the stale slot. The
-codec certifies neither the writer nor the durable summaries, and Q7 stays
-open.
+codec certifies neither the writer nor the durable summaries.
 
 Other interpretations, none of which changes a published vector:
 
@@ -418,9 +417,9 @@ Other interpretations, none of which changes a published vector:
   differing duplicates.
 - The per-group minimum is checked defensively, though the header rules
   already imply it.
-- Kind-2 handling at the expected cursor is open under Q6 and Q7. The
-  classification assumes a metadata-only journal, and its typed refusals
-  apply only to genuine descriptors.
+- Kind-2 handling at the expected cursor is open, and hybrid images stay
+  disabled. The classification assumes a metadata-only journal, and its typed
+  refusals apply only to genuine descriptors.
 
 ## Fuzzing
 
@@ -514,7 +513,7 @@ format 2 codecs.
   tree, its rules against inodes and mappings, and reclamation.
 - **Rest of META2c:** a full check of the same rules and of reachability; ownership of every block against the bitmap; summary rebuild;
   FSCK for format 2.
-- **Outside META2:** the Q6 mechanism and the Q7 fallback policy, hybrid
+- **Outside META2:** hybrid
   enablement, INTEGRITY1's measurement of XXH64 and CRC32C, and the freeze.
 
 ## Checks run

@@ -56,12 +56,11 @@ fn bases() -> &'static [Base] {
             let g = ctx.group;
             let mut live = vec![
                 g.start(),
-                g.tail_address(TailSlot::A),
-                g.tail_address(TailSlot::B),
                 g.bitmap_start(),
                 g.summary_start() - 1,
                 g.summary_start(),
             ];
+            live.extend(TailSlot::ALL.map(|slot| g.tail_address(slot)));
             live.extend(g.ring_start()..g.ring_start() + 24);
             for ops in [
                 vec![Op::Write("a", 0, vec![1]), Op::Write("b", 1, vec![2])],
@@ -140,6 +139,7 @@ fuzz_target!(|input: &[u8]| {
             match result {
                 Ok(r) => {
                     assert_eq!(r.classification, a);
+                    assert_eq!(r.tail_repairs, a.tails.lost_copies().count() as u64);
                     let tail = *r.admission.tail();
                     assert_eq!((tail.epoch, tail.floor), (a.tail.epoch + 1, 0));
                     let (again, ..) = rig::reopen(&sim.into_durable(), ctx).unwrap();
@@ -158,7 +158,11 @@ fuzz_target!(|input: &[u8]| {
                     assert!((g.bitmap_start()..g.summary_start()).contains(&at));
                     assert_eq!(sim.trace().last(), Some(&Operation::Read(at)));
                     let flushes = sim.trace().iter().filter(|o| **o == Operation::Flush);
-                    assert_eq!(flushes.count(), 1 + usize::from(a.needs_floor()));
+                    let repair = a.tails.lost_copies().next().is_some();
+                    assert_eq!(
+                        flushes.count(),
+                        1 + usize::from(a.needs_floor()) + usize::from(repair)
+                    );
                     let dropped = sim.into_durable();
                     let tail = rig::selected(&dropped, ctx);
                     assert_eq!((tail.floor, tail.epoch), (a.newest, a.tail.epoch));

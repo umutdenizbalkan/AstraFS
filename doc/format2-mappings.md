@@ -12,8 +12,9 @@ in this part, and so was the last unlink of a file with blocks. [META2c.4](forma
 adds both. Where this page says `Steps`, the truncate now goes on in more transactions,
 and the count that led to it is the same. There is no format 2 FSCK, no mount, no background writeback and no
 operation across groups. NOCOW, hybrid data images, snapshots, reflinks and
-delayed allocation are not part of this. The known [Q6 and Q7
-outcomes](format2-journal.md#known-limits) apply unchanged. META1, META2, the
+delayed allocation are not part of this. The [Q6 and Q7 outcomes](format2-journal.md#journal-damage) apply unchanged. The figures
+below are older than the [tail change of 2026-12-25](q6-q7-outcome.md): a checkpoint now
+writes two blocks more, and a commit the same. META1, META2, the
 rest of META2c, the default commit order and the freeze stay open. The results
 are bounded simulator runs, not a proof. Nothing was timed.
 

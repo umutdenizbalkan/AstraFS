@@ -755,8 +755,8 @@ impl Search {
         if self.rules.gap {
             // Every position, with the images of a discarded transaction. What an
             // accepted one holds is never above `examined`.
-            for at in TAILS..TAILS + usize::from(ring) {
-                let Some(d) = Descriptor::read(state.cells[at].seen()) else {
+            for cell in state.cells.iter().skip(TAILS).take(ring.into()) {
+                let Some(d) = Descriptor::read(cell.seen()) else {
                     continue;
                 };
                 if d.epoch > tail.epoch {

@@ -53,33 +53,34 @@ track](roadmap.md#mainline-track) adds the [kernel entry gates](#mainline-entry)
   their data blocks with them. Format 2's [reclamation](format2-orphans.md#crash-results)
   frees long files in bounded transactions that go on after a restart. They are not mounted.
 - [ ] Qualify durability and failure reporting on each supported backing
-  stack. Include physical power interruption, delayed errors, mixed writes
-  and repeated recovery. [HARDEN2](harden2.md#backing-errors) controls the
+  stack. Include physical power interruption, delayed errors, mixed writes and
+  repeated recovery. [HARDEN2](harden2.md#backing-errors) controls the
   surviving bytes in a test filesystem. [LINUX2](linux2.md#failure-matrix)
   adds one-shot faults at each phase, caller and shutdown sync failures and
-  recovery predicted from the surviving bytes. No device has been tested.
-  For format 2, a [restart model](format1-model.md) found three restart
-  defects in the design before any code: a discarded transaction that can
-  return, replay acting on blocks still in the device cache after a kernel
-  crash, and mixed homes after a partial installation or an interrupted
-  replay. [A1](format1.md#a1-review-follow-up), accepted on 2026-12-21,
-  answers all three with a fence flush, an epoch (R2) and an install
-  floor (F1) ([A1 decisions](format1.md#a1-decisions)). An
-  [extended model](format1-model.md#decided-rules-2026-12-21) found no
-  defect of these rules without a fault. With one fault it found
-  acknowledged history lost after journal damage, and lost tail writes that
-  restore retired history or mix homes. The
-  [Q6 policy](format1.md#journal-damage-after-acknowledgement) forbids that
-  loss but no mechanism is approved yet. The
-  [decision paper](q6-q7-decision.md) evaluates three candidates. None meets the
-  accepted policy when faults fall in two restart intervals, and none meets
-  every deterministic limit. The
-  [tail-fallback](format1.md#tail-fallback) policy is open. Both gate the
-  format freeze. Recovery memory against reads (Q8) is decided: retention, with a typed
-  resource error and no fallback to rereading. Raw hybrid
-  images at the expected cursor must be resolved before hybrid is enabled
+  recovery predicted from the surviving bytes. No device has been tested. For
+  format 2, a [restart model](format1-model.md) found three restart defects in
+  the design before any code: a discarded transaction that can return, replay
+  acting on blocks still in the device cache after a kernel crash, and mixed
+  homes after a partial installation or an interrupted replay.
+  [A1](format1.md#a1-review-follow-up), accepted on 2026-12-21, answers all
+  three with a fence flush, an epoch (R2) and an install floor (F1) ([A1
+  decisions](format1.md#a1-decisions)). An [extended
+  model](format1-model.md#decided-rules-2026-12-21) found no defect of these
+  rules without a fault. With one fault it found acknowledged history lost
+  after journal damage, and lost tail writes that restore retired history or
+  mix homes. The owner decided a
+  [policy](format1.md#journal-damage-after-acknowledgement) and a mechanism on
+  2026-12-25: mirrored tails, a tail repair and gap evidence. Two
+  [models](q6-q7-outcome.md) and [simulator
+  tests](format2-journal.md#journal-damage) found no silent loss beyond the
+  newest acknowledged transaction for one damaged journal block between two
+  completed recoveries. That newest transaction can still be lost, and faults
+  beyond this scope carry no guarantee. No device was tested. Recovery memory
+  against reads (Q8) is decided: retention, with a typed resource error and no
+  fallback to rereading. Raw hybrid images at the expected cursor must be
+  resolved before hybrid is enabled
   ([requirement](format1.md#raw-hybrid-images-at-the-expected-cursor)). The
-  model is not evidence for any implementation.
+  models are not evidence for any implementation.
 - [x] Ship [read-only consistency diagnosis](fsck.md#verification) for
   single-group v1–v3 images.
 - [x] Check [v4 group ownership](group1.md#verification) in read-only

@@ -99,7 +99,7 @@ pub struct TransactionRecord {
 ///
 /// Images fill the table from the front, in ring order. Transactions fill it
 /// from the back. Every image and every descriptor takes one ring position,
-/// so `R = J - 2` slots hold any ring, whatever its mixture.
+/// so `R = J - 4` slots hold any ring, whatever its mixture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Record {
     /// An image's home, or `first_image`, `images`, `data_count` and
@@ -244,7 +244,7 @@ pub struct Damage {
 pub const PENDING_BYTES: usize = 48;
 
 /// The six fixed pages. During the scan the three shared pages first hold
-/// the two tails and then up to 256 pending `DATA_CHECK` records of 48
+/// one tail block at a time and then up to 256 pending `DATA_CHECK` records of 48
 /// bytes, which is exactly 12 KiB. The two descriptor pages hold the
 /// transaction under judgement and its lookahead. During installation the
 /// shared pages hold one summary page, one tail page and one bit for each
@@ -347,14 +347,14 @@ pub struct Limits {
 }
 
 impl Limits {
-    /// The Q8 bounds for a group: `4136 R - 4048 K + 24,576` bytes with
-    /// `K = ceil(R / 251)`, and `R - K` image pages. No recovery of a ring
+    /// The Q8 bounds for a group: `4112 R - 4048 K + 24 D + 24,576` bytes
+    /// with `K = ceil(R / 251)` and `D = J - 2`, and `R - K` image pages. No recovery of a ring
     /// that the format allows needs more.
     pub const fn for_group(context: &Context) -> Self {
         let r = context.group.ring_len();
         let k = r.div_ceil(MAX_IMAGES as u64 + 1);
         Self {
-            bytes: 4136 * r - 4048 * k + FIXED_BYTES,
+            bytes: 4112 * r - 4048 * k + DAMAGE_BYTES * context.group.data_cap() + FIXED_BYTES,
             images: r - k,
         }
     }
@@ -372,7 +372,7 @@ pub struct Reservation {
     pub pages: u64,
     /// [`Record`] slots: `R`.
     pub records: u64,
-    /// [`Damage`] records: `R`.
+    /// [`Damage`] records: `J - 2`.
     pub damage: u64,
 }
 
@@ -382,7 +382,7 @@ impl Reservation {
         Self {
             pages: Limits::for_group(context).images,
             records: r,
-            damage: r,
+            damage: context.group.data_cap(),
         }
     }
 

@@ -6,24 +6,28 @@
 //! Writable recovery and diagnostics run this same function. It selects the
 //! tail, reads the ring forward and applies the decision table of
 //! `doc/format1.md`. It never writes and never flushes. It reads each ring
-//! position at most once, at most `J - 2` ring blocks and at most `J - 2`
-//! data blocks, besides the two tail slots.
+//! position at most once, all `R = J - 4` of them unless it refuses first,
+//! and at most `J - 2` data blocks, besides the four tail blocks.
 //!
-//! A classification describes the bytes found. It cannot show that the
-//! selected tail is the newest that was ever durable (Q7), nor that no
-//! acknowledged transaction is missing after the end (Q6).
+//! After the accepted prefix it looks at every other ring position for gap
+//! evidence: a descriptor that an honest crash cannot leave there. Evidence
+//! refuses and never replays. Without any, the newest acknowledged
+//! transaction can still be missing after one fault: the bytes then equal
+//! those of an interrupted commit (Q6).
 //!
 //! Hybrid data images stay disabled. A transaction that names one refuses
 //! before any of its images is read.
 
 use super::{
-    descriptor::{self, DataBudget, Descriptor, Detached, End, Expected, Kind, Successor},
+    descriptor::{
+        self, DataBudget, Descriptor, Detached, End, Expected, Kind, Successor, gap_evidence,
+    },
     image::{self, DataBlock},
     storage::{
         self, Damage, ImageRecord, Pages, Record, Resource, ResourceError, Storage,
         TransactionRecord, Usage, pending, put_pending, put_transaction,
     },
-    tail::{PairError, Tail, TailSelection, select_tail},
+    tail::{PairError, SlotState, Tail, TailSelection, Tails, classify_slot},
 };
 use crate::{
     Block, ReadBlocks,
@@ -92,8 +96,8 @@ pub struct Discard {
 /// transaction and the damaged blocks. The records are in the storage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Classification {
-    /// Both slots as found. A sole tail stays distinct from a pair.
-    pub tails: TailSelection,
+    /// The four tail blocks as found.
+    pub tails: Tails,
     /// The selected tail.
     pub tail: Tail,
     pub transactions: usize,
@@ -152,15 +156,18 @@ impl Classification {
 /// A typed refusal. The group stays unchanged and no writer is admitted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
-    /// Both tail slots are blank.
+    /// All tail blocks are blank.
     Unformatted,
-    /// No slot is valid and at least one is not blank. The first error found.
+    /// No tail block is valid and at least one is not blank. The first error found.
     NoValidTail(Error),
-    /// A slot's clean flag contradicts its own fields (T1).
+    /// A tail block's clean flag contradicts its own fields (T1).
     CleanContradiction(Error),
-    /// Two valid slots are not adjacent publications.
+    /// The two newest publications are not adjacent.
     ContradictoryTails(PairError),
-    /// An invalid body, a future epoch or a chain conflict at `position`.
+    /// Two valid copies of one publication differ.
+    TailCopies { k: u64, error: Error },
+    /// An invalid body, a future epoch, a chain conflict or a larger sequence
+    /// at `position`.
     /// Never an end of the ring and never a gap.
     Descriptor {
         position: u64,
@@ -206,6 +213,18 @@ pub enum Refusal {
     },
     /// The scan ended before the floor: covered history is missing.
     CoveredGap { floor: u64, stop: Stop },
+    /// A position that no accepted transaction owns holds a valid descriptor
+    /// of a later epoch, or of this epoch and above `examined`, the newest
+    /// sequence that the scan judged. A tail or a transaction is lost. The
+    /// position is behind the end of the ring, or holds the failed image of a
+    /// transaction that would be discarded.
+    GapEvidence {
+        position: u64,
+        epoch: u64,
+        sequence: u64,
+        examined: u64,
+        stop: Stop,
+    },
 }
 
 /// Why phase 1 gives no classification. Nothing was written or flushed.
@@ -247,39 +266,30 @@ fn read<D: ReadBlocks>(
         .map_err(|error| ScanError::Read { block, error })
 }
 
-fn choose_tail(tails: &TailSelection) -> Result<Tail, Refusal> {
-    use super::tail::SlotState;
-    let error = |state: &SlotState| match state {
-        SlotState::Invalid(error) | SlotState::CleanContradiction { error, .. } => Some(*error),
-        _ => None,
+fn choose_tail(tails: &Tails) -> Result<Tail, Refusal> {
+    let first = |field, contradiction: bool| {
+        let found = tails.slots.iter().find_map(|slot| match slot {
+            SlotState::Invalid(error) if !contradiction => Some(*error),
+            SlotState::CleanContradiction { error, .. } if contradiction => Some(*error),
+            _ => None,
+        });
+        found.unwrap_or(Error::new(Structure::Tail, field, Problem::Blank))
     };
-    let first = |a, b, field| {
-        error(a)
-            .or(error(b))
-            .unwrap_or(Error::new(Structure::Tail, field, Problem::Blank))
-    };
-    match tails {
-        TailSelection::Pair { selected, .. } => Ok(**selected),
-        TailSelection::Sole { tail, .. } => Ok(**tail),
-        TailSelection::Unformatted => Err(Refusal::Unformatted),
-        TailSelection::NoValidSlot { a, b } => {
-            Err(Refusal::NoValidTail(first(a, b, Field::Checksum)))
+    Err(match &tails.selection {
+        TailSelection::Pair { selected: tail, .. } | TailSelection::Sole { tail } => {
+            return Ok(**tail);
         }
-        TailSelection::CleanContradiction { a, b } => {
-            // The contradiction itself, not a plain failure of the other slot.
-            let own = |s: &SlotState| match s {
-                SlotState::CleanContradiction { error, .. } => Some(*error),
-                _ => None,
-            };
-            let error = own(a).or(own(b));
-            Err(Refusal::CleanContradiction(error.unwrap_or(first(
-                a,
-                b,
-                Field::TailFlags,
-            ))))
+        TailSelection::Unformatted => Refusal::Unformatted,
+        TailSelection::NoValidSlot => Refusal::NoValidTail(first(Field::Checksum, false)),
+        TailSelection::CleanContradiction => {
+            Refusal::CleanContradiction(first(Field::TailFlags, true))
         }
-        TailSelection::Contradictory { reason, .. } => Err(Refusal::ContradictoryTails(*reason)),
-    }
+        TailSelection::Contradictory { reason, .. } => Refusal::ContradictoryTails(*reason),
+        TailSelection::CopiesDiffer { k, error } => Refusal::TailCopies {
+            k: *k,
+            error: *error,
+        },
+    })
 }
 
 /// The records of one data-check transaction, collected image by image.
@@ -356,6 +366,14 @@ struct Scan<'s, 'a, D, P: Pages + ?Sized> {
     damage: usize,
     /// Ring blocks from the tail's next position to the expected one.
     used: u64,
+    /// Offset of the first ring block after those read in order, and the
+    /// offset of the last lookahead, which may lie behind it.
+    unread: u64,
+    looked: Option<u64>,
+    /// Newest sequence with a valid descriptor, a discarded one included.
+    examined: u64,
+    /// Evidence in the failed image: position, epoch and sequence.
+    evidence: Option<(u64, u64, u64)>,
     /// The descriptor page of the transaction under judgement.
     current: usize,
 }
@@ -373,13 +391,14 @@ pub fn classify<D: ReadBlocks, P: Pages + ?Sized>(
     let mut usage = Usage::default();
     let pages = u64::from(retention == Retention::Release);
     storage.charge(&mut usage, 0, 0, 0, pages)?;
-    for (i, slot) in [TailSlot::A, TailSlot::B].into_iter().enumerate() {
+    let mut slots = [SlotState::Blank; TailSlot::ALL.len()];
+    for (state, slot) in slots.iter_mut().zip(TailSlot::ALL) {
         let address = context.group.tail_address(slot);
-        let page = &mut storage.buffers.shared[i];
+        let page = &mut storage.buffers.shared[0];
         read(device, address, page, &mut reads.tails)?;
+        *state = classify_slot(page, slot, context);
     }
-    let [a, b, _] = &storage.buffers.shared;
-    let tails = select_tail(a, b, context);
+    let tails = Tails::select(slots);
     let tail = choose_tail(&tails)?;
     Scan {
         device,
@@ -394,13 +413,17 @@ pub fn classify<D: ReadBlocks, P: Pages + ?Sized>(
         images: 0,
         damage: 0,
         used: 0,
+        unread: 0,
+        looked: None,
+        examined: tail.c,
+        evidence: None,
         current: 0,
     }
     .run(tails)
 }
 
 impl<D: ReadBlocks, P: Pages + ?Sized> Scan<'_, '_, D, P> {
-    fn run(mut self, tails: TailSelection) -> Outcome<Classification, D> {
+    fn run(mut self, tails: Tails) -> Outcome<Classification, D> {
         let mut expected = Expected {
             position: self.tail.next,
             sequence: self.tail.c.saturating_add(1),
@@ -440,6 +463,7 @@ impl<D: ReadBlocks, P: Pages + ?Sized> Scan<'_, '_, D, P> {
             let floor = self.tail.floor;
             return Err(Refusal::CoveredGap { floor, stop }.into());
         }
+        self.gap(stop)?;
         Ok(Classification {
             tails,
             tail: self.tail,
@@ -456,6 +480,36 @@ impl<D: ReadBlocks, P: Pages + ?Sized> Scan<'_, '_, D, P> {
             reads: self.reads,
             usage: self.usage,
         })
+    }
+
+    /// Read every ring position that the scan did not read, and refuse on gap
+    /// evidence. Without any, the scan's result stands.
+    fn gap(&mut self, stop: Stop) -> Outcome<(), D> {
+        let group = &self.context.group;
+        let refuse = |(position, epoch, sequence)| Refusal::GapEvidence {
+            position,
+            epoch,
+            sequence,
+            examined: self.examined,
+            stop,
+        };
+        if let Some(found) = self.evidence {
+            return Err(refuse(found).into());
+        }
+        let first = group.ring_index(self.tail.next).unwrap_or(0);
+        for offset in self.unread..group.ring_len() {
+            if self.looked == Some(offset) {
+                continue;
+            }
+            let position = group.ring_address(first + offset);
+            let page = &mut self.storage.buffers.data;
+            read(self.device, position, page, &mut self.reads.ring)?;
+            let found = gap_evidence(page, position, self.tail.epoch, self.examined, self.context);
+            if let Some((epoch, sequence)) = found {
+                return Err(refuse((position, epoch, sequence)).into());
+            }
+        }
+        Ok(())
     }
 
     /// Read and classify the block at `expected`, `offset` ring blocks after
@@ -476,6 +530,7 @@ impl<D: ReadBlocks, P: Pages + ?Sized> Scan<'_, '_, D, P> {
         if previous == u64::MAX {
             return Ok(Look::Stop(StopReason::LastSequence));
         }
+        self.looked = Some(offset);
         let block = &mut self.storage.buffers.descriptors[page];
         read(self.device, expected.position, block, &mut self.reads.ring)?;
         Ok(match descriptor::classify(block, expected, self.context) {
@@ -512,6 +567,7 @@ impl<D: ReadBlocks, P: Pages + ?Sized> Scan<'_, '_, D, P> {
         let descriptor = Descriptor::attach(block, checked);
         let header = descriptor.header();
         let count = descriptor.len();
+        self.examined = sequence;
         for i in 0..count {
             if let Some(e) = descriptor.entry(i).filter(|e| e.kind == Kind::Data) {
                 return Err(Refusal::Hybrid {
@@ -658,8 +714,12 @@ impl<D: ReadBlocks, P: Pages + ?Sized> Scan<'_, '_, D, P> {
         };
         read(self.device, address, page, &mut self.reads.ring)?;
         let header = descriptor.header();
+        self.unread = self.used + 2 + i as u64;
         if let Err(error) = image::check_metadata_image(&entry, page, header.sequence, self.context)
         {
+            // Nothing else reads this block again.
+            let found = gap_evidence(page, address, header.epoch, header.sequence, self.context);
+            self.evidence = found.map(|(epoch, sequence)| (address, epoch, sequence));
             return Ok(Err((entry.home, error)));
         }
         records[slot] = Record::from_image(&ImageRecord::new(&entry));

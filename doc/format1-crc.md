@@ -77,7 +77,7 @@ Envelope blocks use:
 
 The tail and successor follow descriptor A as a ring would: descriptor A
 sits at block 5 with one image at 6, so its successor is at block 7. They
-use `s = 2` and `J = 1024`, so the ring spans blocks 5 to 1026.
+use `s = 2` and `J = 1024`, so the ring spans blocks 5 to 1024.
 
 SHA-256 of each sealed fixture as encoded:
 
@@ -292,7 +292,8 @@ keep their bytes and checksums. These fixtures continue the ring of the
 [fixtures](#fixtures) above, with `s = 2` and `J = 1024`. Tails use count 0,
 flags 0 and the generation `c`. Slot A is block 3 and holds even `k`; slot
 B is block 4 and holds odd `k`. The floor bound is
-`5 < a <= 5 + floor(1022 / 2) = 516`.
+`5 < a <= 5 + floor(1020 / 2) = 515`. The mirrors of A and B are blocks 1025
+and 1026. A mirror differs from its primary in the address and C2 only.
 
 | Fixture | Slot, block | `k` | `c` | Next | Chain | Epoch | Floor |
 | --- | --- | ---: | ---: | ---: | --- | ---: | ---: |
@@ -331,7 +332,7 @@ Four negative fixtures change one field each:
 | Floor tail at epoch 1 | Floor tail | Epoch 1 |
 | Checkpoint tail below the floor | Checkpoint tail | `c` 5, next 7, chain `0x5c4ed587` |
 | Floor equal to `c` | Floor tail | Floor 5 |
-| Floor past the bound | Floor tail | Floor 517 |
+| Floor past the bound | Floor tail | Floor 516 |
 
 | Fixture | C2 | SHA-256 |
 | --- | --- | --- |
@@ -345,7 +346,9 @@ Four negative fixtures change one field each:
 | Floor tail at epoch 1 | `0x7557730e` | `2094566a447bd0aac9e79be34f72b0fe40b7765d9388754adfbf044a2ec26815` |
 | Checkpoint tail below the floor | `0xd0d4d664` | `0a0d916c684885b6ce2ebdc6de7bd51bc100192e5935845411aef5b707460a06` |
 | Floor equal to `c` | `0x2306ac8e` | `5e3654437ab69be4fc4c585df2362abe649af0220cc612007d8230a00fa89dbb` |
-| Floor past the bound | `0xcb7c145a` | `06ef6d12dc3f27cd3d402f02ac71318cf0bd3d11828f199c803176870842b200` |
+| Floor past the bound | `0xc12c925c` | `af63bc873f66c78c02c9fe09ee38781ec20da1c0e18c44687fa7ba13e72652d3` |
+| Floor tail, mirror at 1026 | `0x18f0e2a9` | `9b659bdd848c7a2763eaf5ce14ffca8a28060008cc3a8def7150505ac01d0a3e` |
+| Checkpoint tail, mirror at 1025 | `0xb3ae2284` | `465f83a9d829ef9371f0a61fa89ed7811c11c3ea3468fd96707806bf8b71b942` |
 
 Every fixture is sealed with C2, so its whole-block CRC32C is
 `0x48674bc7`. Required outcomes under the

@@ -62,20 +62,23 @@ fn build(blocks: u64, groups: u32, journal: u32, integrity: Integrity) {
         volume.check(&mut reader(&image), &[]).unwrap();
         assert_eq!(volume.free(), initial_free(&ctx.group));
         assert!(
-            (ctx.group.ring_start()..ctx.group.bitmap_start())
+            (ctx.group.start() + 1..ctx.group.bitmap_start())
+                .filter(|&b| TailSlot::B
+                    .copies()
+                    .iter()
+                    .all(|s| ctx.group.tail_address(*s) != b))
                 .all(|b| peek(&image, b) == [0; 4096])
         );
-        assert_eq!(peek(&image, ctx.group.tail_address(TailSlot::A)), [0; 4096]);
 
         // First open: nothing to accept, a fence and the final tail in A.
         let (recovery, next, _) = reopen(&image, &ctx).unwrap();
         assert!(matches!(
-            recovery.classification.tails,
+            recovery.classification.tails.selection,
             TailSelection::Sole { .. }
         ));
         let r = recovery.classification.reads;
-        assert_eq!((r.tails, r.ring, r.data), (2, 1, 0));
-        assert_eq!((recovery.traffic.writes, recovery.traffic.flushes), (1, 2));
+        assert_eq!((r.tails, r.ring, r.data), (4, ctx.group.ring_len(), 0));
+        assert_eq!((recovery.traffic.writes, recovery.traffic.flushes), (2, 2));
         let tail = selected(&next, &ctx);
         assert_eq!(tail.next, ctx.group.ring_start());
         assert_eq!(
@@ -85,7 +88,7 @@ fn build(blocks: u64, groups: u32, journal: u32, integrity: Integrity) {
             (2, 1, 0, 1, 0, 0)
         );
         assert!(matches!(
-            crate::rig::tails(&next, &ctx),
+            crate::rig::tails(&next, &ctx).selection,
             TailSelection::Pair {
                 transition: Transition::RecoveryWithoutInstallation,
                 ..

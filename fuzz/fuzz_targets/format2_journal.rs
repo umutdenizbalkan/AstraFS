@@ -17,7 +17,8 @@ use astrafs_core::{
             },
             image::{self, DataBlock, ImageError},
             tail::{
-                self, CheckedTail, CleanContradiction, SlotState, Tail, TailSelection, Transition,
+                self, CheckedTail, CleanContradiction, SlotState, Tail, TailSelection, Tails,
+                Transition,
             },
         },
         layout::TailSlot,
@@ -51,7 +52,14 @@ fn slot_model(block: &Block, slot: TailSlot, context: &Context) -> Slot {
         return Slot::Blank;
     }
     let group = &context.group;
-    let odd = slot == TailSlot::B;
+    let odd = matches!(slot, TailSlot::B | TailSlot::MirrorB);
+    // Primaries are the first two journal blocks, mirrors the last two.
+    let address = match slot {
+        TailSlot::A => group.start() + 1,
+        TailSlot::B => group.start() + 2,
+        TailSlot::MirrorA => group.start() + u64::from(group.journal()) - 1,
+        TailSlot::MirrorB => group.start() + u64::from(group.journal()),
+    };
     let (k, c, next, floor) = (
         word(block, 64),
         word(block, 48),
@@ -59,12 +67,12 @@ fn slot_model(block: &Block, slot: TailSlot, context: &Context) -> Slot {
         word(block, 96),
     );
     let half = |at: usize| u32::from_le_bytes(block[at..at + 4].try_into().unwrap());
-    let ring = u64::from(group.journal()) - 2;
+    let ring = u64::from(group.journal()) - 4;
     let first = group.start() + 3;
     let bound = u128::from(c) + u128::from(ring / 2);
     let formed = crc32c(&block[..4092]) == half(4092)
         && &block[..8] == b"AFS2JTAL"
-        && word(block, 8) == group.start() + 1 + u64::from(odd)
+        && word(block, 8) == address
         && block[16..32] == context.volume_id
         && half(32) == group.id()
         && block[36..48] == [0; 12]
@@ -106,19 +114,58 @@ fn pair_model(s: &Tail, n: &Tail) -> Option<Transition> {
     }
 }
 
-/// Tail selection agrees with the raw-byte model of each slot and with the
-/// pair model. A valid slot is canonical, and a slot whose clean flag
-/// contradicts it is never treated as missing.
-fn select(a: &Block, b: &Block, context: &Context) -> TailSelection {
-    for (block, slot) in [(a, TailSlot::A), (b, TailSlot::B)] {
+/// What four slot states select, by the format's rules.
+fn selection_model(states: &[SlotState; 4]) -> &'static str {
+    if states
+        .iter()
+        .any(|s| matches!(s, SlotState::CleanContradiction { .. }))
+    {
+        return "clean";
+    }
+    let valid: Vec<Tail> = states
+        .iter()
+        .filter_map(|s| match s {
+            SlotState::Valid(t) => Some(**t),
+            _ => None,
+        })
+        .collect();
+    let Some(k) = valid.iter().map(|t| t.k).max() else {
+        return if states.iter().all(|s| *s == SlotState::Blank) {
+            "unformatted"
+        } else {
+            "none"
+        };
+    };
+    let of = |k: u64| valid.iter().filter(move |t| t.k == k).collect::<Vec<_>>();
+    let (newest, older) = (of(k), of(k - 1));
+    if [&newest, &older]
+        .iter()
+        .any(|c| c.windows(2).any(|w| w[0] != w[1]))
+    {
+        return "differ";
+    }
+    match older.first() {
+        None => "sole",
+        Some(older) if pair_model(older, newest[0]).is_some() => "pair",
+        Some(_) => "contradictory",
+    }
+}
+
+/// Selection from all four blocks agrees with the raw-byte model of each
+/// slot, the selection model and the pair model. A valid slot is canonical,
+/// and one whose clean flag contradicts it is never treated as missing.
+fn select_four(blocks: &[Block; 4], context: &Context) -> TailSelection {
+    let mut states = [SlotState::Blank; 4];
+    for ((block, slot), out) in blocks.iter().zip(TailSlot::ALL).zip(&mut states) {
         let address = context.group.tail_address(slot);
         round_trip(
             block,
             Tail::decode(block, slot, context),
             address,
-            |t, out| t.encode(context, out),
+            |t, out| t.encode_at(slot, context, out),
         );
-        let state = match tail::classify_slot(block, slot, context) {
+        *out = tail::classify_slot(block, slot, context);
+        let state = match *out {
             SlotState::Blank => Slot::Blank,
             SlotState::Invalid(_) => Slot::Invalid,
             SlotState::CleanContradiction { reason, error, .. } => {
@@ -132,62 +179,93 @@ fn select(a: &Block, b: &Block, context: &Context) -> TailSelection {
         };
         assert_eq!(state, slot_model(block, slot, context));
     }
-    let sa = tail::classify_slot(a, TailSlot::A, context);
-    let sb = tail::classify_slot(b, TailSlot::B, context);
-    let selection = tail::select_tail(a, b, context);
-    let clean = |s: &SlotState| matches!(s, SlotState::CleanContradiction { .. });
-    if clean(&sa) || clean(&sb) {
-        assert_eq!(
-            selection,
-            TailSelection::CleanContradiction { a: sa, b: sb }
-        );
-        return selection;
+    let tails = Tails::select(states);
+    assert_eq!(tails.slots, states);
+    let holds = |t: &CheckedTail| states.contains(&SlotState::Valid(*t));
+    let name = match &tails.selection {
+        TailSelection::Unformatted => "unformatted",
+        TailSelection::NoValidSlot => "none",
+        TailSelection::CleanContradiction => "clean",
+        TailSelection::CopiesDiffer { .. } => "differ",
+        TailSelection::Sole { tail } => {
+            assert!(holds(tail));
+            "sole"
+        }
+        TailSelection::Pair {
+            selected,
+            stale,
+            transition,
+        } => {
+            assert!(holds(selected) && holds(stale));
+            assert_eq!(pair_model(stale, selected), Some(*transition));
+            assert_eq!(tail::check_pair(stale, selected), Ok(*transition));
+            "pair"
+        }
+        TailSelection::Contradictory {
+            selected,
+            stale,
+            reason,
+        } => {
+            assert!(holds(selected) && holds(stale));
+            assert_eq!(tail::check_pair(stale, selected), Err(*reason));
+            "contradictory"
+        }
+    };
+    assert_eq!(name, selection_model(&states));
+    // Recovery repairs copies of the selected tail only, in its own slots.
+    let lost: Vec<_> = tails.lost_copies().collect();
+    match tails.selected() {
+        None => assert!(lost.is_empty()),
+        Some(t) => {
+            assert!(lost.len() < 2);
+            for slot in TailSlot::ALL {
+                let own = slot.primary() == t.slot() && *tails.slot(slot) != SlotState::Valid(*t);
+                assert_eq!(lost.contains(&slot), own);
+            }
+        }
     }
-    let ordered = |x: CheckedTail, y: CheckedTail| if x.k > y.k { (x, y) } else { (y, x) };
-    match (selection, sa, sb) {
-        (TailSelection::Unformatted, SlotState::Blank, SlotState::Blank) => {}
-        (TailSelection::Sole { tail, other }, SlotState::Valid(t), o)
-        | (TailSelection::Sole { tail, other }, o, SlotState::Valid(t)) => {
-            assert!(!matches!(o, SlotState::Valid(_)));
-            assert_eq!((tail, other), (t, o));
+    tails.selection
+}
+
+/// The mirror of a primary block: its own address, and a new checksum if the
+/// old one was right.
+fn mirror(block: &Block, slot: TailSlot, context: &Context) -> Block {
+    let [from, to] = slot.copies().map(|s| context.group.tail_address(s));
+    let mut out = *block;
+    if word(block, 8) == from {
+        let sealed = crc32c(&block[..4092]).to_le_bytes() == block[4092..];
+        out[8..16].copy_from_slice(&to.to_le_bytes());
+        if sealed {
+            reseal(&mut out);
         }
-        (
-            TailSelection::NoValidSlot { a, b },
-            x @ (SlotState::Blank | SlotState::Invalid(_)),
-            y @ (SlotState::Blank | SlotState::Invalid(_)),
-        ) => {
-            assert_ne!((x, y), (SlotState::Blank, SlotState::Blank));
-            assert_eq!((a, b), (x, y));
-        }
-        (
-            TailSelection::Pair {
-                selected,
-                stale,
-                transition,
-            },
-            SlotState::Valid(x),
-            SlotState::Valid(y),
-        ) => {
-            assert_eq!((selected, stale), ordered(x, y));
-            assert_eq!(pair_model(&stale, &selected), Some(transition));
-            assert_eq!(tail::check_pair(&stale, &selected), Ok(transition));
-        }
-        (
-            TailSelection::Contradictory {
-                selected,
-                stale,
-                reason,
-            },
-            SlotState::Valid(x),
-            SlotState::Valid(y),
-        ) => {
-            assert_eq!((selected, stale), ordered(x, y));
-            assert_eq!(pair_model(&stale, &selected), None);
-            assert_eq!(tail::check_pair(&stale, &selected), Err(reason));
-        }
-        (selection, a, b) => panic!("{selection:?} from {a:?} and {b:?}"),
     }
-    selection
+    out
+}
+
+/// Two publications select the same whether both copies of each are there,
+/// or only the primaries, or only the mirrors.
+fn select(a: &Block, b: &Block, context: &Context) -> TailSelection {
+    let (ma, mb) = (
+        mirror(a, TailSlot::A, context),
+        mirror(b, TailSlot::B, context),
+    );
+    let none = [0; 4096];
+    let both = select_four(&[*a, *b, ma, mb], context);
+    // A block that only names its primary is no copy.
+    if [(a, TailSlot::A), (b, TailSlot::B)]
+        .iter()
+        .all(|(x, s)| x[..] == none[..] || word(x, 8) == context.group.tail_address(*s))
+    {
+        // The errors name the block, but the outcome is the same.
+        for one in [
+            [*a, *b, none, none],
+            [none, none, ma, mb],
+            [*a, none, none, mb],
+        ] {
+            assert_eq!(select_four(&one, context), both);
+        }
+    }
+    both
 }
 
 fn put(tail: &Tail, context: &Context, slots: &mut [Block; 2]) -> bool {
@@ -214,7 +292,7 @@ fn pairs(f: &mut Fields<'_>, context: &Context) {
         group.ring_start(),
         group.ring_start() + group.ring_len() - 1,
     );
-    let limit = |c: u64| c.saturating_add(u64::from(group.journal() - 2) / 2);
+    let limit = |c: u64| c.saturating_add(u64::from(group.journal() - 4) / 2);
     // Small sequences, or ones whose floor bound nears or passes u64::MAX.
     let c = if f.u8().is_multiple_of(4) {
         u64::MAX - f.within(0, 1024)
@@ -345,10 +423,7 @@ fn pairs(f: &mut Fields<'_>, context: &Context) {
             for other in [clean[1 - i], [0; 4096]] {
                 clean[1 - i] = other;
                 let got = select(&clean[0], &clean[1], context);
-                assert!(
-                    matches!(got, TailSelection::CleanContradiction { .. }),
-                    "{got:?}"
-                );
+                assert!(matches!(got, TailSelection::CleanContradiction), "{got:?}");
             }
         }
     }
@@ -384,10 +459,7 @@ fn pairs(f: &mut Fields<'_>, context: &Context) {
         for other in [slots[1 - i], damaged, [0; 4096]] {
             sealed[1 - i] = other;
             let got = select(&sealed[0], &sealed[1], context);
-            assert!(
-                matches!(got, TailSelection::CleanContradiction { .. }),
-                "{got:?}"
-            );
+            assert!(matches!(got, TailSelection::CleanContradiction), "{got:?}");
         }
     }
 
@@ -400,6 +472,37 @@ fn pairs(f: &mut Fields<'_>, context: &Context) {
         stale.require_publications(publications, advances).is_ok(),
         fits
     );
+
+    // Two copies of one publication that differ in one field.
+    let mut other = stale;
+    match f.u8() % 4 {
+        0 => other.epoch ^= 1,
+        1 => {
+            other.next = if other.next == last {
+                first
+            } else {
+                other.next.wrapping_add(1)
+            }
+        }
+        2 => other.c = other.c.wrapping_add(1),
+        _ => other.chain ^= 1,
+    }
+    let slot = stale.slot().copies()[1];
+    let mut second = [0; 4096];
+    if written[0] && stale.flags & 1 == 0 && other.encode_at(slot, context, &mut second).is_ok() {
+        let mut four = [slots[0], slots[1], [0; 4096], [0; 4096]];
+        four[slot as usize] = second;
+        // A third publication may hide them, but only two or more later.
+        let got = select_four(&four, context);
+        let hidden = written[1] && newer.k > stale.k.saturating_add(1);
+        assert!(
+            hidden
+                || matches!(got, TailSelection::CopiesDiffer { k, .. } if k == stale.k)
+                || matches!(got, TailSelection::CleanContradiction)
+                || newer.slot() == stale.slot(),
+            "{got:?}"
+        );
+    }
 
     // A damaged or resealed slot of the pair.
     let i = usize::from(f.u8() & 1);
@@ -450,7 +553,7 @@ fn body_model(block: &Block, context: &Context) -> bool {
 /// from the raw bytes.
 fn judge(block: &Block, expected: &Expected, context: &Context) {
     let position = expected.position;
-    let ring = u64::from(context.group.journal()) - 2;
+    let ring = u64::from(context.group.journal()) - 4;
     let first = context.group.start() + 3;
     let want = Expect::group(Magic::Descriptor, position, Generation::AtMost(u64::MAX));
     let outcome = outcome(block, expected, context);
@@ -500,7 +603,11 @@ fn judge(block: &Block, expected: &Expected, context: &Context) {
     } else if sequence < expected.sequence {
         Want::End(End::EarlierLap { sequence })
     } else if sequence > expected.sequence {
-        Want::End(End::LargerSequence { sequence })
+        Want::Refused(Refusal::LargerSequence {
+            position,
+            expected: expected.sequence,
+            actual: sequence,
+        })
     } else if chain != expected.chain {
         Want::Refused(Refusal::ChainConflict {
             position,
@@ -512,6 +619,22 @@ fn judge(block: &Block, expected: &Expected, context: &Context) {
         Want::Valid(d.header())
     };
     assert_eq!(outcome, model);
+}
+
+/// Gap evidence is a whole valid descriptor at its position with a later
+/// epoch, or with this epoch and a sequence above the newest examined.
+fn evidence(block: &Block, expected: &Expected, context: &Context) {
+    let position = expected.position;
+    let any = Generation::AtMost(u64::MAX);
+    let valid = Descriptor::decode(block, position, any, context).is_ok();
+    let (epoch, sequence) = (word(block, 72), word(block, 48));
+    let newer = (epoch, sequence) > (expected.epoch, expected.sequence);
+    let model = (valid && (epoch > expected.epoch || epoch == expected.epoch && newer))
+        .then_some((epoch, sequence));
+    assert_eq!(
+        descriptor::gap_evidence(block, position, expected.epoch, expected.sequence, context),
+        model
+    );
 }
 
 fn outcome(block: &Block, expected: &Expected, context: &Context) -> Want {
@@ -595,7 +718,7 @@ fn descriptors(f: &mut Fields<'_>, context: &Context) {
     )
     .expect("the seed");
     let mut budget = DataBudget::new(context);
-    let fits = u64::from(header.data_count) <= group.ring_len();
+    let fits = u64::from(header.data_count) <= group.data_cap();
     assert_eq!(budget.admit(&d).is_ok(), fits);
     assert_eq!(
         budget.used(),
@@ -633,10 +756,12 @@ fn descriptors(f: &mut Fields<'_>, context: &Context) {
             (Expected { sequence, ..exact }, Want::End(lap))
         }),
         4 => header.sequence.checked_sub(1).map(|sequence| {
-            let larger = End::LargerSequence {
-                sequence: header.sequence,
+            let larger = Refusal::LargerSequence {
+                position: header.position,
+                expected: sequence,
+                actual: header.sequence,
             };
-            (Expected { sequence, ..exact }, Want::End(larger))
+            (Expected { sequence, ..exact }, Want::Refused(larger))
         }),
         _ => {
             let refusal = Refusal::ChainConflict {
@@ -656,6 +781,7 @@ fn descriptors(f: &mut Fields<'_>, context: &Context) {
         return;
     };
     judge(&seed, &expected, context);
+    evidence(&seed, &expected, context);
     assert_eq!(self::outcome(&seed, &expected, context), outcome);
 
     // Mutations of the valid descriptor, resealed or not, and a blank slot.
@@ -990,6 +1116,7 @@ fuzz_target!(|input: &[u8]| {
     };
     for block in [&raw, &resealed] {
         judge(block, &expected, &context);
+        evidence(block, &expected, &context);
         decode(
             block,
             expected.position,

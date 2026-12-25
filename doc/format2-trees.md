@@ -8,8 +8,10 @@ No mount, CLI, probe or default uses it, and the layout is unchanged.
 
 **Limits first.** This stage has no inode or directory operation. The
 transactions here move a root block and change one file with one mapping
-leaf. The known [Q6 and Q7 outcomes](format2-journal.md#known-limits) apply
-unchanged. META1, META2, the rest of META2c and the freeze stay open. The
+leaf. The [Q6 and Q7 outcomes](format2-journal.md#journal-damage) apply
+unchanged. The figures below come from the ring of `J - 2` blocks and two tail
+blocks, before the [change of 2026-12-25](q6-q7-outcome.md). Commits cost the same
+since then, and a checkpoint writes two blocks more. META1, META2, the rest of META2c and the freeze stay open. The
 results are bounded simulator runs, not a proof, and nothing was timed.
 
 ## Scope
