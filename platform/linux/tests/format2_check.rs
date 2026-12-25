@@ -23,12 +23,22 @@ mod pack;
 #[path = "../../simulator/tests/format2/rig.rs"]
 mod rig;
 
-use astrafs_core::{ReadBlocks, format2::fsck::Status};
+use astrafs_core::{
+    ReadBlocks,
+    format2::{
+        Context,
+        fsck::Status,
+        header::{Features, VolumeHeader},
+        journal::tail::Tail,
+        mkfs::Integrity,
+    },
+};
 use astrafs_simulator::{Image, Simulator};
 use cases::{Edit, cases, folder, golden, image_of};
 use rig::{peek, poke};
 use std::{
     fs,
+    os::unix::fs::FileExt,
     path::Path,
     process::{Command, Output},
 };
@@ -155,6 +165,68 @@ fn each_rule_has_its_line_and_exit_code() {
             "{} was written",
             case.name
         );
+    }
+}
+
+/// The real commands with a refused allocation. The image is sparse and claims 4 TiB,
+/// so the table of owners needs 128 MiB, and the process may take half of that. Only
+/// what the check reads before is written. A broken rule still gives `corrupt`.
+#[test]
+fn refused_memory() {
+    let config = rig::config(1 << 30, 1, 512, Integrity::Off);
+    let header = VolumeHeader {
+        blocks: config.blocks,
+        volume_id: config.volume_id,
+        generation: 1,
+        features: Features::default(),
+        groups: config.groups,
+        journal: config.journal,
+        hash_key: config.hash_key,
+        label: config.label,
+    };
+    let mut copies = [[0; 4096]; 2];
+    let [first, second] = &mut copies;
+    let decoded = header.encode(0, first).unwrap();
+    header.encode(1, second).unwrap();
+    let ctx = Context::new(&decoded, 1).unwrap();
+    let dir = tempdir().unwrap();
+    for (epoch, word, native, linux) in [(0, "resource_limit", 16, 8), (u64::MAX, "corrupt", 4, 4)]
+    {
+        let tail = Tail {
+            k: 1,
+            c: 1,
+            next: ctx.group.ring_start(),
+            chain: 0,
+            flags: 0,
+            epoch,
+            floor: 0,
+        };
+        let mut block = [0; 4096];
+        tail.encode(&ctx, &mut block).unwrap();
+        let path = dir.path().join(word);
+        let file = fs::File::create(&path).unwrap();
+        file.set_len(config.blocks * 4096).unwrap();
+        let blocks = (0..).zip(copies).chain(rig::both(&ctx, tail.slot(), block));
+        for (at, block) in blocks {
+            file.write_all_at(&block, at * 4096).unwrap();
+        }
+        drop(file);
+        for (program, args, code) in [(ASTRAFS, &["check"][..], native), (FSCK, &["-n"], linux)] {
+            let limited = ["-c", r#"ulimit -v 65536 && exec "$0" "$@""#, program];
+            let args = [&limited[..], args].concat();
+            let (exit, out, err) = run("sh", &args, &path, &[]);
+            assert_eq!(exit, code, "{out}{err}");
+            assert!(
+                out.starts_with(&format!("status={word} format=2\n")),
+                "{out}"
+            );
+            assert_eq!(out.contains("finding=counters"), word == "corrupt", "{out}");
+            assert!(out.contains("memory=Owned { needed: "), "{out}");
+            assert!(
+                out.contains("finding=unchecked group=1 part=Group"),
+                "{out}"
+            );
+        }
     }
 }
 

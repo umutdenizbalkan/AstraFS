@@ -5,8 +5,8 @@
 //!
 //! Every check ends within its reads and its memory. If it finds nothing wrong, the
 //! independent raw-block reader accepts the recovered volume. If only summaries are
-//! wrong, their repair changes nothing else. With less memory the result is never
-//! better than with enough.
+//! wrong, their repair changes nothing else. With less memory a broken rule that was met
+//! still gives `corrupt`, and any other shortage gives `resource_limit`.
 
 #![no_main]
 #![forbid(unsafe_code)]
@@ -36,15 +36,11 @@ mod rig;
 #[path = "../../platform/simulator/tests/format2_names/world.rs"]
 mod world;
 
-use astrafs_core::format2::{
-    fsck::{self, Options, Status},
-    mkfs,
-};
+use astrafs_core::format2::fsck::{Code, Options};
 use astrafs_properties::format2::Fields;
 use astrafs_simulator::Image;
 use libfuzzer_sys::fuzz_target;
 use std::sync::OnceLock;
-use world::check::{Desk, Findings, still};
 
 /// The golden images with the places of their metadata.
 fn seeds() -> &'static [(Image, Vec<u64>)] {
@@ -91,26 +87,22 @@ fuzz_target!(|data: &[u8]| {
     let status = hostile::judge(&image);
 
     // The same image with less memory.
-    let mut device = still(&image);
-    let Ok(choice) = mkfs::open(&mut device) else {
+    if status.is_none() {
         return;
-    };
-    let mut desk = Desk::new(&choice);
-    desk.inodes.cap = usize::from(fields.u8()) % 40;
-    desk.owned.cap -= usize::from(fields.u8()) % 2;
-    desk.heap.cap = Some(usize::from(fields.u8()) % 16);
+    }
+    let inodes = usize::from(fields.u8()) % 40;
+    let owned = usize::from(fields.u8()) % 2;
+    let images = usize::from(fields.u8()) % 16;
     let options = Options {
         data: true,
         ..Options::default()
     };
-    let mut found = Findings::default();
-    let memory = &mut desk.memory();
-    let report = fsck::check(&mut device, &choice, memory, options, &mut found).unwrap();
-    if report.status() != Status::ResourceLimit && Some(report.status()) != status {
-        // A shortage left out what the full check found, but something is wrong.
-        assert!(matches!(
-            report.status(),
-            Status::Corrupt | Status::Unsupported
-        ));
+    let (report, _) = hostile::starved(&image, options, |desk| {
+        desk.inodes.cap = inodes;
+        desk.owned.cap -= owned;
+        desk.heap.cap = Some(images);
+    });
+    if report.counts.of(Code::Resource) == 0 {
+        assert_eq!(Some(report.status()), status);
     }
 });

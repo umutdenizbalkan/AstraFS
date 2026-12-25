@@ -156,7 +156,9 @@ impl Default for Options {
     }
 }
 
-/// What a finding means for the volume.
+/// What a finding means for the volume, from the least to the most serious. The
+/// worst class decides the status, so a broken rule outranks a shortage of memory,
+/// and a shortage outranks everything else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Class {
     /// Allowed, and worth to know.
@@ -165,11 +167,13 @@ pub enum Class {
     Degraded,
     /// The volume uses something that this code does not know.
     Unsupported,
-    Corrupt,
-    /// A part could not be judged. Always with another finding.
+    /// A part could not be judged. Another finding gives the reason. It belongs to
+    /// the same group, or it is an unknown feature of the volume.
     Unchecked,
     /// The memory did not suffice, so a part was not judged.
     ResourceLimit,
+    /// A rule is broken.
+    Corrupt,
 }
 
 macro_rules! codes {
@@ -398,25 +402,20 @@ pub enum Status {
     ReplayRequired,
     ReplayRequiredDegraded,
     Unsupported,
-    Corrupt,
+    /// Memory did not suffice, and no rule was found broken before that.
     ResourceLimit,
+    /// A rule is broken. A part may be unchecked for lack of memory too.
+    Corrupt,
 }
 
 impl Status {
     fn of(counts: &Counts, replay: bool) -> Self {
         match (counts.class(), replay) {
+            (Some(Class::Corrupt), _) => Self::Corrupt,
             (Some(Class::ResourceLimit), _) => Self::ResourceLimit,
-            (Some(Class::Corrupt | Class::Unchecked), _) => {
-                // An unknown layout can be the reason for a part without a verdict.
-                let corrupt = |(c, _): (Code, u64)| c.class() == Class::Corrupt;
-                let unsupported = |(c, _): (Code, u64)| c.class() == Class::Unsupported;
-                if !counts.iter().any(corrupt) && counts.iter().any(unsupported) {
-                    Self::Unsupported
-                } else {
-                    Self::Corrupt
-                }
-            }
-            (Some(Class::Unsupported), _) => Self::Unsupported,
+            // A part without a verdict, and no broken rule and no shortage to explain
+            // it: the volume has a feature that this code does not know.
+            (Some(Class::Unchecked | Class::Unsupported), _) => Self::Unsupported,
             (Some(Class::Degraded), true) => Self::ReplayRequiredDegraded,
             (Some(Class::Degraded), false) => Self::Degraded,
             (Some(Class::Note) | None, true) => Self::ReplayRequired,

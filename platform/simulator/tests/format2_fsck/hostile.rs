@@ -9,7 +9,7 @@ use crate::{
     grove::seal,
     rig::{peek, poke, store},
     world::{
-        check::{check_on, repair_on, still},
+        check::{Desk, Findings, check_on, repair_on, still},
         recovered, state_of,
     },
 };
@@ -17,7 +17,7 @@ use astrafs_core::{
     Block, ReadBlocks,
     format2::{
         Context,
-        fsck::{Class, Code, Options, Status},
+        fsck::{self, Class, Code, Counts, Options, Report, Status},
         inode::record_crc,
         layout::SUMMARY_ENTRIES_PER_BLOCK,
         mkfs,
@@ -121,4 +121,53 @@ pub fn judge(image: &Image) -> Option<Status> {
         assert!((0..blocks).all(|b| peek(&end, b) == peek(image, b)));
     }
     Some(status)
+}
+
+/// The status that a shortage or a broken rule forces: a broken rule comes first.
+/// `None` if neither was found.
+pub fn forced(counts: &Counts) -> Option<Status> {
+    let any = |class| counts.iter().any(|(code, _)| code.class() == class);
+    if any(Class::Corrupt) {
+        Some(Status::Corrupt)
+    } else if any(Class::ResourceLimit) {
+        Some(Status::ResourceLimit)
+    } else {
+        None
+    }
+}
+
+/// Check an image with less memory and compare the result with that of a full check.
+/// The status of the volume and of each group follows from their findings, a shortage
+/// comes with a part that was not checked, and a rule that is broken here is broken
+/// there too. Without a shortage both are the same.
+pub fn starved(
+    image: &Image,
+    options: Options,
+    change: impl FnOnce(&mut Desk),
+) -> (Report, Findings) {
+    let mut device = still(image);
+    let (full, all) = check_on(&mut device, options).unwrap();
+    let choice = mkfs::open(&mut device).unwrap();
+    let mut desk = Desk::new(&choice);
+    change(&mut desk);
+    let mut found = Findings::default();
+    let memory = &mut desk.memory();
+    let report = fsck::check(&mut device, &choice, memory, options, &mut found).unwrap();
+    let volume = (report.status(), report.counts, full.counts);
+    let groups = found.groups.iter().zip(&all.groups);
+    let groups = groups.map(|(few, all)| (few.status(), few.counts, all.counts));
+    for (status, few, all) in std::iter::once(volume).chain(groups) {
+        match forced(&few) {
+            Some(forced) => assert_eq!(status, forced, "{few:?}"),
+            None => assert!(!matches!(status, Status::Corrupt | Status::ResourceLimit)),
+        }
+        assert!(few.of(Code::Resource) <= few.of(Code::Unchecked));
+        for (code, count) in few.iter().filter(|(c, _)| c.class() == Class::Corrupt) {
+            assert!(count <= all.of(code), "{code:?}: {count}");
+        }
+        if few.of(Code::Resource) == 0 && report.counts.of(Code::Resource) == 0 {
+            assert_eq!(few, all);
+        }
+    }
+    (report, found)
 }

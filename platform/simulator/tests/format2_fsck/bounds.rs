@@ -4,9 +4,9 @@
 //! What a check does when memory, reads or the image let it down.
 
 use crate::{
-    cases::{Edit, golden, image_of},
+    cases::{Edit, cases, golden, image_of},
     gallery::GALLERY,
-    hostile::{edit, judge, metadata},
+    hostile::{self, edit, forced, judge, metadata},
     rig::{Rng, peek, poke, store},
     stack,
     world::{
@@ -15,21 +15,17 @@ use crate::{
     },
 };
 use astrafs_core::format2::{
+    Context,
     fsck::{self, Code, Detail, Options, Part, Shortage, Status},
+    layout::TailSlot,
     mkfs,
 };
 use astrafs_simulator::{Edge, Fault, Image, SimError, Simulator};
 
 /// Check with less memory.
 fn starved(image: &Image, change: impl FnOnce(&mut Desk)) -> (Status, Findings) {
-    let mut device = still(image);
-    let choice = mkfs::open(&mut device).unwrap();
-    let mut desk = Desk::new(&choice);
-    change(&mut desk);
-    let mut found = Findings::default();
-    let memory = &mut desk.memory();
-    let report = fsck::check(&mut device, &choice, memory, Options::default(), &mut found);
-    (report.unwrap().status(), found)
+    let (report, found) = hostile::starved(image, Options::default(), change);
+    (report.status(), found)
 }
 
 fn shortage(found: &Findings) -> Vec<Shortage> {
@@ -76,6 +72,132 @@ fn too_little_memory_is_never_clean() {
             let (status, _) = starved(&image, |d| d.records.clear());
             assert_eq!(status, Status::ResourceLimit);
         }
+    }
+}
+
+/// Each damaged image with too little memory. A broken rule that the check has met
+/// makes the volume `corrupt`, and otherwise the shortage decides, also over an unknown
+/// feature. The shortage and the part that was left out stay in the report.
+#[test]
+fn damage_with_too_little_memory() {
+    let mut seen = std::collections::BTreeMap::new();
+    for case in cases() {
+        let mut edit = Edit::new(case.base);
+        (case.edit)(&mut edit);
+        let options = Options {
+            data: case.data,
+            ..Options::default()
+        };
+        let mut run = |change: &dyn Fn(&mut Desk)| {
+            let (report, found) = hostile::starved(&edit.image, options, change);
+            let short = report.counts.of(Code::Resource) != 0;
+            if short {
+                assert_eq!(found.codes().last(), Some(&Code::Unchecked));
+                let want = match forced(&report.counts) {
+                    Some(Status::Corrupt) => Status::Corrupt,
+                    _ => Status::ResourceLimit,
+                };
+                assert_eq!(report.status(), want, "{}", case.name);
+            } else {
+                assert_eq!(report.status(), case.status, "{}", case.name);
+            }
+            let key = (format!("{:?}", case.status), short, report.status() as u8);
+            *seen.entry(key).or_insert(0) += 1;
+        };
+        let (_, all) = check(&edit.image);
+        let inodes = all.groups[0].inodes as usize;
+        // A leaf has 15 inodes, and a table is asked for by the leaf.
+        for cap in (0..inodes).step_by(5).chain([inodes.saturating_sub(1)]) {
+            run(&|d| d.inodes.cap = cap);
+        }
+        run(&|d| d.owned.cap = 0);
+        run(&|d| d.owned.cap -= 1);
+        for cap in 0..all.groups[0].images as usize {
+            run(&|d| d.heap.cap = Some(cap));
+        }
+        run(&|d| d.records.clear());
+        run(&|d| d.damage.clear());
+    }
+    println!("STARVED,{seen:?}");
+    for (case, status) in [
+        ("Corrupt", Status::Corrupt),
+        ("Corrupt", Status::ResourceLimit),
+        ("Unsupported", Status::ResourceLimit),
+        ("Degraded", Status::ResourceLimit),
+        ("ReplayRequired", Status::ResourceLimit),
+    ] {
+        let key = (case.to_owned(), true, status as u8);
+        assert!(seen.contains_key(&key), "{case} never became {status:?}");
+    }
+}
+
+/// The epoch is judged before the table of inodes is asked for.
+#[test]
+fn a_shortage_does_not_hide_a_broken_rule() {
+    let mut edit = Edit::new("fresh");
+    let case = cases().into_iter().find(|c| c.name == "last epoch");
+    (case.unwrap().edit)(&mut edit);
+    let (status, found) = starved(&edit.image, |d| d.inodes.cap = 0);
+    assert_eq!(status, Status::Corrupt);
+    let codes = [Code::Counters, Code::Resource, Code::Unchecked];
+    assert_eq!(found.codes(), codes);
+    assert_eq!(shortage(&found), [Shortage::Inodes { needed: 1 }]);
+    assert_eq!(found.groups[0].status(), Status::Corrupt);
+}
+
+/// Groups have 5, 3 and 1 inodes. One is broken, another needs more memory.
+#[test]
+fn a_corrupt_group_next_to_a_shortage() {
+    use Status::{Clean, Corrupt, ReplayRequired, ResourceLimit, Unsupported};
+    let good = Edit::new("groups");
+    let (_, all) = check(&good.image);
+    let anchor = |group: usize| all.groups[group - 1].group.start();
+    let broken = |group| poke(&good.image, anchor(group), |b| b[80] ^= 1);
+    // The ring of the second group has an image of its anchor, so its tails go instead.
+    let tails = TailSlot::ALL.map(|t| (all.groups[1].group.tail_address(t), [0; 4096]));
+    let lost = store(&good.image, &tails);
+    // A hybrid image in the second group, which has a transaction in its ring.
+    let mut hybrid = Edit::new("groups");
+    let choice = mkfs::open(&mut still(&hybrid.image)).unwrap();
+    hybrid.ctx = Context::new(choice.decoded(), 2).unwrap();
+    let case = cases().into_iter().find(|c| c.name == "hybrid image");
+    (case.unwrap().edit)(&mut hybrid);
+
+    let table = [
+        (broken(1), 2, [Corrupt, ResourceLimit, Clean], Corrupt),
+        (lost, 4, [ResourceLimit, Corrupt, Clean], Corrupt),
+        (
+            broken(3),
+            2,
+            [ResourceLimit, ResourceLimit, Corrupt],
+            Corrupt,
+        ),
+        (
+            broken(3),
+            4,
+            [ResourceLimit, ReplayRequired, Corrupt],
+            Corrupt,
+        ),
+        (
+            hybrid.image.clone(),
+            4,
+            [ResourceLimit, Unsupported, Clean],
+            ResourceLimit,
+        ),
+        (hybrid.image, 5, [Clean, Unsupported, Clean], Unsupported),
+        (
+            good.image.clone(),
+            4,
+            [ResourceLimit, ReplayRequired, Clean],
+            ResourceLimit,
+        ),
+    ];
+    for (image, cap, groups, volume) in table {
+        let (status, found) = starved(&image, |d| d.inodes.cap = cap);
+        let each: Vec<_> = found.groups.iter().map(|g| g.status()).collect();
+        assert_eq!((each.as_slice(), status), (&groups[..], volume));
+        let short = groups.iter().filter(|s| **s == ResourceLimit).count();
+        assert_eq!(shortage(&found).len(), short);
     }
 }
 
