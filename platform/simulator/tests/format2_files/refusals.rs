@@ -384,7 +384,7 @@ fn an_aborted_plan_leaves_nothing() {
                 let mut file = OpenFile::new(id(3));
                 step(files, plan, &mut file, &write(0, 20), 5)?;
                 step(files, plan, open.get_mut(&2).unwrap(), &write(4, 1), 5)?;
-                name_in(files, plan, &Op::Unlink(1, b"gone".to_vec()), 5).unwrap_err();
+                name_in(files, plan, &Op::Unlink(1, b"gone".to_vec()), 5)?;
                 Err(FileError::NotRegular)
             });
             assert_eq!(result, Err(FileError::NotRegular));
@@ -402,9 +402,9 @@ fn an_aborted_plan_leaves_nothing() {
 }
 
 /// A truncate that needs more leaves or more bitmap blocks than one transaction
-/// may change is refused before any change. At the limit it goes through.
+/// may change needs a second one. At the limit it goes through.
 #[test]
-fn a_truncate_of_more_than_one_step_is_refused() {
+fn a_truncate_of_more_than_one_step_takes_two() {
     let (image, ctx) = clean(135 * 32_224, PLAIN, 1);
     let g = ctx.group;
     let spot = |k: u64| g.start() + 32_224 * (k + 1) + 9;
@@ -438,13 +438,8 @@ fn a_truncate_of_more_than_one_step_is_refused() {
                 println!("TRUNCATE,leaves={leaves},items={items},{:?}", b.last);
                 assert!(b.last.images <= 195);
             } else {
-                // The write before it joins two of the leaves.
-                let error = refused(b, Some(&write(90, 1)), &op);
-                assert!(matches!(error, FileError::Steps { .. }), "{error:?}");
-                // From the end in parts, with punches. The size follows last.
-                let size = b.models[&2].size;
-                b.checked(2, &FileOp::Punch(BLOCK, size));
-                b.checked(2, &op);
+                assert_eq!(b.checked(2, &op), 2, "{leaves}, {items}");
+                assert!(b.w.state().orphans.is_empty());
             }
             assert_eq!(b.w.state().files[&2].cells.len(), 1);
         });

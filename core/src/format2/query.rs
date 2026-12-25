@@ -27,6 +27,8 @@
 //!   alone does not tell them apart. Use an answer of the committed state for
 //!   readers and one of the plan for the plan's own work, and give the view to
 //!   [`OpenFile::is_current`].
+//! - An unlinked file has no name that could prove its use. Only the
+//!   `OpenFile` inside an [`Opens`](super::opens::Opens) table reaches it.
 //! - Edits through the public staging calls of the allocator know no
 //!   `OpenFile`. Whoever makes them drops the answers about that file.
 
@@ -34,11 +36,13 @@ use super::{
     alloc::PlanError,
     envelope::Context,
     error::{Field, Problem},
-    inode::{FileType, InodeRecord, MAX_SIZE},
+    inode::{FileType, InodeRecord, MAX_SIZE, fork},
     journal::storage::Pages,
     mapping::{Item, ItemRef, MAX_LOGICAL, State, verify_digest},
     mutate::Workspace,
     names::{InodeId, Judged, NameError, inode, judge, record_error},
+    orphan::OrphanRecord,
+    reclaim::stored_with_orphan,
     tree::{Cursor, Extents, FileMap, TreeError, extent_root, inline_of},
     view::{View, ViewError},
 };
@@ -75,16 +79,13 @@ pub enum FileError<E> {
         physical: u64,
         error: E,
     },
-    /// The truncate needs more than one transaction and with it an orphan
-    /// record (META2c.4). Nothing has changed.
+    /// A truncate of this file is not finished, and the call would touch blocks past
+    /// the end or make the file longer. Nothing has changed. Finish the truncate with
+    /// [`Files::reclaim_inode`], a transaction for each call, and repeat the call. No
+    /// error for user space.
     ///
-    /// The count of mapping leaves and bitmap blocks ends as soon as one of them
-    /// passes its limit ([`CHUNK_LEAVES`], [`TRUNCATE_BITMAPS`]). So that number is
-    /// one more than the limit, and both are lower bounds.
-    ///
-    /// [`CHUNK_LEAVES`]: super::files::CHUNK_LEAVES
-    /// [`TRUNCATE_BITMAPS`]: super::files::TRUNCATE_BITMAPS
-    Steps { leaves: u64, bitmaps: u64 },
+    /// [`Files::reclaim_inode`]: super::files::Files::reclaim_inode
+    Pending { inode: u64 },
     /// The budget of one chunk (98 images, 32 mapping leaves, 48 bitmap blocks)
     /// does not hold the first step and what prepares it. That takes a mapping of
     /// eight levels with two items of another writer that pass the end of their
@@ -114,14 +115,26 @@ pub struct OpenFile {
     id: InodeId,
     sequence: u64,
     pending: bool,
+    /// The generation of the inode, if a table of open references holds this.
+    held: Option<u64>,
 }
 
 impl OpenFile {
+    /// For a file that has a name. This is no proof of an open reference, so an
+    /// unlinked inode is not found through it.
     pub const fn new(id: InodeId) -> Self {
         Self {
             id,
             sequence: 0,
             pending: false,
+            held: None,
+        }
+    }
+    /// For an inode with an open reference.
+    pub(crate) const fn held(id: InodeId, generation: u64) -> Self {
+        Self {
+            held: Some(generation),
+            ..Self::new(id)
         }
     }
     pub const fn id(&self) -> InodeId {
@@ -197,24 +210,27 @@ pub struct Mapping {
     pub plan: Option<u64>,
 }
 
-/// A live regular file, or the reason why `number` is none.
-pub(crate) fn live_file<D: ReadBlocks>(
+/// A stored inode, linked or not, whose record agrees with itself.
+pub(crate) fn stored_file<D: ReadBlocks>(
     view: &mut View<'_, D>,
     number: u64,
     page: &mut Block,
 ) -> Result<Judged<InodeRecord>, NameError<D::Error>> {
-    let found = inode(view, number, page)?;
-    let record = found.filter(|r| r.links != 0).ok_or(NameError::NotFound)?;
+    let record = inode(view, number, page)?.ok_or(NameError::NotFound)?;
     let context = *view.context();
     let horizon = view.horizon();
     Ok(sound_file(&record, horizon, &context).map(|()| record))
 }
 
-/// Whether the record of a regular file agrees with itself: its blocks are
+/// Whether the record of a regular file or symlink agrees with itself: its blocks are
 /// those of its inline items, and a tree has a block per level and one mapped
 /// block at least.
 pub(crate) fn sound_file(record: &InodeRecord, horizon: u64, context: &Context) -> Judged<()> {
-    if record.file_type() != Some(FileType::Regular) {
+    if !matches!(
+        record.file_type(),
+        Some(FileType::Regular | FileType::Symlink)
+    ) || (record.data_format == fork::EMPTY && record.blocks == 0)
+    {
         return Ok(());
     }
     let (counted, exact) = match extent_root(record)? {
@@ -236,18 +252,36 @@ pub(crate) fn sound_file(record: &InodeRecord, horizon: u64, context: &Context) 
     Err(record_error(Field::Blocks, problem))
 }
 
-/// The record of the regular file `id`, in the group of the view.
+/// The record of the regular file `file`, in the group of the view, and what is
+/// left to do for it. With `asks` also for a file with a name, which costs a walk
+/// if the group has an orphan tree. An unlinked file needs a held `file`.
 pub(crate) fn file<D: ReadBlocks>(
     view: &mut View<'_, D>,
-    id: InodeId,
+    file: &OpenFile,
+    asks: bool,
     page: &mut Block,
-) -> Result<InodeRecord, FileError<D::Error>> {
+) -> Result<(InodeRecord, Option<OrphanRecord>), FileError<D::Error>> {
+    let id = file.id;
     if id.group != view.context().group.id() {
         return Err(NameError::CrossGroup.into());
     }
-    let record = judge(view, |view| live_file(view, id.number, page))?;
+    let (record, orphan) = judge(view, |view| {
+        let (record, orphan) = match stored_with_orphan(view, id.number, asks, page)? {
+            Ok((Some(record), orphan)) => (record, orphan),
+            Ok((None, _)) => return Err(NameError::NotFound),
+            Err(error) => return Ok(Err(error)),
+        };
+        // The numbers of a group are never issued twice, so another generation
+        // is a reference of another volume or time.
+        let known = |generation| generation == record.generation;
+        if !file.held.map_or(record.links != 0, known) {
+            return Err(NameError::NotFound);
+        }
+        let (context, horizon) = (*view.context(), view.horizon());
+        Ok(sound_file(&record, horizon, &context).map(|()| (record, orphan)))
+    })?;
     match record.file_type() {
-        Some(FileType::Regular) => Ok(record),
+        Some(FileType::Regular) => Ok((record, orphan)),
         Some(FileType::Directory) => Err(NameError::IsDirectory.into()),
         _ => Err(FileError::NotRegular),
     }
@@ -293,6 +327,12 @@ impl Answer {
     }
 }
 
+/// The part of an item before block `cut`.
+fn before(item: &Item, cut: u64) -> Option<Item> {
+    let blocks = item.end().min(cut).checked_sub(item.logical)?;
+    (blocks != 0).then(|| item.part(0, blocks as u32))
+}
+
 /// Where the block of `offset` lies, with everything around it that continues
 /// the same mapping. Stops at a gap, at another state, at the end for this
 /// intent, or before leaf 18. `length` names the caller's range and is only
@@ -310,7 +350,13 @@ pub fn map<D: ReadBlocks>(
     }
     let Workspace { paths, near, .. } = work;
     let plan = view.stamp().plan.map(|p| p.0);
-    let record = self::file(view, file.id, near)?;
+    let asks = intent != Intent::Read;
+    let (record, orphan) = self::file(view, file, asks, near)?;
+    // What a truncate has cut off is no part of the file any more.
+    let cut = match orphan {
+        Some(o) if o.kind.truncates() => record.size.div_ceil(BLOCK),
+        _ => MAX_LOGICAL,
+    };
     let limit = match intent {
         Intent::Read => record.size,
         Intent::Write | Intent::Zero | Intent::Report => MAX_SIZE,
@@ -343,7 +389,9 @@ pub fn map<D: ReadBlocks>(
             let after = cursor.step_back(view)?;
             loop {
                 let more = match cursor.next(view) {
-                    Ok(Some(item)) => answer.take(item.item()),
+                    Ok(Some(item)) => {
+                        before(item.item(), cut).is_some_and(|item| answer.take(&item))
+                    }
                     Ok(None) | Err(TreeError::Limit { .. }) => false,
                     Err(error) => return Err(error.into()),
                 };
@@ -351,7 +399,7 @@ pub fn map<D: ReadBlocks>(
                     break;
                 }
                 if let (Kind::Hole, Some(after)) = (answer.kind, after) {
-                    answer.end = after;
+                    answer.end = if after < cut { after } else { MAX_LOGICAL };
                     break;
                 }
             }
@@ -360,10 +408,11 @@ pub fn map<D: ReadBlocks>(
             let items = inline_of(&record, view.horizon(), &context);
             let items = items.map_err(ViewError::Structure)?;
             for i in 0..items.len() {
-                let Some(item) = items.item(i, &context) else {
+                let item = items.item(i, &context);
+                let Some(item) = item.and_then(|i| before(i.item(), cut)) else {
                     break;
                 };
-                if !answer.take(item.item()) {
+                if !answer.take(&item) {
                     break;
                 }
             }
@@ -544,13 +593,13 @@ pub(crate) fn load<D: ReadBlocks, S: Pages + ?Sized>(
 pub fn read<D: ReadBlocks, S: Pages + ?Sized>(
     view: &mut View<'_, D>,
     staged: Option<&FileData<'_, S>>,
-    id: InodeId,
+    file: &OpenFile,
     offset: u64,
     out: &mut [u8],
     work: &mut Workspace,
 ) -> Result<usize, FileError<D::Error>> {
     let Workspace { paths, near, .. } = work;
-    let record = file(view, id, near)?;
+    let (record, _) = self::file(view, file, false, near)?;
     let left = record.size.saturating_sub(offset);
     let length = usize::try_from(left).unwrap_or(usize::MAX).min(out.len());
     let out = &mut out[..length];

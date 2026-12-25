@@ -909,6 +909,13 @@ impl<P: Pages + ?Sized> Plan<'_, P> {
         }
     }
 
+    /// Whether the commit of this plan has returned with success.
+    pub(crate) fn has_committed<Q: Pages + ?Sized>(&self, writer: &GroupWriter<'_, '_, Q>) -> bool {
+        self.state == State::Done
+            && self.stamp.same_admission(&Stamp::of(writer))
+            && self.sequence <= writer.newest()
+    }
+
     /// Whether an operation has failed between its changes.
     pub(crate) fn is_spoiled(&self) -> bool {
         self.state == State::Unfinished
@@ -1738,6 +1745,25 @@ impl<'a> Allocator<'a> {
             at = stop;
         }
         Ok(())
+    }
+
+    /// Give one block back that `plan` has allocated for a tree and never used.
+    pub(crate) fn cancel_tree<E, P: Pages + ?Sized, Q: Pages + ?Sized>(
+        &mut self,
+        writer: &GroupWriter<'_, '_, P>,
+        plan: &mut Plan<'_, Q>,
+        block: u64,
+    ) -> Result<(), PlanError<E>> {
+        self.open(writer, plan)?;
+        let own = |r: &Reserved| {
+            r.plan == plan.id
+                && r.content == Content::Metadata
+                && overlap(r.start, r.blocks, block, 1)
+        };
+        match self.reserved[..self.count].iter().position(own) {
+            Some(i) => self.give_back(writer, plan, i, block, 1),
+            None => Err(PlanError::Data { block }),
+        }
     }
 
     /// Free `blocks` blocks from `block` on of run `i`, which `plan` has

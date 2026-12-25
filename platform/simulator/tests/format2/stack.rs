@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+// Copyright 2026 Umut Deniz Balkan
+
+//! How much stack some operations take. A child process runs them on a thread that
+//! has part of its stack taken. An overflow ends the child, which the parent sees.
+
+const BALLAST: &str = "ASTRAFS_TEST_BALLAST";
+/// Start the thread and do nothing, to know what the thread itself takes.
+const IDLE: &str = "ASTRAFS_TEST_BALLAST_IDLE";
+const THREAD: usize = 512 * 1024;
+
+/// Take at least `bytes` of the stack, then call `f`.
+#[inline(never)]
+fn sink(bytes: usize, f: &mut dyn FnMut()) {
+    let page = std::hint::black_box([1u8; 240]);
+    if bytes > 0 {
+        let here = std::ptr::from_ref(&page).addr();
+        sink_from(here, bytes, f);
+    } else {
+        f();
+    }
+    std::hint::black_box(&page);
+}
+
+/// Descend until the stack has grown by `bytes` since `top`.
+#[inline(never)]
+fn sink_from(top: usize, bytes: usize, f: &mut dyn FnMut()) {
+    let page = std::hint::black_box([1u8; 240]);
+    if top.abs_diff(std::ptr::from_ref(&page).addr()) < bytes {
+        sink_from(top, bytes, f);
+    } else {
+        f();
+    }
+    std::hint::black_box(&page);
+}
+
+/// The most ballast, in KiB, with which the test `child` still succeeds on a stack of
+/// [`THREAD`] bytes.
+fn most_ballast(child: &str, idle: bool) -> usize {
+    let works = |size: usize| {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command.args(["--exact", child, "--test-threads=1"]);
+        command.env(BALLAST, (size * 1024).to_string());
+        if idle {
+            command.env(IDLE, "1");
+        }
+        command.output().unwrap().status.success()
+    };
+    // A C library may round the requested size up, so start well above it.
+    let (mut low, mut high) = (0, THREAD / 1024 + 64);
+    assert!(works(low) && !works(high));
+    while high - low > 1 {
+        let middle = usize::midpoint(low, high);
+        if works(middle) {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    low
+}
+
+/// What the operations of the test `child` take, in KiB: the difference between the
+/// ballast with and without them.
+pub fn measure(child: &str) -> usize {
+    let used = most_ballast(child, true) - most_ballast(child, false);
+    let build = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+    println!("STACK,{child},{build},KiB={used}");
+    used
+}
+
+/// Whether this process is a child of [`measure`].
+pub fn is_child() -> bool {
+    std::env::var(BALLAST).is_ok()
+}
+
+/// Run `act` on a thread with the ballast of this child.
+pub fn on_thread(mut act: impl FnMut() + Send) {
+    let size: usize = std::env::var(BALLAST).unwrap().parse().unwrap();
+    let idle = std::env::var(IDLE).is_ok();
+    let mut act = || {
+        if !idle {
+            act();
+        }
+    };
+    std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new().stack_size(THREAD);
+        let run = move || sink(size, &mut act);
+        thread.spawn_scoped(scope, run).unwrap().join().unwrap();
+    });
+}

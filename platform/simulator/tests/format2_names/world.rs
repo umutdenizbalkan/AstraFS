@@ -395,6 +395,11 @@ pub struct State {
     pub inodes: BTreeMap<u64, Rec>,
     /// Entries by key, for each directory.
     pub names: BTreeMap<u64, BTreeMap<u64, Named>>,
+    /// Root and level of the orphan tree, its blocks and its leaves.
+    pub orphan_root: (u64, u8),
+    pub orphan_blocks: (u64, usize),
+    /// Kind and cursor by inode number.
+    pub orphans: BTreeMap<u64, (u8, u64)>,
     /// Mappings of the regular files.
     pub files: BTreeMap<u64, Mapped>,
     /// Allocated dynamic blocks.
@@ -577,9 +582,9 @@ impl State {
         let g = ctx.group;
         let anchor = read(g.start());
         assert_eq!(&anchor[..8], b"AFS2ANCH");
-        assert_eq!(u64_at(&anchor, 80), 0, "no orphan tree in this stage");
         let mut state = Self {
             inode_root: (u64_at(&anchor, 64), anchor[72]),
+            orphan_root: (u64_at(&anchor, 80), anchor[73]),
             next_inode: u64_at(&anchor, 96),
             ..Self::default()
         };
@@ -616,6 +621,28 @@ impl State {
             };
             forks.insert(u64_at(&r, 0), r[..248].to_vec());
             state.inodes.insert(u64_at(&r, 0), record);
+        }
+        if state.orphan_root.0 != 0 {
+            let (root, level) = state.orphan_root;
+            let mut walk = Walk {
+                read: &mut read,
+                magic: *b"AFS2ORPH",
+                owner: (0, 0),
+                stride: 32,
+                seen: &mut seen,
+                filled: &mut filled,
+            };
+            let (orphans, leaves) = (&mut state.orphans, &mut state.orphan_blocks.1);
+            state.orphan_blocks.0 = walk.go(root, level, (0, None), true, &mut |page, count| {
+                *leaves += 1;
+                assert!(count > 0, "an empty orphan leaf");
+                for r in page[64..].chunks(32).take(count) {
+                    assert_eq!((&r[9..16], &r[24..32]), (&[0; 7][..], &[0; 8][..]));
+                    orphans.insert(u64_at(r, 0), (r[8], u64_at(r, 16)));
+                }
+            });
+        } else {
+            assert_eq!(state.orphan_root.1, 0);
         }
         for (number, record) in &state.inodes {
             if record.mode & 0o170_000 == 0o100_000 {
@@ -746,7 +773,13 @@ impl State {
             }
         }
         assert_eq!(state.inodes[&1].parent, 1);
+        state.check_orphans();
         for (number, record) in &state.inodes {
+            if record.is_dir() && record.links == 0 {
+                // Removed while it was in use.
+                assert!(state.names[number].is_empty() && !found.contains_key(number));
+                continue;
+            }
             let names = found.get(number).copied().unwrap_or(0);
             if record.is_dir() {
                 assert_eq!(
@@ -766,6 +799,40 @@ impl State {
             }
         }
         state
+    }
+
+    /// What `doc/format1.md` says about a record and its inode.
+    fn check_orphans(&self) {
+        for (number, (kind, cursor)) in &self.orphans {
+            let record = self.inodes.get(number);
+            let record = record.unwrap_or_else(|| panic!("orphan {number} has no inode"));
+            assert!((1..=3).contains(kind));
+            assert_eq!(*kind != 2, record.links == 0, "kind of orphan {number}");
+            if *kind == 1 {
+                assert_eq!(*cursor, 0);
+                continue;
+            }
+            assert_eq!(record.mode & 0o170_000, 0o100_000);
+            let cut = record.size.div_ceil(4096);
+            assert!(cut <= *cursor, "the cursor of {number} lies in the file");
+            let cells = &self.files[number].cells;
+            let lost = cells.range(cut..*cursor).next();
+            assert!(lost.is_none(), "orphan {number} forgets block {lost:?}");
+            assert!(cells.range(cut..).next().is_some(), "{number} is done");
+        }
+        for (number, record) in &self.inodes {
+            assert!(
+                record.links != 0 || self.orphans.contains_key(number),
+                "inode {number} has neither a name nor an orphan record"
+            );
+        }
+    }
+
+    #[allow(dead_code)]
+    /// The first block that a pending truncate of a file still has to free.
+    pub fn pending(&self, number: u64) -> Option<u64> {
+        let (kind, _) = self.orphans.get(&number)?;
+        (*kind != 1).then(|| self.inodes[&number].size.div_ceil(4096))
     }
 
     /// The entry `name` of a directory, by a scan.

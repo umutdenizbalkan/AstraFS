@@ -74,11 +74,16 @@ pub fn packed(items: usize, per_leaf: usize) -> Plot {
 /// Key, inode, `d_type`, name.
 pub type Line = (u64, u64, u8, Vec<u8>);
 
+/// Inode, kind, cursor.
+pub type Orphan = (u64, u8, u64);
+
 pub struct Plant {
     pub ctx: Context,
     pub inodes: BTreeMap<u64, InodeRecord>,
     pub inode_plot: Plot,
     pub dirs: BTreeMap<u64, (Vec<Line>, Plot)>,
+    /// All orphans in order, and the shape of their tree.
+    pub orphans: Option<(Vec<Orphan>, Plot)>,
     pub next_inode: u64,
     pub reserve: Option<u64>,
     /// The distance between two new tree blocks.
@@ -93,6 +98,7 @@ impl Plant {
             inodes: BTreeMap::new(),
             inode_plot: packed(files as usize + 1, 15),
             dirs: BTreeMap::new(),
+            orphans: None,
             next_inode: files + 2,
             reserve: None,
             step: 1,
@@ -177,9 +183,25 @@ impl Plant {
             .map(|(number, record)| (*number, record_bytes(ctx, record)))
             .collect();
         let (root, level) = builder.tree(Magic::Inode, (0, 0), &items, &self.inode_plot);
+        let orphans = self.orphans.as_ref().map(|(lines, plot)| {
+            let items: Vec<_> = lines
+                .iter()
+                .map(|(inode, kind, cursor)| {
+                    let mut bytes = vec![0; 32];
+                    bytes[..8].copy_from_slice(&inode.to_le_bytes());
+                    bytes[8] = *kind;
+                    bytes[16..24].copy_from_slice(&cursor.to_le_bytes());
+                    (*inode, bytes)
+                })
+                .collect();
+            builder.tree(Magic::Orphan, (0, 0), &items, plot)
+        });
+        let orphans = orphans.unwrap_or_default();
         let anchor = Anchor {
             inode_root: root,
             inode_root_level: level,
+            orphan_root: orphans.0,
+            orphan_root_level: orphans.1,
             next_inode: self.next_inode,
             inodes: inodes.len() as u64,
             directories: (inodes.values())
@@ -269,9 +291,9 @@ impl Builder<'_> {
                 let mine: Vec<_> = items.take(*n).collect();
                 let mut end = 4092;
                 for (i, (key, bytes)) in mine.iter().enumerate() {
-                    if magic == Magic::Inode {
-                        let at = 64 + 256 * i;
-                        page[at..at + 256].copy_from_slice(bytes);
+                    if matches!(magic, Magic::Inode | Magic::Orphan) {
+                        let at = 64 + bytes.len() * i;
+                        page[at..at + bytes.len()].copy_from_slice(bytes);
                         continue;
                     }
                     end -= bytes.len();
@@ -326,6 +348,7 @@ impl WriteTo for Envelope {
     fn write_to(&self, page: &mut Block) {
         let magic = match self.magic {
             Magic::Inode => b"AFS2INOD",
+            Magic::Orphan => b"AFS2ORPH",
             _ => b"AFS2DIRT",
         };
         page[..8].copy_from_slice(magic);

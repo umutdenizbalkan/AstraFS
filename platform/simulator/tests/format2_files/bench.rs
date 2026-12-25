@@ -14,7 +14,7 @@ use astrafs_core::{
     format2::{
         Context,
         alloc::{Need, Plan, PlanError},
-        files::{FileWork, Files},
+        files::{FileWork, Files, Truncated},
         inode::MAX_SIZE,
         journal::writer::CommitOrder,
         mkfs::Integrity,
@@ -81,7 +81,8 @@ pub fn clean(dynamic: u64, mode: Mode, files: u64) -> (Image, Context) {
     (image, ctx)
 }
 
-/// One chunk of an operation. Returns the bytes done.
+/// One chunk of an operation. Returns the bytes done, for a truncate 1 if more is
+/// left to do.
 pub fn step<D: ReadBlocks>(
     files: &mut Tools<'_, '_, '_, '_, D>,
     plan: &mut Plan<'_, Heap>,
@@ -100,7 +101,11 @@ pub fn step<D: ReadBlocks>(
         }
         FileOp::Zero(offset, length, keep) => files.zero(plan, file, *offset, *length, *keep, now),
         FileOp::Punch(offset, length) => files.punch(plan, file, *offset, *length, now),
-        FileOp::Truncate(size) => files.truncate(plan, file, *size, now).map(|()| 0),
+        FileOp::Truncate(size) => {
+            // A byte that the call does not have: do it again.
+            let done = files.truncate(plan, file, *size, now)?;
+            Ok(u64::from(done == Truncated::Pending))
+        }
     }
 }
 
@@ -339,7 +344,15 @@ where
     pub fn check_state(&mut self, before: &State) -> State {
         let state = self.w.state();
         for (number, model) in &mut self.models {
-            model.check(&state.inodes[number], &state.files[number], &before.used);
+            let (record, file) = (&state.inodes[number], &state.files[number]);
+            let Some(cut) = state.pending(*number) else {
+                model.check(record, file, &before.used);
+                continue;
+            };
+            // What waits for reclamation is no part of the file any more.
+            let mut file = file.clone();
+            file.cells.split_off(&cut);
+            model.check(record, &file, &before.used);
         }
         state
     }

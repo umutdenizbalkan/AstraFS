@@ -7,9 +7,10 @@ extent trees and inodes change through the [allocator](format2-trees.md), the
 5](format2-journal.md) of the parts before. Everything runs in the simulator.
 No mount, CLI, probe or default uses it, and the layout is unchanged.
 
-**Limits first.** A truncate that needs more than one transaction is refused
-before any change, and so is the last unlink of a file with blocks. Both wait for
-META2c.4. There is no format 2 FSCK, no mount, no background writeback and no
+**Limits first.** A truncate that needs more than one transaction was refused
+in this part, and so was the last unlink of a file with blocks. [META2c.4](format2-orphans.md)
+adds both. Where this page says `Steps`, the truncate now goes on in more transactions,
+and the count that led to it is the same. There is no format 2 FSCK, no mount, no background writeback and no
 operation across groups. NOCOW, hybrid data images, snapshots, reflinks and
 delayed allocation are not part of this. The known [Q6 and Q7
 outcomes](format2-journal.md#known-limits) apply unchanged. META1, META2, the
@@ -108,7 +109,7 @@ refuses any difference.
 | `Range`, `NotRegular` | `EINVAL` |
 | `TooLarge` | `EFBIG` |
 | `Damaged`, `Unread` | `EIO`, for this block. The group goes on |
-| `Steps` | None. The caller needs META2c.4 |
+| `Pending` | None. The caller lets the [reclaimer](format2-orphans.md#operations-and-transactions) go on and tries again. It takes the place of `Steps` |
 | `Chunk` | None yet. The mount has to choose one before the [format freeze](#points-for-review) |
 | `Inode` | As for [names](format2-namespace.md#operations) |
 
@@ -116,7 +117,7 @@ refuses any difference.
 
 | Error | When | Numbers |
 | --- | --- | --- |
-| `Steps` | A truncate passes 32 leaves or 128 bitmap blocks | Lower bounds. The count ends as soon as one passes its limit, so that one is 33 or 129 and the other is what was counted up to there |
+| `Steps`, until META2c.4 | A truncate passes 32 leaves or 128 bitmap blocks | Lower bounds. The count ends as soon as one passes its limit, so that one is 33 or 129 and the other is what was counted up to there |
 | `Chunk` | The first step of a chunk and its preparations could pass 98 images, 32 leaves or 48 bitmap blocks | Upper bounds: what the preparations had changed, exactly, and the worst case of the next step |
 | `Records` for release slots of a truncate | The plan's table is too small | Exact |
 | Other `Resource`, `NoSpace` and `Images` | The step that was refused | What this step asked for, not what the whole call would need |
@@ -952,8 +953,8 @@ random blocks are overwritten, and everything is deleted.
 - Each overwrite took one new block and gave the old one back. The old block is free
   for others only after a checkpoint covers the release, so a row of overwrites
   needs checkpoints. The group asks for them.
-- The shares are unchanged and stay provisional. META2c.4 has to add reclamation
-  before they are tuned.
+- The shares are unchanged and stay provisional. META2c.4 has
+  [measured reclamation](format2-orphans.md#near-full-groups) too.
 
 ## Fuzzing
 
@@ -1020,7 +1021,6 @@ scope, with the changed test of claims. The `core` job keeps `opt-level = 1`.
 - Stack: see [KCORE1](TODO.md). A kernel build needs less than this.
 - Each run in a hole takes a slot in the allocator's table until the plan ends. A
   small table shortens plans with many holes.
-- META2c.4: truncates with several steps, orphans, files with blocks and no name.
 - META2c.5: FSCK, which recounts blocks and owners of whole trees.
 - META2c.6: the full crash matrix with real operations.
 - Clearing of set-user-ID bits on a write belongs to the mount.

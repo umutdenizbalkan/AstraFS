@@ -146,7 +146,7 @@ checks a refusal of each block encoder.
 | Internal node | Capacity, key order, children in the dynamic area, parent range when the caller supplies it | B: `internal_node_capacity_and_body`; D: `root_expectations_still_bound_the_fan_out`; F: `n7_internal_node_is_not_masked` | `format2_node` | Child levels and keys inside each entry's range across nodes (META2c tree walk) |
 | Inode leaf and records | C3 and C4 separately, slot zero rule, padding, number order, capacity, type table, field ranges, `blocks ≤ G` | B: `inode_records`, `inode_leaf_slots_order_and_capacity`; F: `n2_n3_n5_n6_n10_inode_leaf_coverage` | `format2_inode` | Link counts, directory sizes, parents, device numbers at use (META2c) |
 | Data forks and inline mappings | Inline items, tree roots, symlink bytes; exact capacity and one past it; inline digest offsets | B: `inline_items_capacity`, `golden_bytes_at_known_offsets`, `digests_in_leaves_verify_against_data`; D: `packed_items_are_validated_by_the_leaf` | `format2_inode` | Mapping query, merges, ownership against the bitmap (META2c) |
-| Orphan leaf | Record kinds, cursor rules, order, capacity, zero rule | B: `orphan_records` | `format2_orphan_leaf` | Inode exists, link count and cursor agree (META2c) |
+| Orphan leaf | Record kinds, cursor rules, order, capacity, zero rule | B: `orphan_records` | `format2_orphan_leaf` | Inode exists, link count and cursor agree ([META2c.4](format2-orphans.md#checks-between-records)) |
 | Directory leaf | Dense disjoint slots, key order, keys below 2^62, inode, type, name length and bytes; key recomputation with the hash key as a separate check | B: `directory_entries`, `slotted_layout_is_dense` | `format2_dir_leaf` | Target type, link counts, reachability (META2c) |
 | Extent leaf | Item lengths, written and unwritten states, logical and physical ranges, allocation and data generations, order, exact capacity and one past it, the 459-block dense example, slotted digest offsets | B: `mapping_items_in_extent_leaves`, `slotted_layout_is_dense`, `golden_bytes_at_known_offsets`, `digests_in_leaves_verify_against_data` | `format2_extent_leaf` | Ownership, overlap across leaves, bitmap agreement (META2c) |
 | Binding and C8 | 64-byte binding, XXH64 seed 0, `LE64` at the payload-relative offset; a data-generation change alone keeps the binding; no binding for a block address that would overflow | F: `n11_codeword_controls_and_xxh64_digests`, `binding_fields_each_change_the_digest`; D: `a_binding_never_wraps_an_address`; J: `kind_two_binding_in_isolation` | `format2_extent_leaf`, `format2_inode` | Verification on read, `check --data` (INTEGRITY1) |
@@ -510,8 +510,9 @@ format 2 codecs.
 - **META2c.3** (done in the simulator, see [its record](format2-mappings.md)):
   file contents, digests written and checked by real operations, changes of
   the mapping's form, and the mapping query.
-- **Rest of META2c:** a full check of the same rules and of reachability; orphan
-  processing; ownership of every block against the bitmap; summary rebuild;
+- **META2c.4** (done in the simulator, see [its record](format2-orphans.md)): the orphan
+  tree, its rules against inodes and mappings, and reclamation.
+- **Rest of META2c:** a full check of the same rules and of reachability; ownership of every block against the bitmap; summary rebuild;
   FSCK for format 2.
 - **Outside META2:** the Q6 mechanism and the Q7 fallback policy, hybrid
   enablement, INTEGRITY1's measurement of XXH64 and CRC32C, and the freeze.

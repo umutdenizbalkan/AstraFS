@@ -226,7 +226,8 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   Excludes the module and VFS glue.
   - [ ] Reduce the stack of the namespace operations. META2c.2 measured
     [13 KiB](format2-namespace.md#memory) in a release build, and META2c.3
-    [14 KiB for file operations](format2-mappings.md#memory). Set a limit
+    [14 KiB for file operations](format2-mappings.md#memory). Since META2c.4
+    names take [15 KiB](format2-orphans.md#costs). Set a limit
     that fits a kernel thread and test it.
 - [ ] **AFS-FUSEIOMAP1** — Serve format-2 mappings through fuse-iomap
   where the kernel offers it. Compare it with classic FUSE. Verifies the
@@ -408,7 +409,8 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   with a preview by default and an explicit apply.
 - [ ] Tune the [shares of the reserve](format2-trees.md#allocation) with the
   needs that META2c.2 to META2c.4 measure. META2c.2
-  [measured](format2-namespace.md#reserve) names and trees. The shares are
+  [measured](format2-namespace.md#reserve) names and trees, META2c.4
+  [orphans and reclamation](format2-orphans.md#near-full-groups). The shares are
   unchanged and accepted provisionally.
 - [x] **AFS-META2c.2** — Add [tree changes](../core/src/format2/mutate.rs) with
   splits, merges and root changes, [names](../core/src/format2/names.rs) with
@@ -512,7 +514,18 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   Performance only, after META2c.7 shows how many records real plans have.
 - [ ] Review the refusal in trees of 8 levels again before the format freeze. It is
   accepted provisionally, with 98 images for a chunk.
-- [ ] META2c.4: orphans, multi-step truncate and reclamation.
+- [x] META2c.4: orphans, truncates of more than one transaction and reclamation in the
+  simulator ([record](format2-orphans.md),
+  [tests](../platform/simulator/tests/format2_orphans.rs)). Verifies the state machine of
+  an unlinked or shortened file against raw blocks and a model in three modes, orphan
+  trees of every height, use after the last name, reclamation in bounded parts that goes on
+  after a power loss at each of its barriers, near-full groups, and files beyond 4 GiB on
+  32-bit targets. Excludes a mount and its worker, FSCK, the full crash matrix, names for
+  `O_TMPFILE` inodes, extended attributes and operations across groups.
+- [ ] Give an `O_TMPFILE` inode a name. It needs [41 images](format2-orphans.md#open-references),
+  more than the limit of a link, so the owner has to decide with the system call.
+- [ ] Keep the decoded bitmap block between two releases of one plan. It takes [most of the
+  processor time](format2-orphans.md#costs) of reclamation. Performance only.
 - [ ] META2c.5: format 2 FSCK with ownership, and whole-volume golden
   images. It has to accept [sparse blocks](format2-mappings.md#sparse-right-edge) and
   nodes with one child. It also finds what a commit [cannot

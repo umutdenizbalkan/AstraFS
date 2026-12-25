@@ -503,6 +503,16 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editor<'_, '_, '_, '_,
         Ok(pool)
     }
 
+    /// Give the unused blocks of a pool back.
+    pub(crate) fn return_pool(&mut self, pool: &mut Pool) -> Result<(), PlanError<D::Error>> {
+        while pool.count > pool.taken {
+            let block = pool.blocks[pool.count - 1];
+            self.ledger.cancel_tree(self.writer, self.plan, block)?;
+            pool.count -= 1;
+        }
+        Ok(())
+    }
+
     /// Insert or replace the item that [`Self::prepare`] made room for.
     /// Nothing but this plan's allocations may have changed the tree since.
     /// `root` names the owner also when the tree is empty.

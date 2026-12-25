@@ -19,7 +19,7 @@ results are bounded simulator runs, not a proof, and nothing was timed.
 | META2c.1 | Traversal, allocation, journal integration | This page |
 | META2c.2 | Inode and directory changes, split and merge, names, parents | [Done in the simulator](format2-namespace.md) |
 | META2c.3 | File mappings, copy on write, unwritten blocks, tails, merging queries | [Done in the simulator](format2-mappings.md) |
-| META2c.4 | Orphans, multi-step truncate, reclamation | Open |
+| META2c.4 | Orphans, multi-step truncate, reclamation | [Done in the simulator](format2-orphans.md) |
 | META2c.5 | Format 2 FSCK, ownership, whole-volume golden images | Open |
 | META2c.6 | The META2b crash matrix and costs with real trees | Open |
 | META2c.7 | Opt-in Linux mount without the fixed tables | Open |
@@ -230,8 +230,8 @@ leaves free is a policy in memory, not part of the format:
 The shares are a first choice without workload evidence. The tests show only
 that a group whose ordinary space is gone can still overwrite, grow a tree
 and delete. META2c.2 [measured](format2-namespace.md#reserve) names and trees,
-and META2c.3 [file data](format2-mappings.md#near-full-groups). META2c.4 must
-add its needs before tuning.
+and META2c.3 [file data](format2-mappings.md#near-full-groups). META2c.4 adds
+[orphans and reclamation](format2-orphans.md#near-full-groups). The shares stay as they are.
 
 **Images.** A plan holds at most 250 distinct homes. A second version of a
 home takes no second place. `Operation` carries the

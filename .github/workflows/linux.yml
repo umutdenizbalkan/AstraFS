@@ -177,7 +177,7 @@ jobs:
       - name: Run the format 2 journal matrix in release with its coverage counts
         # The workspace step runs the same tests in debug at a smaller recovery
         # depth. Rows marked LIMIT, Lost or StaleHome are known limitations.
-        run: cargo test --locked --release -p astrafs-simulator --test format2 --test format2_trees --test format2_names --test format2_files --test device -- --nocapture
+        run: cargo test --locked --release -p astrafs-simulator --test format2 --test format2_trees --test format2_names --test format2_files --test format2_orphans --test device -- --nocapture
       - name: Verify private Linux helper discovery, flags, exit codes and systemd gates
         run: |
           /usr/sbin/fsck --version
@@ -475,14 +475,44 @@ jobs:
         run: |
           rustup toolchain install nightly --profile minimal
           cargo +stable install cargo-fuzz --locked --version 0.13.2
-      - name: Check header, catalog, recovery, publication, grouped repair and format 2 properties
+      - name: Check header, catalog, recovery, publication and grouped repair properties
         env:
           CARGO_NET_OFFLINE: "true"
         run: |
-          for target in header catalog recovery paged publication group_repair \
-            format2_header format2_anchor format2_node format2_inode format2_dir_leaf \
-            format2_extent_leaf format2_orphan_leaf format2_bitmap format2_journal format2_replay \
-            format2_tree_walk format2_files
+          for target in header catalog recovery paged publication group_repair
+          do
+            cargo +nightly fuzz run "$target" -- -runs=4096 -max_len=4097 \
+              -len_control=0 -seed=13 -timeout=10 -rss_limit_mb=1024
+          done
+  fuzz-format2:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: blocks
+            targets: >-
+              format2_header format2_anchor format2_node format2_inode format2_dir_leaf
+              format2_extent_leaf format2_orphan_leaf format2_bitmap format2_journal format2_replay
+          - part: trees
+            targets: format2_tree_walk format2_files format2_orphans
+    name: fuzz-format2 (${{ matrix.part }})
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install the coverage runner
+        run: |
+          rustup toolchain install nightly --profile minimal
+          cargo +stable install cargo-fuzz --locked --version 0.13.2
+          cargo +stable fetch --manifest-path fuzz/Cargo.toml --locked
+      - name: Check format 2 properties
+        env:
+          CARGO_NET_OFFLINE: "true"
+          TARGETS: ${{ matrix.targets }}
+        run: |
+          for target in $TARGETS
           do
             cargo +nightly fuzz run "$target" -- -runs=4096 -max_len=4097 \
               -len_control=0 -seed=13 -timeout=10 -rss_limit_mb=1024

@@ -17,6 +17,8 @@ mod grove;
 #[allow(dead_code)]
 #[path = "format2/rig.rs"]
 mod rig;
+#[path = "format2/stack.rs"]
+mod stack;
 #[allow(dead_code)]
 #[path = "format2_names/world.rs"]
 mod world;

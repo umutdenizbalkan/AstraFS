@@ -20,7 +20,13 @@ use super::{
     anchor::Anchor,
     envelope::{Context, Generation, Owner},
     error::Error,
-    journal::{recover::Admission, storage::Pages, tail::Tail, writer::GroupWriter},
+    journal::{
+        recover::Admission,
+        scan::Classification,
+        storage::{Pages, Record},
+        tail::Tail,
+        writer::GroupWriter,
+    },
 };
 use crate::{Block, ReadBlocks};
 
@@ -120,6 +126,62 @@ impl Committed for Offline {
     }
     fn pinned(&self, _: u64) -> Option<&Block> {
         None
+    }
+    fn stopped(&self) -> bool {
+        false
+    }
+    fn fault(&self) {}
+}
+
+/// A group as recovery would admit it, without a write: the homes under the images
+/// of the accepted transactions. For reports about a volume that is not mounted for
+/// writing, such as [`orphans`](super::reclaim::orphans).
+#[derive(Debug)]
+pub struct Inspection<'a, P: Pages + ?Sized> {
+    context: Context,
+    epoch: u64,
+    newest: u64,
+    records: &'a [Record],
+    pages: &'a P,
+}
+
+impl<'a, P: Pages + ?Sized> Inspection<'a, P> {
+    /// `found` comes from a [`classify`] of this group with [`Retention::Retain`], and
+    /// nothing has used its storage since. The storage and the device stay as they are
+    /// as long as the inspection lives.
+    ///
+    /// [`classify`]: super::journal::scan::classify
+    /// [`Retention::Retain`]: super::journal::scan::Retention::Retain
+    pub fn of(
+        context: Context,
+        found: &Classification,
+        records: &'a [Record],
+        pages: &'a P,
+    ) -> Self {
+        Self {
+            context,
+            epoch: found.tail.epoch,
+            newest: found.newest,
+            records: records.get(..found.images).unwrap_or(&[]),
+            pages,
+        }
+    }
+}
+
+impl<P: Pages + ?Sized> sealed::Sealed for Inspection<'_, P> {}
+impl<P: Pages + ?Sized> Committed for Inspection<'_, P> {
+    fn context(&self) -> &Context {
+        &self.context
+    }
+    fn newest(&self) -> u64 {
+        self.newest
+    }
+    fn epoch(&self) -> u64 {
+        self.epoch
+    }
+    fn pinned(&self, home: u64) -> Option<&Block> {
+        let is_newest = |r: &Record| r.image().is_some_and(|i| i.home == home);
+        self.pages.page(self.records.iter().rposition(is_newest)?)
     }
     fn stopped(&self) -> bool {
         false

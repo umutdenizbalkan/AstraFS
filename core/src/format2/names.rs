@@ -95,11 +95,9 @@ pub enum NameError<E> {
     Height,
     /// The group has issued its last inode number (`ENOSPC`).
     InodeNumbers,
-    /// The last name of an open inode. It needs an orphan record (META2c.4).
-    Open { inode: u64 },
-    /// The last name of a file that holds blocks. Freeing them needs
-    /// META2c.4.
-    Data { inode: u64 },
+    /// All entries of the caller's table of open references are taken
+    /// (`ENFILE`).
+    TooManyOpen,
 }
 
 impl<E> From<ViewError<E>> for NameError<E> {
@@ -373,7 +371,8 @@ pub fn inode<D: ReadBlocks>(
 
 /// A live directory, or the reason why `number` is none. Checks that the
 /// record agrees with itself, see [`sound_directory`]. A record without links
-/// is not found and not judged. It is reserved for orphans.
+/// is not found and not judged: it is an orphan, and [`reclaim`](super::reclaim)
+/// judges it.
 pub(crate) fn live_directory<D: ReadBlocks>(
     view: &mut View<'_, D>,
     number: u64,

@@ -898,6 +898,9 @@ Offset  Size  Field     Rule
 
 A record is required when the link count reaches 0 while the file is
 open, and for every truncate that spans more than one transaction.
+[META2c.4](format2-orphans.md#on-disk-and-in-memory) also writes one for a closed file
+that still holds blocks when its last name goes, so that an inode with link count 0
+always has a record.
 `O_TMPFILE` inodes start as orphans. A writable mount reclaims orphans after
 replay in bounded background transactions. A read-only mount leaves them
 in place and reports them.

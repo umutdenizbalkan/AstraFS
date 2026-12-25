@@ -10,8 +10,14 @@
 //! the plan's memory and the free space allow. It returns the bytes done and
 //! the caller repeats it for the rest, in the same plan or in the next one. A
 //! chunk is atomic with its plan. The size and the times of the file follow
-//! each chunk, so after a crash a prefix of the chunks is there. [`truncate`]
-//! is never cut: it happens as a whole or is refused before any change.
+//! each chunk, so after a crash a prefix of the chunks is there.
+//!
+//! [`truncate`] sets the size at once. If it is too much work for one transaction,
+//! it frees a first part and leaves an [orphan record](super::reclaim) for the rest
+//! ([`Truncated::Pending`]). [`reclaim`] does that rest in later transactions, and
+//! removes the inodes that have no name and no use any more. Until then nothing may
+//! bring the blocks past the end back into the file, so a call that would come there
+//! is refused with [`FileError::Pending`].
 //!
 //! A chunk is a row of **steps**. A step changes one item, one hole or, when it
 //! only frees, the items of one leaf. It first finds and checks everything,
@@ -47,6 +53,7 @@
 //! | written by this plan | the same | stay |
 //!
 //! [`truncate`]: Files::truncate
+//! [`reclaim`]: Files::reclaim
 
 use super::{
     alloc::{
@@ -54,7 +61,7 @@ use super::{
     },
     envelope::Context,
     error::{Error, Field, Problem},
-    inode::{FORK, InodeRecord, MAX_SIZE, Timestamp, fork},
+    inode::{FORK, FileType, InodeRecord, MAX_SIZE, Timestamp, fork},
     journal::{
         descriptor::MAX_DATA_CHECK,
         storage::{Pages, Resource, ResourceError},
@@ -67,11 +74,14 @@ use super::{
     },
     mutate::{Add, Editor, Pool, Workspace},
     names::{Judged, NameError, agrees, record_error, recount},
-    namespace::check_time,
+    namespace::{check_time, slots_for},
+    opens::Opens,
+    orphan::{OrphanKind, OrphanRecord},
     query::{
-        BLOCK, FileData, FileError, Intent, Mapping, OpenFile, file, live_file, load, map, read,
-        sound_file,
+        self, BLOCK, FileData, FileError, Intent, Mapping, OpenFile, load, map, read, sound_file,
+        stored_file,
     },
+    reclaim::{Reclaimed, Reclaimer, Search},
     tree::{
         Cursor, Evidence, ExtentClaim, Extents, FileMap, MAX_HEIGHT, Path, Root, Tree, descend,
         extent_root, inline_of, item_before, owner_of,
@@ -334,12 +344,43 @@ const TRUNCATE: Limits = Limits {
     leaves: CHUNK_LEAVES,
     bitmaps: TRUNCATE_BITMAPS,
 };
+const REMOVE: Limits = Limits {
+    operation: Operation::FinalRemoval,
+    leaves: 0,
+    bitmaps: 0,
+};
+/// Images that a part of a long truncate keeps for its end: an insertion into the
+/// orphan tree of eight levels, the inode leaf and the anchor.
+const TRUNCATE_END: usize = 23 + 2;
+/// The same for the last part of an inode: the removal of its orphan record, that
+/// of its inode record and the anchor.
+const REMOVAL_END: usize = 15 + 15 + 1;
 const RECORD: Limits = Limits {
     operation: Operation::AttributeChange,
     leaves: 0,
     bitmaps: 0,
 };
 
+/// How far a truncate has come. The size is the new one in both cases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Truncated {
+    Done,
+    /// The group has an orphan record for what is left to free. [`Files::reclaim`]
+    /// finds it. Wake the worker after the commit.
+    Pending,
+}
+
+/// What a truncate has to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Work {
+    /// No block to free.
+    None,
+    /// One transaction can do it.
+    Fits,
+    Long,
+}
+
+type Found = (InodeRecord, Option<OrphanRecord>);
 type Outcome<T, D> = Result<T, FileError<<D as ReadBlocks>::Error>>;
 
 /// One group with everything that file operations need. Nothing in it grows
@@ -372,6 +413,14 @@ where
     context: Context,
     /// The record with the changes so far. The inode tree gets it at the end.
     record: InodeRecord,
+    /// The orphan record of the file, before and after the operation.
+    orphan: Option<OrphanRecord>,
+    after: Option<OrphanRecord>,
+    /// Blocks for a new orphan record.
+    spare: Pool,
+    /// A truncate or a removal that may end after any item, with the images and the
+    /// release slots that its end needs.
+    bounded: Option<(usize, usize)>,
     /// New data blocks that the plan can hold.
     capacity: usize,
     limits: Limits,
@@ -431,7 +480,7 @@ fn recount_file<D: ReadBlocks>(
     number: u64,
     work: &mut Workspace,
 ) -> Result<Judged<()>, NameError<D::Error>> {
-    let record = match live_file(view, number, &mut work.near)? {
+    let record = match stored_file(view, number, &mut work.near)? {
         Ok(record) => record,
         Err(error) => return Ok(Err(error)),
     };
@@ -564,7 +613,10 @@ where
     /// chain of only children and the last leaf. Each new or freed block can have
     /// a bitmap block of its own, and so can the file's old and new run.
     fn has_room(&mut self, step: Change) -> bool {
-        if self.limits.operation == Operation::TruncateStep {
+        if let (Some(_), Change::Items { depth, data }) = (self.bounded, step) {
+            return self.bitmap_room(depth) >= data;
+        }
+        if self.is_whole() {
             // Counted before the first step.
             return true;
         }
@@ -587,6 +639,50 @@ where
         needs.0 <= most && needs.1 <= self.limits.leaves && needs.2 <= self.limits.bitmaps
     }
 
+    /// A truncate that has been counted before its first step.
+    fn is_whole(&self) -> bool {
+        self.limits.operation == Operation::TruncateStep && self.bounded.is_none()
+    }
+
+    /// Bitmap blocks that a bounded part can still change for data with one more
+    /// leaf, whose path has `depth` blocks. The step merges nothing. It changes the
+    /// path. It frees blocks of the path, a root with a chain of only children and
+    /// the last leaf, each with a bitmap block of its own.
+    fn bitmap_room(&mut self, depth: usize) -> usize {
+        let (images, leaves, bitmaps) = self.e.plan.touched();
+        let end = self.bounded.map_or(0, |b| b.0);
+        let frees = 2 * depth - 1;
+        // The last leaf that stays can move into the inode.
+        let leaves = leaves + 1 + usize::from(depth > 1);
+        let needs = (images + depth + frees + end, leaves, bitmaps + frees);
+        self.needs = (needs.0 + 1, needs.1, needs.2 + 1);
+        if needs.1 > self.limits.leaves {
+            return 0;
+        }
+        let most = usize::from(self.limits.operation.images());
+        let left = most.saturating_sub(needs.0);
+        left.min(self.limits.bitmaps.saturating_sub(needs.2))
+    }
+
+    /// Release slots for the removal of the orphan record.
+    fn orphan_slots(&self) -> usize {
+        match self.orphan {
+            Some(_) => slots_for(self.e.plan.anchor().orphan_root_level, false),
+            None => 0,
+        }
+    }
+
+    /// Refuse what a pending truncate does not allow: a longer file, and blocks from
+    /// its end on. `end` is the first block after the range.
+    fn check_pending(&self, grows: bool, end: u64) -> Outcome<(), D> {
+        let truncates = self.orphan.is_some_and(|o| o.kind.truncates());
+        if truncates && (grows || end > self.record.size.div_ceil(BLOCK)) {
+            let inode = self.record.number;
+            return Err(FileError::Pending { inode });
+        }
+        Ok(())
+    }
+
     /// Whether the plan's tables hold what a step can add: `extents` released
     /// extents of the file and those of its tree, `runs` split or new runs and
     /// those of new tree blocks.
@@ -596,7 +692,8 @@ where
         let blocks = level.map_or(0, |l| 2 * l + 1);
         // A split on each level and a new root, but no ninth level.
         let new = level.map_or(1, |l| (l + 2).min(MAX_HEIGHT));
-        self.check_slots(extents + blocks, runs + new)
+        let end = self.bounded.map_or(0, |b| b.1);
+        self.check_slots(extents + blocks + end, runs + new)
     }
 
     fn check_slots(&self, released: usize, runs: usize) -> Outcome<(), D> {
@@ -837,7 +934,8 @@ where
         }
         let adds = self.parts.adds(integrity);
         let adds = &adds[..self.parts.count];
-        // A truncate has counted its blocks without any neighbor.
+        // A truncate has counted its blocks without any neighbor, and a tree that
+        // loses all of its leaves gains nothing from a merge.
         let change = if merges && self.limits.operation != Operation::TruncateStep {
             self.e.splice(1, &root, &place.path, skip, adds, pool)?
         } else {
@@ -1326,8 +1424,10 @@ where
         if place.item.is_none() && (place.index >= place.count || place.end >= b) {
             return Ok(Step::Done(place.end.min(b)));
         }
-        let whole = self.limits.operation == Operation::TruncateStep;
-        if !self.has_room(Change::Items { depth, data: 2 }) {
+        let whole = self.is_whole();
+        let bounded = self.bounded.is_some();
+        let data = if bounded { 1 } else { 2 };
+        if !self.has_room(Change::Items { depth, data }) {
             return Ok(Step::Full);
         }
         if !whole {
@@ -1351,7 +1451,20 @@ where
                     break;
                 };
                 let mut own = part(&item, item.end().min(b));
-                if !whole {
+                if bounded {
+                    let room = job.bitmap_room(depth) as u64;
+                    let first = u64::from(job.to_boundary(own.physical));
+                    let most = first + room.saturating_sub(1) * BITS;
+                    if room == 0 || u64::from(own.blocks) > most {
+                        // Two parts would stay of the first one, and the rest of
+                        // the second one belongs into another leaf. They come first
+                        // in a later transaction, which has room for all of them.
+                        if room == 0 || item.logical < a || item.end() > place.high {
+                            break;
+                        }
+                        own = own.part(0, most as u32);
+                    }
+                } else if !whole {
                     // One bitmap block for each part, so that the budget can end
                     // the step after any of them.
                     own = own.part(0, own.blocks.min(job.to_boundary(own.physical)));
@@ -1370,7 +1483,7 @@ where
                 if i > place.index && !whole {
                     // The first one has been checked. Each more takes a slot,
                     // and can have another bitmap block.
-                    let room = job.has_room(Change::Items { depth, data: 1 });
+                    let room = bounded || job.has_room(Change::Items { depth, data: 1 });
                     if !room || job.check_tables(1, runs + 1).is_err() {
                         break;
                     }
@@ -1381,8 +1494,10 @@ where
                         .check_data(job.e.plan, own.physical, own.blocks)
                         .map_err(|block| PlanError::Data { block })?;
                     // Its bits change with the step.
-                    let k = (own.physical - job.context.group.start()) / BITS;
-                    job.e.plan.touch_bitmap(k, &job.context);
+                    let from = own.physical - job.context.group.start();
+                    for k in from / BITS..=(from + u64::from(own.blocks) - 1) / BITS {
+                        job.e.plan.touch_bitmap(k, &job.context);
+                    }
                 } else {
                     job.release(&place, &own)?;
                 }
@@ -1549,16 +1664,15 @@ where
         (at, Ok(()))
     }
 
-    /// Count what a truncate to block `cut` changes, before it changes anything.
-    /// Returns whether there is something to free. More than one step may do is
-    /// refused.
+    /// Count what a truncate to block `cut` changes, before it changes anything. The
+    /// count ends with the first leaf, bitmap block or slot too many.
     ///
     /// The truncate goes from leaf to leaf and merges nothing. So it changes the
     /// path to the last item that stays, and takes out every block right of it.
     /// Then a root with one child gives way, and one leaf with few items goes
     /// into the inode. That is what this follows, in the same order.
     #[inline(never)]
-    fn survey(&mut self, cut: u64) -> Outcome<bool, D> {
+    fn survey(&mut self, cut: u64) -> Outcome<Work, D> {
         let end = |f: &(u64, u32)| f.0 + u64::from(f.1);
         let Editor {
             device,
@@ -1573,7 +1687,6 @@ where
         let mut count = Survey {
             bitmaps: &mut self.parts.bitmaps,
             used: 0,
-            over: false,
             leaves: 0,
             path: [Node::default(); MAX_HEIGHT],
             depth: 0,
@@ -1615,8 +1728,6 @@ where
             FileMap::Empty | FileMap::Target => true,
         };
         let Survey {
-            used,
-            over,
             leaves,
             slots,
             runs,
@@ -1626,14 +1737,16 @@ where
         if let Some(block) = unbacked {
             return Err(PlanError::Data { block }.into());
         }
-        if !fits || leaves > CHUNK_LEAVES {
-            return Err(FileError::Steps {
-                leaves: leaves as u64,
-                bitmaps: (used + usize::from(over)) as u64,
-            });
-        }
-        self.check_slots(slots, runs)?;
-        Ok(freed)
+        let slots = slots + self.orphan_slots();
+        Ok(
+            if !fits || leaves > CHUNK_LEAVES || self.check_slots(slots, runs).is_err() {
+                Work::Long
+            } else if freed {
+                Work::Fits
+            } else {
+                Work::None
+            },
+        )
     }
 
     /// End an operation that has come to the size `size`. `result` is the
@@ -1657,15 +1770,12 @@ where
         }
         self.e.plan.settle();
         let size = if done { size } else { self.record.size };
-        if self.changed || size != self.record.size {
+        if self.changed || size != self.record.size || self.after != self.orphan {
             file.change();
             let mut record = self.record;
             record.size = size;
             record.stamp(now, true);
-            let stored = self.e.update(record.number, None, |stored| {
-                *stored = record;
-                Ok(())
-            });
+            let stored = self.store(record);
             self.e.finish(&self.mark, stored)?;
         } else {
             self.e.ledger.rewind(self.e.writer, self.e.plan, &self.mark);
@@ -1674,6 +1784,129 @@ where
             return Ok(());
         }
         result.and(Err(self.full()))
+    }
+
+    /// The changed records of the inode and of its orphan entry.
+    fn store(&mut self, record: InodeRecord) -> Result<(), NameError<D::Error>> {
+        self.store_orphan()?;
+        self.e.update(record.number, None, |stored| {
+            *stored = record;
+            Ok(())
+        })
+    }
+
+    fn store_orphan(&mut self) -> Result<(), NameError<D::Error>> {
+        if self.after == self.orphan {
+            return Ok(());
+        }
+        let number = self.record.number;
+        let Some(after) = self.after else {
+            return self.e.remove_orphan(0, number);
+        };
+        let ready = self.e.find_orphan(0, number)?;
+        self.e.put_orphan(0, &ready, &after, &mut self.spare)
+    }
+
+    /// The orphan record once nothing is left past the end of the file.
+    fn settled(&self) -> Option<OrphanRecord> {
+        let orphan = self.orphan.filter(|o| o.kind.is_unlinked())?;
+        Some(OrphanRecord {
+            kind: OrphanKind::Unlinked,
+            cursor: 0,
+            ..orphan
+        })
+    }
+
+    /// The first part of a truncate that is too long for one transaction. Takes the
+    /// blocks of a new orphan record before it frees anything.
+    fn cut_first(&mut self, cut: u64) -> Outcome<Truncated, D> {
+        let slots = self.orphan_slots();
+        self.check_slots(slots, 0)?;
+        self.bounded = Some((TRUNCATE_END, slots));
+        let number = self.record.number;
+        let fresh = self.e.find_orphan(0, number)?.fresh;
+        self.spare = self.e.supply_orphan(fresh)?;
+        let (at, result) = self.run(cut, MAX_LOGICAL, |job, at| job.free(at, MAX_LOGICAL));
+        if self.e.plan.is_spoiled() || !self.changed {
+            return Err(result.err().unwrap_or_else(|| self.full()));
+        }
+        // What stopped it later is the business of the next part.
+        if at == MAX_LOGICAL {
+            self.after = self.settled();
+            if let Err(error) = self.e.return_pool(&mut self.spare) {
+                self.e.plan.spoil();
+                return Err(error.into());
+            }
+            return Ok(Truncated::Done);
+        }
+        self.after = Some(OrphanRecord {
+            inode: number,
+            kind: match self.orphan {
+                Some(o) if o.kind.is_unlinked() => OrphanKind::Both,
+                _ => OrphanKind::Truncate,
+            },
+            cursor: at,
+        });
+        Ok(Truncated::Pending)
+    }
+
+    /// One part of the work that an orphan record names. `last` says that nobody uses
+    /// the inode any more. Returns whether anything is left.
+    fn reclaim(&mut self, orphan: &OrphanRecord, last: bool) -> Outcome<bool, D> {
+        let number = self.record.number;
+        let kind = self.record.file_type();
+        let regular = kind == Some(FileType::Regular);
+        let holds = (regular || kind == Some(FileType::Symlink))
+            && matches!(self.record.data_format, fork::EXTENTS | fork::TREE);
+        let directories = u64::from(kind == Some(FileType::Directory));
+        let mut end = (TRUNCATE_END, self.orphan_slots());
+        if last {
+            self.e.check_counts(number, directories)?;
+            let level = self.e.plan.anchor().inode_root_level;
+            end = (REMOVAL_END, end.1 + slots_for(level, false));
+        }
+        self.check_slots(end.1, 0)?;
+        self.begin(if holds { TRUNCATE } else { REMOVE })?;
+        self.bounded = Some(end);
+        let mut start = orphan.cursor;
+        if last {
+            // The blocks below the end go as well, unless an earlier part has begun
+            // with them.
+            if !orphan.kind.truncates() || self.record.size != 0 {
+                start = 0;
+            }
+            if regular {
+                self.record.size = 0;
+            }
+        }
+        let (at, result) = if holds {
+            self.run(start, MAX_LOGICAL, |job, at| job.free(at, MAX_LOGICAL))
+        } else {
+            (MAX_LOGICAL, Ok(()))
+        };
+        let done = at == MAX_LOGICAL;
+        if !done && (self.e.plan.is_spoiled() || !self.changed) {
+            return Err(result.err().unwrap_or_else(|| self.full()));
+        }
+        self.e.plan.settle();
+        let stored = if done && last {
+            self.after = None;
+            self.store_orphan()
+                .and_then(|()| self.e.remove_inode(number, directories))
+        } else {
+            self.after = if done {
+                self.settled()
+            } else {
+                Some(OrphanRecord {
+                    inode: number,
+                    kind: if last { OrphanKind::Both } else { orphan.kind },
+                    cursor: at,
+                })
+            };
+            self.store(self.record)
+        };
+        self.e.finish(&self.mark, stored)?;
+        Ok(!done)
     }
 
     /// Nothing that the caller asked for has happened, so nothing at all has.
@@ -1710,8 +1943,6 @@ struct Survey<'b> {
     /// Distinct bitmap blocks by index, `used` of them.
     bitmaps: &'b mut [u64; TRUNCATE_BITMAPS],
     used: usize,
-    /// There is one more, for which `bitmaps` has no place.
-    over: bool,
     /// Mapping leaves changed or taken out.
     leaves: usize,
     /// The path to the last item, root first.
@@ -1751,7 +1982,6 @@ impl Survey<'_> {
                 continue;
             }
             if self.used == TRUNCATE_BITMAPS {
-                self.over = true;
                 return false;
             }
             self.bitmaps[self.used] = k;
@@ -1999,14 +2229,7 @@ where
             Some(plan) => plan.view(&mut *self.device, self.writer)?,
             None => View::new(&mut *self.device, self.writer),
         };
-        let result = read(
-            &mut view,
-            staged,
-            file.id(),
-            offset,
-            out,
-            &mut self.work.tree,
-        );
+        let result = read(&mut view, staged, file, offset, out, &mut self.work.tree);
         self.counts.add(&view.counts);
         result
     }
@@ -2033,12 +2256,23 @@ where
     fn start<'j, 'p, Q: Pages + ?Sized>(
         &'j mut self,
         plan: &'j mut Plan<'p, Q>,
-        id: &OpenFile,
+        file: &OpenFile,
         now: Timestamp,
     ) -> Outcome<Job<'j, 'j, 'a, 's, 'l, 'p, 'd, D, P, Q, S>, D> {
         if !check_time(now) {
             return Err(NameError::Attributes.into());
         }
+        self.job(plan, |e| {
+            e.look(|view, work| query::file(view, file, true, &mut work.near))
+        })
+    }
+
+    /// Begin an operation on the inode that `find` gives with its orphan record.
+    fn job<'j, 'p, Q: Pages + ?Sized>(
+        &'j mut self,
+        plan: &'j mut Plan<'p, Q>,
+        find: impl FnOnce(&mut Editor<'_, 'a, 's, 'l, 'p, D, P, Q>) -> Outcome<Found, D>,
+    ) -> Outcome<Job<'j, 'j, 'a, 's, 'l, 'p, 'd, D, P, Q, S>, D> {
         self.ledger.ready(self.writer, plan)?;
         self.data.bind(plan.key());
         let most = match self.order {
@@ -2058,13 +2292,17 @@ where
             work: tree,
             counts: &mut self.counts,
         };
-        let record = e.look(|view, work| file(view, id.id(), &mut work.near))?;
+        let (record, orphan) = find(&mut e)?;
         Ok(Job {
             e,
             data: &mut *self.data,
             parts,
             context,
             record,
+            orphan,
+            after: orphan,
+            spare: Pool::default(),
+            bounded: None,
             capacity,
             limits: RECORD,
             mark,
@@ -2098,6 +2336,7 @@ where
         let end = offset + (MAX_SIZE - offset).min(bytes.len() as u64);
         let (a, b) = (offset / BLOCK, end.div_ceil(BLOCK));
         let size = job.record.size;
+        job.check_pending(end > size, b)?;
         job.begin(CHUNK)?;
         let fill = Fill::Data {
             start: offset,
@@ -2133,6 +2372,7 @@ where
         let end = range_end(offset, length)?;
         let size = job.record.size;
         let (a, b) = (offset / BLOCK, end.div_ceil(BLOCK));
+        job.check_pending(!keep_size && end > size, b)?;
         job.begin(CHUNK)?;
         // The last block of the file changes only if the file grows. So the call
         // first does what lies before it, and a call that ends there leaves it alone.
@@ -2175,6 +2415,7 @@ where
         let end = range_end(offset, length)?;
         let size = job.record.size;
         let (a, b) = (offset / BLOCK, end.div_ceil(BLOCK));
+        job.check_pending(!keep_size && end > size, b)?;
         job.begin(CHUNK)?;
         let cleared = if !keep_size && end > size && a > size / BLOCK {
             job.clear_tail(true)
@@ -2214,6 +2455,7 @@ where
         let end = range_end(offset, length)?;
         let size = job.record.size;
         let (a, b) = (offset / BLOCK, end.div_ceil(BLOCK));
+        job.check_pending(false, b)?;
         job.begin(CHUNK)?;
         let edges = Edges { offset, end, size };
         let (at, result) = job.run(a, b, |job, at| {
@@ -2233,33 +2475,54 @@ where
     }
 
     /// Set the size. A shorter file gives up all blocks past its end, also those
-    /// allocated beyond it before. If one transaction cannot do that, the call
-    /// is refused as [`FileError::Steps`] and nothing changes.
+    /// allocated beyond it before, and so does a call with the size that the file has.
+    /// If that is too much for one transaction, this one sets the size and frees a
+    /// part, and an orphan record keeps the rest ([`Truncated::Pending`]). A call for
+    /// a file with such a record goes on with it.
     pub fn truncate<Q: Pages + ?Sized>(
         &mut self,
         plan: &mut Plan<'_, Q>,
         file: &mut OpenFile,
         size: u64,
         now: Timestamp,
-    ) -> Outcome<(), D> {
+    ) -> Outcome<Truncated, D> {
         let mut job = self.start(plan, file, now)?;
         if size > MAX_SIZE {
             return Err(FileError::TooLarge);
         }
         let old = job.record.size;
         if size > old {
+            job.check_pending(true, 0)?;
             job.begin(if old.is_multiple_of(BLOCK) {
                 RECORD
             } else {
                 CHUNK
             })?;
             let result = job.clear_tail(false).map(|_| ());
-            return job.end(file, result.is_ok(), size, now, result);
+            job.end(file, result.is_ok(), size, now, result)?;
+            return Ok(Truncated::Done);
         }
         let cut = size.div_ceil(BLOCK);
-        if !job.survey(cut)? {
-            job.begin(RECORD)?;
-            return job.end(file, true, size, now, Ok(()));
+        let work = job.survey(cut)?;
+        if work == Work::Long {
+            job.begin(TRUNCATE)?;
+            let result = job.cut_first(cut);
+            let (done, result) = match result {
+                Ok(truncated) => (Some(truncated), Ok(())),
+                Err(error) => (None, Err(error)),
+            };
+            job.end(file, done.is_some(), size, now, result)?;
+            return Ok(done.unwrap_or(Truncated::Done));
+        }
+        job.after = job.settled();
+        if work == Work::None {
+            job.begin(if job.after == job.orphan {
+                RECORD
+            } else {
+                TRUNCATE
+            })?;
+            job.end(file, true, size, now, Ok(()))?;
+            return Ok(Truncated::Done);
         }
         job.begin(TRUNCATE)?;
         let (at, result) = job.run(cut, MAX_LOGICAL, |job, at| job.free(at, MAX_LOGICAL));
@@ -2268,7 +2531,76 @@ where
             // comes here. A shorter part is no truncate.
             job.e.plan.spoil();
         }
-        job.end(file, at == MAX_LOGICAL, size, now, result)
+        if at < MAX_LOGICAL {
+            job.after = job.orphan;
+        }
+        job.end(file, at == MAX_LOGICAL, size, now, result)?;
+        Ok(Truncated::Done)
+    }
+
+    /// Do a part of the work that the orphan records of the group name, in a plan of
+    /// the caller: search from the position of `reclaimer` on, and reclaim the first
+    /// inode that has something to do. See [`reclaim`](super::reclaim).
+    ///
+    /// Takes no new block, so it works in a full group. If the ring has no room, the
+    /// error is [`PlanError::CheckpointRequired`]. `opens` tells which inodes are in
+    /// use. Tell it with [`Opens::settle`] when the plan ends.
+    pub fn reclaim<Q: Pages + ?Sized>(
+        &mut self,
+        plan: &mut Plan<'_, Q>,
+        opens: &mut Opens<'_>,
+        reclaimer: &mut Reclaimer,
+    ) -> Outcome<Reclaimed, D> {
+        self.ledger.ready(self.writer, plan)?;
+        if !opens.is_of(self.writer) {
+            return Err(PlanError::Stale.into());
+        }
+        let mut view = plan.view(&mut *self.device, self.writer)?;
+        let found = reclaimer.find(&mut view, |n| opens.is_open(n), &mut self.work.tree);
+        self.counts.add(&view.counts);
+        match found? {
+            Search::Found(inode) => self.reclaim_inode(plan, opens, inode),
+            Search::Passed => Ok(Reclaimed::Passed),
+            Search::Idle => Ok(Reclaimed::Idle),
+        }
+    }
+
+    /// The same for one inode, to finish what [`FileError::Pending`] waits for.
+    /// [`Reclaimed::Passed`] if there is nothing to do for it now.
+    pub fn reclaim_inode<Q: Pages + ?Sized>(
+        &mut self,
+        plan: &mut Plan<'_, Q>,
+        opens: &mut Opens<'_>,
+        inode: u64,
+    ) -> Outcome<Reclaimed, D> {
+        if !opens.is_of(self.writer) {
+            return Err(PlanError::Stale.into());
+        }
+        let mut job = self.job(plan, |e| match e.pair(inode)? {
+            (Some(record), orphan) => Ok((record, orphan)),
+            (None, _) => Err(NameError::NotFound.into()),
+        })?;
+        let Some(orphan) = job.orphan else {
+            return Ok(Reclaimed::Passed);
+        };
+        let last = orphan.kind.is_unlinked() && !opens.is_open(inode);
+        if !last && !orphan.kind.truncates() {
+            return Ok(Reclaimed::Passed);
+        }
+        let before = job.record.blocks;
+        let result = job.reclaim(&orphan, last);
+        if job.changed {
+            opens.change(inode);
+        }
+        if result.is_err() && !job.e.plan.is_spoiled() {
+            job.e.ledger.rewind(job.e.writer, job.e.plan, &job.mark);
+        }
+        let blocks = before - job.record.blocks;
+        Ok(match (result?, last) {
+            (true, _) => Reclaimed::Part { inode, blocks },
+            (false, true) => Reclaimed::Removed { inode, blocks },
+            (false, false) => Reclaimed::Truncated { inode, blocks },
+        })
     }
 }
 
