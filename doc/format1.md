@@ -1727,7 +1727,9 @@ which no tested mechanism met.
 - **Ordinary crashes** never cause a refusal.
 - **Accepted window.** The newest acknowledged transaction can be lost if its
   own descriptor or images are damaged before the next commit or checkpoint
-  makes it provable. The data-check window for its external data stays
+  makes it provable. What is left is the complete state before it, because the
+  blocks that it freed [keep their content](#reuse-of-freed-blocks) until then.
+  The data-check window for its external data stays
   separate and visible ([data-check commits](#data-check-commits)).
 - Faults outside the scope carry no guarantee. Damage to homes is detected by
   C1 to C3 and FSCK, and damage to file data is the data-check window or
@@ -1751,6 +1753,39 @@ A search past a gap supplies evidence for a refusal and never authority to
 replay across it: replay cannot verify the missing descriptor's chain or
 images. Raw kind-2 payloads can resemble descriptors, so hybrid images stay
 disabled.
+
+##### Reuse of freed blocks
+
+**Decided 2026-12-26.** Blocks that the newest acknowledged transaction of a
+group freed take no direct file data until the next commit in that group has
+returned successfully, or a checkpoint has completed.
+
+- The rule applies in both commit orders, with and without `INTEGRITY`, and to
+  every freed block: file data, tree blocks and all others.
+- Any commit ends it, also one that only logs metadata. A refused, failed or
+  interrupted commit does not.
+- A `DATA_CHECK` commit with new data [holds more, and for
+  longer](#data-check-commits). That does not change.
+- An image for such a block may go to the ring. Only a checkpoint writes it
+  home, and its floor record is durable first. From then on the loss of the
+  transaction refuses instead of falling back.
+- The writer enforces the rule. The allocator avoids the blocks. They count as
+  free, so if only they are left, the operation asks for a checkpoint. It never
+  reports a full group for them.
+- A future discard or TRIM follows the same rule or a stricter one: a block may
+  be discarded when its freeing transaction can no longer be lost, so after the
+  next successful commit or a completed checkpoint, and not while a data-check
+  transaction holds it.
+
+*Why.* Recovery can fall back to the state before the newest transaction as
+long as nothing proves that transaction. That state still uses the freed
+blocks. Before this rule the next transaction could write its data there
+first. One power cut and one lost ring block then left an older state with
+foreign contents or a broken tree
+([record](q6-q7-outcome.md#correction-of-2026-12-26-reuse-of-freed-blocks)).
+A durable next commit is proof, so the hold needs no more than that.
+
+##### Evidence
 
 The [decision record](q6-q7-outcome.md#evidence-before-the-change) gives the
 searches and their bounds, and the
@@ -2019,7 +2054,9 @@ and the [guardrails](#choosing-the-commit-order) choose the default.
 A synced operation with new data therefore costs two flushes, or one with
 `DATA_CHECK`. An operation without new data, such as a rename, costs one
 flush in either order. Freed blocks stay busy in memory until the freeing
-transaction is durable, or longer under the data-check reuse rule. A
+transaction is durable. New file data waits for one more commit or a
+checkpoint ([rule](#reuse-of-freed-blocks)), and longer under the data-check
+reuse rule. A
 partial-block write reads the block, merges the bytes and writes a complete
 block. Direct I/O must be aligned to 4 KiB.
 
@@ -2284,7 +2321,9 @@ transaction.
   (256 MiB) per volume. A checkpoint starts when the pin budget is reached,
   usually long before that.
 - The data-check reuse rule tracks the blocks of live data-check
-  transactions, at most `J - 2` per group, as ranges.
+  transactions, at most `J - 2` per group, as ranges. The [rule for freed
+  blocks](#reuse-of-freed-blocks) adds the ranges that the newest transaction
+  freed, at most one list per group.
 - One operation holds at most its transaction budget, 250 blocks, plus the
   path buffers of the trees it uses.
 - Open inodes are bounded by the inodes the kernel references. Format 2
@@ -3337,6 +3376,13 @@ points below. **The code for points 1 to 3 is not written yet.** The refusal at
 5. **No public formatter by default.** Until the freeze, no public command
    formats a version 2 volume without an explicit experimental option.
 
+### Decision of 2026-12-26
+
+The owner approved the [reuse rule for freed blocks](#reuse-of-freed-blocks)
+after [META2c.6](format2-crash.md) had found the gap. It is implemented in the
+writer. It changes no layout and no byte on disk. Symlink creation, short and
+long, becomes the first step of META2c.7, before the mount.
+
 ### Open review items
 
 The [checksum coverage](#checksum-coverage) correction of 2026-12-21
@@ -3513,7 +3559,8 @@ of 2026-12-21 extended it with the epoch, the install floor and tail faults
   diagnostic check issue zero writes and zero flushes, counted by the
   simulated device. Also check that a simulated device that acknowledges a
   flush without persisting data gives the same outcomes. Check that a reused block never receives
-  new content while its transaction is live.
+  new content while its transaction is live, and that a block which the newest
+  transaction freed takes no file data before the next commit or a checkpoint.
 - **Restart cases from A1.** Each runs in both commit orders where it
   applies, with every crash point and repeated replay:
   - discarded history: a discarded data-check transaction whose block is
@@ -3829,7 +3876,8 @@ stable pages and verification before up-to-date folios
   defragmentation exists.
 - **COW on a full volume.** Overwrites fail without free space. The
   reserve size is an estimate. The data-check reuse rule keeps more blocks
-  busy until the next checkpoint.
+  busy until the next checkpoint. The blocks that the newest transaction freed
+  wait for the next commit in both orders.
 - **Lost metadata writes.** These are detected only by FSCK
   ([O8](#o8-lost-metadata-writes)) until POWER1 is reviewed.
 - **Codeword-shaped file data.** Under a CRC32C digest, blocks that end

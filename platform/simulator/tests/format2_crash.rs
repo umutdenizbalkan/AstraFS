@@ -46,6 +46,8 @@ mod lab;
 #[path = "format2_names/model.rs"]
 mod kin;
 
+#[path = "format2_crash/near_full.rs"]
+mod near_full;
 #[allow(dead_code)]
 #[path = "format2_crash/play.rs"]
 mod play;

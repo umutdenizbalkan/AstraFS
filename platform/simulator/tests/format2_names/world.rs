@@ -19,7 +19,7 @@ use astrafs_core::{
         Context,
         alloc::{Allocator, Need, Plan, PlanError, Purpose, Stats},
         inode::Timestamp,
-        journal::writer::{Checkpoint, Clean, CommitOrder},
+        journal::writer::{Checkpoint, Clean, CommitOrder, Trigger},
         mkfs::Integrity,
         mutate::Workspace,
         names::{InodeId, NameError},
@@ -160,6 +160,8 @@ pub struct World<'w, 'a, 'l, D> {
     /// The next time stamp.
     pub clock: i64,
     pub checkpoints: u64,
+    /// Those that a refused plan asked for because freed blocks had to wait.
+    pub waits: u64,
     /// The most images of one transaction.
     pub most_images: usize,
     /// Work and size of the last plan, and whether it was refused.
@@ -201,6 +203,7 @@ where
             order,
             clock: 100,
             checkpoints: 0,
+            waits: 0,
             most_images: 0,
             last: Cost::default(),
         })
@@ -281,7 +284,8 @@ where
                 Ok(value)
             });
             self.ledger.abort(plan);
-            if let Err(NameError::Plan(PlanError::CheckpointRequired(_))) = result {
+            if let Err(NameError::Plan(PlanError::CheckpointRequired(why))) = result {
+                self.waits += u64::from(matches!(why, Trigger::Reuse { .. }));
                 self.checkpoint();
                 continue;
             }

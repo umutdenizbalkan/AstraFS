@@ -961,7 +961,9 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   and NUMA locality. If evaluating NVMe passthrough, isolate it as a transport
   experiment and keep allocation, ordering and recovery guarantees explicit.
 - [ ] Measure tail latency under steady writes, fragmentation and background
-  discard. Test bounded TRIM batches and safe reuse ordering. Evaluate large
+  discard. Test bounded TRIM batches and safe reuse ordering. On format 2 a
+  discard follows the [rule for freed blocks](format1.md#reuse-of-freed-blocks)
+  or a stricter one. Evaluate large
   folios, atomic write units, flush/FUA support and zoned constraints only
   on compatible stacks. Maintain a tested fallback or reject unsupported media.
 

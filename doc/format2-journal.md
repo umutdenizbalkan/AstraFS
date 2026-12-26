@@ -86,9 +86,11 @@ checkpoint. A refused commit issues nothing and does not stop the writer.
 direct data until the checkpoint tail is flushed. The rest depends on the
 transaction:
 
-- *Two flushes*, and any commit without new data: the writer holds nothing
-  more. The caller keeps freed blocks busy until the freeing commit returns,
-  and may reuse them from then on.
+- *Every commit:* the blocks that it freed take no direct data until the next
+  commit returns or a checkpoint completes
+  ([rule](format1.md#reuse-of-freed-blocks)). An image may go there at once. A
+  commit without data ends the hold too. A refusal does not, and after a failure
+  the writer has stopped.
 - *`DATA_CHECK` with new data:* the writer also holds the blocks that the
   transaction wrote and those that it freed. Replay may still have to verify
   the first and fall back to the second. A held block takes neither data nor
@@ -292,6 +294,19 @@ copy, and the suite failed:
 | `mkfs` writes one copy | 3, first `history::from_format_to_a_second_reopen` |
 
 ## Memory
+
+**Held blocks.** The caller gives the writer a table with 16 bytes for each
+extent. One transaction adds what it frees, at most the length `F` of the plan's
+table of released extents, and with `DATA_CHECK` also a run for each group of
+adjacent new blocks, at most the `D` blocks of its data. `held_slots(F, D)` is
+the length with which no transaction is refused for good. With two flushes the
+entries of the last transaction make room for those of the next. `D` is
+at most 256. For `F = 128` that is 128 entries or 2,048 bytes with two flushes, and
+384 entries or 6,144 bytes with `DATA_CHECK`, in each group. The
+table is checked before the first write. If older `DATA_CHECK` holds fill it, the
+commit asks for a checkpoint (`Trigger::Held`). If the transaction alone is too
+large, it ends with the typed error `HeldExtents`. Nothing is written in either
+case ([test](../platform/simulator/tests/format2/writer.rs), `the_held_table_is_checked_first`).
 
 The six fixed pages are exactly the 24,576 bytes of the [Q8
 bound](format1.md#recovery-bounds): three shared pages, two descriptor pages

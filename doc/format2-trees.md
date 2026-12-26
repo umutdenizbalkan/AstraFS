@@ -251,7 +251,10 @@ later mapping checks and FSCK.
 image keeps direct file data away from its home. The written and freed
 blocks of a data-check commit with data are held against all uses until a
 checkpoint tail is durable. A metadata-only commit adds no such hold under
-either order.
+either order. In both orders new file data also stays away from what the newest
+transaction freed, until the next commit or a checkpoint
+([rule](format1.md#reuse-of-freed-blocks)). Held blocks count as free. When a
+search finds only them it asks for a checkpoint.
 
 **Anchor.** Its free count is advisory, so an allocation alone does not log
 the anchor. When something else changes the anchor, the plan writes its own

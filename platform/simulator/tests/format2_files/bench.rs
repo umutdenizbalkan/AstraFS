@@ -16,7 +16,7 @@ use astrafs_core::{
         alloc::{Need, Plan, PlanError},
         files::{FileWork, Files, Truncated},
         inode::MAX_SIZE,
-        journal::writer::CommitOrder,
+        journal::writer::{CommitOrder, Trigger},
         mkfs::Integrity,
         names::{InodeId, NameError},
         namespace::Namespace,
@@ -251,8 +251,10 @@ where
             });
             w.ledger.abort(plan);
             self.open.values_mut().for_each(OpenFile::settle);
-            if let Err(FileError::Inode(NameError::Plan(PlanError::CheckpointRequired(_)))) = result
+            if let Err(FileError::Inode(NameError::Plan(PlanError::CheckpointRequired(why)))) =
+                result
             {
+                self.w.waits += u64::from(matches!(why, Trigger::Reuse { .. }));
                 self.w.checkpoint();
                 continue;
             }

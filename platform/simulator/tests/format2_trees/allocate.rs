@@ -977,7 +977,8 @@ fn fresh_blocks_are_not_released() {
 }
 
 /// The reuse rules of a real data-check commit. Its written and freed blocks
-/// take nothing new, data or metadata, until a checkpoint tail is durable.
+/// take nothing new, data or metadata, until a checkpoint tail is durable. In
+/// the other order only new data waits, and only for the next commit.
 #[test]
 fn data_check_commits_hold_their_blocks() {
     let integrity = Integrity::Experimental { data_check: true };
@@ -1017,14 +1018,15 @@ fn data_check_commits_hold_their_blocks() {
                 got.start()
             };
             let freed = if holds { 604 } else { 600 };
-            assert_eq!(probe(sim, writer, ledger, data(600, 1, 1)), freed);
+            assert_eq!(probe(sim, writer, ledger, data(600, 1, 1)), 604);
             let request = metadata(600, Purpose::Ordinary);
             assert_eq!(probe(sim, writer, ledger, request), freed);
 
             // A move commits no data, so the order adds no hold to it. Its
-            // old home still keeps direct data out.
+            // old home still keeps direct data out. It ends the short hold.
             let old = g.data_start();
             move_root(sim, writer, ledger, 800).unwrap();
+            assert_eq!(probe(sim, writer, ledger, data(600, 1, 1)), freed);
             assert_eq!(
                 probe(sim, writer, ledger, metadata(old, Purpose::Ordinary)),
                 old

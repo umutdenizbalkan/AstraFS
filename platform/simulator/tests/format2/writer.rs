@@ -20,7 +20,9 @@ use astrafs_core::format2::{
         scan::StopReason,
         storage::Resource,
         tail::{CLEAN, Tail},
-        writer::{Clean, CommitOrder, GroupWriter, Invalid, Proof, Trigger, WriteError},
+        writer::{
+            Clean, CommitOrder, GroupWriter, Invalid, Proof, Trigger, WriteError, held_slots,
+        },
     },
 };
 use astrafs_simulator::{Edge, Fault, Operation, SimError, Simulator};
@@ -399,7 +401,7 @@ fn invalid_transactions_issue_nothing() {
     });
 }
 
-/// The three reuse rules.
+/// The four reuse rules.
 #[test]
 fn block_reuse_waits_for_the_tail() {
     // Data-check: a written or freed block takes no new content while its
@@ -432,17 +434,32 @@ fn block_reuse_waits_for_the_tail() {
     });
     assert!(held.contains(&old));
 
-    // Two-flush: a freed data block is free once its commit is durable.
+    // Two-flush: what a transaction freed takes no data until the next one is
+    // durable. Any commit will do, here one without data.
     let (image, ctx, mut v) = formatted(CommitOrder::TwoFlush, 64);
     let base = v.apply(&[Op::Create("a"), Op::Write("a", 0, vec![1])]);
     let over = v.apply(&[Op::Write("a", 0, vec![2])]);
     v.quarantine.clear();
+    let early = v.clone().apply(&[Op::Write("a", 0, vec![3])]);
+    let other = v.apply(&[Op::Create("b")]);
     let reuse = v.apply(&[Op::Write("a", 0, vec![3])]);
-    assert!(reuse.data.iter().any(|(b, _)| *b == old));
+    for txn in [&early, &reuse] {
+        assert!(txn.data.iter().any(|(b, _)| *b == old));
+    }
     let ((), cut) = session(&image, &ctx, |w, sim| {
-        for t in [&base, &over, &reuse] {
+        for t in [&base, &over] {
             commit(w, sim, t).unwrap();
         }
+        let before = sim.trace().len();
+        for _ in 0..2 {
+            // A refusal is no commit, so it does not end the hold.
+            let error = commit(w, sim, &early).unwrap_err();
+            let reason = Trigger::Reuse { block: old };
+            assert_eq!(error, WriteError::CheckpointRequired(reason));
+        }
+        assert_eq!(sim.trace().len(), before);
+        commit(w, sim, &other).unwrap();
+        commit(w, sim, &reuse).unwrap();
     });
     let (_, end, _) = reopen(&cut, &ctx).unwrap();
     v.check(&mut reader(&end), &[]).unwrap();
@@ -455,10 +472,11 @@ fn block_reuse_waits_for_the_tail() {
     let cut2 = v.apply(&[Op::TruncateFinish("a")]);
     let leaf = cut2.freed[0].0;
     v.quarantine.retain(|b| *b != leaf);
+    let other = v.apply(&[Op::Create("b")]);
     let reuse = v.apply(&[Op::Write("a", 1, vec![3])]);
     assert_eq!(reuse.data[0].0, leaf);
     let ((), cut) = session(&image, &ctx, |w, sim| {
-        for t in [&base, &cut1, &cut2] {
+        for t in [&base, &cut1, &cut2, &other] {
             commit(w, sim, t).unwrap();
         }
         let error = commit(w, sim, &reuse).unwrap_err();
@@ -531,6 +549,54 @@ fn data_count_and_memory_triggers() {
         let error = commit(w, sim, &fits).unwrap_err();
         assert_eq!(error, WriteError::CheckpointRequired(Trigger::Held));
     });
+}
+
+/// Room for what a transaction frees is checked before its first write, in both
+/// orders. A checkpoint helps only if older holds take the room.
+#[test]
+fn the_held_table_is_checked_first() {
+    for order in ORDERS {
+        let (image, ctx, mut v) = formatted(order, 64);
+        let base = v.apply(&[Op::Create("a"), Op::Write("a", 0, vec![1])]);
+        let over = v.apply(&[Op::Write("a", 0, vec![2])]);
+        let more = v.apply(&[Op::Write("a", 0, vec![3])]);
+        let checks = order == CommitOrder::DataCheck;
+        let enough = held_slots(over.freed.len(), usize::from(checks));
+        for slots in 0..=enough {
+            let mut memory = Memory::new(&ctx);
+            memory.held.truncate(slots);
+            session_in(&image, &mut memory, &ctx, |w, sim| {
+                // The first one only has new data, which one order holds.
+                if slots >= usize::from(checks) {
+                    commit(w, sim, &base).unwrap();
+                    w.checkpoint(sim, Clean::Never).unwrap();
+                }
+                let before = sim.trace().len();
+                if slots < enough {
+                    let first = if slots == 0 && checks { &base } else { &over };
+                    let error = commit(w, sim, first).unwrap_err();
+                    assert!(matches!(error, WriteError::Resource(e)
+                        if e.resource == Resource::HeldExtents && e.limit == slots as u64));
+                    assert_eq!(sim.trace().len(), before);
+                    assert!(!w.is_stopped());
+                    return;
+                }
+                commit(w, sim, &over).unwrap();
+                let before = sim.trace().len();
+                let result = commit(w, sim, &more);
+                if checks {
+                    let held = WriteError::CheckpointRequired(Trigger::Held);
+                    assert_eq!(result.unwrap_err(), held);
+                    assert_eq!(sim.trace().len(), before);
+                    w.checkpoint(sim, Clean::Never).unwrap();
+                    commit(w, sim, &more).unwrap();
+                } else {
+                    // The entries of the transaction before are free again.
+                    result.unwrap();
+                }
+            });
+        }
+    }
 }
 
 /// Fail every device operation of two commits and a checkpoint, before and

@@ -11,6 +11,12 @@
 //! next recovery reads them. A fault turns one durable block of the ring or the
 //! tails into garbage or into its previous durable content.
 //!
+//! With `direct` there is also a file of one block and direct data, in both commit
+//! orders. A transaction overwrites it into another block, frees it or leaves it
+//! alone, so data can go into a block that an earlier transaction has freed. The
+//! rule `F` keeps the blocks that the newest transaction freed from new data until
+//! the next commit has returned or a checkpoint is complete.
+//!
 //! The small runs are tests. `RESTART_MODEL="GMH data faults=2 ring=7 commits=3
 //! checkpoints=1 crashes=4" cargo test --release --test format2_restart_model -- one
 //! --ignored --nocapture` runs any other. `crashes=0` means no limit, `nokernel` leaves
@@ -26,6 +32,12 @@ const DESCRIPTOR: u32 = 2;
 const IMAGE: u32 = 3;
 const TAIL: u32 = 4;
 const TORN: u8 = 15;
+/// Blocks outside the ring. Without `direct` only the first is in use.
+const BLOCKS: usize = 3;
+/// With `direct`: what a descriptor says about the file. `1 + b` puts it into `b`.
+const FREES: u8 = 1 + BLOCKS as u8;
+/// The contents that the file has before the first transaction.
+const FIRST: u8 = 14;
 
 /// Fields of the lengths `W`, packed above three bits of type.
 fn pack<const N: usize>(kind: u32, widths: [u32; N], fields: [u8; N]) -> u32 {
@@ -90,12 +102,13 @@ struct Descriptor {
     chain: u8,
     id: u8,
     images: u8,
-    /// Zero, or the bytes that the data block has to hold.
+    /// Zero, or the bytes that the data block has to hold. With `direct`: what
+    /// happens to the file. The new contents are then `id`.
     data: u8,
 }
 
 impl Descriptor {
-    const WIDTHS: [u32; 6] = [5, 4, 4, 4, 2, 2];
+    const WIDTHS: [u32; 6] = [5, 4, 4, 4, 2, 3];
     fn block(self) -> u32 {
         let f = [
             self.epoch,
@@ -122,8 +135,9 @@ impl Descriptor {
 
 /// An image names its transaction and its home, and not the attempt. So an old attempt
 /// could pass with the images of a new one, as it can in the real layout.
-fn image(sequence: u8, index: u8) -> u32 {
-    pack(IMAGE, [4, 2], [sequence, index])
+/// With `direct` the images hold the mapping of the file, so attempts differ.
+fn image(sequence: u8, index: u8, attempt: u8) -> u32 {
+    pack(IMAGE, [4, 2, 4], [sequence, index, attempt])
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -170,13 +184,16 @@ impl Home {
 struct State {
     cells: [Cell; CELLS],
     homes: [Home; 2],
-    data: Home,
+    data: [Home; BLOCKS],
     running: bool,
     /// The history that a user knows. Nothing in recovery may read it.
     acknowledged: u8,
     ids: [u8; 10],
     images: [u8; 10],
     contents: [u8; 10],
+    /// With `direct`: the file after each transaction. Zero is no block, else its
+    /// block plus one above four bits of contents.
+    files: [u8; 10],
     /// An attempt at the next sequence whose flush did not return.
     doubt: Descriptor,
     /// Sequences up to here can be proved: named by a tail or a floor that was flushed.
@@ -194,7 +211,7 @@ struct State {
 enum Place {
     Cell(usize),
     Home(usize),
-    Data,
+    Data(usize),
 }
 type Write = (Place, u32);
 
@@ -204,6 +221,10 @@ struct Rules {
     mirror: bool,
     heal: bool,
     data: bool,
+    /// A file with direct data.
+    direct: bool,
+    /// What the newest transaction freed takes no data yet.
+    hold: bool,
     ring: u8,
     commits: u8,
     checkpoints: u8,
@@ -331,6 +352,10 @@ impl Search {
             durable: 1,
             cached: 0,
         }; 2];
+        if self.rules.direct {
+            state.data[0].durable = FIRST;
+            state.files[1] = 1 << 4 | FIRST;
+        }
         let first = Tail {
             k: 1,
             c: 1,
@@ -433,7 +458,7 @@ impl Search {
             add(cell.cached.into());
         }
         let flags = u8::from(state.running) | u8::from(state.may_fail) << 1;
-        let homes = [state.homes[0], state.homes[1], state.data];
+        let homes = state.homes.into_iter().chain(state.data);
         let homes = homes.map(|h| h.durable << 4 | h.cached);
         let counts = [
             state.acknowledged,
@@ -446,11 +471,11 @@ impl Search {
         ];
         let words = [state.tail.block(), state.doubt.block()].map(u32::to_le_bytes);
         let bytes: Vec<u8> = homes
-            .into_iter()
             .chain(counts)
             .chain(state.ids)
             .chain(state.images)
             .chain(state.contents)
+            .chain(state.files)
             .chain(words.into_iter().flatten())
             .collect();
         for eight in bytes.chunks(8) {
@@ -496,15 +521,15 @@ impl Search {
                     (Place::Cell(at), _) => cut.cells[*at].persist(GARBAGE),
                     (Place::Home(at), 1) => cut.homes[*at].durable = *block as u8,
                     (Place::Home(at), _) => cut.homes[*at].durable = TORN,
-                    (Place::Data, 1) => cut.data.durable = *block as u8,
-                    (Place::Data, _) => cut.data.durable = TORN,
+                    (Place::Data(at), 1) => cut.data[*at].durable = *block as u8,
+                    (Place::Data(at), _) => cut.data[*at].durable = TORN,
                 }
                 // A kernel crash: each write is absent or whole in the cache.
                 match (&mut kernel, place, how) {
                     (_, _, 0) | (None, ..) => {}
                     (Some(k), Place::Cell(at), 1) => k.cells[*at].cached = *block,
                     (Some(k), Place::Home(at), 1) => k.homes[*at].cached = *block as u8,
-                    (Some(k), Place::Data, 1) => k.data.cached = *block as u8,
+                    (Some(k), Place::Data(at), 1) => k.data[*at].cached = *block as u8,
                     _ => kernel = None,
                 }
             }
@@ -520,7 +545,7 @@ impl Search {
             match place {
                 Place::Cell(at) => state.cells[*at].persist(*block),
                 Place::Home(at) => state.homes[*at].durable = *block as u8,
-                Place::Data => state.data.durable = *block as u8,
+                Place::Data(at) => state.data[*at].durable = *block as u8,
             }
         }
     }
@@ -556,11 +581,19 @@ impl Search {
         let used = Self::spans(state, tail.c + 1, state.acknowledged);
         let sequence = state.acknowledged + 1;
         if state.attempts < self.rules.commits {
-            let contents: &[u8] = if self.rules.data { &[0, 1, 2] } else { &[0] };
+            let contents: &[u8] = match (self.rules.direct, self.rules.data) {
+                (true, _) => &[0, 1, 2, 3, FREES],
+                (false, true) => &[0, 1, 2],
+                (false, false) => &[0],
+            };
             let taken = live.clone().any(|s| state.contents[usize::from(s)] != 0);
             for images in 1..=2 {
-                for data in contents.iter().filter(|d| **d == 0 || !taken) {
-                    if used + 1 + images > ring {
+                for data in contents {
+                    let allowed = match self.rules.direct {
+                        true => self.allows(state, live.clone(), *data),
+                        false => *data == 0 || !taken,
+                    };
+                    if !allowed || used + 1 + images > ring {
                         continue;
                     }
                     let mut next = *state;
@@ -579,15 +612,26 @@ impl Search {
                     let at = |i: u8| TAILS + usize::from((tail.next + used + i) % ring);
                     let mut writes = vec![(Place::Cell(at(0)), descriptor.block())];
                     for i in 0..images {
-                        writes.push((Place::Cell(at(1 + i)), image(sequence, i)));
+                        writes.push((Place::Cell(at(1 + i)), self.image(&descriptor, i)));
                     }
-                    if *data != 0 {
-                        writes.push((Place::Data, (*data).into()));
+                    let mut first = Vec::new();
+                    if self.rules.direct {
+                        if (1..FREES).contains(data) {
+                            let block = Place::Data(usize::from(*data) - 1);
+                            first.push((block, descriptor.id.into()));
+                        }
+                    } else if *data != 0 {
+                        first.push((Place::Data(0), (*data).into()));
+                    }
+                    if self.rules.data {
+                        writes.append(&mut first);
+                    } else if !first.is_empty() {
+                        self.issue(&mut next, &first, "cut in data");
                     }
                     next.doubt = descriptor;
                     self.issue(&mut next, &writes, "cut in commit");
                     next.doubt = Descriptor::default();
-                    Self::learn(&mut next, descriptor);
+                    self.learn(&mut next, descriptor);
                     self.push(next, "commit");
                 }
             }
@@ -619,8 +663,37 @@ impl Search {
         }
     }
 
-    fn learn(state: &mut State, d: Descriptor) {
+    fn image(&self, d: &Descriptor, index: u8) -> u32 {
+        image(d.sequence, index, if self.rules.direct { d.id } else { 0 })
+    }
+
+    /// Whether the writer may do this to the file now.
+    fn allows(&self, state: &State, live: impl Iterator<Item = u8>, data: u8) -> bool {
+        let newest = state.acknowledged;
+        let file = |s: u8| state.files[usize::from(s)] >> 4;
+        if data == 0 || data == FREES {
+            return data == 0 || file(newest) != 0;
+        }
+        // Copy on write: never into the block of the file.
+        file(newest) != data
+            && live.into_iter().all(|s| {
+                let what = state.contents[usize::from(s)];
+                let wrote = (1..FREES).contains(&what);
+                let freed = what != 0 && file(s - 1) == data;
+                let checked = self.rules.data && wrote && (what == data || freed);
+                !(checked || self.rules.hold && s == newest && freed)
+            })
+    }
+
+    fn learn(&self, state: &mut State, d: Descriptor) {
         let at = usize::from(d.sequence);
+        if self.rules.direct {
+            state.files[at] = match d.data {
+                0 => state.files[at - 1],
+                FREES => 0,
+                block => block << 4 | d.id,
+            };
+        }
         state.acknowledged = d.sequence;
         (state.ids[at], state.images[at], state.contents[at]) = (d.id, d.images, d.data);
     }
@@ -730,7 +803,7 @@ impl Search {
             examined = d.sequence;
             let place = |i: u8| TAILS + usize::from((tail.next + used + i) % ring);
             let covered = d.sequence <= tail.floor;
-            let mut images = (0..d.images).map(|i| (place(1 + i), image(d.sequence, i)));
+            let mut images = (0..d.images).map(|i| (place(1 + i), self.image(&d, i)));
             let whole = images.all(|(at, block)| state.cells[at].seen() == block);
             if !whole && covered {
                 return Err("covered image failure");
@@ -743,7 +816,12 @@ impl Search {
                 }
                 break;
             }
-            if d.data != 0 && state.data.seen() != d.data {
+            let arrived = match (self.rules.direct, d.data) {
+                (_, 0) | (true, FREES) => true,
+                (true, b) => !self.rules.data || state.data[usize::from(b) - 1].seen() == d.id,
+                (false, bytes) => state.data[0].seen() == bytes,
+            };
+            if !arrived {
                 if !covered && here.is_none() {
                     out.dropped_for_data = true;
                     break;
@@ -793,7 +871,7 @@ impl Search {
     /// Power goes while the cache still holds writes. This is also a cut in the fence.
     fn power_cut(&mut self, state: &State) {
         let cached: Vec<usize> = (0..CELLS).filter(|i| state.cells[*i].cached != 0).collect();
-        let homes = state.homes.iter().chain([&state.data]);
+        let homes = state.homes.iter().chain(&state.data);
         let homes = homes.map(|h| usize::from(h.cached != 0)).sum::<usize>();
         if cached.is_empty() && homes == 0 {
             return;
@@ -815,8 +893,7 @@ impl Search {
                     _ => cell.persist(GARBAGE),
                 }
             }
-            let [a, b] = &mut next.homes;
-            for home in [a, b, &mut next.data] {
+            for home in next.homes.iter_mut().chain(&mut next.data) {
                 let value = std::mem::take(&mut home.cached);
                 if value != 0 {
                     match how() {
@@ -889,7 +966,7 @@ impl Search {
                 cell.persist(cell.cached);
             }
         }
-        for home in next.homes.iter_mut().chain([&mut next.data]) {
+        for home in next.homes.iter_mut().chain(&mut next.data) {
             if home.cached != 0 {
                 home.durable = std::mem::take(&mut home.cached);
             }
@@ -919,7 +996,7 @@ impl Search {
             }
             // The images say what they write, not the history.
             let mut heard = *state;
-            list.iter().for_each(|d| Self::learn(&mut heard, *d));
+            list.iter().for_each(|d| self.learn(&mut heard, *d));
             let writes = Self::homes(&heard, tail.c + 1..=last);
             self.issue(&mut next, &writes, "cut in recovery homes");
         }
@@ -938,14 +1015,15 @@ impl Search {
             return;
         }
         if tail.c > state.acknowledged {
-            Self::learn(&mut next, state.doubt);
+            self.learn(&mut next, state.doubt);
         }
         for d in list {
-            Self::learn(&mut next, *d);
+            self.learn(&mut next, *d);
         }
         next.acknowledged = last;
         for at in usize::from(last) + 1..next.ids.len() {
             (next.ids[at], next.images[at], next.contents[at]) = (0, 0, 0);
+            next.files[at] = 0;
         }
         next.proven = last;
         next.doubt = Descriptor::default();
@@ -977,9 +1055,9 @@ impl Search {
                 self.violation("a tail names an unknown transaction");
                 return false;
             }
-            Self::learn(&mut truth, doubt);
+            self.learn(&mut truth, doubt);
         }
-        a.list.iter().for_each(|d| Self::learn(&mut truth, *d));
+        a.list.iter().for_each(|d| self.learn(&mut truth, *d));
         let mut homes = [1; 2];
         for (place, s) in Self::homes(&truth, 2..=last) {
             if let Place::Home(i) = place {
@@ -988,6 +1066,11 @@ impl Search {
         }
         if homes != after.homes.map(|h| h.durable) {
             self.violation("mixed homes");
+            return false;
+        }
+        let file = truth.files[usize::from(last)];
+        if file != 0 && after.data[usize::from(file >> 4) - 1].durable != file & 15 {
+            self.violation("the file has other data");
             return false;
         }
         for d in &a.damaged {
@@ -1027,6 +1110,8 @@ fn rules(line: &str) -> Rules {
         mirror: design.contains('M'),
         heal: design.contains('H'),
         data: word("data"),
+        direct: word("direct"),
+        hold: design.contains('F'),
         ring: value("ring", 6),
         commits: value("commits", 2),
         checkpoints: value("checkpoints", 1),
@@ -1133,9 +1218,37 @@ fn no_refusal_without_a_fault() {
     for line in [
         "GMH faults=0 commits=2 checkpoints=1",
         "GMH data faults=0 crashes=1 commits=2 checkpoints=1",
+        "GMHF direct faults=0 crashes=2 commits=2 checkpoints=1",
+        "GMHF direct data faults=0 crashes=2 commits=2 checkpoints=1",
     ] {
         let found = search(line, false);
         assert!(found.violations.is_empty() && found.refusals.is_empty());
         assert_eq!((found.window, found.false_refusals), (0, 0), "{line}");
     }
+}
+
+const OTHER: &str = "the file has other data";
+
+/// Without the hold one cut and one fault are enough, in both commit orders: the
+/// blocks that a lost transaction freed already have the data of the next one.
+#[test]
+fn the_hold_on_freed_blocks_is_necessary() {
+    for order in ["", "data "] {
+        let line = format!("GMH direct {order}crashes=1 commits=2 checkpoints=1");
+        let found = search(&line, true);
+        let broken: Vec<_> = found.violations.keys().copied().collect();
+        assert_eq!(broken, [OTHER]);
+        // Honest crashes alone do not show it.
+        let found = search(&line.replace("crashes=1", "faults=0 crashes=2"), false);
+        assert!(found.violations.is_empty());
+    }
+}
+
+/// With it the same bounds hold, and larger ones.
+#[test]
+fn direct_data_with_the_hold() {
+    holds("GMHF direct crashes=1 commits=2 checkpoints=1");
+    holds("GMHF direct data crashes=1 commits=2 checkpoints=1");
+    holds("GMHF direct crashes=1 commits=3 checkpoints=1 nokernel");
+    holds("GMHF direct faults=2 crashes=2 commits=2 checkpoints=0 nokernel");
 }
