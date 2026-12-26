@@ -144,7 +144,7 @@ Every row passed in release on 2026-12-25.
 | One reservation for every legal ring | `reservation::one_reservation_holds_every_ring`, `reservation::the_reservation_fits_at_every_ring_length` | [Fixed reservation](#fixed-reservation) |
 | 505 images and 510 damaged blocks together | `reservation::a_full_ring_with_full_damage` | 508 ring, 510 data and 4 tail reads, 0 phase-2 ring reads, homes in ring order |
 | Reports from shared slots: wrap, last sequence, staged discard | `reservation`, [unit test](../core/src/format2/journal/storage.rs) | Every field equals the value taken from the history |
-| Summary page of a bitmap block on 32-bit targets | [unit test](../core/src/format2/journal/install.rs) | Block `2^32 + 1` belongs to page 4,265,111, entry 520, and never to page 0 |
+| Summary page of a bitmap block above `2^32` | [unit test](../core/src/format2/journal/install.rs) | Block `2^32 + 1` belongs to page 4,265,111, entry 520, and never to page 0 |
 | Every resource refusal precedes the fence; a second group fails alone | `resources` | Zero writes and zero flushes; the first group stays recovered |
 | Diagnostics agree with retained and released images | `replay`, `decision`, `resources`, fuzzing | Equal in every case |
 | Journal damage: lost and garbage tails, descriptors and images, cuts in the tail repair, repeated recovery | `limits` | [Journal damage](#journal-damage) |

@@ -273,6 +273,8 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   iomap, mkfs and fsck. Run fstests and a corrupted-image campaign with
   kernel debugging enabled. Verifies the kernel guide's technical bar
   with published results. Excludes mainline submission.
+  - [ ] Put `depends on 64BIT` into its Kconfig entry, by the [decision of
+    2026-12-26](format1.md#64-bit-targets-only).
 - [ ] **AFS-UPSTREAM1** — Submit for mainline once the kernel guide's
   entry conditions hold, including a `MAINTAINERS` entry and sustained
   public development. Verifies the submission and its review record.
@@ -280,6 +282,10 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
 
 ## Foundation and metadata
 
+- [x] Support 64-bit targets only, by the [owner's decision of
+  2026-12-26](format1.md#64-bit-targets-only). A [check in the
+  core](../core/src/lib.rs) stops any other build. The 32-bit stack ceilings are
+  gone. The disk format, checked conversions and tests above 4 GiB stay.
 - [x] **AFS-CORE1** — Build the portable Rust core, 4 KiB block interface,
   [v0 headers](v0.md), CRC32C, guarded format and read-only probe. Exercise
   power cuts, I/O errors and torn writes in the [simulator](../platform/simulator).

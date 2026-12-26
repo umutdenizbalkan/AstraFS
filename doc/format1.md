@@ -153,6 +153,9 @@ KCORE1:
 
 ## Conventions
 
+- Implementations need a 64-bit target ([decision of
+  2026-12-26](#64-bit-targets-only)). The format does not depend on it: every
+  field has a fixed width.
 - Integers are little-endian and unsigned unless marked signed. There is
   no endianness flag. Hosts decode fields explicitly.
 - A block is 4,096 bytes. Block addresses are absolute `u64` device block
@@ -3382,6 +3385,13 @@ The owner approved the [reuse rule for freed blocks](#reuse-of-freed-blocks)
 after [META2c.6](format2-crash.md) had found the gap. It is implemented in the
 writer. It changes no layout and no byte on disk. Symlink creation, short and
 long, becomes the first step of META2c.7, before the mount.
+
+#### 64-bit targets only
+
+The owner decided on the same day that AstraFS supports 64-bit targets only. The
+core has a compile-time check. This replaces earlier requests to test on i686, and
+results from there stay in the records as history. The disk format did not change.
+Offsets above 4 GiB keep their tests, and conversions stay checked.
 
 ### Open review items
 

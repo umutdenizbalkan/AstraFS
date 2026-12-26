@@ -392,7 +392,7 @@ fn stale_homes() {
 #[test]
 fn stack_use() {
     let used = stack::measure("bounds::stack_child");
-    stack::assert_within(used, 13, 12);
+    stack::assert_within(used, 13);
 }
 
 /// A check with data of all golden images and a repair, on a thread with some of its

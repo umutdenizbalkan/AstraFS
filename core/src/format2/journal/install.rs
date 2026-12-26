@@ -229,8 +229,8 @@ fn installed(images: &[Record]) -> impl DoubleEndedIterator<Item = (usize, Image
 
 /// The entry of bitmap block `k` in the summary page that starts at bitmap
 /// block `first` and has `count` entries, at most 1,007. The page is decided
-/// in `u64`: a group can have more than `2^32` bitmap blocks, and a distant
-/// one must not alias an entry of this page where `usize` has 32 bits.
+/// before any conversion: a group can have more than `2^32` bitmap blocks,
+/// and a distant one must not alias an entry of this page.
 fn page_entry(k: u64, first: u64, count: u64) -> Option<usize> {
     k.checked_sub(first)
         .filter(|&e| e < count)
@@ -280,13 +280,5 @@ mod tests {
             assert_eq!(page_entry(wrap << 32, 0, FULL), None);
         }
         assert_eq!(page_entry(u64::MAX, 0, FULL), None);
-
-        // The replaced order of the two steps, with a 32-bit `usize` spelled
-        // out: the distant block became entry 1 of page zero.
-        let narrowed = |k: u64, first: u64| {
-            let entry = k.checked_sub(first).map(|e| e as u32);
-            entry.filter(|&e| u64::from(e) < FULL)
-        };
-        assert_eq!(narrowed(far, 0), Some(1));
     }
 }

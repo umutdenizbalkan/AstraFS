@@ -94,15 +94,11 @@ pub fn on_thread(mut act: impl FnMut() + Send) {
     });
 }
 
-/// The ceilings of a release build, in KiB for 64-bit and 32-bit targets. They are the
-/// values measured when META2c.5 was written, so any growth fails. A new compiler can
-/// also move them: then measure the old code with it before you change a value. A debug
-/// build only has to stay below 128 KiB.
-pub fn assert_within(used: usize, wide: usize, narrow: usize) {
-    let ceiling = match () {
-        () if cfg!(debug_assertions) => 128,
-        () if cfg!(target_pointer_width = "64") => wide,
-        () => narrow,
-    };
+/// The ceilings of a release build, in KiB. They are the values measured when
+/// META2c.5 was written, so any growth fails. A new compiler can also move them: then
+/// measure the old code with it before you change a value. A debug build only has to stay
+/// below 128 KiB.
+pub fn assert_within(used: usize, release: usize) {
+    let ceiling = if cfg!(debug_assertions) { 128 } else { release };
     assert!(used <= ceiling, "{used} KiB of stack, more than {ceiling}");
 }

@@ -120,6 +120,11 @@ track](roadmap.md#mainline-track) adds the [kernel entry gates](#mainline-entry)
 
 ## Platform boundaries
 
+**Requirement: a 64-bit target.** The core [refuses to
+compile](../core/src/lib.rs) for others, by the [decision of
+2026-12-26](format1.md#64-bit-targets-only). No result here holds for a 32-bit
+system. A kernel module depends on `64BIT`.
+
 - [ ] Before accepting untrusted images or beginning a kernel port, verify
   that the [HARDEN4 audit](harden4.md) still covers the resolved dependencies,
   features, FFI, lifetimes and cleanup paths. Revisit outstanding replies

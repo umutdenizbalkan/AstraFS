@@ -5,6 +5,9 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+#[cfg(not(target_pointer_width = "64"))]
+compile_error!("AstraFS supports 64-bit targets only (target_pointer_width = \"64\")");
+
 mod allocator;
 mod btree;
 mod checksum;

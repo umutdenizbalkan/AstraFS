@@ -187,6 +187,9 @@ contributing.
 
 ## Start here
 
+**AstraFS needs a 64-bit target.** The core does not compile for any other.
+CI builds it without an operating system for x86-64, AArch64 and RISC-V 64.
+
 Run the workspace tests on Linux with stable Rust from the repository root.
 Cargo fetches the Linux adapter dependencies. The core and simulator remain
 independent of FUSE. Kernel mount tests run [separately](linux.md#verification).

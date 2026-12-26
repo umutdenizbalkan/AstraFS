@@ -159,7 +159,7 @@ fn processor_time() {
 #[test]
 fn stack_use() {
     let used = stack::measure("costs::stack_child");
-    stack::assert_within(used, 14, 12);
+    stack::assert_within(used, 14);
 }
 
 /// Names, files without names, long truncates and every kind of step in one plan each,

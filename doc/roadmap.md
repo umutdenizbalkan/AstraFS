@@ -285,7 +285,9 @@ These observations date from 2026-12-17.
 6. **AFS-KERNEL1** — Build an out-of-tree module with folios and iomap,
    using the language boundary chosen after RFC1. Ship mkfs and fsck.
    Run fstests and a corrupted-image campaign with kernel debugging
-   enabled. Develop in public and maintain out of tree first.
+   enabled. Develop in public and maintain out of tree first. Its Kconfig
+   entry says `depends on 64BIT` ([decision of
+   2026-12-26](format1.md#64-bit-targets-only)).
    - Verifies the kernel guide's technical bar with published results.
    - Excludes mainline submission.
 7. **AFS-UPSTREAM1** — Submit for mainline once the kernel guide's entry
