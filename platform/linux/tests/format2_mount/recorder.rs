@@ -5,7 +5,7 @@
 //! each flush of the server in order. A power cut is a place in that log. What was
 //! flushed before it is there, and of everything after the last flush any part.
 
-use crate::Rng;
+use super::Rng;
 use astrafs_core::{BLOCK_SIZE, Block};
 use fuser::{
     Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation, INodeNo, LockOwner,
@@ -30,8 +30,16 @@ pub enum Event {
 /// The next write or flush after `skip` others fails. A failed one leaves nothing.
 #[derive(Clone, Copy, Debug)]
 pub enum Fault {
-    Write { skip: usize },
-    Flush { skip: usize },
+    Write {
+        skip: usize,
+    },
+    Flush {
+        skip: usize,
+    },
+    /// Every read of this block, until another fault is armed.
+    Read {
+        block: usize,
+    },
 }
 
 #[derive(Default)]
@@ -129,6 +137,11 @@ impl Filesystem for Server {
         reply: ReplyData,
     ) {
         let media = lock(&self.0);
+        if let Some(Fault::Read { block }) = media.fault
+            && (offset as usize..offset as usize + size as usize).contains(&(block * BLOCK_SIZE))
+        {
+            return reply.error(Errno::EIO);
+        }
         let bytes = media.now.as_flattened();
         let start = (offset as usize).min(bytes.len());
         reply.data(&bytes[start..(start + size as usize).min(bytes.len())]);

@@ -9,6 +9,8 @@ mod engine;
 mod memory;
 mod mount;
 mod server;
+#[cfg(test)]
+mod tests;
 pub use engine::MountStats;
 pub use memory::MountLimits;
 pub use mount::{Format2, WARNING, format, mount};

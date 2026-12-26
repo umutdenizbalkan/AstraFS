@@ -69,3 +69,5 @@ mod refusals;
 mod reuse;
 #[path = "format2_files/symlinks.rs"]
 mod symlinks;
+#[path = "format2_files/whole.rs"]
+mod whole;

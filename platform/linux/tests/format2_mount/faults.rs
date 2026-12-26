@@ -104,6 +104,38 @@ fn a_failed_flush_stops_the_group() {
     }
 }
 
+/// The device cannot read one block of a file. No answer hides that, and the
+/// whole image counts as failed until the next mount.
+#[test]
+#[ignore = "requires FUSE"]
+fn a_failed_read_is_an_error() {
+    for mode in MODES {
+        let dir = tempdir().unwrap();
+        let (image, root) = (dir.path().join("image"), dir.path().join("root"));
+        fs::create_dir(&root).unwrap();
+        format(&image, 2_500, mode);
+        let bytes = Rng::new(7).bytes(3 * 4096);
+        let mounted = Mounted::start(&image, &root, &[]);
+        fs::write(root.join("file"), &bytes).unwrap();
+        mounted.finish();
+        let blocks = fs::read(&image).unwrap();
+        let block = blocks.chunks(4096).position(|b| *b == bytes[4096..8192]);
+        let recorder = Recorder::start(&image);
+        let mounted = Mounted::start(&recorder.image(), &root, &[]);
+        let block = block.unwrap();
+        recorder.arm(Fault::Read { block });
+        eio(fs::read(root.join("file")));
+        eio(fs::write(root.join("new"), ""));
+        let (code, log) = mounted.stop();
+        assert!(code != 0 && log.contains("group 1"), "{log}");
+        recorder.stop();
+        let mounted = Mounted::start(&image, &root, &[]);
+        assert_eq!(fs::read(root.join("file")).unwrap(), bytes);
+        mounted.finish();
+        clean(&image);
+    }
+}
+
 /// The checkpoint of an idle group fails without a request. The next sync tells.
 #[test]
 #[ignore = "requires FUSE"]

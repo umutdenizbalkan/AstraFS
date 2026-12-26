@@ -122,6 +122,9 @@ impl Filesystem for Server {
     fn init(&mut self, _: &Request, config: &mut KernelConfig) -> io::Result<()> {
         let refused = |_| io::Error::from_raw_os_error(libc::EINVAL);
         config.set_max_write(MAX_WRITE).map_err(refused)?;
+        // The larger of these two sets the pages of a request, and with them the
+        // longest read. An error means that the kernel offers less already.
+        let _ = config.set_max_readahead(MAX_WRITE);
         Ok(())
     }
 
@@ -327,13 +330,17 @@ impl Filesystem for Server {
         reply: ReplyData,
     ) {
         let at = get!(reply, offset(at));
-        let size = size.min(MAX_WRITE) as usize;
-        self.run(
-            move |engine, reader| match engine.read(reader, ino, fh, at, size) {
-                Ok(bytes) => reply.data(bytes),
-                Err(code) => reply.error(Errno::from_i32(code)),
-            },
-        );
+        // `init` excludes it. A short answer would look like the end of the file.
+        if size > MAX_WRITE {
+            return reply.error(Errno::EINVAL);
+        }
+        self.run(move |engine, reader| {
+            let result = engine.read(reader, ino, fh, at, size as usize);
+            #[cfg(test)]
+            super::tests::note(at, size, &result);
+            let bytes = get!(reply, result);
+            reply.data(bytes);
+        });
     }
 
     fn write(

@@ -27,7 +27,7 @@ use astrafs_core::{
         },
         namespace::{Attributes, Namespace, NewInode, Renamed},
         opens::{Handle, Opens},
-        query::{FileData, FileError, OpenFile, read},
+        query::{FileData, FileError, OpenFile, read_whole},
         reclaim::{Reclaimed, Reclaimer},
         symlink::read_link,
         view::{Counts, View},
@@ -791,6 +791,10 @@ impl<'a> Engine<'a> {
         Ok(&reader.out[..length])
     }
 
+    /// Fewer bytes than `size` only at the end of the file. The kernel takes a
+    /// short answer for that end and fills its pages with zeros, so a block that
+    /// cannot be read fails the whole request. The kernel then asks again page by
+    /// page, and the sound ones arrive.
     pub fn read<'r>(
         &self,
         reader: &'r mut Reader,
@@ -807,7 +811,7 @@ impl<'a> Engine<'a> {
         reader.out.resize(size, 0);
         let staged = None::<&FileData<'_, Pool>>;
         let out = &mut reader.out[..];
-        let length = read(&mut view, staged, file, offset, out, &mut reader.work);
+        let length = read_whole(&mut view, staged, file, offset, out, &mut reader.work);
         let length = length.map_err(errno)?;
         Ok(&reader.out[..length])
     }
