@@ -614,6 +614,7 @@ jobs:
         run: |
           bash -n platform/linux/examples/matched/run.sh
           cargo build --locked --release -p astrafs-linux --bins --example matched
+          sudo apt-get update
           sudo apt-get install -y xfsprogs
           mkdir "$RUNNER_TEMP/matched"
           sudo bash platform/linux/examples/matched/run.sh "$RUNNER_TEMP/matched" 1
