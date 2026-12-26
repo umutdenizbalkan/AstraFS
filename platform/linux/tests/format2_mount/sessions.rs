@@ -259,8 +259,9 @@ fn a_removed_directory_stays_known() {
     clean(&image);
 }
 
-/// A long truncate and a long removal, cut off by a kill, end after the next mount.
-/// Other requests go on in between.
+/// What a kill leaves to free: the rest of a long truncate and of a long removal, and
+/// many files that were removed while open. It ends after the next mount, a
+/// transaction for each file at least, and other requests go on in between.
 #[test]
 #[ignore = "requires FUSE"]
 fn reclamation_goes_on_after_a_mount() {
@@ -270,29 +271,37 @@ fn reclamation_goes_on_after_a_mount() {
     format(&image, 20_000, PLAIN);
     let mounted = Mounted::start(&image, &root, &[]);
     let empty = free(&root);
-    let long = scattered(&root.join("long"), 3_000);
-    drop(scattered(&root.join("gone"), 3_000));
-    let full = free(&root);
+    let open: Vec<_> = (0..800)
+        .map(|i| {
+            let path = root.join(format!("open{i}"));
+            fs::write(&path, [1; PAGE]).unwrap();
+            let file = fs::File::open(&path).unwrap();
+            fs::remove_file(&path).unwrap();
+            file
+        })
+        .collect();
+    let long = scattered(&root.join("long"), 1_000);
+    drop(scattered(&root.join("gone"), 1_000));
     // The first steps only: the kill comes at once.
     long.set_len(1).unwrap();
     fs::remove_file(root.join("gone")).unwrap();
-    drop(long);
     mounted.kill();
+    drop((long, open));
     crate::sound(&image);
+    assert!(crate::report(&image).groups[0].orphans >= 800);
+
     let mounted = Mounted::start(&image, &root, &[]);
     assert_eq!(fs::read(root.join("long")).unwrap(), [7]);
-    // The work is not done at once, and new files do not wait for its end.
-    let left = free(&root);
-    assert!(left < empty - 200, "{full} {left} {empty}");
-    let mut made = 0;
-    while free(&root) + 500 < empty {
-        fs::write(root.join(format!("new{made}")), "x").unwrap();
-        made += 1;
+    // New files do not wait for the end of the work.
+    let made = 20;
+    for i in 0..made {
+        fs::write(root.join(format!("new{i}")), "x").unwrap();
     }
-    println!("RECLAIM {made} files while blocks were freed");
-    assert!(made > 2);
+    let left = empty - free(&root);
+    println!("RECLAIM {left} blocks in use after {made} files");
+    assert!(left > 2 * made + 100);
     // Two blocks for `long`, its inode, and one for each new file and its share.
-    until("the blocks of both files", || {
+    until("the blocks of all files", || {
         free(&root) + 2 * made + 8 >= empty
     });
     mounted.finish();
