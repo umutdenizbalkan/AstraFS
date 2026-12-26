@@ -364,6 +364,93 @@ fn sound_reads_end_only_at_the_end() {
     }
 }
 
+/// One read of an application is several requests. The server answers each of them
+/// whole or with an error, and the kernel puts the answers together: the requests
+/// before the damaged one count, so the application gets a prefix without an error.
+/// Only the next read tells the error.
+#[test]
+#[ignore = "requires FUSE"]
+fn a_direct_read_of_several_requests_ends_before_the_damaged_one() {
+    let _alone = lock(&ALONE);
+    const BLOCKS: u64 = 100;
+    const MOST: u64 = super::memory::MAX_WRITE as u64 / B as u64;
+    for integrity in [DIGESTS, DATA_CHECK] {
+        // At the start, inside and at the end of the third request.
+        for bad in [2 * MOST, 70, 3 * MOST - 1] {
+            let dir = tempdir().unwrap();
+            let blocks: Vec<_> = (0..BLOCKS).collect();
+            let (image, root) = volume(dir.path(), integrity, &blocks, 0);
+            let place = find(&image, bad);
+            let file = OpenOptions::new().write(true).open(&image).unwrap();
+            file.write_all_at(&[0xff], (place * B + 77) as u64).unwrap();
+            drop(file);
+            let session = Session::start(&image, &root);
+            let file = session.open(true);
+            // Blocks `from` to `to` in one call, and the requests that it became.
+            let read = |from: u64, to: u64| {
+                requests();
+                let length = (to - from) as usize * B;
+                let mut space = vec![0xee; length + B];
+                let out = aligned(&mut space, length);
+                let result = file.read_at(out, from * B as u64);
+                if let Ok(bytes) = result {
+                    let whole: Vec<_> = (from..to).flat_map(pattern).collect();
+                    assert!(out[..bytes] == whole[..bytes]);
+                    assert!(out[bytes..].iter().all(|b| *b == 0xee));
+                }
+                let result = result.map(|bytes| bytes / B);
+                let result = result.map_err(|e| e.raw_os_error().unwrap());
+                let sent: Vec<_> = requests()
+                    .into_iter()
+                    .map(|(at, length, answer)| {
+                        let blocks = (at / B as u64, u64::from(length) / B as u64);
+                        (blocks.0, blocks.1, answer.map(|n| n / B))
+                    })
+                    .collect();
+                println!("SPLIT,{integrity:?},bad={bad},read {from}..{to},{result:?},{sent:?}");
+                (result, sent)
+            };
+            let first = 2 * MOST;
+            let (result, sent) = read(0, BLOCKS);
+            // The kernel ends the direct part at the failed request. Then it goes on
+            // through the page cache, page by page behind a failed readahead, and so
+            // finds the healthy blocks of that request.
+            assert_eq!(result, Ok(bad as usize));
+            let full = Ok(MOST as usize);
+            let expected = [(0, MOST, full), (MOST, MOST, full), (first, MOST, Err(EIO))];
+            assert_eq!(sent[..3], expected);
+            for (at, blocks, answer) in &sent[3..] {
+                assert!(*at >= first, "{sent:?}");
+                let across = (*at..at + blocks).contains(&bad);
+                let whole = (BLOCKS - at).min(*blocks) as usize;
+                assert_eq!(*answer, if across { Err(EIO) } else { Ok(whole) });
+            }
+            // Going on there, or at the damaged block itself, gives the error.
+            assert_eq!(read(first, BLOCKS).0, Err(EIO));
+            assert_eq!(read(bad, BLOCKS).0, Err(EIO));
+            let one = read(bad, bad + 1);
+            assert_eq!(one.0, Err(EIO));
+            assert!(one.1.contains(&(bad, 1, Err(EIO))), "{one:?}");
+            // Everything beside it is there for calls that leave it out.
+            if bad > first {
+                assert_eq!(read(first, bad).0, Ok((bad - first) as usize));
+            }
+            let rest = (BLOCKS - bad - 1) as usize;
+            assert_eq!(read(bad + 1, BLOCKS).0, Ok(rest));
+            drop(file);
+            session.stop().unwrap();
+        }
+    }
+}
+
+/// Tells the loop beside a test to end, also if the test fails.
+struct Stop<'a>(&'a AtomicBool);
+impl Drop for Stop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 /// The kernel takes a short answer for the end of the file and fills the rest of its
 /// pages with zeros. It also cuts the size that it knows, so the next read asks again,
 /// but not if other attributes have arrived meanwhile. Then the zeros stay. So this
@@ -382,34 +469,48 @@ fn a_damaged_block_never_reads_as_zeros() {
     file.write_all_at(&[0xff], (place * B + 77) as u64).unwrap();
     drop(file);
     let session = Session::start(&image, &root);
+    let healthy: Vec<_> = (0..BAD as u64).flat_map(pattern).collect();
     let done = AtomicBool::new(false);
-    let (mut wrong, mut zeros, mut across) = (0, 0, 0);
+    let (mut rounds, mut across) = (0, 0);
     scope(|scope| {
-        scope.spawn(|| {
+        let stop = Stop(&done);
+        let refresh = scope.spawn(|| {
+            let mut calls = 0u64;
             while !done.load(Ordering::Relaxed) {
                 fs::metadata(root.join("file")).unwrap();
+                calls += 1;
             }
+            calls
         });
-        for _ in 0..500 {
+        for round in 0..500 {
             let file = session.open(false);
             posix_fadvise(&file, 0, 0, PosixFadviseAdvice::POSIX_FADV_DONTNEED).unwrap();
             requests();
             let mut out = vec![0xee; BLOCKS * B];
             let mut at = 0;
-            while let Ok(more @ 1..) = file.read_at(&mut out[at..], at as u64) {
-                at += more;
-            }
+            let end = loop {
+                match file.read_at(&mut out[at..], at as u64) {
+                    Ok(0) => break Ok(at),
+                    Ok(more) => at += more,
+                    Err(error) => break Err(error.raw_os_error()),
+                }
+            };
             let bad = (BAD * B) as u64;
             let over = |r: &&Request| r.0 < bad && r.0 + u64::from(r.1) > bad;
             across += requests().iter().filter(over).count();
-            // Up to the damaged block, and then an error.
-            wrong += usize::from(at != BAD * B);
-            zeros += usize::from(at == BLOCKS * B && out[BAD * B..].iter().all(|b| *b == 0));
+            // All of the healthy bytes, then this error and not the end of the file,
+            // and nothing of the damaged block or behind it.
+            assert_eq!((at, end), (BAD * B, Err(Some(EIO))), "round {round}");
+            assert!(out[..at] == healthy, "round {round}");
+            assert!(out[at..].iter().all(|b| *b == 0xee), "round {round}");
+            rounds += 1;
         }
-        done.store(true, Ordering::Relaxed);
+        drop(stop);
+        let calls = refresh.join().unwrap();
+        println!("PREFIX,rounds={rounds},requests over the block={across},stat calls={calls}");
+        assert!(calls > 0);
     });
-    println!("ZEROS,rounds=500,requests over the block={across},wrong={wrong},zeros={zeros}");
     session.stop().unwrap();
+    assert_eq!(rounds, 500);
     assert!(across > 0);
-    assert_eq!(wrong, 0);
 }
