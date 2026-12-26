@@ -563,6 +563,105 @@ jobs:
             -- $TESTS --include-ignored --nocapture | tee crash.log
           # A filter that matches nothing must not pass.
           for name in $TESTS; do grep -q "^test $name" crash.log; done
+  # AFS-META2c.7: the opt-in format 2 mount from outside. Its power cuts are places in a
+  # log of the writes and flushes below the image.
+  format2-mount:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: stable
+      # The server under test is this build, too.
+      CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: "true"
+      CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: "true"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: sessions
+            tests: "sessions:: refusals::"
+          - part: crashes
+            tests: "kill:: power:: faults::"
+          - part: limits
+            tests: "limits::"
+    name: format2-mount (${{ matrix.part }})
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install stable Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Prepare FUSE 3 on the disposable runner
+        run: |
+          if ! command -v fusermount3 >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y fuse3
+          fi
+          if [ ! -c /dev/fuse ]; then sudo modprobe fuse; fi
+          test -r /dev/fuse && test -w /dev/fuse
+      - name: Test the format 2 mount
+        shell: bash
+        env:
+          TESTS: ${{ matrix.tests }}
+        run: |
+          set -o pipefail
+          # shellcheck disable=SC2086
+          cargo test --locked --release -p astrafs-linux --test format2_mount \
+            -- $TESTS --ignored --nocapture | tee mount.log
+          # A filter that matches nothing must not pass.
+          for name in $TESTS; do grep -q "^test $name" mount.log; done
+      - name: Run the matched workloads once without timing thresholds
+        if: matrix.part == 'limits'
+        run: |
+          bash -n platform/linux/examples/matched/run.sh
+          cargo build --locked --release -p astrafs-linux --bins --example matched
+          sudo apt-get install -y xfsprogs
+          mkdir "$RUNNER_TEMP/matched"
+          sudo bash platform/linux/examples/matched/run.sh "$RUNNER_TEMP/matched" 1
+          test "$(wc -l < "$RUNNER_TEMP/matched/matched.csv")" -eq 37
+  # The core and format 2 on a second 64-bit architecture.
+  aarch64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: stable
+      CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: "true"
+      CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: "true"
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [core, crash, mount]
+    name: aarch64 (${{ matrix.part }})
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install stable Rust
+        run: |
+          test "$(uname -m)" = aarch64
+          rustup toolchain install stable --profile minimal
+      - name: Test the core, the simulator suites of format 2 and its check
+        if: matrix.part == 'core'
+        run: |
+          cargo test --locked --release -p astrafs-core
+          cargo test --locked --release -p astrafs-simulator --test format2 --test format2_trees \
+            --test format2_names --test format2_files --test format2_orphans --test format2_fsck
+          cargo test --locked --release -p astrafs-linux --test format2_check
+          python3 -I tools/format2_golden.py
+      - name: Run the short selection of the crash suite
+        if: matrix.part == 'crash'
+        run: cargo test --locked --release -p astrafs-simulator --test format2_crash
+      - name: Prepare FUSE 3 on the disposable runner
+        if: matrix.part == 'mount'
+        run: |
+          if ! command -v fusermount3 >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y fuse3
+          fi
+          if [ ! -c /dev/fuse ]; then sudo modprobe fuse; fi
+          test -r /dev/fuse && test -w /dev/fuse
+      - name: Test the format 2 mount
+        if: matrix.part == 'mount'
+        run: cargo test --locked --release -p astrafs-linux --test format2_mount -- --ignored
   mounted:
     runs-on: ubuntu-latest
     timeout-minutes: 10
