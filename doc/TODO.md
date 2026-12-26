@@ -668,6 +668,9 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
     `require_counters()`, so a later group could fail after an earlier one has changed,
     while the message says that nothing was written. Measure the traffic at a mount, and
     settle how "all groups are examined before the first write" fits the Q8 limits.
+    The owner prefers, for planning only: recover the selected groups one after the
+    other within Q8, and serve no request before all of them have recovered. If a later
+    group fails, finished recoveries may stay, and the message says so.
   - [ ] F4: the page pool reserves its pointers with `try_reserve` but allocates each
     page with `Box::new`, and other tables may allocate without a way to fail. Find
     what is really reserved, how much stays across groups, and return typed errors

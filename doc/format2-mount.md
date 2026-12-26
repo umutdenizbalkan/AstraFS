@@ -138,15 +138,27 @@ time shrinks. The choice is open and belongs to the owner.
 | `EXDEV` | A rename or link between groups, each of which is a mount of its own |
 | `EOPNOTSUPP` | `chmod`, `chown`, set times, `mknod`, exchange rename, extended attributes, `O_TMPFILE`, and every `fallocate` but punching a hole |
 
-**A read is whole or an error.** If any block of a request fails, the whole request is `EIO`, also
-when earlier blocks were good. Linux takes a short reply for the end of the file, so the mount gives
-one only there. A request that fails is not a verdict on each block in it:
+**One FUSE request is answered whole or with an error.** If any block of a request fails, the answer
+is `EIO`, also when earlier blocks were good. Linux takes a short answer for the end of the file, so
+the server gives one only there.
 
-- For a normal read Linux then asks again page by page. The good blocks arrive, and only the damaged
-  one returns `EIO`. That is the kernel's choice. The server repeats nothing.
-- With `O_DIRECT` the call that covers the bad block fails as a whole.
-- A digest that does not match stops nothing else. A read that the image itself refuses counts as a
-  failure of the image, and every later request returns `EIO`, as below.
+**That is no promise for one `read` of an application.** Linux may turn it into several requests, ask
+again, and put the answers together. An application can get the good bytes before a damaged block as
+a short `read` without an error, and `EIO` from its next `read` there. As always with a short `read`,
+only a result of 0 is the end of the file. This is what Linux 6.18 does:
+
+- A normal read asks again page by page after a failed readahead. The good blocks arrive, and only
+  the damaged one returns `EIO`.
+- A read with `O_DIRECT` that fits into one request fails as a whole.
+- A longer one is split into requests of up to 128 KiB. If the first one fails, so does the call. If
+  a later one fails, the call returns a prefix. Linux then even goes on through the page cache, so
+  with 100 blocks and block 70 damaged the call returned 70 blocks, although the third request
+  covers blocks 64 to 95. Another kernel may stop at block 64. A read that starts at 64 or at
+  70 returned `EIO`, one of blocks 64 to 69 or from 71 on succeeded.
+
+The server repeats nothing by itself. A digest that does not match stops nothing else. A read that
+the image itself refuses counts as a failure of the image, and every later request returns `EIO`,
+as below.
 
 One request has at most 128 KiB. The mount asks the kernel for no longer readahead, and refuses a
 longer request with `EINVAL` instead of cutting it.
@@ -230,9 +242,9 @@ crash.
 | [Kills](../platform/linux/tests/format2_mount/kill.rs) | `SIGKILL` at random points under load, then a mount and a comparison with everything acknowledged |
 | [Power cuts](../platform/linux/tests/format2_mount/power.rs) | A [file system below the image](../platform/linux/tests/format2_mount/recorder.rs) records each write and flush of the server. A cut is any place in that log: what was flushed is there, and of the later writes any subset |
 | [Faults](../platform/linux/tests/format2_mount/faults.rs) | One failed write or flush in a commit and in an idle checkpoint, and a block that cannot be read |
-| [Reads](../platform/linux/src/format2/tests.rs) | A damaged or unreadable block at each place in one request, in all modes, with the reply of the server to each request |
+| [Reads](../platform/linux/src/format2/tests.rs) | A damaged or unreadable block at each place in one request, in all modes, with the reply of the server to each request. Also one direct read of several requests |
 | [Reports](../platform/linux/tests/format2_mount/reports.rs) | Discards, installed damage, repairs and refusals in the output of the mount, and the check before and after |
-| [Chunk](../platform/linux/tests/format2_chunk.rs) | A write that a mapping tree of 8 levels cannot take, in one of two groups |
+| [Chunk](../platform/linux/tests/format2_chunk.rs) | A write that a mapping tree of 8 levels cannot take, in one of two groups, with every write and flush of the server counted |
 | [Limits](../platform/linux/tests/format2_mount/limits.rs) | A full group, 6,000 inodes in one directory, a file above 4 GiB, several groups, the limit of open files, memory |
 | [Refusals](../platform/linux/tests/format2_mount/refusals.rs) | Missing and wrong options, a refused recovery byte for byte, the image lock, unsupported calls |
 
@@ -282,15 +294,27 @@ discard. Now both are [reported](#recovery-reports). Refusals were reported in f
 | Requirement | Test |
 | --- | --- |
 | Each place of a bad block, in one request; the retries of the kernel | `a_damaged_block_fails_the_whole_request`, `an_unreadable_block_fails_the_whole_request` in [Reads](../platform/linux/src/format2/tests.rs) |
-| No zeros while the attributes are refreshed | `a_damaged_block_never_reads_as_zeros` |
+| No zeros while the attributes are refreshed: 500 times all healthy bytes, then `EIO` | `a_damaged_block_never_reads_as_zeros` |
+| A direct read of several requests, and new reads at the damaged block | `a_direct_read_of_several_requests_ends_before_the_damaged_one` |
 | Short only at the end of the file; at most 128 KiB for a request | `sound_reads_end_only_at_the_end` |
 | Holes, unwritten blocks, the end of the file, unaligned ranges, mapping trees, across 4 GiB, after a commit, a checkpoint and a recovery; the same device reads for both calls | [whole](../platform/simulator/tests/format2_files/whole.rs), 69 bad blocks for each mode and kind of failure |
 | A discard after a bad image or bad data; one with two flushes is none | `a_discard_after_a_bad_image_is_reported`, `a_discard_after_bad_data_is_reported`, `bad_data_with_two_flushes_is_not_a_discard` in [Reports](../platform/linux/tests/format2_mount/reports.rs) |
 | Damage in an installed transaction, then `EIO` for its reads | `installed_damage_is_reported` |
+| Several damaged blocks, each with its transaction, inode, file block and block | `each_damaged_block_names_its_transaction`; every set of ten blocks of three transactions in `damage_belongs_to_its_transaction` in the [simulator](../platform/simulator/tests/format2/observer.rs) |
 | The report comes before the evidence goes | `a_discard_is_reported_before_the_evidence_goes` |
 | Tail and summary repairs, refusals, quiet starts, silence | `repairs_are_in_the_counts`, `a_refusal_names_its_evidence`, `a_sound_journal_is_quiet`, `silence_is_no_proof` |
-| The evidence is shown once, before any write, never at a refusal, with the same operations | `the_evidence_comes_before_the_first_flush` in the [simulator](../platform/simulator/tests/format2/restart.rs), over crashes at each barrier |
-| `Chunk` is `EIO`, writes nothing and stops no group | [Chunk](../platform/linux/tests/format2_chunk.rs), in all modes. It passed before the corrections too |
+| The evidence is shown once, before any write, with the same operations | `the_evidence_comes_before_the_first_flush` in the [simulator](../platform/simulator/tests/format2/observer.rs), over crashes at each barrier |
+| It is never shown at a refusal: missing covered history, gap evidence, a failed image before a valid successor, contradictory tails, spent counters, a device that failed elsewhere, a failed read | `a_refusal_is_never_observed`, there |
+| `Chunk` is `EIO`, writes nothing and stops no group | [Chunk](../platform/linux/tests/format2_chunk.rs), in all modes, below. It passed before the corrections too |
+
+**The volume of the `Chunk` test** needs a group that is full but for one block in each of 53 bitmap
+blocks and the end. A [second file](../platform/simulator/tests/format2_files/graft.rs) owns
+everything else, about 1.9 million blocks, as reserved space that nobody has written. So the check
+finds nothing at all in it, and the image stays sparse. The refused calls come in a fresh mount, after
+changes and after a recovery. Each time the [file system
+below](../platform/linux/tests/format2_mount/recorder.rs) counts 0 writes and 0 flushes, and
+contents and attributes are the same. The check is clean after a checkpoint, a recovery and each
+remount. The only entry is the free count of an anchor, which may lag.
 
 **Cost.** A healthy read has the same device reads in the same order, and a recovery the same reads,
 writes and flushes. The release stack ceilings and measured stacks have not changed. A report needs
