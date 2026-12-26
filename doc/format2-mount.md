@@ -471,6 +471,28 @@ allocator saw. The formula was evaluated for every journal length.
 | Nothing of the recovery stays with a writer | `a_writer_keeps_no_image_of_the_recovery`, `recovery_memory_is_not_multiplied` |
 | The real allocator refuses | `a_server_without_memory_says_so` |
 
+**Do the tests notice a mistake?** On the old code nine mounted tests fail:
+`a_refused_recovery_writes_nothing` with its new expectations, and all of the recovery suite but
+`the_largest_ring_is_scanned_once`, which is a control for one group. The old mount did not serve a
+group too early: that test fails there only because nothing had recovered yet. The tests of the
+requests need the new code and cannot run on the old one.
+
+Fifteen mistakes were made on purpose, one at a time, in a scratch copy. Each was noticed:
+
+| Mistake | Noticed by |
+| --- | --- |
+| A second scan before the recovery; one more ring read after the fence | `each_group_is_scanned_once` and others |
+| No check of the counters | `a_refusal_stops_the_groups_behind_it` and two simulator tests |
+| The evidence is shown before the last check | Only `a_refusal_is_never_observed` in the simulator |
+| `Nothing was written` after a group had recovered; the next group starts after a failure | `a_refusal_stops_the_groups_behind_it` and others |
+| A directory is mounted during the recoveries | `no_group_is_there_before_the_last_has_recovered` |
+| Records or images allocated without a way to fail; a refused request ignored | `every_request_for_memory_can_be_refused` |
+| The workspace is kept | Only `recovery_memory_is_not_multiplied` |
+| A workspace for each group that nobody uses | Only `every_request_for_memory_can_be_refused` |
+| Twice the images; the size of pointers missing in the count; writer pages from the start | `recovery_memory_follows_the_largest_group` |
+
+The first version of the test for the early mount waited for ever with that mistake. It now fails.
+
 **Limitations**
 
 - The FUSE library allocates a buffer of 16 MiB for each session and cannot report a failure. The
