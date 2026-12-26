@@ -98,6 +98,26 @@ impl Truth {
         done
     }
 
+    /// A new symlink. A long target is a file of one block as well.
+    pub fn symlink(&mut self, dir: u64, name: &[u8], target: &[u8], now: i64, plan: u64) -> Done {
+        let op = Op::Create(dir, name.to_vec());
+        let done = self.names.apply(&op, now, plan).unwrap();
+        let Done::New(number) = done else {
+            panic!("{done:?}")
+        };
+        self.links.insert(number, target.to_vec());
+        if target.len() > 112 {
+            let mut file = Model::default();
+            file.apply(
+                &FileOp::Write(0, target.to_vec()),
+                target.len() as u64,
+                plan,
+            );
+            self.files.insert(number, file);
+        }
+        done
+    }
+
     fn gone(&mut self, number: u64) {
         self.ghosts.remove(&number);
         self.files.remove(&number);

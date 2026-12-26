@@ -54,7 +54,7 @@ fn seeds() -> &'static [(Image, Vec<u64>)] {
     static SEEDS: OnceLock<Vec<(Image, Vec<u64>)>> = OnceLock::new();
     SEEDS.get_or_init(|| {
         let all = golden!["fresh" "filled-plain" "filled-digests" "pending-plain"
-            "pending-data-check" "orphans" "groups" "sparse-trees"];
+            "pending-data-check" "orphans" "groups" "sparse-trees" "symlinks"];
         all.iter()
             .map(|packed| {
                 let image = cases::image_of(&pack::unpack(packed));

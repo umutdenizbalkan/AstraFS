@@ -74,7 +74,7 @@ def main(args):
         with open(args[1], "xb") as out:
             out.write(unpack((FOLDER / f"{args[0]}.gold").read_bytes()))
     elif not args:
-        assert len(names) == 10
+        assert len(names) == 11
         for name in names:
             print(f"{name}: {check(name)} bytes")
     else:

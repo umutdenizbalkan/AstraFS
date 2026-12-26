@@ -361,7 +361,101 @@ pub fn cases() -> Vec<Case> {
     all.extend(trees());
     all.extend(names());
     all.extend(space());
+    all.extend(symlinks());
     all
+}
+
+/// Inodes 2 and 3 have short targets, 4 to 7 long ones, and 7 is an orphan.
+fn symlinks() -> Vec<Case> {
+    const ITEM: usize = 136 + 8;
+    /// A record that the inode codec refuses. Nothing below its leaf is known then.
+    fn refused(
+        e: &mut Edit,
+        number: u64,
+        at: (Structure, Field),
+        f: fn(&mut [u8; 256]),
+    ) -> Vec<Want> {
+        let leaf = e.inode(number, f);
+        vec![
+            want(Code::Tree, leaf, None, Why::Check(at.0, at.1)),
+            unchecked(Part::Inodes),
+            unchecked(Part::Leaks),
+        ]
+    }
+    const RECORD: Structure = Structure::InodeRecord;
+    const FORK: Structure = Structure::DataFork;
+    vec![
+        case("short target: size", "symlinks", Corrupt, |e| {
+            refused(e, 2, (FORK, Field::DataForkBytes), |r| put(r, 40, 2))
+        }),
+        case(
+            "long target: size of a short one",
+            "symlinks",
+            Corrupt,
+            |e| refused(e, 4, (FORK, Field::Size), |r| put(r, 40, 112)),
+        ),
+        case("long target: too long", "symlinks", Corrupt, |e| {
+            refused(e, 5, (RECORD, Field::Size), |r| put(r, 40, 4096))
+        }),
+        case("empty target", "symlinks", Corrupt, |e| {
+            refused(e, 2, (RECORD, Field::Size), |r| {
+                put(r, 40, 0);
+                r[122] = 0;
+                r[136] = 0;
+            })
+        }),
+        case("long target: no block", "symlinks", Corrupt, |e| {
+            refused(e, 4, (FORK, Field::DataForkBytes), |r| {
+                r[122..124].fill(0);
+                r[136..248].fill(0);
+            })
+        }),
+        case(
+            "long target: another place in the file",
+            "symlinks",
+            Corrupt,
+            |e| refused(e, 4, (FORK, Field::Item), |r| put(r, 136, 1)),
+        ),
+        case("type of a symlink's entry", "symlinks", Corrupt, |e| {
+            let key = e.key("to-112");
+            let leaf = e.names(1, |l| l.iter_mut().find(|l| l.1 == 3).unwrap().2 = 8);
+            let why = Why::Is(Detail::Entry { key, target: 3 });
+            vec![want(Code::EntryType, leaf, 1, why)]
+        }),
+        case("link count of a symlink", "symlinks", Corrupt, |e| {
+            e.inode(6, |r| r[20] = 1);
+            vec![want(Code::LinkCount, None, 6, count(1, 2))]
+        }),
+        case("long target: block count", "symlinks", Corrupt, |e| {
+            let leaf = e.inode(5, |r| put(r, 48, 0));
+            vec![want(Code::BlockCount, leaf, 5, count(0, 1))]
+        }),
+        case("two symlinks in one block", "symlinks", Corrupt, |e| {
+            let (mut from, mut old) = (0, 0);
+            e.inode(4, |r| from = word(r, ITEM));
+            e.inode(5, |r| {
+                old = word(r, ITEM);
+                put(r, ITEM, from);
+            });
+            vec![
+                want(Code::DoubleUse, from, 5, Why::Is(Detail::Blocks(1))),
+                want(Code::Leak, old, None, Why::Is(Detail::Blocks(1))),
+            ]
+        }),
+        case("long target: marked free", "symlinks", Corrupt, |e| {
+            let mut at = 0;
+            e.inode(4, |r| at = word(r, ITEM));
+            e.bits(at..at + 1, false);
+            vec![want(Code::MarkedFree, at, None, Why::Is(Detail::Blocks(1)))]
+        }),
+        with_data(case("bytes of a long target", "symlinks", Corrupt, |e| {
+            let mut at = 0;
+            e.inode(5, |r| at = word(r, ITEM));
+            e.poke(at, |b| b[4000] ^= 1);
+            let why = Why::Check(Structure::DataDigest, Field::Digest);
+            vec![want(Code::Digest, at, 5, why)]
+        })),
+    ]
 }
 
 /// The header, the tails and the ring.

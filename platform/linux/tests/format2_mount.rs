@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+// Copyright 2026 Umut Deniz Balkan
+
+//! The format 2 mount from outside: the real command, a real FUSE mount and the
+//! offline check. Run explicitly on Linux with access to /dev/fuse and fusermount3.
+
+#[path = "format2_mount/faults.rs"]
+mod faults;
+#[path = "format2_mount/kill.rs"]
+mod kill;
+#[path = "format2_mount/limits.rs"]
+mod limits;
+#[path = "format2_mount/model.rs"]
+mod model;
+#[path = "format2_mount/power.rs"]
+mod power;
+#[path = "format2_mount/recorder.rs"]
+mod recorder;
+#[path = "format2_mount/refusals.rs"]
+mod refusals;
+#[path = "format2_mount/sessions.rs"]
+mod sessions;
+
+use astrafs_core::format2::fsck::{Options, Status};
+use astrafs_linux::format2::{Checked, check};
+use std::{
+    io::Read,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    thread::sleep,
+    time::{Duration, Instant},
+};
+
+const ASTRAFS: &str = env!("CARGO_BIN_EXE_astrafs");
+const OPT_IN: &str = "--experimental-format2";
+
+/// The options of `format` for each mode.
+const PLAIN: &[&str] = &[];
+const DIGESTS: &[&str] = &["--experimental-digests"];
+const DATA_CHECK: &[&str] = &["--experimental-data-check"];
+const MODES: [&[&str]; 3] = [PLAIN, DIGESTS, DATA_CHECK];
+
+/// Create a volume with the smallest journal, so that checkpoints are frequent.
+fn format(image: &Path, blocks: u64, options: &[&str]) {
+    let out = Command::new(ASTRAFS)
+        .arg("format")
+        .arg(image)
+        .arg(blocks.to_string())
+        .args([OPT_IN, "--journal", "512"])
+        .args(options)
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{log}");
+    assert!(log.contains("not frozen"), "{log}");
+}
+
+struct Mounted {
+    server: Child,
+    dirs: Vec<PathBuf>,
+}
+
+impl Mounted {
+    fn start(image: &Path, dir: &Path, options: &[&str]) -> Self {
+        let mut command = Command::new(ASTRAFS);
+        command.arg("mount").arg(image).arg(dir);
+        Self::launch(command, &[dir], options)
+    }
+
+    fn groups(image: &Path, dirs: &[(u32, &Path)], options: &[&str]) -> Self {
+        let mut command = Command::new(ASTRAFS);
+        command.arg("mount").arg(image).arg("--groups");
+        for (id, dir) in dirs {
+            command.arg(id.to_string()).arg(dir);
+        }
+        let dirs: Vec<_> = dirs.iter().map(|d| d.1).collect();
+        Self::launch(command, &dirs, options)
+    }
+
+    fn launch(mut command: Command, dirs: &[&Path], options: &[&str]) -> Self {
+        let device = |dir: &Path| dir.metadata().map(|m| m.dev()).ok();
+        let before: Vec<_> = dirs.iter().map(|d| device(d)).collect();
+        command.arg(OPT_IN).args(options).stderr(Stdio::piped());
+        let mut mounted = Self {
+            server: command.spawn().unwrap(),
+            dirs: dirs.iter().map(|d| d.to_path_buf()).collect(),
+        };
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(20) {
+            if let Some(status) = mounted.server.try_wait().unwrap() {
+                mounted.dirs.clear();
+                panic!("the mount ended: {status} {}", mounted.log());
+            }
+            let ready = |(dir, old): (&&Path, &Option<u64>)| device(dir) != *old;
+            if dirs.iter().zip(&before).all(ready) {
+                return mounted;
+            }
+            sleep(Duration::from_millis(5));
+        }
+        panic!("no mount after 20 seconds");
+    }
+
+    fn log(&mut self) -> String {
+        let mut log = String::new();
+        let stderr = self.server.stderr.take();
+        stderr.unwrap().read_to_string(&mut log).unwrap();
+        log
+    }
+
+    /// Unmount all roots in an orderly way. Returns the exit code and what the server
+    /// said.
+    fn stop(mut self) -> (i32, String) {
+        for dir in std::mem::take(&mut self.dirs) {
+            unmount(&dir);
+        }
+        let status = self.server.wait().unwrap();
+        (status.code().unwrap_or(-1), self.log())
+    }
+
+    /// The same, and it has to succeed.
+    fn finish(self) -> String {
+        let (code, log) = self.stop();
+        assert_eq!(code, 0, "{log}");
+        log
+    }
+
+    /// Kill the server, then remove the dead mount.
+    fn kill(mut self) {
+        self.server.kill().unwrap();
+        self.server.wait().unwrap();
+        self.detach();
+    }
+
+    fn detach(&mut self) {
+        for dir in std::mem::take(&mut self.dirs) {
+            let _ = Command::new("fusermount3")
+                .args(["-u", "-z", "-q"])
+                .arg(dir)
+                .status();
+        }
+    }
+
+    /// A number of kilobytes from the server's status in procfs.
+    fn memory(&self, field: &str) -> u64 {
+        let path = format!("/proc/{}/status", self.server.id());
+        let text = std::fs::read_to_string(path).unwrap();
+        let line = text.lines().find(|l| l.starts_with(field)).unwrap();
+        line.split_whitespace().nth(1).unwrap().parse().unwrap()
+    }
+}
+
+impl Drop for Mounted {
+    fn drop(&mut self) {
+        if !self.dirs.is_empty() {
+            self.detach();
+            let _ = self.server.kill();
+            let _ = self.server.wait();
+        }
+    }
+}
+
+/// A process that another test has just started can hold a directory for a moment.
+fn unmount(dir: &Path) {
+    for _ in 0..100 {
+        let out = Command::new("fusermount3").arg("-u").arg(dir).output();
+        let out = out.unwrap();
+        if out.status.success() {
+            return;
+        }
+        let log = String::from_utf8_lossy(&out.stderr);
+        assert!(log.contains("busy"), "{log}");
+        sleep(Duration::from_millis(20));
+    }
+    panic!("{} stays busy", dir.display());
+}
+
+fn report(image: &Path) -> Checked {
+    let options = Options {
+        data: true,
+        ..Options::default()
+    };
+    check(image, options).unwrap().unwrap()
+}
+
+/// The check after an orderly unmount: nothing to report and nothing to replay.
+fn clean(image: &Path) -> Checked {
+    let checked = report(image);
+    let status = checked.report.status();
+    assert_eq!(status, Status::Clean, "{:?}", checked.findings);
+    checked
+}
+
+/// The check of what a crash has left. It may need a replay and nothing else.
+fn sound(image: &Path) {
+    let checked = report(image);
+    let status = checked.report.status();
+    let good = matches!(
+        status,
+        // A torn summary or tail copy is what the next recovery rebuilds.
+        Status::Clean | Status::Degraded | Status::ReplayRequired | Status::ReplayRequiredDegraded
+    );
+    assert!(good, "{status:?} {:?}", checked.findings);
+}
+
+/// A small generator, so that a failure can be repeated by its seed.
+struct Rng(u64);
+
+impl Rng {
+    fn new(seed: u64) -> Self {
+        Self(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1)
+    }
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 16
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+    fn bytes(&mut self, count: usize) -> Vec<u8> {
+        let mut out = Vec::with_capacity(count + 8);
+        while out.len() < count {
+            out.extend_from_slice(&self.next().to_le_bytes());
+        }
+        out.truncate(count);
+        out
+    }
+}
+
+/// `ASTRAFS_MOUNT_SEED=n` repeats one seed, `ASTRAFS_MOUNT_ROUNDS=n` runs more.
+fn seeds(base: u64, count: u64) -> Vec<u64> {
+    let number = |name| std::env::var(name).ok().map(|v| v.parse::<u64>().unwrap());
+    match number("ASTRAFS_MOUNT_SEED") {
+        Some(seed) => vec![seed],
+        None => {
+            let count = number("ASTRAFS_MOUNT_ROUNDS").unwrap_or(count);
+            (base..base + count).collect()
+        }
+    }
+}

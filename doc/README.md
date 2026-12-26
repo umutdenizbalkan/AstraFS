@@ -164,9 +164,10 @@ META2c.2 [inode and directory trees](format2-namespace.md) that grow and
 shrink, META2c.3 [file contents and mappings](format2-mappings.md), and
 META2c.4 [orphans, long truncates and reclamation](format2-orphans.md).
 META2c.5 [checks whole volumes](format2-fsck.md) offline, from the same
-commands as the older formats, and stores ten golden images. META2c.6 [crashes
-the real operations](format2-crash.md) at every write and flush. Nothing
-mounts format 2, and the newest acknowledged transaction can be lost to
+commands as the older formats, and stores eleven golden images. META2c.6 [crashes
+the real operations](format2-crash.md) at every write and flush. META2c.7 adds an
+[opt-in Linux mount](format2-mount.md) for experiments. The format can still
+change, and the newest acknowledged transaction can be lost to
 [journal damage](q6-q7-outcome.md#policy). The owner accepted the [checksum
 coverage](format1.md#checksum-coverage) correction and [amendment
 A1](format1.md#a1-review-follow-up) before this stage began. The [production
@@ -254,6 +255,9 @@ cargo test --workspace
 - [Format 2 crash qualification](format2-crash.md) records META2c.6: crashes of
   real operations at each barrier, one-block faults, long random histories, the
   deterministic limits, the bug it found and what CI runs.
+- [Format 2 Linux mount](format2-mount.md) records META2c.7: how to use the opt-in
+  mount, its warnings, durability, memory limits, errors, tests, fstests results and
+  timings.
 - [Format 2 restart model](format1-model.md) gives the assumptions,
   transitions, results and counterexamples of the small state model behind
   the replay rules of amendment A1, and its extension to the decided rules

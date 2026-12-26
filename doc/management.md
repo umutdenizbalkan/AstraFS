@@ -112,6 +112,9 @@ target/debug/astrafs check "$stage/demo.afs"
   path. The default is v1. Successful creation returns 0. Invalid arguments
   and operational errors return 1. No force flag, reuse, device or automatic
   sizing is supported. Retain a failed creation for inspection.
+- `mkfs.astrafs --experimental-format2 [OPTIONS] [--] IMAGE BLOCKS` creates an
+  unfrozen [format 2](format2-mount.md#use) image and prints a warning. `astrafs
+  format` and `astrafs mount` take the same option after their other arguments.
 - `fsck.astrafs [-fv] [-n | -a | -p | -y] [--] IMAGE` checks one offline
   image under a shared lock. All modes are read-only. Preen (`-a`, `-p`)
   and yes (`-y`) print a notice and leave issues unresolved. Use `-n`

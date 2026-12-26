@@ -66,6 +66,13 @@ pub trait ReadBlocks {
 
     fn capacity(&mut self) -> Result<u64, Self::Error>;
     fn read(&mut self, block: u64, out: &mut Block) -> Result<(), Self::Error>;
+
+    /// The same bytes under the same contract, for a block of file contents. Only
+    /// format 2 tells the two apart. A device can keep such blocks out of a cache
+    /// for metadata.
+    fn read_file_block(&mut self, block: u64, out: &mut Block) -> Result<(), Self::Error> {
+        self.read(block, out)
+    }
 }
 
 /// Opt-in positional reads of one device through shared references.

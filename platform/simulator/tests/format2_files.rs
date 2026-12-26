@@ -67,3 +67,5 @@ mod records;
 mod refusals;
 #[path = "format2_files/reuse.rs"]
 mod reuse;
+#[path = "format2_files/symlinks.rs"]
+mod symlinks;

@@ -60,6 +60,7 @@ pub mod query;
 pub mod reclaim;
 pub mod siphash;
 mod slotted;
+pub mod symlink;
 pub mod tree;
 pub mod view;
 pub mod xxh64;

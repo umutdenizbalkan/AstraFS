@@ -1,0 +1,10 @@
+status=clean format=2
+volume=000102030405060708090a0b0c0d0e0f blocks=817 groups=1 headers=both access=read_write
+group=1 range=2..817 data_start=517
+tail=3 state=valid k=4 c=1 epoch=2 floor=4 flags=0 selected=false
+tail=4 state=valid k=5 c=4 epoch=2 floor=0 flags=0 selected=true
+tail=513 state=valid k=4 c=1 epoch=2 floor=4 flags=0 selected=false
+tail=514 state=valid k=5 c=4 epoch=2 floor=0 flags=0 selected=true
+sequence=4 pending_transactions=0 pending_images=0
+inodes=7 directories=1 files=0 entries=6 orphans=1
+tree_blocks=3 data_blocks=4 free_blocks=293 mappings=4 digests=4 reads=527

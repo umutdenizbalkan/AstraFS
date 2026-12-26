@@ -1,0 +1,1172 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+// Copyright 2026 Umut Deniz Balkan
+
+//! One mounted group: the operations of format 2, each committed before it
+//! returns.
+//!
+//! One lock guards the group. Requests that only read share it, and run beside
+//! each other. A change holds it alone until its commit has returned. It waits
+//! for no reclamation: a step of that is a transaction of its own, and the lock is
+//! free between two of them.
+
+use super::{
+    disk::Disk,
+    memory::{Desk, MountLimits, Pool},
+};
+use astrafs_core::{
+    BLOCK_SIZE, Block, ReadBlocks,
+    format2::{
+        Context,
+        alloc::{Allocator, Need, Plan, PlanError},
+        files::{Files, Truncated},
+        inode::{FileType as Kind, InodeRecord, Timestamp},
+        journal::writer::{Checkpoint, Clean, CommitOrder, GroupWriter},
+        mutate::Workspace,
+        names::{
+            BadName, BadTarget, InodeId, NameError, NamedInode, inode, lookup_name, read_directory,
+        },
+        namespace::{Attributes, Namespace, NewInode, Renamed},
+        opens::{Handle, Opens},
+        query::{FileData, FileError, OpenFile, read},
+        reclaim::{Reclaimed, Reclaimer},
+        symlink::read_link,
+        view::{Counts, View},
+    },
+};
+use fuser::{FileAttr, FileType, INodeNo};
+use nix::{
+    libc,
+    unistd::{getegid, geteuid},
+};
+use std::{
+    collections::{HashMap, VecDeque},
+    io,
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+pub(super) type Result<T> = std::result::Result<T, i32>;
+type Failure = FileError<io::Error>;
+type Tools<'n, 'a, 'd> = Files<'n, 'a, 'a, 'a, 'd, Disk, Pool, Pool>;
+
+/// Checkpoints that one operation can ask for. The second is a repetition that
+/// the core excludes.
+const CHECKPOINTS: usize = 4;
+/// The longest time that reclamation waits for other requests before its next
+/// step.
+const PATIENCE: Duration = Duration::from_millis(5);
+
+/// Why an operation has not happened yet.
+enum Stop {
+    /// No free block. Reclamation or a checkpoint may help.
+    Space,
+    /// An earlier truncate of this inode has to end first.
+    Pending(u64),
+    Errno(i32),
+}
+
+impl From<i32> for Stop {
+    fn from(code: i32) -> Self {
+        Self::Errno(code)
+    }
+}
+
+/// The verdict on a failure of the core.
+enum Verdict {
+    Checkpoint,
+    /// A work limit ended the search. The next call goes on.
+    Again,
+    Stop(Stop),
+}
+
+fn judge(error: &Failure) -> Verdict {
+    let code = match error {
+        FileError::Inode(NameError::Plan(error)) => match error {
+            PlanError::CheckpointRequired(_) => return Verdict::Checkpoint,
+            PlanError::Budget { .. } => return Verdict::Again,
+            PlanError::NoSpace { .. } | PlanError::Exhausted | PlanError::Fragmented { .. } => {
+                return Verdict::Stop(Stop::Space);
+            }
+            _ => libc::EIO,
+        },
+        FileError::Inode(error) => name_errno(error),
+        FileError::Pending { inode } => return Verdict::Stop(Stop::Pending(*inode)),
+        FileError::NotRegular | FileError::Range => libc::EINVAL,
+        FileError::TooLarge => libc::EFBIG,
+        // `Chunk` is `EIO` by the decision of 2026-12-25.
+        FileError::Damaged { .. } | FileError::Unread { .. } | FileError::Chunk { .. } => libc::EIO,
+    };
+    Verdict::Stop(Stop::Errno(code))
+}
+
+fn name_errno<E>(error: &NameError<E>) -> i32 {
+    match error {
+        NameError::View(_) | NameError::Plan(_) => libc::EIO,
+        NameError::Name(BadName::TooLong) | NameError::Target(BadTarget::TooLong) => {
+            libc::ENAMETOOLONG
+        }
+        NameError::Target(BadTarget::Empty) | NameError::NotFound => libc::ENOENT,
+        NameError::Name(_)
+        | NameError::Target(BadTarget::Nul)
+        | NameError::Attributes
+        | NameError::Cycle => libc::EINVAL,
+        NameError::Exists => libc::EEXIST,
+        NameError::NotDirectory => libc::ENOTDIR,
+        NameError::IsDirectory => libc::EISDIR,
+        NameError::NotEmpty => libc::ENOTEMPTY,
+        NameError::Root => libc::EBUSY,
+        NameError::CrossGroup => libc::EXDEV,
+        NameError::Links => libc::EMLINK,
+        NameError::BucketFull | NameError::Height | NameError::InodeNumbers => libc::ENOSPC,
+        NameError::TooManyOpen => libc::ENFILE,
+    }
+}
+
+/// For requests that only read.
+fn errno(error: Failure) -> i32 {
+    match judge(&error) {
+        Verdict::Stop(Stop::Errno(code)) => code,
+        _ => libc::EIO,
+    }
+}
+
+fn now() -> Timestamp {
+    let stamp = |seconds: u64| i64::try_from(seconds).unwrap_or(i64::MAX);
+    match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(after) => Timestamp {
+            seconds: stamp(after.as_secs()),
+            nanoseconds: after.subsec_nanos(),
+        },
+        Err(before) => Timestamp {
+            seconds: -stamp(before.duration().as_secs()),
+            nanoseconds: 0,
+        },
+    }
+}
+
+fn system_time(at: Timestamp) -> SystemTime {
+    let whole = Duration::from_secs(at.seconds.unsigned_abs());
+    let time = if at.seconds < 0 {
+        UNIX_EPOCH.checked_sub(whole)
+    } else {
+        UNIX_EPOCH.checked_add(whole)
+    };
+    time.and_then(|t| t.checked_add(Duration::from_nanos(at.nanoseconds.into())))
+        .unwrap_or(UNIX_EPOCH)
+}
+
+/// What `stat` shows. The modes and the owner are fixed, as on a mount of the
+/// older formats, and new inodes store the same.
+fn attributes(record: &InodeRecord) -> Result<FileAttr> {
+    let (kind, perm) = match record.file_type() {
+        Some(Kind::Regular) => (FileType::RegularFile, 0o600),
+        Some(Kind::Directory) => (FileType::Directory, 0o700),
+        Some(Kind::Symlink) => (FileType::Symlink, 0o777),
+        Some(Kind::CharDevice) => (FileType::CharDevice, 0o600),
+        Some(Kind::BlockDevice) => (FileType::BlockDevice, 0o600),
+        Some(Kind::Fifo) => (FileType::NamedPipe, 0o600),
+        Some(Kind::Socket) => (FileType::Socket, 0o600),
+        None => return Err(libc::EIO),
+    };
+    Ok(FileAttr {
+        ino: INodeNo(record.number),
+        kind,
+        size: record.size,
+        nlink: record.links,
+        blocks: record.blocks.saturating_mul(BLOCK_SIZE as u64 / 512),
+        perm,
+        uid: geteuid().as_raw(),
+        gid: getegid().as_raw(),
+        atime: system_time(record.atime),
+        mtime: system_time(record.mtime),
+        ctime: system_time(record.ctime),
+        crtime: system_time(record.birth),
+        rdev: 0,
+        blksize: BLOCK_SIZE as u32,
+        flags: 0,
+    })
+}
+
+fn owned(permissions: u16) -> Attributes {
+    Attributes {
+        permissions,
+        uid: geteuid().as_raw(),
+        gid: getegid().as_raw(),
+    }
+}
+
+/// Removed inodes that the kernel may still ask about, for example the working
+/// directory of a process. Bounded: the oldest goes first.
+struct Removed {
+    known: HashMap<u64, FileAttr>,
+    /// In order of removal. A forgotten one leaves its number here until its turn.
+    order: VecDeque<u64>,
+    limit: usize,
+    /// How many there are, for the callbacks.
+    count: Arc<AtomicUsize>,
+}
+
+impl Removed {
+    fn add(&mut self, mut attr: FileAttr) {
+        if self.limit == 0 {
+            return;
+        }
+        // Forgotten numbers must not add up.
+        while self.order.len() >= self.limit {
+            if let Some(oldest) = self.order.pop_front() {
+                self.known.remove(&oldest);
+            }
+        }
+        attr.nlink = 0;
+        attr.blocks = 0;
+        self.order.push_back(attr.ino.0);
+        self.known.insert(attr.ino.0, attr);
+        self.count.store(self.known.len(), Ordering::Release);
+    }
+
+    fn forget(&mut self, number: u64) {
+        self.known.remove(&number);
+        self.count.store(self.known.len(), Ordering::Release);
+    }
+}
+
+/// An open reference of the kernel.
+enum Open {
+    Inode(Handle),
+    /// A directory that was removed before the open.
+    Nothing,
+}
+
+/// The work space of one thread for requests that only read.
+pub(super) struct Reader {
+    disk: Disk,
+    work: Box<Workspace>,
+    page: Box<Block>,
+    pub out: Vec<u8>,
+}
+
+/// Everything behind the lock.
+struct State<'a> {
+    context: Context,
+    disk: Disk,
+    writer: GroupWriter<'a, 'a, Pool>,
+    ledger: Allocator<'a>,
+    opens: Opens<'a>,
+    desk: Desk,
+    reclaimer: Reclaimer,
+    order: CommitOrder,
+    handles: HashMap<u64, Open>,
+    next_handle: u64,
+    open_files: usize,
+    removed: Removed,
+}
+
+/// The parts of one plan, for an operation.
+struct Step<'n, 'p, 'a, 'd> {
+    files: Tools<'n, 'a, 'd>,
+    plan: Plan<'p, Pool>,
+    opens: &'n mut Opens<'a>,
+}
+
+impl<'a> Step<'_, '_, 'a, '_> {
+    /// The operations on names, with the open references that keep an inode.
+    fn names<R>(
+        &mut self,
+        f: impl FnOnce(
+            &mut Namespace<'_, 'a, 'a, 'a, Disk, Pool>,
+            &mut Plan<'_, Pool>,
+        ) -> std::result::Result<R, NameError<io::Error>>,
+    ) -> std::result::Result<R, Failure> {
+        let opens = &*self.opens;
+        let mut names = Namespace {
+            device: &mut *self.files.device,
+            writer: self.files.writer,
+            ledger: &mut *self.files.ledger,
+            work: self.files.work.names(),
+            is_open: &|number| opens.is_open(number),
+            counts: Counts::default(),
+        };
+        f(&mut names, &mut self.plan).map_err(FileError::Inode)
+    }
+}
+
+/// Counts of a mounted group, for tests and measurements.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MountStats {
+    pub commits: u64,
+    pub checkpoints: u64,
+    pub idle_checkpoints: u64,
+    pub reclaim_steps: u64,
+    /// Blocks written by commits and by checkpoints, and their flushes.
+    pub commit_writes: u64,
+    pub commit_flushes: u64,
+    pub checkpoint_writes: u64,
+    pub checkpoint_flushes: u64,
+}
+
+/// What the background thread needs to know. Never held across I/O.
+struct Keeper {
+    stats: MountStats,
+    /// Transactions since the last checkpoint, and the time of the last commit.
+    live: bool,
+    last_commit: Instant,
+    /// Reclamation may have something to do.
+    reclaim: bool,
+    stop: bool,
+}
+
+pub(super) struct Engine<'a> {
+    state: RwLock<State<'a>>,
+    /// Everyone passes here first, so that readers and writers get their turns.
+    gate: Mutex<()>,
+    keeper: Mutex<Keeper>,
+    wake: Condvar,
+    /// Requests that wait for the lock or hold it.
+    busy: AtomicUsize,
+    disk: Disk,
+    idle: Duration,
+    pub group: u32,
+    /// Removed inodes that are still known. Without any, a `forget` is no work.
+    pub removed: Arc<AtomicUsize>,
+}
+
+struct Busy<'e>(&'e AtomicUsize);
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+fn handle_of(handles: &HashMap<u64, Open>, fh: u64, ino: u64) -> Result<&Handle> {
+    match handles.get(&fh) {
+        Some(Open::Inode(handle)) if handle.id().number == ino => Ok(handle),
+        _ => Err(libc::EBADF),
+    }
+}
+
+impl<'a> State<'a> {
+    const fn id(&self, number: u64) -> InodeId {
+        InodeId {
+            group: self.context.group.id(),
+            number,
+        }
+    }
+
+    fn healthy(&self) -> Result<()> {
+        if self.writer.is_stopped() || self.disk.requires_reopen() {
+            return Err(libc::EIO);
+        }
+        Ok(())
+    }
+
+    fn checkpoint(&mut self, keeper: &Mutex<Keeper>) -> Result<Checkpoint> {
+        let result = self.writer.checkpoint(&mut self.disk, Clean::Never);
+        let done = result.map_err(|error| {
+            eprintln!(
+                "astrafs: group {}: the checkpoint failed, no more writes: {error:?}",
+                self.context.group.id()
+            );
+            libc::EIO
+        })?;
+        let mut keeper = lock(keeper);
+        keeper.live = false;
+        if done.transactions != 0 {
+            keeper.stats.checkpoints += 1;
+            keeper.stats.checkpoint_writes += done.traffic.writes;
+            keeper.stats.checkpoint_flushes += done.traffic.flushes;
+        }
+        Ok(done)
+    }
+
+    /// Run `f` in a plan and commit it. Every checkpoint that this needs happens
+    /// here.
+    fn transact<R>(
+        &mut self,
+        keeper: &Mutex<Keeper>,
+        mut f: impl FnMut(&mut Step<'_, '_, 'a, '_>) -> std::result::Result<R, Failure>,
+    ) -> std::result::Result<R, Stop> {
+        self.healthy()?;
+        if self.writer.checkpoint_due().is_some() {
+            self.checkpoint(keeper)?;
+        }
+        let mut checkpoints = 0;
+        loop {
+            match self.attempt(keeper, &mut f) {
+                Ok(value) => return Ok(value),
+                Err(error) => {
+                    if self.healthy().is_err() {
+                        eprintln!(
+                            "astrafs: group {}: no more writes: {error:?}",
+                            self.context.group.id()
+                        );
+                    }
+                    match judge(&error) {
+                        Verdict::Checkpoint if checkpoints < CHECKPOINTS => {
+                            checkpoints += 1;
+                            self.checkpoint(keeper)?;
+                        }
+                        Verdict::Checkpoint => return Err(libc::EIO.into()),
+                        Verdict::Again => {}
+                        Verdict::Stop(stop) => return Err(stop),
+                    }
+                }
+            }
+        }
+    }
+
+    fn attempt<R>(
+        &mut self,
+        keeper: &Mutex<Keeper>,
+        f: &mut impl FnMut(&mut Step<'_, '_, 'a, '_>) -> std::result::Result<R, Failure>,
+    ) -> std::result::Result<R, Failure> {
+        let (storage, pages, table, work) = self.desk.split();
+        let plan = self
+            .ledger
+            .begin(&mut self.disk, &self.writer, storage, &Need::default())
+            .map_err(FileError::from)?;
+        let mut data = FileData::new(pages, table);
+        let mut step = Step {
+            files: Files {
+                device: &mut self.disk,
+                writer: &self.writer,
+                ledger: &mut self.ledger,
+                work,
+                data: &mut data,
+                order: self.order,
+                counts: Counts::default(),
+            },
+            plan,
+            opens: &mut self.opens,
+        };
+        let result = f(&mut step);
+        let mut plan = step.plan;
+        let result = result.and_then(|value| {
+            if plan.images() == 0 {
+                return Ok(value);
+            }
+            let blocks: Vec<_> = data.blocks().collect();
+            let done = self
+                .ledger
+                .commit(
+                    &mut self.disk,
+                    &mut self.writer,
+                    &mut plan,
+                    &blocks,
+                    self.order,
+                )
+                .map_err(FileError::from)?;
+            let mut keeper = lock(keeper);
+            keeper.live = true;
+            keeper.last_commit = Instant::now();
+            keeper.stats.commits += 1;
+            keeper.stats.commit_writes += done.traffic.writes;
+            keeper.stats.commit_flushes += done.traffic.flushes;
+            Ok(value)
+        });
+        self.ledger.abort(plan);
+        self.opens.settle();
+        result
+    }
+
+    /// One step of reclamation. `None` if there is nothing to do.
+    fn reclaim(&mut self, keeper: &Mutex<Keeper>) -> std::result::Result<bool, Stop> {
+        let mut reclaimer = self.reclaimer;
+        let done = self.transact(keeper, |step| {
+            step.files
+                .reclaim(&mut step.plan, step.opens, &mut reclaimer)
+        })?;
+        self.reclaimer = reclaimer;
+        lock(keeper).stats.reclaim_steps +=
+            u64::from(!matches!(done, Reclaimed::Idle | Reclaimed::Passed));
+        Ok(done != Reclaimed::Idle)
+    }
+
+    /// After a refusal for want of space: do one thing that can free some. False
+    /// if nothing is left.
+    fn make_space(&mut self, keeper: &Mutex<Keeper>) -> std::result::Result<bool, Stop> {
+        if self.reclaim(keeper)? {
+            return Ok(true);
+        }
+        if self.writer.ring_used() == 0 {
+            return Ok(false);
+        }
+        self.checkpoint(keeper)?;
+        Ok(true)
+    }
+
+    fn view(&mut self) -> (View<'_, Disk>, &mut Workspace, &mut Block) {
+        let view = View::new(&mut self.disk, &self.writer);
+        (view, self.desk.work.names(), &mut self.desk.page)
+    }
+
+    /// An inode that this mount can still show.
+    fn attr(&mut self, number: u64) -> Result<FileAttr> {
+        let (mut view, _, page) = self.view();
+        let found = inode(&mut view, number, page).map_err(|e| name_errno(&e))?;
+        self.show(number, found)
+    }
+
+    fn show(&self, number: u64, found: Option<InodeRecord>) -> Result<FileAttr> {
+        match found {
+            Some(record) if record.links != 0 || self.opens.is_open(number) => attributes(&record),
+            _ => self.removed.known.get(&number).copied().ok_or(libc::ESTALE),
+        }
+    }
+
+    /// Whether the kernel can have a reference to what `name` leads to, and the
+    /// attributes before it goes.
+    fn named(&mut self, parent: InodeId, name: &[u8]) -> Result<Option<InodeRecord>> {
+        let (mut view, work, _) = self.view();
+        let found = lookup_name(&mut view, parent.number, name, work);
+        let found: Option<NamedInode> = match found {
+            Ok(found) => found,
+            // The operation itself reports it.
+            Err(NameError::View(_)) => return Err(libc::EIO),
+            Err(_) => None,
+        };
+        Ok(found.map(|(_, record)| record))
+    }
+
+    /// A name of `record` is gone. If it was the last one, remember the inode, or let
+    /// reclamation have it.
+    fn unnamed(&mut self, record: &InodeRecord, keeper: &Mutex<Keeper>) -> Result<()> {
+        let is_dir = record.file_type() == Some(Kind::Directory);
+        if !is_dir && record.links > 1 {
+            return Ok(());
+        }
+        // An open file keeps its inode. A directory loses it with its name.
+        if !is_dir && self.opens.is_open(record.number) {
+            return Ok(());
+        }
+        self.removed.add(attributes(record)?);
+        if record.blocks != 0 {
+            self.reclaimer.wake();
+            lock(keeper).reclaim = true;
+        }
+        Ok(())
+    }
+
+    fn add_handle(&mut self, open: Open) -> u64 {
+        self.next_handle += 1;
+        self.handles.insert(self.next_handle, open);
+        self.next_handle
+    }
+
+    fn room(&self) -> Result<()> {
+        if self.handles.len() >= self.open_files {
+            return Err(libc::ENFILE);
+        }
+        Ok(())
+    }
+
+    fn open(&mut self, number: u64) -> Result<Handle> {
+        let id = self.id(number);
+        let mut view = View::new(&mut self.disk, &self.writer);
+        self.opens
+            .open(&mut view, id, &mut self.desk.page)
+            .map_err(|e| match e {
+                NameError::NotFound => libc::ESTALE,
+                e => name_errno(&e),
+            })
+    }
+
+    /// Give a reference back. Its inode may now go.
+    fn close(&mut self, handle: Handle, keeper: &Mutex<Keeper>) {
+        let number = handle.id().number;
+        if !self.opens.close(handle) {
+            return;
+        }
+        let (mut view, _, page) = self.view();
+        let record = inode(&mut view, number, page);
+        if let Ok(Some(record)) = record
+            && record.links == 0
+        {
+            if let Ok(attr) = attributes(&record) {
+                self.removed.add(attr);
+            }
+            self.reclaimer.wake();
+            lock(keeper).reclaim = true;
+        }
+    }
+    /// A transaction on the file of the open reference `fh`.
+    fn on_file<R>(
+        &mut self,
+        number: u64,
+        fh: u64,
+        keeper: &Mutex<Keeper>,
+        mut f: impl FnMut(
+            &mut Tools<'_, 'a, '_>,
+            &mut Plan<'_, Pool>,
+            &mut OpenFile,
+        ) -> std::result::Result<R, Failure>,
+    ) -> std::result::Result<R, Stop> {
+        handle_of(&self.handles, fh, number)?;
+        // Out of the map for this one call. Nobody else can look now.
+        let Some(open) = self.handles.remove(&fh) else {
+            return Err(libc::EBADF.into());
+        };
+        let result = match &open {
+            Open::Inode(handle) => self.transact(keeper, |step| {
+                let file = step.opens.file(handle);
+                let file = file.ok_or(FileError::Inode(NameError::NotFound))?;
+                f(&mut step.files, &mut step.plan, file)
+            }),
+            Open::Nothing => Err(libc::EBADF.into()),
+        };
+        self.handles.insert(fh, open);
+        result
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    // Counters and flags. No panic can leave them half done.
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What one mount shows of its space.
+pub(super) struct Space {
+    pub blocks: u64,
+    pub free: u64,
+    pub available: u64,
+    pub inodes: u64,
+}
+
+impl<'a> Engine<'a> {
+    pub fn new(
+        context: Context,
+        disk: Disk,
+        writer: GroupWriter<'a, 'a, Pool>,
+        ledger: Allocator<'a>,
+        opens: Opens<'a>,
+        limits: &MountLimits,
+    ) -> Self {
+        let order = if context.features.data_check() {
+            CommitOrder::DataCheck
+        } else {
+            CommitOrder::TwoFlush
+        };
+        let reader = disk.share();
+        let removed = Arc::default();
+        Self {
+            group: context.group.id(),
+            state: RwLock::new(State {
+                context,
+                disk,
+                writer,
+                ledger,
+                opens,
+                desk: Desk::new(),
+                reclaimer: Reclaimer::new(),
+                order,
+                handles: HashMap::new(),
+                next_handle: 0,
+                open_files: limits.open_files,
+                removed: Removed {
+                    known: HashMap::new(),
+                    order: VecDeque::new(),
+                    limit: limits.inode_state,
+                    count: Arc::clone(&removed),
+                },
+            }),
+            gate: Mutex::new(()),
+            keeper: Mutex::new(Keeper {
+                stats: MountStats::default(),
+                live: false,
+                last_commit: Instant::now(),
+                // A mount goes on with what an earlier one has left.
+                reclaim: true,
+                stop: false,
+            }),
+            wake: Condvar::new(),
+            busy: AtomicUsize::new(0),
+            disk: reader,
+            idle: limits.idle_checkpoint,
+            removed,
+        }
+    }
+
+    pub fn reader(&self) -> Reader {
+        Reader {
+            disk: self.disk.share(),
+            work: Box::new(Workspace::new()),
+            page: Box::new([0; BLOCK_SIZE]),
+            out: Vec::new(),
+        }
+    }
+
+    pub fn stats(&self) -> MountStats {
+        lock(&self.keeper).stats
+    }
+
+    fn enter(&self) -> Busy<'_> {
+        self.busy.fetch_add(1, Ordering::Relaxed);
+        Busy(&self.busy)
+    }
+
+    // A panic with the lock held poisons it, and every later request fails.
+    fn shared(&self) -> Result<RwLockReadGuard<'_, State<'a>>> {
+        let _turn = self.gate.lock().map_err(|_| libc::EIO)?;
+        self.state.read().map_err(|_| libc::EIO)
+    }
+
+    fn alone(&self) -> Result<RwLockWriteGuard<'_, State<'a>>> {
+        let _turn = self.gate.lock().map_err(|_| libc::EIO)?;
+        self.state.write().map_err(|_| libc::EIO)
+    }
+
+    /// Run a change to its end: with the reclamation that it waits for, and with
+    /// all that can make space. The lock is free between two steps.
+    fn change<R>(
+        &self,
+        mut f: impl FnMut(&mut State<'a>, &Mutex<Keeper>) -> std::result::Result<R, Stop>,
+    ) -> Result<R> {
+        let _busy = self.enter();
+        let result = loop {
+            let mut state = self.alone()?;
+            match f(&mut state, &self.keeper) {
+                Ok(value) => break Ok(value),
+                Err(Stop::Errno(code)) => break Err(code),
+                Err(Stop::Space) => match state.make_space(&self.keeper) {
+                    Ok(true) => {}
+                    Ok(false) => break Err(libc::ENOSPC),
+                    Err(Stop::Errno(code)) => break Err(code),
+                    // Reclamation takes no new block and waits for nothing.
+                    Err(Stop::Space | Stop::Pending(_)) => break Err(libc::EIO),
+                },
+                Err(Stop::Pending(number)) => {
+                    let step = state.transact(&self.keeper, |step| {
+                        step.files.reclaim_inode(&mut step.plan, step.opens, number)
+                    });
+                    match step {
+                        // Nothing to do and still pending is no state of a group.
+                        Ok(Reclaimed::Passed | Reclaimed::Idle) => break Err(libc::EIO),
+                        Ok(_) => {}
+                        Err(Stop::Errno(code)) => break Err(code),
+                        Err(_) => break Err(libc::EIO),
+                    }
+                }
+            }
+        };
+        let keeper = lock(&self.keeper);
+        if keeper.live || keeper.reclaim {
+            self.wake.notify_one();
+        }
+        result
+    }
+
+    // Requests that only read.
+
+    pub fn lookup(&self, reader: &mut Reader, parent: u64, name: &[u8]) -> Result<FileAttr> {
+        let _busy = self.enter();
+        let state = self.shared()?;
+        let mut view = View::new(&mut reader.disk, &state.writer);
+        let found = lookup_name(&mut view, parent, name, &mut reader.work);
+        match found.map_err(|e| name_errno(&e))? {
+            Some((_, record)) => attributes(&record),
+            None => Err(libc::ENOENT),
+        }
+    }
+
+    pub fn getattr(&self, reader: &mut Reader, number: u64) -> Result<FileAttr> {
+        let _busy = self.enter();
+        let state = self.shared()?;
+        let mut view = View::new(&mut reader.disk, &state.writer);
+        let found = inode(&mut view, number, &mut reader.page).map_err(|e| name_errno(&e))?;
+        state.show(number, found)
+    }
+
+    pub fn readlink<'r>(&self, reader: &'r mut Reader, number: u64) -> Result<&'r [u8]> {
+        let _busy = self.enter();
+        let state = self.shared()?;
+        let mut view = View::new(&mut reader.disk, &state.writer);
+        reader.out.resize(BLOCK_SIZE, 0);
+        let file = OpenFile::new(state.id(number));
+        let staged = None::<&FileData<'_, Pool>>;
+        let length = read_link(&mut view, staged, &file, &mut reader.out, &mut reader.work);
+        let length = length.map_err(errno)?;
+        Ok(&reader.out[..length])
+    }
+
+    pub fn read<'r>(
+        &self,
+        reader: &'r mut Reader,
+        number: u64,
+        fh: u64,
+        offset: u64,
+        size: usize,
+    ) -> Result<&'r [u8]> {
+        let _busy = self.enter();
+        let state = self.shared()?;
+        let handle = handle_of(&state.handles, fh, number)?;
+        let file = state.opens.get(handle).ok_or(libc::EBADF)?;
+        let mut view = View::new(&mut reader.disk, &state.writer);
+        reader.out.resize(size, 0);
+        let staged = None::<&FileData<'_, Pool>>;
+        let out = &mut reader.out[..];
+        let length = read(&mut view, staged, file, offset, out, &mut reader.work);
+        let length = length.map_err(errno)?;
+        Ok(&reader.out[..length])
+    }
+
+    /// Lines of a directory from `cookie` on, until `visit` takes no more.
+    pub fn readdir(
+        &self,
+        reader: &mut Reader,
+        number: u64,
+        fh: u64,
+        cookie: u64,
+        mut visit: impl FnMut(u64, FileType, &[u8], u64) -> bool,
+    ) -> Result<()> {
+        let _busy = self.enter();
+        let state = self.shared()?;
+        match state.handles.get(&fh) {
+            Some(Open::Nothing) => return Ok(()),
+            _ => handle_of(&state.handles, fh, number)?,
+        };
+        let mut view = View::new(&mut reader.disk, &state.writer);
+        let result = read_directory(&mut view, number, cookie, &mut reader.work, |line| {
+            let kind = match u32::from(line.kind) {
+                4 => FileType::Directory,
+                10 => FileType::Symlink,
+                2 => FileType::CharDevice,
+                6 => FileType::BlockDevice,
+                1 => FileType::NamedPipe,
+                12 => FileType::Socket,
+                _ => FileType::RegularFile,
+            };
+            visit(line.inode, kind, line.name, line.cookie)
+        });
+        match result {
+            // Removed since the open. It has no entries any more.
+            Ok(_) | Err(NameError::NotFound) => Ok(()),
+            Err(e) => Err(name_errno(&e)),
+        }
+    }
+
+    pub fn statfs(&self, reader: &mut Reader) -> Result<Space> {
+        let _busy = self.enter();
+        let mut state = self.shared()?;
+        if state.ledger.known_free(&state.writer).is_none() {
+            // Only once after a mount or a checkpoint.
+            drop(state);
+            let mut alone = self.alone()?;
+            let State {
+                disk,
+                writer,
+                ledger,
+                ..
+            } = &mut *alone;
+            ledger.free_blocks(disk, writer).map_err(|_| libc::EIO)?;
+            drop(alone);
+            state = self.shared()?;
+        }
+        let mut view = View::new(&mut reader.disk, &state.writer);
+        let anchor = view.anchor(&mut reader.page).map_err(|_| libc::EIO)?;
+        // A change can have come in between. Its count is the anchor's, or better.
+        let free = state.ledger.known_free(&state.writer);
+        let free = free.unwrap_or(anchor.free_blocks);
+        let group = &state.context.group;
+        Ok(Space {
+            blocks: group.end() - group.data_start(),
+            free,
+            available: free.saturating_sub(anchor.reserve_blocks),
+            inodes: anchor.inodes,
+        })
+    }
+
+    /// For `fsync` and its like. Every change was durable before its reply, so all
+    /// that is left is whether the group has failed since.
+    pub fn sync(&self) -> Result<()> {
+        let _busy = self.enter();
+        self.shared()?.healthy()
+    }
+
+    // Changes.
+
+    pub fn open(&self, number: u64) -> Result<u64> {
+        self.change(|state, _| {
+            state.room()?;
+            let handle = state.open(number)?;
+            Ok(state.add_handle(Open::Inode(handle)))
+        })
+    }
+
+    pub fn open_directory(&self, number: u64) -> Result<u64> {
+        self.change(|state, _| {
+            state.room()?;
+            let known = &state.removed.known;
+            let gone = known
+                .get(&number)
+                .is_some_and(|a| a.kind == FileType::Directory);
+            let open = if gone {
+                Open::Nothing
+            } else {
+                Open::Inode(state.open(number)?)
+            };
+            Ok(state.add_handle(open))
+        })
+    }
+
+    pub fn release(&self, fh: u64) -> Result<()> {
+        self.change(|state, keeper| {
+            match state.handles.remove(&fh) {
+                Some(Open::Inode(handle)) => state.close(handle, keeper),
+                Some(Open::Nothing) => {}
+                None => return Err(libc::EBADF.into()),
+            }
+            Ok(())
+        })
+    }
+
+    pub fn forget(&self, number: u64) {
+        let known = |state: &State<'_>| state.removed.known.contains_key(&number);
+        let any = self.shared().is_ok_and(|state| known(&state));
+        if any {
+            let _ = self.change(|state, _| {
+                state.removed.forget(number);
+                Ok(())
+            });
+        }
+    }
+
+    fn make(
+        &self,
+        parent: u64,
+        name: &[u8],
+        new: NewInode,
+        permissions: u16,
+        open: bool,
+    ) -> Result<(FileAttr, u64)> {
+        self.change(|state, keeper| {
+            if open {
+                state.room()?;
+            }
+            let parent = state.id(parent);
+            let id = state.transact(keeper, |step| {
+                step.names(|names, plan| {
+                    names.create(plan, parent, name, new, &owned(permissions), now())
+                })
+            })?;
+            let attr = state.attr(id.number)?;
+            let handle = if open {
+                let handle = state.open(id.number)?;
+                state.add_handle(Open::Inode(handle))
+            } else {
+                0
+            };
+            Ok((attr, handle))
+        })
+    }
+
+    pub fn create(&self, parent: u64, name: &[u8]) -> Result<(FileAttr, u64)> {
+        self.make(parent, name, NewInode::File, 0o600, true)
+    }
+
+    pub fn mkdir(&self, parent: u64, name: &[u8]) -> Result<FileAttr> {
+        Ok(self
+            .make(parent, name, NewInode::Directory, 0o700, false)?
+            .0)
+    }
+
+    pub fn symlink(&self, parent: u64, name: &[u8], target: &[u8]) -> Result<FileAttr> {
+        self.change(|state, keeper| {
+            let parent = state.id(parent);
+            let id = state.transact(keeper, |step| {
+                let made =
+                    step.files
+                        .symlink(&mut step.plan, parent, name, target, &owned(0o777), now());
+                made.map_err(FileError::Inode)
+            })?;
+            Ok(state.attr(id.number)?)
+        })
+    }
+
+    pub fn link(&self, number: u64, parent: u64, name: &[u8]) -> Result<FileAttr> {
+        self.change(|state, keeper| {
+            let (file, parent) = (state.id(number), state.id(parent));
+            let linked = state.transact(keeper, |step| {
+                step.names(|names, plan| names.link(plan, file, parent, name, now()))
+            });
+            match linked {
+                Err(Stop::Errno(libc::EISDIR)) => return Err(libc::EPERM.into()),
+                other => other?,
+            }
+            Ok(state.attr(number)?)
+        })
+    }
+
+    pub fn unlink(&self, parent: u64, name: &[u8], is_dir: bool) -> Result<()> {
+        self.change(|state, keeper| {
+            let parent = state.id(parent);
+            let old = state.named(parent, name)?;
+            state.transact(keeper, |step| {
+                step.names(|names, plan| {
+                    if is_dir {
+                        names.rmdir(plan, parent, name, now())
+                    } else {
+                        names.unlink(plan, parent, name, now())
+                    }
+                })
+            })?;
+            if let Some(old) = old {
+                state.unnamed(&old, keeper)?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn rename(&self, from: u64, old: &[u8], to: u64, new: &[u8], replace: bool) -> Result<()> {
+        self.change(|state, keeper| {
+            let (from, to) = (state.id(from), state.id(to));
+            let victim = state.named(to, new)?;
+            let renamed = state.transact(keeper, |step| {
+                step.names(|names, plan| names.rename(plan, from, old, to, new, replace, now()))
+            })?;
+            if let (Some(victim), Renamed::Moved) = (victim, renamed) {
+                state.unnamed(&victim, keeper)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Write `bytes`, a chunk to a transaction. After a refusal in the middle the
+    /// bytes before it count, and all of them are durable.
+    pub fn write(&self, number: u64, fh: u64, offset: u64, bytes: &[u8]) -> Result<u32> {
+        let mut done = 0;
+        while done < bytes.len() {
+            let part = self.change(|state, keeper| {
+                state.on_file(number, fh, keeper, |files, plan, file| {
+                    files.write(plan, file, offset + done as u64, &bytes[done..], now())
+                })
+            });
+            match part {
+                Ok(0) => return Err(libc::EIO),
+                Ok(part) => done += part,
+                Err(libc::ENOSPC | libc::EFBIG) if done != 0 => break,
+                Err(code) => return Err(code),
+            }
+        }
+        u32::try_from(done).map_err(|_| libc::EFBIG)
+    }
+
+    pub fn punch(&self, number: u64, fh: u64, offset: u64, length: u64) -> Result<()> {
+        let mut done = 0;
+        loop {
+            let part = self.change(|state, keeper| {
+                state.on_file(number, fh, keeper, |files, plan, file| {
+                    files.punch(plan, file, offset + done, length - done, now())
+                })
+            })?;
+            done += part;
+            if done >= length {
+                return Ok(());
+            }
+            if part == 0 {
+                return Err(libc::EIO);
+            }
+        }
+    }
+
+    /// Set the size, by an open reference or by the inode alone.
+    pub fn resize(&self, number: u64, fh: Option<u64>, size: u64) -> Result<FileAttr> {
+        self.change(|state, keeper| {
+            let own = match fh {
+                Some(_) => None,
+                None => {
+                    let handle = state.open(number)?;
+                    Some(state.add_handle(Open::Inode(handle)))
+                }
+            };
+            let fh = own.or(fh).unwrap_or(0);
+            let done = state.on_file(number, fh, keeper, |files, plan, file| {
+                files.truncate(plan, file, size, now())
+            });
+            if let Some(Open::Inode(handle)) = own.and_then(|fh| state.handles.remove(&fh)) {
+                state.close(handle, keeper);
+            }
+            if done? == Truncated::Pending {
+                state.reclaimer.wake();
+                lock(keeper).reclaim = true;
+            }
+            Ok(state.attr(number)?)
+        })
+    }
+
+    /// `syncfs` and unmount: everything goes home.
+    pub fn checkpoint(&self) -> Result<()> {
+        self.change(|state, keeper| {
+            state.healthy()?;
+            state.checkpoint(keeper)?;
+            Ok(())
+        })
+    }
+
+    pub fn stop(&self) {
+        lock(&self.keeper).stop = true;
+        self.wake.notify_all();
+    }
+
+    /// The background thread: what an earlier mount or an unlink has left to free,
+    /// one step at a time, and the checkpoint of an idle group. Ends with
+    /// [`Self::stop`] or with the first failure.
+    pub fn keep(&self) {
+        let mut keeper = lock(&self.keeper);
+        loop {
+            if keeper.stop {
+                return;
+            }
+            if keeper.reclaim {
+                if self.busy.load(Ordering::Relaxed) != 0 {
+                    let waited = self.wake.wait_timeout(keeper, PATIENCE);
+                    keeper = waited.unwrap_or_else(PoisonError::into_inner).0;
+                    if keeper.stop {
+                        return;
+                    }
+                }
+                keeper.reclaim = false;
+                drop(keeper);
+                let step = self
+                    .alone()
+                    .map_err(Stop::Errno)
+                    .and_then(|mut state| state.reclaim(&self.keeper));
+                keeper = lock(&self.keeper);
+                match step {
+                    Ok(more) => keeper.reclaim |= more,
+                    Err(_) => return,
+                }
+                continue;
+            }
+            if !keeper.live || self.idle.is_zero() {
+                let waited = self.wake.wait(keeper);
+                keeper = waited.unwrap_or_else(PoisonError::into_inner);
+                continue;
+            }
+            let quiet = keeper.last_commit.elapsed();
+            if let Some(left) = self.idle.checked_sub(quiet).filter(|l| !l.is_zero()) {
+                let waited = self.wake.wait_timeout(keeper, left);
+                keeper = waited.unwrap_or_else(PoisonError::into_inner).0;
+                continue;
+            }
+            drop(keeper);
+            let result = self.alone().and_then(|mut state| {
+                // A commit may have come first.
+                let quiet = lock(&self.keeper).last_commit.elapsed();
+                if quiet < self.idle {
+                    return Ok(());
+                }
+                state.healthy()?;
+                state.checkpoint(&self.keeper)?;
+                lock(&self.keeper).stats.idle_checkpoints += 1;
+                Ok(())
+            });
+            if result.is_err() {
+                return;
+            }
+            keeper = lock(&self.keeper);
+        }
+    }
+}

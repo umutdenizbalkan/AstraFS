@@ -106,8 +106,8 @@ fn leaf(cut: &Cut, (mut at, mut level): (u64, u8), key: u64) -> u64 {
     at
 }
 
-/// No operation of the core makes a symlink yet. So two files become ones on the
-/// device: `file` with the target in its record, or in its first block.
+/// A symlink with bytes that this core did not write: `file` becomes one on the
+/// device, with the target in its record or in its first block.
 fn plant_link(cut: &mut Cut, ctx: &Context, file: u64, target: &[u8], long: bool) {
     let state = cut.old.state.clone();
     let at = leaf(cut, state.inode_root, file);
@@ -243,6 +243,95 @@ fn names(mode: Mode) -> Vec<Case> {
             Act::Reclaim,
             Act::Reclaim,
         ],
+    });
+    all
+}
+
+/// Symlinks that the core creates.
+fn symlinks(mode: Mode) -> Vec<Case> {
+    let mut all = Vec::new();
+    let (cut, ctx) = small(mode);
+    let link = |dir, name, length: usize| {
+        let target: Vec<u8> = (0..length).map(|i| b'a' + (i % 23) as u8).collect();
+        Act::Symlink(dir, n(name), target)
+    };
+    all.push(Case {
+        what: "short symlinks: create, rename, replace, unlink",
+        cut: cut.clone(),
+        ctx,
+        slots: SLOTS,
+        shows: |tape| commits(tape) == 6,
+        acts: vec![
+            link(1, "s", 1),
+            link(2, "s", 112),
+            rename((1, "s"), (1, "t")),
+            rename((2, "s"), (1, "a")),
+            Act::Name(Op::Unlink(1, n("t"))),
+            Act::Reclaim,
+        ],
+    });
+    all.push(Case {
+        what: "long symlinks: create, rename, replace, unlink, reclaim",
+        cut: cut.clone(),
+        ctx,
+        slots: SLOTS,
+        shows: |tape| {
+            let blocks = tape.points.iter().map(|p| p.state.inodes.get(&8));
+            blocks.flatten().any(|r| r.blocks == 1) && has_waiting(tape, 1)
+        },
+        acts: vec![
+            link(1, "s", 113),
+            link(2, "s", 4_095),
+            Act::Checkpoint,
+            rename((1, "s"), (2, "s")),
+            // A long target can take the blocks of one that is gone.
+            Act::Reclaim,
+            link(3, "u", 2_000),
+            Act::Name(Op::Unlink(2, n("s"))),
+            Act::Reclaim,
+            link(3, "v", 3_000),
+        ],
+    });
+    all.push(Case {
+        what: "symlinks with other operations in one transaction",
+        cut,
+        ctx,
+        slots: SLOTS,
+        shows: |tape| commits(tape) == 3,
+        acts: vec![
+            Act::Open(4),
+            join(vec![
+                write(4, 0, 0x77, 2),
+                Act::Symlink(2, n("l"), vec![b'l'; 900]),
+                Act::Symlink(2, n("s"), n("../a")),
+            ]),
+            join(vec![
+                Act::Symlink(1, n("m"), vec![b'm'; 901]),
+                rename((1, "m"), (2, "l")),
+                write(4, 1, 0x78, 1),
+            ]),
+            Act::Reclaim,
+        ],
+    });
+    // 15 inodes with the longest names fill a leaf of each tree. The next inode is
+    // a long symlink, which splits both roots.
+    let (cut, ctx) = fresh(600, mode);
+    let acts: Vec<_> = (0..14)
+        .map(|i| Act::Name(Op::Create(1, name(i, 255))))
+        .collect();
+    let cut = prepared(&cut, &ctx, mode, &acts);
+    all.push(Case {
+        what: "a long symlink splits the roots of names and inodes",
+        cut,
+        ctx,
+        slots: SLOTS,
+        shows: |tape| {
+            let levels = levels(tape);
+            levels.windows(2).any(|w| w[0][0] < w[1][0]) && commits(tape) == 2
+        },
+        acts: (14..16)
+            .map(|i| Act::Symlink(1, name(i, 255), vec![b'x'; 4_095]))
+            .collect(),
     });
     all
 }
@@ -402,15 +491,19 @@ fn trees(mode: Mode) -> Vec<Case> {
     all
 }
 
-/// Plans that combine operations.
-fn joins(mode: Mode) -> Vec<Case> {
-    let (cut, ctx) = small(mode);
+fn join(acts: Vec<Act>) -> Act {
     let part = |act: Act| match act {
         Act::Name(op) => Part::Name(op),
         Act::File(n, op) => Part::File(n, op),
+        Act::Symlink(dir, name, target) => Part::Symlink(dir, name, target),
         _ => unreachable!(),
     };
-    let join = |acts: Vec<Act>| Act::Join(acts.into_iter().map(part).collect());
+    Act::Join(acts.into_iter().map(part).collect())
+}
+
+/// Plans that combine operations.
+fn joins(mode: Mode) -> Vec<Case> {
+    let (cut, ctx) = small(mode);
     vec![Case {
         what: "several operations in one transaction",
         cut,
@@ -449,6 +542,8 @@ pub fn cases(mode: Mode) -> Vec<Case> {
     all.extend(files(mode));
     all.extend(trees(mode));
     all.extend(joins(mode));
+    // Seeds follow the order, so new cases go behind the old ones.
+    all.extend(symlinks(mode));
     all
 }
 

@@ -2,9 +2,11 @@
 
 AstraFS can mount a disposable regular file through an unprivileged FUSE
 daemon. The [Linux crate](../platform/linux) uses the existing [file
-engine](files.md) with either header version. The default is write-through. Linux
-writeback caching is an opt-in experiment. Use only private, disposable
-images you control. Keep valuable data elsewhere.
+engine](files.md) with either older header version. [Format
+2](format2-mount.md) has a mount of its own behind `--experimental-format2`,
+and this page does not describe it. The default is write-through. Linux
+writeback caching is an opt-in experiment. Use only private, disposable images
+you control. Keep valuable data elsewhere.
 
 ## Try a complete round trip
 

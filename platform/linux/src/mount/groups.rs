@@ -4,8 +4,8 @@
 //! One daemon, one locked backing file and a distinct FUSE superblock
 //! per group. The kernel rejects cross-mount link and rename with EXDEV.
 
-use super::{CacheMode, Workspace, mountpoint, reopen_error, serve};
-use crate::GroupVolume;
+use super::{CacheMode, Workspace, mountpoint, older_format, reopen_error, serve};
+use crate::{GroupVolume, ReadOnlyImage};
 use astrafs_core::group::MAX_GROUPS;
 use std::{io, os::unix::fs::MetadataExt, path::Path, sync::mpsc, thread};
 
@@ -37,6 +37,7 @@ pub fn mount_groups(path: &Path, roots: &[(u32, &Path)], cache: CacheMode) -> io
         dirs.push(dir);
     }
 
+    older_format(&mut ReadOnlyImage::open(path)?)?;
     let volume = GroupVolume::open(path)?;
     let ids: Vec<_> = roots.iter().map(|&(id, _)| id).collect();
     let mut writers = volume.try_claim(&ids)?;

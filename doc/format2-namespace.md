@@ -117,6 +117,7 @@ commit nor another operation. Nothing is visible before the commit.
 | Operation | Changes |
 | --- | --- |
 | Create, mkdir | A new inode with the anchor's `next_inode`, the entry, the parent's record, the anchor |
+| [Symlink](#symlinks) | The same, and for a long target one new data block |
 | Link | The entry, the file's and the parent's record |
 | Unlink, rmdir | The entry, the parent's record, the file's record or its removal with the anchor |
 | Rename, with or without replacing | New entry, old entry, both parents, the moved inode, the replaced one |
@@ -138,6 +139,7 @@ commit nor another operation. Nothing is visible before the commit.
 | Error | Linux |
 | --- | --- |
 | `Name`, `Attributes`, `Cycle` | `EINVAL`, too long a name `ENAMETOOLONG` |
+| `Target` | `ENOENT` if empty, `ENAMETOOLONG` above 4,095 bytes, `EINVAL` with a NUL byte |
 | `NotFound`, `Exists`, `NotDirectory`, `NotEmpty` | `ENOENT`, `EEXIST`, `ENOTDIR`, `ENOTEMPTY` |
 | `IsDirectory` | `EISDIR`, `EPERM` for a hard link |
 | `Root`, `CrossGroup`, `Links` | `EBUSY`, `EXDEV`, `EMLINK` |
@@ -149,6 +151,32 @@ A rename between two names of one inode changes nothing and reports
 `Unchanged`, without a write or a flush. Without permission to replace it is
 `Exists`. The new name is checked against the inode first, as for any other
 target. Two names of a directory, or of a file with one link, are damage.
+
+### Symlinks
+
+[`Files::symlink`](../core/src/format2/symlink.rs) (META2c.7) makes a symlink in one
+transaction. A target of up to 112 bytes lies in the inode. A longer one, up to 4,095
+bytes, takes one new block. That block goes the way of file data, not through the ring:
+it is durable before the descriptor in the two-flush order and named by it with
+`DATA_CHECK`. With `INTEGRITY` it has a digest. The rest of the block is zero.
+
+- The target is checked for its length and for NUL bytes. It is not resolved.
+- A target never changes. `read_link` returns it, also from an open plan or through an
+  open reference after the last unlink. A target that does not match its digest is
+  `Damaged` (`EIO`).
+- An unlink of the last name removes a short symlink at once. A long one becomes an
+  [orphan](format2-orphans.md), and the worker frees its block.
+- A long target counts against the data blocks of its plan. With `DATA_CHECK` that are 256.
+
+| Target | Images | Data | Writes | Flushes |
+| --- | ---: | ---: | ---: | --- |
+| 1 to 112 bytes | 3 | 0 | 4 | 1 |
+| 113 to 4,095 bytes | 4 | 1 | 6 | 2, or 1 with `DATA_CHECK` |
+
+The table is for a small group without a split, from
+[`symlinks::both_forms`](../platform/simulator/tests/format2_files/symlinks.rs). The
+other tests there cover each limit, short tables, a full group, a failed read at every
+step and damaged targets.
 
 **Damage between trees.** A walk cannot see that an entry names a missing
 inode, that types differ, that a subdirectory names another parent, that
@@ -200,6 +228,7 @@ freed block in a bitmap block of its own.
 | Operation | Derived | Documented limit | Largest in the cost and tall-tree tests |
 | --- | ---: | ---: | ---: |
 | Create, mkdir | 2 × 23 + 2 = 48 | 54 | 26 |
+| Long symlink | 48 + 1 for the bitmap block of its data = 49 | 56 | Not in these tests |
 | Link | 23 + 2 = 25 | 28 | 3 |
 | Unlink, rmdir | 2 × 15 + 2 = 32 | 53 | 30 |
 | Rename without a target | 23 + 15 + 3 = 41 | 81 | 5 |

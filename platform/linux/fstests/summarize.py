@@ -16,6 +16,10 @@
 
     python3 -I summarize.py table OUT_CSV
         Print the Markdown summary tables for doc/fstests1.md.
+
+    python3 -I summarize.py compare BEFORE_CSV AFTER_CSV
+        Print how the outcome of each test changed between two merged
+        files, for doc/format2-mount.md.
 """
 
 import collections
@@ -255,6 +259,28 @@ def table(out_csv):
           f"{counts['crash']} | {counts['fsck damage']} |")
 
 
+def compare(before_csv, after_csv):
+    before = {row["test"]: row for row in read(before_csv)}
+    after = {row["test"]: row for row in read(after_csv)}
+    if before.keys() != after.keys():
+        sys.exit("the two files list different tests")
+    changes = collections.defaultdict(list)
+    for test, row in after.items():
+        changes[before[test]["outcome"], row["outcome"]].append(test)
+    print("| Before | After | Tests |")
+    print("| --- | --- | ---: |")
+    for (old, new), tests in sorted(changes.items(), key=lambda kv: -len(kv[1])):
+        print(f"| {old} | {new} | {len(tests)} |")
+    print()
+    print("| Test | Before | After | Likely cause before | Likely cause after | Evidence |")
+    print("| --- | --- | --- | --- | --- | --- |")
+    for (old, new), tests in sorted(changes.items()):
+        for test in tests if old != new else []:
+            a, b = before[test], after[test]
+            print(f"| {test} | {old} | {new} | {a['class']} {a['milestone']} | "
+                  f"{b['class']} {b['milestone']} | {b['evidence']} |")
+
+
 def main(argv):
     if len(argv) == 4 and argv[1] == "xunit":
         verdict, reason = xunit(argv[2], argv[3])
@@ -263,6 +289,8 @@ def main(argv):
         merge(*argv[2:])
     elif len(argv) == 3 and argv[1] == "table":
         table(argv[2])
+    elif len(argv) == 4 and argv[1] == "compare":
+        compare(*argv[2:])
     else:
         sys.exit(__doc__)
 

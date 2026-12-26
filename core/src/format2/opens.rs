@@ -209,6 +209,11 @@ impl<'o> Opens<'o> {
         Some(&mut self.entries[at].file)
     }
 
+    /// The same for operations that only read. They need no lock against each other.
+    pub fn get(&self, handle: &Handle) -> Option<&OpenFile> {
+        Some(&self.entries[self.held(handle)?].file)
+    }
+
     /// Give one reference back. Returns whether it was the last one of its inode.
     /// If that has no name, [`Reclaimer::wake`](super::reclaim::Reclaimer::wake)
     /// the worker then.

@@ -6,7 +6,7 @@
 //! transactions leaves a state that was held against [`Truth`].
 
 use crate::{
-    bench::{Mode, step},
+    bench::{Mode, link_in, step},
     desk::Sheets,
     lab::{Lab, lab_on, names},
     model::FileOp,
@@ -24,6 +24,8 @@ use std::{collections::BTreeMap, ops::Range, sync::Arc};
 #[derive(Clone, Debug)]
 pub enum Act {
     Name(Op),
+    /// Directory, name, target.
+    Symlink(u64, Vec<u8>, Vec<u8>),
     Open(u64),
     Close(u64),
     /// All chunks of an operation, each in a transaction of its own.
@@ -41,6 +43,7 @@ pub enum Act {
 #[derive(Clone, Debug)]
 pub enum Part {
     Name(Op),
+    Symlink(u64, Vec<u8>, Vec<u8>),
     File(u64, FileOp),
 }
 
@@ -66,6 +69,10 @@ fn act(
         }
         Act::Name(op) => {
             return act_join(l, truth, &[Part::Name(op.clone())]).map(|()| None);
+        }
+        Act::Symlink(dir, name, target) => {
+            let part = Part::Symlink(*dir, name.clone(), target.clone());
+            return act_join(l, truth, &[part]).map(|()| None);
         }
         Act::Join(parts) => return act_join(l, truth, parts).map(|()| None),
         Act::File(n, op) => {
@@ -118,6 +125,9 @@ fn act_join(
                     let mut ns = names(files, &is_open);
                     Ok(apply_in(group, &mut ns, plan, op, now)?)
                 }
+                Part::Symlink(dir, name, target) => {
+                    Ok(Done::New(link_in(files, plan, *dir, name, target, now)?))
+                }
                 Part::File(n, op) => {
                     let file = opens.file(&handles[n][0]).unwrap();
                     Err(step(files, plan, file, op, now)?)
@@ -133,6 +143,9 @@ fn act_join(
         match (part, done) {
             (Part::Name(op), Ok(done)) => {
                 assert_eq!(truth.name(op, now, sequence, &stored), done);
+            }
+            (Part::Symlink(dir, name, target), Ok(done)) => {
+                assert_eq!(truth.symlink(*dir, name, target, now, sequence), done);
             }
             (Part::File(n, op), Err(done)) => {
                 // A full group or a full plan can end it early.

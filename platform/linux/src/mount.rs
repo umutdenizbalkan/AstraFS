@@ -9,7 +9,8 @@ mod readers;
 
 use crate::{Image, Workspace, operation_error, workspace::OPEN_LIMIT};
 use astrafs_core::{
-    AllocError, BLOCK_SIZE, Inode, InodeId, InodeKind, MetadataError as Meta, RecoveryError,
+    AllocError, BLOCK_SIZE, Inode, InodeId, InodeKind, MetadataError as Meta, ReadBlocks,
+    RecoveryError,
     fs::{Access, FileError as Error, FileSystem, Handle},
     journal::{JournalError, JournalState, MAX_UPDATES, Phase},
 };
@@ -56,6 +57,7 @@ fn mount_selected(
 ) -> io::Result<()> {
     let dir = mountpoint(path, directory)?;
     let mut image = Image::open(path)?;
+    older_format(&mut image)?;
     let mut work = Workspace::default();
     let session = match group {
         None => work.reopen(&mut image),
@@ -67,7 +69,7 @@ fn mount_selected(
     })
 }
 
-fn mountpoint(path: &Path, directory: &Path) -> io::Result<std::path::PathBuf> {
+pub(crate) fn mountpoint(path: &Path, directory: &Path) -> io::Result<std::path::PathBuf> {
     let dir = directory.canonicalize()?;
     let meta = dir.metadata()?;
     if !meta.is_dir()
@@ -83,6 +85,17 @@ fn mountpoint(path: &Path, directory: &Path) -> io::Result<std::path::PathBuf> {
     fs::metadata("/dev/fuse")
         .map_err(|e| io::Error::new(e.kind(), format!("cannot access /dev/fuse: {e}")))?;
     Ok(dir)
+}
+
+/// Refuse a format 2 image before anything reads it as an older one.
+fn older_format<D: ReadBlocks<Error = io::Error>>(image: &mut D) -> io::Result<()> {
+    if crate::format2::detect(image)? {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a format 2 image is experimental and mounts only with --experimental-format2",
+        ));
+    }
+    Ok(())
 }
 
 fn reopen_error(err: Error<io::Error>, group: Option<u32>) -> io::Error {

@@ -3,6 +3,7 @@
 
 //! Shared command boundary. Each executable selects its grammar explicitly.
 //! All storage access goes through the Linux image and mount APIs.
+mod experimental;
 mod format2;
 mod helpers;
 pub use helpers::{fsck_helper, mkfs_helper};
@@ -38,7 +39,10 @@ const COMMANDS: &[(&str, &str)] = &[
     (
         "format",
         "astrafs format IMAGE BLOCKS [--paged | --incremental | --groups COUNT]
-    Create a new regular image in 4096-byte blocks. Never overwrite an existing path.",
+  astrafs format IMAGE BLOCKS --experimental-format2 [--groups COUNT] [--journal BLOCKS]
+                 [--experimental-digests | --experimental-data-check]
+    Create a new regular image in 4096-byte blocks. Never overwrite an existing path.
+    Format 2 is not frozen: a later version may not read the image.",
     ),
     (
         "inspect",
@@ -62,7 +66,11 @@ const COMMANDS: &[(&str, &str)] = &[
         "mount",
         "astrafs mount IMAGE EMPTY_DIRECTORY [--group ID] [--writeback]
   astrafs mount IMAGE --groups ID DIRECTORY ID DIRECTORY [ID DIRECTORY ...] [--writeback]
+  astrafs mount IMAGE ... --experimental-format2 [--cache-mib N] [--open-files N]
+                [--inode-state N] [--pinned-blocks N] [--held-extents N]
+                [--threads N] [--idle-checkpoint SECONDS] [--stats]
     Mount through FUSE. May replay. Writeback is experimental.
+    A format 2 image needs its option. The limits hold for each group.
     Unmount each root with fusermount3 -u DIRECTORY.",
     ),
 ];
@@ -103,6 +111,12 @@ enum Command<'a> {
     Summaries(&'a Path, bool),
     Mount(&'a Path, &'a Path, Option<u32>, CacheMode),
     Groups(&'a Path, Vec<(u32, &'a Path)>, CacheMode),
+    Format2(&'a Path, u64, crate::format2::Format2),
+    Mount2(
+        &'a Path,
+        experimental::Roots<'a>,
+        crate::format2::MountLimits,
+    ),
 }
 
 fn cache(args: &[OsString]) -> (&[OsString], CacheMode) {
@@ -153,6 +167,11 @@ impl Program {
             return None;
         };
         let image = self.path(path)?;
+        if self == Self::Astrafs
+            && let Some(command) = experimental::parse(self, cmd, image, tail)
+        {
+            return command;
+        }
         match (cmd.to_str()?, tail) {
             ("format", [n, options @ ..]) => {
                 let blocks = n.to_str()?.parse().ok()?;
@@ -277,6 +296,15 @@ impl Command<'_> {
                         );
                         Ok(ExitCode::from(32))
                     });
+            }
+            Self::Format2(path, blocks, options) => {
+                writeln!(io::stderr(), "astrafs: {}", crate::format2::WARNING)?;
+                crate::format2::format(path, blocks, &options)?;
+                writeln!(io::stdout(), "Created {blocks} blocks, format 2")?;
+            }
+            Self::Mount2(image, roots, limits) => {
+                writeln!(io::stderr(), "astrafs: {}", crate::format2::WARNING)?;
+                crate::format2::mount(image, &roots, &limits)?;
             }
             Self::Mount(image, dir, group, mode) => match group {
                 Some(id) => mount_group(image, dir, mode, id),

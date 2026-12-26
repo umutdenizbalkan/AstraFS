@@ -1,8 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 // Copyright 2026 Umut Deniz Balkan
 
-//! The provisional format 2 on offline image files: the check and the repair of
-//! summary blocks. There is no mount and no public formatter.
+//! The provisional format 2 on image files: the check and the repair of summary
+//! blocks, and behind an explicit opt-in the formatter and the mount.
+
+mod disk;
+mod engine;
+mod memory;
+mod mount;
+mod server;
+pub use engine::MountStats;
+pub use memory::MountLimits;
+pub use mount::{Format2, WARNING, format, mount};
 
 use crate::{FsckError, Image, ReadOnlyImage, checked_image};
 use astrafs_core::{
