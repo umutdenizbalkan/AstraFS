@@ -36,15 +36,15 @@ use astrafs_simulator::{Image, Simulator};
 
 const ORDERS: [CommitOrder; 2] = [CommitOrder::TwoFlush, CommitOrder::DataCheck];
 
-struct Base {
-    image: Image,
-    ctx: Context,
-    v2: Volume,
+pub struct Base {
+    pub image: Image,
+    pub ctx: Context,
+    pub v2: Volume,
     /// Transactions 3 and 4 with their states.
-    next: [(Txn, Volume); 2],
+    pub next: [(Txn, Volume); 2],
 }
 
-fn base(order: CommitOrder) -> Base {
+pub fn base(order: CommitOrder) -> Base {
     let (image, ctx, mut v) = formatted(order, 64);
     let setup = v.apply(&[Op::Create("a"), Op::Create("b"), Op::Write("a", 0, vec![1])]);
     let (_, image) = session(&image, &ctx, |w, sim| {
@@ -67,7 +67,7 @@ fn base(order: CommitOrder) -> Base {
 
 /// Acknowledge the first `n` transactions. Returns the image and where each
 /// descriptor lies.
-fn acknowledge(b: &Base, n: usize) -> (Image, Vec<u64>) {
+pub fn acknowledge(b: &Base, n: usize) -> (Image, Vec<u64>) {
     let (at, image) = session(&b.image, &b.ctx, |w, sim| {
         let mut at = Vec::new();
         for (txn, _) in &b.next[..n] {

@@ -415,6 +415,50 @@ fn installed_damage_is_reported() {
     }
 }
 
+/// Several damaged blocks of several files in two transactions. Each line names the
+/// transaction that wrote the block and the place in its file.
+#[test]
+#[ignore = "requires FUSE"]
+fn each_damaged_block_names_its_transaction() {
+    let dir = tempdir().unwrap();
+    let (image, root) = (dir.path().join("image"), dir.path().join("root"));
+    fs::create_dir(&root).unwrap();
+    format(&image, BLOCKS, DATA_CHECK);
+    let mounted = Mounted::start(&image, &root, &QUIET);
+    let files = ["first", "second"].map(|n| File::create_new(root.join(n)).unwrap());
+    let inodes = [0, 1].map(|i| files[i].metadata().unwrap().ino());
+    let block = |file: usize, at: u64| Rng::new(1_000 * (file as u64 + 1) + at).bytes(B);
+    let write = |file: usize, blocks: std::ops::Range<u64>| {
+        let bytes: Vec<_> = blocks.clone().flat_map(|at| block(file, at)).collect();
+        files[file].write_all_at(&bytes, blocks.start * B as u64)
+    };
+    // One transaction each. The last one keeps the others from being the newest.
+    write(0, 5..9).unwrap();
+    write(1, 0..3).unwrap();
+    write(0, 20..21).unwrap();
+    mounted.kill();
+    drop(files);
+    let mut bytes = fs::read(&image).unwrap();
+    let newest = report(&image).groups[0].newest;
+    let mut expected = Vec::new();
+    for (back, file, at) in [(2, 0, 5), (2, 0, 7), (2, 0, 8), (1, 1, 0), (1, 1, 2)] {
+        let mut all = bytes.chunks(B).enumerate();
+        let place = all.find(|(_, b)| *b == block(file, at)).unwrap().0;
+        expected.push(format!(
+            "astrafs: warning: group 1: transaction {} is kept, but a data block that it wrote \
+             is damaged: inode {}, file block {at}, block {place}",
+            newest - back,
+            inodes[file]
+        ));
+        bytes[place * B + 99] ^= 0x10;
+    }
+    fs::write(&image, &bytes).unwrap();
+    let mounted = Mounted::start(&image, &root, &QUIET);
+    let said = lines(&mounted.finish());
+    println!("DAMAGE,{said:#?}");
+    assert_eq!(said, expected);
+}
+
 /// A lost copy of the selected tail and a damaged summary block. Recovery mends
 /// both without a loss, so only the counts have them.
 #[test]
