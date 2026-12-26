@@ -53,7 +53,7 @@ directory trees](format2-namespace.md). META2c.3, META2c.4 and META2c.5 add
 [files](format2-mappings.md), [orphans](format2-orphans.md) and an [offline
 checker](format2-fsck.md). META2c.6 [crashed them](format2-crash.md) in every
 mode, and META2c.7 adds an [opt-in Linux mount](format2-mount.md), with
-[corrections](format2-mount.md#corrections-after-the-merge) in FIX1. The owner
+[corrections](format2-mount.md#corrections-after-the-merge) in FIX1 and FIX2. The owner
 accepted the [checksum coverage correction](format1.md#checksum-coverage) and
 [amendment A1](format1.md#a1-review-follow-up) on 2026-12-21, with R2 and F1
 ([A1 decisions](format1.md#a1-decisions)). Q6 and Q7 were
@@ -660,21 +660,22 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   real mounts in all modes and in the simulator. No change to the layout, recovery
   decisions, writes, flushes or limits. Excludes real devices, a kernel with more than
   128 KiB of readahead, and the findings below.
-- [ ] **AFS-META2c-FIX2** — Recovery limits. Findings of the same review, **not yet
-  reproduced**. No relaxation of a limit is approved.
-  - [ ] F3: a mount of several groups seems to classify each group twice, first to
-    examine all of them and then to recover. That would double the ring reads: with two
-    groups and `J = 512`, 2,032 instead of 1,016. The first pass also seems to skip
-    `require_counters()`, so a later group could fail after an earlier one has changed,
-    while the message says that nothing was written. Measure the traffic at a mount, and
-    settle how "all groups are examined before the first write" fits the Q8 limits.
-    The owner prefers, for planning only: recover the selected groups one after the
-    other within Q8, and serve no request before all of them have recovered. If a later
-    group fails, finished recoveries may stay, and the message says so.
-  - [ ] F4: the page pool reserves its pointers with `try_reserve` but allocates each
-    page with `Box::new`, and other tables may allocate without a way to fail. Find
-    what is really reserved, how much stays across groups, and return typed errors
-    before the fence.
+- [x] **AFS-META2c-FIX2** — Recovery limits and memory of a mount
+  ([record](format2-mount.md#recovery-limits)). Both findings were reproduced on `69608bb`. No
+  limit was raised.
+  - [x] F3: a mount of several groups scanned each ring twice and did not check the
+    counters in its first pass. Groups now recover one after the other
+    ([decision](format1.md#groups-of-a-mount-recover-one-after-the-other),
+    [code](../platform/linux/src/format2/mount.rs)), and a failure [names the state of
+    each](../platform/linux/src/format2/failure.rs). Verifies the reads of each
+    group, every place of a failure and the messages through [real
+    mounts](../platform/linux/tests/format2_mount/recovery.rs) in all modes.
+  - [x] F4: a shortage of memory could end the process, also after recovery had written. The
+    mount now [reserves](../platform/linux/src/format2/memory.rs) everything before the
+    first group and can fail at each request. One workspace serves all groups. Verifies
+    [each request](../platform/linux/src/format2/shortages.rs), the real capacities and the
+    memory for 1 to 8 groups. Excludes allocations inside the FUSE library and a machine
+    that promises more memory than it has.
 - [ ] **AFS-META2c-FIX3** — Reclamation, admission and `statfs`. Findings of the same
   review, **not yet reproduced**.
   - [ ] F5: the survey of a truncate may omit the bitmap regions of the last removals from
