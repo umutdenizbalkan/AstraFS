@@ -646,8 +646,13 @@ fn no_group_is_there_before_the_last_has_recovered() {
     let block = volume.layouts[2].ring_address(400) as usize;
     recorder.arm(Fault::Hold { block });
     let ids = [1, 2, 3];
-    let devices = || ids.map(|id| volume.roots[id as usize - 1].metadata().unwrap().dev());
-    let before = devices();
+    // A look at a root could wait for a server that is not there. This list cannot.
+    let mounts = || {
+        let all = fs::read_to_string("/proc/self/mountinfo").unwrap();
+        let roots = volume.roots.iter().map(|r| r.to_str().unwrap());
+        roots.filter(|r| all.contains(&format!(" {r} "))).count()
+    };
+    assert_eq!(mounts(), 0);
     thread::scope(|scope| {
         let image = recorder.image();
         let (volume, recorder) = (&volume, &recorder);
@@ -657,18 +662,23 @@ fn no_group_is_there_before_the_last_has_recovered() {
             mounted.finish();
         });
         let start = Instant::now();
-        while recorder.trace().last() != Some(&Op::Read(block)) {
-            assert!(start.elapsed() < Duration::from_secs(20));
+        // No failure in here before the read has its answer: the scope would wait for ever.
+        let held = || recorder.trace().last() == Some(&Op::Read(block));
+        while !held() && start.elapsed() < Duration::from_secs(20) {
             thread::sleep(Duration::from_millis(2));
         }
         // Two complete recoveries, and time for a server that would begin now.
         thread::sleep(Duration::from_millis(300));
-        let early = devices() != before;
+        let (held, early) = (held(), mounts());
         let flushes = recorder.writes_and_flushes(0).1;
         recorder.arm(Fault::Read { block: usize::MAX });
-        mount.join().unwrap();
-        assert!(!early, "a group was mounted during the recovery of another");
-        assert_eq!(flushes, 8);
+        let served = mount.join();
+        assert_eq!(
+            early, 0,
+            "a group was mounted during the recovery of another"
+        );
+        assert_eq!((held, flushes), (true, 8));
+        served.unwrap();
     });
     recorder.stop();
 }
