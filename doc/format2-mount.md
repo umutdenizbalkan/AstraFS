@@ -88,6 +88,7 @@ private regular files only, one writer, and no path is ever overwritten.
   so, and later ones are neither read nor written. No group appears before all have recovered. The
   message says [which group is in which state](#when-a-mount-fails). To recover a doubtful group
   without touching another, mount it alone or check it first.
+- **Start.** After the last recovery all groups [start together or not at all](#start-of-the-groups).
 - **Recovery** [reports](#recovery-reports) what it discards or installs damaged.
 - **Unmount** runs a checkpoint in each group. An orphan that is left goes to the next mount.
 
@@ -136,7 +137,8 @@ time shrinks. The choice is open and belongs to the owner.
 | --- | --- |
 | `EIO` | Damaged or unreadable metadata, a data block that fails its digest, a tree too high for a [chunk](format2-mappings.md#the-largest-first-step), and everything after a failed write or flush |
 | `ENOSPC` | No free space after a checkpoint and all reclamation that is due, or a full [hash bucket](format2-namespace.md) |
-| `ENFILE` | The limit of open files |
+| `ENFILE` | The limit of open files, `--open-files` |
+| `ENOMEM` | The allocator refused a page for metadata. Nothing of the operation was written, the group goes on, and the same call can succeed later |
 | `ESTALE` | A file that no longer exists, or a removed inode beyond `--inode-state` |
 | `EFBIG`, `ENAMETOOLONG`, `EMLINK` | The limits of the format |
 | `EXDEV` | A rename or link between groups, each of which is a mount of its own |
@@ -224,11 +226,54 @@ the state of every other chosen group. For example:
 | `This group may have changed, and its next recovery starts over.` | A write or a later flush of its recovery failed |
 | `The I/O error stops the whole image until the next mount.` | In addition, after any failed read, write or flush |
 | `not enough memory for the mount: N bytes for …` | A reservation failed. It comes before the first group, so nothing was written |
-| `All groups have recovered, and none is mounted` | FUSE itself refused a directory |
+| `All groups have recovered, and none is mounted` | A thread, a mount or the memory for a FUSE session was refused |
+| `the FUSE library did not start: … all are unmounted` | The library could not create its own thread. No request had run |
 
 Warnings about discards and damage in groups that did recover are printed before that line, and with
 `--stats` their counts too. The library returns the same facts as
 [`RecoveryFailure`](../platform/linux/src/format2/failure.rs).
+
+### Start of the groups
+
+The recoveries are over and durable at this point, whatever follows. The mount then goes on in this
+order, and the code is [`start.rs`](../platform/linux/src/format2/start.rs) and
+[`mount.rs`](../platform/linux/src/format2/mount.rs):
+
+1. **All threads of all groups**: for each group one for the background work, one for each worker of
+   `--threads`, one that only holds a place, and one that serves the session. Each is created with a
+   call that can fail. It then waits at one gate and does nothing. The mount waits for each to arrive
+   before it creates the next.
+2. **All mounts**, with the exchange of FUSE with the kernel. The kernel queues requests from
+   then on, but nobody takes them.
+3. **The gate opens.** Requests and reclamation can begin.
+4. In each group the thread that held a place ends, and its room of 16 MiB is freed. The FUSE library
+   takes both for its own thread and buffer.
+
+**A failure in step 1 or 2** cancels the gate. Every thread ends without having worked, and the
+mounts that were there go. The command ends with an error by itself. Nothing has to be unmounted from
+outside. **If the library cannot create its thread** in step 4, all groups are unmounted in the same
+way. Another group may already have answered requests then, because the library gives no sign that it
+is ready. After a start, each group can be unmounted without the others, as before.
+
+No thread is left over for this: the one that held a place is the one that the library uses.
+
+**What this cannot promise.** Three requests are outside its reach. They end the process, and the
+mounts stay in the table as `Transport endpoint is not connected` until `fusermount3 -u`:
+
+| Request | When | How it fails |
+| --- | --- | --- |
+| Buffer of 16 MiB + 4 KiB, fuser 0.20.0 | Once in step 2, and once in step 4 in the thread of the library | `memory allocation of … bytes failed`, abort |
+| Signal stack of a new thread, Rust's standard library | Step 1, and in the thread of the library in step 4 | `failed to allocate an alternative stack`, abort |
+| Small requests of fuser, the standard library and messages | At any time | Abort |
+
+The recovered groups are complete in each case, and the next mount finds nothing to replay. To let
+the buffer fail in an orderly way needs a change of fuser.
+
+**With a limit on the address space, set `MALLOC_ARENA_MAX=1`.** The GNU C library otherwise takes
+64 MiB of address space for each thread as long as it finds them, tries again at each request and
+frees them. If that happens while the library asks for its buffer, the request fails although
+there is enough. A limit on resident memory does not have this effect. The
+[measurements](#start-and-dynamic-tables) show both.
 
 ## Memory
 
@@ -256,7 +301,25 @@ What the mount holds has a fixed size for each group:
 **All of it is reserved before the first group recovers**, and so is the memory of recovery. A
 request that the allocator refuses ends the mount with a message, and nothing is written. Only the
 pages of waiting metadata and of an open transaction come later. If one of those is refused, the
-operation fails with an error.
+operation returns `ENOMEM` before it writes anything.
+
+Three promises are different, and only the first is complete:
+
+| What | Promise |
+| --- | --- |
+| Memory of the recovery and of each group | Reserved before the first write. A shortage is an error, and no image is changed |
+| [Start of the groups](#start-of-the-groups) | Each thread and mount of this project can fail and cancels all. Requests inside libraries can end the process |
+| Normal operation | The tables have their full size. Pages can be refused, with `ENOMEM`. Small requests of FUSE and its replies can end the process |
+
+**The two tables that follow the kernel** have their full size from the start and never grow:
+
+| Table | Policy when it is full | Default | Largest, 1,048,576 entries |
+| --- | --- | ---: | ---: |
+| Open files and directories, `--open-files` | `ENFILE`, before the name is looked up or created. One more place is for a truncate by name | 360,536 bytes | 92,274,776 bytes |
+| Removed inodes, `--inode-state` | The oldest is forgotten, and asking for it gives `ESTALE` | 135,168 bytes | 138,412,032 bytes |
+
+So a close, a forget and the entry of an unlinked file need no memory and cannot fail for lack of
+it. The pages of a table are resident only once they are used.
 
 **Recovery needs one workspace for the whole mount**, sized for the largest chosen group. It is one
 block of memory for the images and three small tables. It goes from group to group, and it is freed
@@ -273,9 +336,11 @@ reservation](format2-journal.md#fixed-reservation):
   that much, but it must be allowed to: a mount with a limit on its address space needs all of it.
 - Each mounted group keeps 16 bytes for each ring block, 24 KiB of buffers and the tables above.
   None of this is left from recovery. Its waiting metadata starts at zero.
-- With the default options a group reserves 1.3 MiB for tables and 16.1 MiB for its cache, which
+- With the default options a group reserves 1.8 MiB for tables and 16.1 MiB for its cache, which
   fills as it is used. Until its FUSE session starts, it also holds the 16 MiB that the library will
   ask for.
+- The cache takes no block of the journal ring. A recovery reads each of them once, and the mount
+  never again.
 
 The kernel keeps its own inode and page caches and drops them under pressure. With a very small
 `--inode-state`, `fstat` of an open but removed directory can return `ESTALE`.
@@ -296,7 +361,9 @@ crash.
 | [Reports](../platform/linux/tests/format2_mount/reports.rs) | Discards, installed damage, repairs and refusals in the output of the mount, and the check before and after |
 | [Chunk](../platform/linux/tests/format2_chunk.rs) | A write that a mapping tree of 8 levels cannot take, in one of two groups, with every write and flush of the server counted |
 | [Recovery](../platform/linux/tests/format2_mount/recovery.rs) | Mounts of 1 to 8 groups: the reads of each, refusals and failures at every write and flush, no early mount, exact messages, memory |
-| [Shortages](../platform/linux/src/format2/shortages.rs) | Each request for memory refused in turn, and the real capacities. Needs no FUSE |
+| [Shortages](../platform/linux/src/format2/shortages.rs) | Each request for memory refused in turn, with the traffic and the bytes of each group, and the real capacities. Needs no FUSE |
+| [Starts](../platform/linux/src/format2/starts.rs) | A start that fails at each thread and each mount, and an early request |
+| [Running](../platform/linux/src/format2/running.rs) | Full tables and refused pages in a mounted group. Needs no FUSE |
 | [Limits](../platform/linux/tests/format2_mount/limits.rs) | A full group, 6,000 inodes in one directory, a file above 4 GiB, several groups, the limit of open files, memory |
 | [Refusals](../platform/linux/tests/format2_mount/refusals.rs) | Missing and wrong options, a refused recovery byte for byte, the image lock, unsupported calls |
 
@@ -414,12 +481,12 @@ address space, a mount of a group with `J = 65,536` and 11,032 images to replay 
 | 33,000 to 60,000 KiB | Aborted, image unchanged | The same |
 | 69,000 to 87,000 KiB | **Aborted after recovery had written** | The same |
 | from 96,000 KiB | Mounted | The same, up to 302,000 KiB |
-| from 310,000 KiB | Mounted | Mounted |
+| from 310,000 KiB | Mounted | Mounted, but see [the arenas](#start-of-the-groups) |
 
 So a mount may now refuse where it worked by luck before: it asks for what the largest ring content
 needs, not for what this one holds. Before, each group also kept its own recovery pages until its
 writer had started, and the freed ones stayed with the process. Resident memory with eight groups of
-`J = 4,096`, each with 1,518 images to replay:
+`J = 4,096`, each with 1,518 images to replay, **without a cache and with one thread**:
 
 | Groups | Before | After, at the peak | After, once mounted |
 | ---: | ---: | ---: | ---: |
@@ -431,6 +498,10 @@ writer had started, and the freed ones stayed with the process. Resident memory 
 About 16 MiB of the last three rows are one buffer of the FUSE library, which the C library clears
 when it is used again. It is there once and also in the old numbers for 4 and 8 groups. The rest
 grows by 0.8 MiB for each group.
+
+**These numbers are for `--cache-mib 0 --threads 1`.** With the default options, eight groups still took
+158 MiB, because each recovery filled the cache of its group with the ring. That was within Q8,
+which bounds what a recovery needs, but it was of no use to anyone. [Below](#start-and-dynamic-tables).
 
 **What the memory consists of**, in bytes. All numbers are capacities that a test or a counting
 allocator saw. The formula was evaluated for every journal length.
@@ -444,7 +515,9 @@ allocator saw. The formula was evaluated for every journal length.
 | Work of one transaction, and 4 threads | 950,360 | the same | the same | Each group |
 | Metadata cache with its table | 16,876,544 | the same | the same | Each group, from the options |
 | Waiting metadata | 0 at the start, then 4,096 a page and its pointer | the same | the same | As it grows, up to `R - K` or `--pinned-blocks` |
-| Room for the FUSE session | 16,781,312 | the same | the same | Each group, until it starts |
+| Table of open references | 360,536 | the same | the same | Each group, from the options |
+| Table of removed inodes | 135,168 | the same | the same | Each group, from the options |
+| Room for the FUSE session | 16,846,848 | the same | the same | Each group, until it starts |
 
 - The images are one block of memory. Separate pages would cost a pointer each and would have to be
   allocated one by one. The price is that the block has its full size from the start.
@@ -453,9 +526,7 @@ allocator saw. The formula was evaluated for every journal length.
   mount, refusal and retry left nothing behind. Two shared objects of each group, 72 bytes together,
   are allocated without a way to fail, before the first group recovers.
 - The project supports [64-bit targets only](format1.md#64-bit-targets-only), and the core does not
-  compile for others. The request for this change named i686, so another scratch copy without that
-  check ran there. The recovery workspace has the same sizes to the byte, also for 65,536. Nothing
-  in the repository supports i686.
+  compile for others.
 
 | Requirement | Test |
 | --- | --- |
@@ -465,7 +536,7 @@ allocator saw. The formula was evaluated for every journal length.
 | A failed read | `a_failed_scan_stops_the_image` |
 | No request before the last group has recovered | `no_group_is_there_before_the_last_has_recovered` |
 | Warnings and counts of one group with the failure of another | `losses_of_one_group_and_the_failure_of_another` |
-| Every request for memory refused: typed error, 0 reads, writes and flushes, no report, then a good mount; also in the scan of a later group | `every_request_for_memory_can_be_refused` |
+| Every request for memory refused: typed error, 0 reads, writes and flushes in each group, every byte of each group compared, no report, then a good mount; also in the scan of a later group | `every_request_for_memory_can_be_refused` |
 | A pool that is half grown | `a_partial_pool_is_a_pool` |
 | Capacities at `J` = 512, 1,024 and 65,536, with 1 and with 64 groups; the formula for every length | `recovery_memory_follows_the_largest_group`, [`the_reservation_fits_at_every_ring_length`](../platform/simulator/tests/format2/reservation.rs) |
 | Nothing of the recovery stays with a writer | `a_writer_keeps_no_image_of_the_recovery`, `recovery_memory_is_not_multiplied` |
@@ -493,16 +564,162 @@ Fifteen mistakes were made on purpose, one at a time, in a scratch copy. Each wa
 
 The first version of the test for the early mount waited for ever with that mistake. It now fails.
 
+**Limitation:** Linux may promise more memory than it has and end a process later. For recovery this
+can only happen while it stores images, which is before the first write of the group. The limits
+of the start and of normal operation are [below](#start-and-dynamic-tables).
+
+### Start and dynamic tables
+
+The first review of AFS-META2c-FIX2, 2026-12-26, on `d3988ef`. The order of the recoveries, the one
+workspace, all limits and the disk format are unchanged.
+
+| Finding | What it was |
+| --- | --- |
+| F4a: threads of the start | **A bug, reproduced.** A refused thread ended the process, or left some groups served and the command waiting for an unmount from outside |
+| F4b: buffer of FUSE | **A limit of the library, reproduced.** The room that the mount kept was given to the wrong one of two requests, and the text promised too much |
+| F4c: growing tables | **A bug, by reading the code.** An open reference or a removed inode was added after the commit, in a table that could then abort. No run reached it |
+| T1: memory with the defaults | **A gap in the text**, and memory that nobody used. The published numbers did not say that they were for no cache and one thread |
+| T2: other groups at a shortage | **A gap in the tests.** The stronger test also passes on the old code |
+| A normal start and unmount of 1 to 8 groups | Controls, sound before and after |
+
+**1. Threads.** Four groups with the default options and a limit on the number of tasks:
+
+| Tasks allowed | Before | After |
+| ---: | --- | --- |
+| 1 to 4, 6 | Panic | Error, nothing mounted |
+| 20, 24 to 28 | **Some groups served, the others not, and the command waits** | The same |
+| Other values below 29 | Error | The same |
+| 29 and more | Mounted | Mounted |
+
+All groups now [start together](#start-of-the-groups).
+
+**2. Address space.** Each row is one mount for each limit. The columns add up to the number of
+mounts.
+
+| Mounts | Version | Mounted | Refused before a write | Refused after the recoveries | Abort | Some groups only, or no end |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 4 groups, 140,000 to 700,000 KiB, 225 mounts | Before | 2 | 2 | 19 | 131 | **71** |
+| | After | 20 | 2 | 151 | 52 | 0 |
+| 1 group, 40,000 to 600,000 KiB, 225 mounts | Before | 189 | 1 | 5 | 30 | 0 |
+| | After | 165 | 1 | 16 | 43 | 0 |
+| **One arena**, 4 groups, 140,000 to 300,000 KiB, 321 mounts | After | 163 | 13 | 145 | 0 | 0 |
+| **One arena**, 1 group, 30,000 to 120,000 KiB, 181 mounts | Before | 133 | 23 | 25 | 0 | 0 |
+| | After | 132 | 24 | 24 | 1 | 0 |
+
+- **Without `MALLOC_ARENA_MAX=1` aborts remain**, and with one group they are not rarer than before.
+  They come and go up to the highest limits tried, because the C library takes and returns
+  64 MiB for its threads whenever they fit. A trace shows other threads doing so while FUSE asks for
+  its 16 MiB.
+- With one arena there is a clear order: refused before a write, refused after the recoveries,
+  mounted. The old version with 4 groups had 94 aborts, 2 panics, 9 partial starts and 6 without an
+  end there. The last abort of the new one is the signal stack of a new thread. Another run
+  with 4 groups had one, too.
+- One group with `J = 65,536`: with one arena it refuses up to 304,000 KiB and mounts from
+  306,000 to 340,000 KiB, the end of the test. With the default arenas it mounts from
+  308,000 KiB, but 5 of 35 mounts up to 420,000 KiB aborted and 380,000 KiB was refused.
+
+**3. Tables.** Both have their full size from the mount on and [fixed policies](#memory). In a scratch
+copy with a counting allocator, these made **no allocation**: 8 opens and closes, a refused
+create, the last close of an unlinked file, a forget, open and close of a removed directory, and a
+checkpoint. The first create after a mount asks for its pages, 57 requests in the test. Later ones
+found them there.
+
+Every such request was refused once, for create, mkdir, symlink, unlink, rename and resize. All
+returned `ENOMEM`, with no write, no commit, and names and bytes as before, and no place in the table
+was lost. A `write` goes on in smaller parts, or returns what is durable already. The background
+thread waits a second and tries again.
+
+**4. Resident memory**, before and after, in MiB. `J = 4,096` with 1,518 images to replay in each
+group. "Peak" is the highest value and "then" the value once mounted:
+
+| Groups | No cache, 1 thread: peak, then | Defaults, before: peak, then | Defaults, after: peak, then |
+| ---: | --- | --- | --- |
+| 1 | 10.2, 5.1 | 26.5, 21.3 | 10.5, 5.5 |
+| 2 | 21.7, 21.7 | 54.5, 54.5 | 22.6, 22.6 |
+| 4 | 23.3, 23.3 | 88.9, 88.9 | 25.1, 25.1 |
+| 8 | 26.5, 26.5 | 157.7, 157.7 | 30.0, 30.0 |
+
+The first column is the same before and after within 0.3 MiB. With empty journals only the first
+row differs: 5.1, 21.4 and 5.5 at the peak. Fewer groups with larger journals, and the defaults:
+
+| Mount | Before: peak, then | After: peak, then |
+| --- | --- | --- |
+| 1 group, `J = 65,536` | 59.9, 22.1 | 44.2, 6.3 |
+| The same, no cache, 1 thread | 43.6, 5.7 | 43.7, 5.9 |
+| 2 groups, 32,768 | 75.6, 55.1 | 43.8, 23.4 |
+| 8 groups, 8,192 | 158.2, 158.2 | 30.6, 30.6 |
+| 1 group, 4,096, `--open-files 1048576` | 90.3, 85.1 | 74.4, 69.3 |
+| 1 group, 4,096, `--inode-state 1048576` | 26.6, 21.4 | 14.6, 9.6 |
+
+The cache was the difference, not the recovery: Q8 was kept throughout. The ring now goes past the
+cache. A recovery reads as many blocks from the image as before, 4,104 with an empty journal
+and 4,105 with these.
+
+**What one group consists of**, `J = 4,096`, defaults:
+
+| Part | Address space | Resident |
+| --- | --- | --- |
+| Recovery workspace, once for the mount | 16.1 MiB, until the last recovery | The images that a scan stored, 5.9 MiB here. Then 0 |
+| Cache | 16.1 MiB | Up to that, as it is used. 0 from the recovery |
+| Tables, buffers and transaction of the writer | 1.8 MiB | What is used |
+| Buffer of the FUSE session | 16.0 MiB | The part of a request. All of it once from the second group on, because the C library clears memory that it uses again |
+| Stacks | 2 MiB for each thread, 7 threads for each group | A few pages each |
+| Arenas of the C library | 64 MiB for each thread, up to 8 for each processor | A few pages each |
+
+The mount takes 501, 981, 1,942 and 2,262 MiB of address space for 1, 2, 4 and 8 groups with the
+defaults. Most of it are arenas. The largest tables add 151 MiB for open files, of which
+64 MiB are a table of the core that was there before, and 132 MiB for removed inodes.
+
+| Requirement | Test |
+| --- | --- |
+| A refusal of each thread and each mount in turn, for 1 group with 1 thread and 3 groups with 2: the exact error, only the steps up to it, no mount, no request answered, no byte changed after the recoveries, and a new mount of everything after each | `one_group_starts_or_leaves_nothing`, `several_groups_start_together_or_not_at_all` in [Starts](../platform/linux/src/format2/starts.rs) |
+| The library has no thread: all groups are unmounted | The steps `run` there |
+| An unmount of one group leaves the others | After each step there |
+| A request during the start waits, and reclamation begins only afterwards | `an_early_request_waits_for_the_start` |
+| The gate frees every thread, also after a panic | `a_gate_never_keeps_a_thread` |
+| The real allocator: refused, not started, mounted, never a part and never without an end | `an_address_space_limit_starts_all_or_nothing` in [Recovery](../platform/linux/tests/format2_mount/recovery.rs) |
+| Each table is reserved at the mount | `every_request_for_memory_can_be_refused` |
+| A full table refuses before the change; the exact places of open references | `a_full_table_refuses_before_the_change` in [Running](../platform/linux/src/format2/running.rs), `references_have_unique_numbers_and_a_fixed_store` in [Tables](../platform/linux/src/format2/tables.rs) |
+| Removed inodes up to the limit, the oldest goes first, against a model | `what_is_removed_stays_known_up_to_the_limit`, `the_oldest_removed_inode_goes_first` |
+| Each page refused in six kinds of change and in a write; the background thread | `a_shortage_comes_before_the_change`, `a_shortage_never_hides_what_is_written`, `the_background_thread_outlives_a_shortage` |
+| Reads, writes, flushes and bytes of each group by itself at each shortage | `every_request_for_memory_can_be_refused` |
+| Memory for 1, 2, 4 and 8 groups with both settings, and proof of the settings: the threads of the server, and what 500 lookups read, 28.8 MB without a cache and 0.24 MB with it | `recovery_memory_is_not_multiplied` |
+| The ring stays out of the cache | `the_ring_leaves_the_cache_alone` in [Disk](../platform/linux/src/format2/disk.rs) |
+
+**Requests in the test of the shortages.** With three groups and 4 threads there are 183 places:
+**177 real requests** to the allocator, 6 for the mount and 57 for each group, and **6 made up ones**.
+A scan takes its pages from memory that it has, so the test pretends a refusal there, once in
+each of the groups. None of the 183 is taken from the machine: the refusal comes before the
+allocator is asked. In 177 cases no group was read, written or flushed. In the other 6 the
+groups before had exactly their recovery, the failing one only reads, and the ones behind nothing.
+
+**Do the tests notice a mistake?** Nineteen were made on purpose, one at a time, in scratch copies.
+Each was noticed:
+
+| Mistake | Noticed by |
+| --- | --- |
+| A thread created without a way to fail; no cancellation; the background thread starts early; the gate opens before the mounts; no unmount after the library failed | The tests of the start |
+| No reservation for open references, or for removed inodes | `every_request_for_memory_can_be_refused` and the tests of the tables |
+| No look for a free place before a create; no extra place; a closed reference keeps its place | `a_full_table_refuses_before_the_change` and others |
+| Twice as many removed inodes | `what_is_removed_stays_known_up_to_the_limit` and the model |
+| A refused page is `EIO`; the background thread gives up | The tests with refused pages |
+| A write to the group that refused; a read of the next one | Only `every_request_for_memory_can_be_refused` |
+| The workspace is kept; the ring in the cache; no cache, or one thread, in the row called defaults | `recovery_memory_is_not_multiplied` |
+
+With the gate open too early, a test waited in the kernel for a mount that nobody serves. The tests
+of the start now end their process after 5 minutes.
+
 **Limitations**
 
-- The FUSE library allocates a buffer of 16 MiB for each session and cannot report a failure. The
-  mount holds that much from before the first recovery until right before the session. That makes
-  the abort unlikely, not impossible. The library, thread starts and error messages also make small
-  allocations that cannot fail.
-- Linux may promise more memory than it has and end a process later. For recovery this can only
-  happen while it stores images, which is before the first write of the group.
-- Failed allocations are refused by the test before they reach the allocator, except in the test
-  with the real limit. No test takes the memory of the machine.
+- The [three requests outside this project](#start-of-the-groups) can end the process. Only a change
+  of the FUSE library makes its buffer safe.
+- Each request puts a job of a few hundred bytes on the heap, and the library allocates for a reply.
+  Neither can fail, and it was so before. The copies of names and written data can. This is
+  [open](TODO.md).
+- An unmount through the library is lazy. A process outside that still works in a directory
+  of the mount can delay the end of the command after a failed start.
+- The limits on tasks and the runs with default arenas were measured by hand on one machine with 4
+  processors and glibc. The tests in CI cover one arena. All mounts ran as root.
 
 ## fstests
 

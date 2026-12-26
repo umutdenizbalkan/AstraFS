@@ -201,7 +201,10 @@ thread before the next job. A request that the buffer cannot hold is refused, an
 a request with a failed block sends the error and no bytes. So no block of the cache or the image leaves the
 lock, and the older rule that a guard covers the reply attempt is not needed.
 Joining the threads drains accepted jobs before the last checkpoint and
-before the image closes. There is no new dependency, FFI, unsafe code, lint
+before the image closes. All threads exist and all groups are mounted before
+the first thread [takes a job](format2-mount.md#start-of-the-groups), and a failure before
+that sends no reply. fuser 0.20.0 allocates its receive buffer in its own
+thread and cannot report a failure there. There is no new dependency, FFI, unsafe code, lint
 exception or pin. Its [tests](../platform/linux/tests/format2_mount/recorder.rs)
 serve the file below an image with fuser's safe interface.
 

@@ -676,6 +676,19 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
     [each request](../platform/linux/src/format2/shortages.rs), the real capacities and the
     memory for 1 to 8 groups. Excludes allocations inside the FUSE library and a machine
     that promises more memory than it has.
+  - [x] Corrections of the first review ([record](format2-mount.md#start-and-dynamic-tables)). All
+    groups [start](../platform/linux/src/format2/start.rs) together or not at all. The [tables that
+    follow the kernel](../platform/linux/src/format2/tables.rs) have their full size at the mount.
+    A refused page is `ENOMEM`. The cache leaves out the ring. Verifies [each step of a
+    start](../platform/linux/src/format2/starts.rs), [full tables and refused
+    pages](../platform/linux/src/format2/running.rs), each group by itself at each shortage, and
+    the memory with the default options.
+- [ ] Shortages of memory inside the FUSE library, deferred from AFS-META2c-FIX2
+  ([limits](format2-mount.md#start-of-the-groups)). The owner has accepted the first one for now.
+  - [ ] The buffer of 16 MiB for each session ends the process if it is refused. It needs a change
+    of fuser, or another way to receive requests. Decide this before anyone runs the mount with
+    tight memory limits.
+  - [ ] The job of each request and what the library allocates for a reply cannot fail.
 - [ ] **AFS-META2c-FIX3** — Reclamation, admission and `statfs`. Findings of the same
   review, **not yet reproduced**.
   - [ ] F5: the survey of a truncate may omit the bitmap regions of the last removals from
