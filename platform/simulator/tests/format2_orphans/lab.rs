@@ -19,7 +19,7 @@ use astrafs_core::{
         alloc::Plan,
         files::Files,
         journal::storage::Pages,
-        names::NameError,
+        names::{InodeId, NameError},
         namespace::Namespace,
         opens::{Handle, OpenInode, Opens},
         query::{FileError, OpenFile},
@@ -135,7 +135,11 @@ where
     pub fn try_open(&mut self, number: u64) -> Result<(), NameError<D::Error>> {
         let mut page = [0; 4096];
         let mut view = self.b.w.view();
-        let handle = self.opens.open(&mut view, id(number), &mut page)?;
+        let id = InodeId {
+            group: view.context().group.id(),
+            number,
+        };
+        let handle = self.opens.open(&mut view, id, &mut page)?;
         self.handles.entry(number).or_default().push(handle);
         Ok(())
     }

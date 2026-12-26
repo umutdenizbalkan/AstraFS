@@ -191,7 +191,7 @@ fn c_mixed_range() {
 }
 
 /// D. Offsets past 4 GiB and up to the largest file size, with buffers of some
-/// blocks. Holds on 32-bit targets as well.
+/// blocks.
 #[test]
 fn d_sparse_large_file() {
     const FAR: u64 = 5 * (1 << 30) + 123;

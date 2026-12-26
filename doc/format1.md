@@ -153,6 +153,9 @@ KCORE1:
 
 ## Conventions
 
+- Implementations need a 64-bit target ([decision of
+  2026-12-26](#64-bit-targets-only)). The format does not depend on it: every
+  field has a fixed width.
 - Integers are little-endian and unsigned unless marked signed. There is
   no endianness flag. Hosts decode fields explicitly.
 - A block is 4,096 bytes. Block addresses are absolute `u64` device block
@@ -1727,7 +1730,9 @@ which no tested mechanism met.
 - **Ordinary crashes** never cause a refusal.
 - **Accepted window.** The newest acknowledged transaction can be lost if its
   own descriptor or images are damaged before the next commit or checkpoint
-  makes it provable. The data-check window for its external data stays
+  makes it provable. What is left is the complete state before it, because the
+  blocks that it freed [keep their content](#reuse-of-freed-blocks) until then.
+  The data-check window for its external data stays
   separate and visible ([data-check commits](#data-check-commits)).
 - Faults outside the scope carry no guarantee. Damage to homes is detected by
   C1 to C3 and FSCK, and damage to file data is the data-check window or
@@ -1751,6 +1756,39 @@ A search past a gap supplies evidence for a refusal and never authority to
 replay across it: replay cannot verify the missing descriptor's chain or
 images. Raw kind-2 payloads can resemble descriptors, so hybrid images stay
 disabled.
+
+##### Reuse of freed blocks
+
+**Decided 2026-12-26.** Blocks that the newest acknowledged transaction of a
+group freed take no direct file data until the next commit in that group has
+returned successfully, or a checkpoint has completed.
+
+- The rule applies in both commit orders, with and without `INTEGRITY`, and to
+  every freed block: file data, tree blocks and all others.
+- Any commit ends it, also one that only logs metadata. A refused, failed or
+  interrupted commit does not.
+- A `DATA_CHECK` commit with new data [holds more, and for
+  longer](#data-check-commits). That does not change.
+- An image for such a block may go to the ring. Only a checkpoint writes it
+  home, and its floor record is durable first. From then on the loss of the
+  transaction refuses instead of falling back.
+- The writer enforces the rule. The allocator avoids the blocks. They count as
+  free, so if only they are left, the operation asks for a checkpoint. It never
+  reports a full group for them.
+- A future discard or TRIM follows the same rule or a stricter one: a block may
+  be discarded when its freeing transaction can no longer be lost, so after the
+  next successful commit or a completed checkpoint, and not while a data-check
+  transaction holds it.
+
+*Why.* Recovery can fall back to the state before the newest transaction as
+long as nothing proves that transaction. That state still uses the freed
+blocks. Before this rule the next transaction could write its data there
+first. One power cut and one lost ring block then left an older state with
+foreign contents or a broken tree
+([record](q6-q7-outcome.md#correction-of-2026-12-26-reuse-of-freed-blocks)).
+A durable next commit is proof, so the hold needs no more than that.
+
+##### Evidence
 
 The [decision record](q6-q7-outcome.md#evidence-before-the-change) gives the
 searches and their bounds, and the
@@ -2019,7 +2057,9 @@ and the [guardrails](#choosing-the-commit-order) choose the default.
 A synced operation with new data therefore costs two flushes, or one with
 `DATA_CHECK`. An operation without new data, such as a rename, costs one
 flush in either order. Freed blocks stay busy in memory until the freeing
-transaction is durable, or longer under the data-check reuse rule. A
+transaction is durable. New file data waits for one more commit or a
+checkpoint ([rule](#reuse-of-freed-blocks)), and longer under the data-check
+reuse rule. A
 partial-block write reads the block, merges the bytes and writes a complete
 block. Direct I/O must be aligned to 4 KiB.
 
@@ -2284,7 +2324,9 @@ transaction.
   (256 MiB) per volume. A checkpoint starts when the pin budget is reached,
   usually long before that.
 - The data-check reuse rule tracks the blocks of live data-check
-  transactions, at most `J - 2` per group, as ranges.
+  transactions, at most `J - 2` per group, as ranges. The [rule for freed
+  blocks](#reuse-of-freed-blocks) adds the ranges that the newest transaction
+  freed, at most one list per group.
 - One operation holds at most its transaction budget, 250 blocks, plus the
   path buffers of the trees it uses.
 - Open inodes are bounded by the inodes the kernel references. Format 2
@@ -3337,6 +3379,20 @@ points below. **The code for points 1 to 3 is not written yet.** The refusal at
 5. **No public formatter by default.** Until the freeze, no public command
    formats a version 2 volume without an explicit experimental option.
 
+### Decision of 2026-12-26
+
+The owner approved the [reuse rule for freed blocks](#reuse-of-freed-blocks)
+after [META2c.6](format2-crash.md) had found the gap. It is implemented in the
+writer. It changes no layout and no byte on disk. Symlink creation, short and
+long, becomes the first step of META2c.7, before the mount.
+
+#### 64-bit targets only
+
+The owner decided on the same day that AstraFS supports 64-bit targets only. The
+core has a compile-time check. This replaces earlier requests to test on i686, and
+results from there stay in the records as history. The disk format did not change.
+Offsets above 4 GiB keep their tests, and conversions stay checked.
+
 ### Open review items
 
 The [checksum coverage](#checksum-coverage) correction of 2026-12-21
@@ -3513,7 +3569,8 @@ of 2026-12-21 extended it with the epoch, the install floor and tail faults
   diagnostic check issue zero writes and zero flushes, counted by the
   simulated device. Also check that a simulated device that acknowledges a
   flush without persisting data gives the same outcomes. Check that a reused block never receives
-  new content while its transaction is live.
+  new content while its transaction is live, and that a block which the newest
+  transaction freed takes no file data before the next commit or a checkpoint.
 - **Restart cases from A1.** Each runs in both commit orders where it
   applies, with every crash point and repeated replay:
   - discarded history: a discarded data-check transaction whose block is
@@ -3681,6 +3738,10 @@ than without the floor. A writable mount adds the fence and the final
 recovery tail per group ([commit and selection](#commit-and-selection)).
 These counts do not change any threshold here.
 
+[META2c.6 measured these rows](format2-crash.md#deterministic-limits) with real
+trees. All are met but one: `fdatasync` of a file with a mapping leaf writes
+20 KiB, because the core has no path yet that leaves the inode out.
+
 ### Timed limits
 
 Run in the PERF1 guest with both builds, or on PERF5 hardware. Use
@@ -3753,7 +3814,7 @@ tests. No stage changes the default format until its guardrails pass.
    - a reviewed mechanism meets the Q6 policy (met, 2026-12-25);
    - a tail-fallback policy is documented with restart evidence (Q7) (met,
      2026-12-25);
-   - META2c.6, META2c.7 and a tested POSIX1 are done
+   - META2c.6 ([done](format2-crash.md)), META2c.7 and a tested POSIX1 are done
      ([decided 2026-12-25](#decisions-of-2026-12-25)).
 
    The [work checklist](TODO.md) lists what still blocks the freeze.
@@ -3776,9 +3837,9 @@ tests. No stage changes the default format until its guardrails pass.
    allocation](format2-trees.md), [inode and directory
    trees](format2-namespace.md), [file mappings](format2-mappings.md) and
    [orphans](format2-orphans.md), run in the simulator. The fifth is the
-   [offline check](format2-fsck.md) with golden images. Next come the crash
-   matrix with real operations (META2c.6) and the mount (META2c.7), in this
-   order.
+   [offline check](format2-fsck.md) with golden images, and the sixth the [crash
+   matrix with real operations](format2-crash.md). Next is META2c.7: the creation
+   of symlinks, then the mount.
 4. **INTEGRITY1.** Digests and binding on the Linux path, verification on
    read, `check --data`, damage reporting, the integrity flag and
    `mkfs --no-integrity`. Implement XXH64 in safe Rust, usable without
@@ -3829,7 +3890,8 @@ stable pages and verification before up-to-date folios
   defragmentation exists.
 - **COW on a full volume.** Overwrites fail without free space. The
   reserve size is an estimate. The data-check reuse rule keeps more blocks
-  busy until the next checkpoint.
+  busy until the next checkpoint. The blocks that the newest transaction freed
+  wait for the next commit in both orders.
 - **Lost metadata writes.** These are detected only by FSCK
   ([O8](#o8-lost-metadata-writes)) until POWER1 is reviewed.
 - **Codeword-shaped file data.** Under a CRC32C digest, blocks that end

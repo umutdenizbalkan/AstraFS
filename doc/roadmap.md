@@ -62,10 +62,11 @@ traversal and group allocation](format2-trees.md), META2c.2 [inode and
 directory trees](format2-namespace.md), META2c.3 [file contents and
 mappings](format2-mappings.md), META2c.4 [orphans and
 reclamation](format2-orphans.md) and META2c.5 an [offline checker with golden
-images](format2-fsck.md). META2c.6, the crash matrix with real operations, and
-META2c.7, an opt-in mount, follow in this order. The mount adds one checkpoint
+images](format2-fsck.md). META2c.6 [crashed the real
+operations](format2-crash.md) in every mode. META2c.7 is next: first the creation
+of symlinks, then an opt-in mount. The mount adds one checkpoint
 after 5 idle seconds and returns `EIO` for `Chunk`, and the freeze waits for
-both and for a tested POSIX1 ([decisions of
+it and for a tested POSIX1 ([decisions of
 2026-12-25](format1.md#decisions-of-2026-12-25)). The owner accepted the
 [checksum coverage correction](format1.md#checksum-coverage) and [amendment
 A1](format1.md#a1-review-follow-up) on 2026-12-21 and chose R2 and F1 ([A1
@@ -247,7 +248,8 @@ These observations date from 2026-12-17.
    [tail fallback](format1.md#tail-fallback) were decided on 2026-12-25
    ([record](q6-q7-outcome.md)). The
    [freeze conditions](format1.md#implementation-plan) name what remains: the
-   freeze comes no earlier than META2c.6, META2c.7 and a tested POSIX1. Until
+   freeze comes no earlier than META2c.7 and a tested POSIX1, now that
+   [META2c.6](format2-crash.md) is done. Until
    then no public command formats a version 2 volume without an explicit
    experimental option. Xattrs, quotas and hybrid images may change behind their
    feature bits until first use
@@ -283,7 +285,9 @@ These observations date from 2026-12-17.
 6. **AFS-KERNEL1** — Build an out-of-tree module with folios and iomap,
    using the language boundary chosen after RFC1. Ship mkfs and fsck.
    Run fstests and a corrupted-image campaign with kernel debugging
-   enabled. Develop in public and maintain out of tree first.
+   enabled. Develop in public and maintain out of tree first. Its Kconfig
+   entry says `depends on 64BIT` ([decision of
+   2026-12-26](format1.md#64-bit-targets-only)).
    - Verifies the kernel guide's technical bar with published results.
    - Excludes mainline submission.
 7. **AFS-UPSTREAM1** — Submit for mainline once the kernel guide's entry

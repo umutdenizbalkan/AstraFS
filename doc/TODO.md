@@ -51,7 +51,8 @@ summary read rules on the same day. META2c.1 adds [tree traversal and group
 allocation](format2-trees.md) in the simulator, and META2c.2 adds [inode and
 directory trees](format2-namespace.md). META2c.3, META2c.4 and META2c.5 add
 [files](format2-mappings.md), [orphans](format2-orphans.md) and an [offline
-checker](format2-fsck.md). Next are META2c.6 and then META2c.7. The owner
+checker](format2-fsck.md). META2c.6 [crashed them](format2-crash.md) in every
+mode. Next is META2c.7. The owner
 accepted the [checksum coverage correction](format1.md#checksum-coverage) and
 [amendment A1](format1.md#a1-review-follow-up) on 2026-12-21, with R2 and F1
 ([A1 decisions](format1.md#a1-decisions)). Q6 and Q7 were
@@ -232,8 +233,9 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
     including the [tail
     vectors](format1-crc.md#epoch-and-install-floor-vectors), cover single
     blocks, and META2c.5's [golden images](format2-fsck.md#golden-images)
-    whole volumes. The crash matrix of real metadata operations with the new
-    tails (META2c.6) and a mount that uses the format (META2c.7) are open;
+    whole volumes. META2c.6 [crashed real metadata
+    operations](format2-crash.md) with the new tails. A mount that uses the
+    format (META2c.7) is open;
   - POSIX1: owners, modes and times, implemented and tested;
   - the owner's decision to freeze, after these.
 
@@ -271,6 +273,8 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   iomap, mkfs and fsck. Run fstests and a corrupted-image campaign with
   kernel debugging enabled. Verifies the kernel guide's technical bar
   with published results. Excludes mainline submission.
+  - [ ] Put `depends on 64BIT` into its Kconfig entry, by the [decision of
+    2026-12-26](format1.md#64-bit-targets-only).
 - [ ] **AFS-UPSTREAM1** — Submit for mainline once the kernel guide's
   entry conditions hold, including a `MAINTAINERS` entry and sustained
   public development. Verifies the submission and its review record.
@@ -278,6 +282,10 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
 
 ## Foundation and metadata
 
+- [x] Support 64-bit targets only, by the [owner's decision of
+  2026-12-26](format1.md#64-bit-targets-only). A [check in the
+  core](../core/src/lib.rs) stops any other build. The 32-bit stack ceilings are
+  gone. The disk format, checked conversions and tests above 4 GiB stay.
 - [x] **AFS-CORE1** — Build the portable Rust core, 4 KiB block interface,
   [v0 headers](v0.md), CRC32C, guarded format and read-only probe. Exercise
   power cuts, I/O errors and torn writes in the [simulator](../platform/simulator).
@@ -579,14 +587,31 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   - [ ] rebuild the bitmap from the owners when every tree validates;
   - [ ] correct the advisory free count of the anchor;
   - [ ] reclaim orphans offline.
-- [ ] META2c.6, next: repeat the META2b crash matrix and costs with
-  transactions from the real tree code. The matrix must use **real metadata
-  operations with the tail protocol of 2026-12-25**: mirrored tails, the
-  repair of a lost copy and gap evidence, with crashes at each of their
-  barriers. The checker of META2c.5 can judge each result. `format2_xattr`
-  waits for POSIX2 and `format2_migrate` for migration.
-- [ ] META2c.7, after META2c.6: an opt-in Linux mount without the fixed tables, with
+- [x] META2c.6: the crash matrix, one-block faults and costs with **real
+  metadata operations and the tail protocol of 2026-12-25**
+  ([record](format2-crash.md),
+  [tests](../platform/simulator/tests/format2_crash.rs), [fuzz
+  target](../fuzz/fuzz_targets/format2_crash.rs)). Verifies names, files,
+  orphans and reclamation in three modes with crashes at each barrier of a
+  commit, a checkpoint and a recovery, against a model of its own and FSCK. It
+  found one bug: new data could take blocks that the newest transaction had
+  freed. The owner [approved the rule](format1.md#reuse-of-freed-blocks) that
+  closes it. Simulator only. Symlinks were planted, because no operation
+  creates one. Excludes a mount, several groups under one operation, xattrs
+  (`format2_xattr` waits for POSIX2) and migration.
+  - [ ] Give `fdatasync` a path that does not log an unchanged inode leaf. A 4 KiB
+    overwrite of a file with a mapping leaf writes 20 KiB, and the
+    [limit](format1.md#deterministic-limits) is 16 KiB. The mount needs it before
+    its timed limits. Not a layout change.
+  - [ ] Let recovery skip images that a later one in the ring replaces, as a
+    checkpoint does. Performance only: it [wrote up to 207
+    blocks](format2-crash.md#longer-workloads) where a checkpoint writes about 15.
+- [ ] META2c.7, next: an opt-in Linux mount without the fixed tables, with
   end-to-end tests.
+  - [ ] First, before the mount: create symlinks, short ones in the inode and long
+    ones in a block, with crash cases of their own in the
+    [matrix](format2-crash.md#what-was-missing). The core reads, renames, links and
+    removes them already, but no operation makes one.
   - [ ] Return `EIO` for [`Chunk`](format2-mappings.md#operations), as
     [decided](format1.md#decisions-of-2026-12-25).
   - [ ] Keep `mkfs` from writing version 2 without an explicit experimental
@@ -961,7 +986,9 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   and NUMA locality. If evaluating NVMe passthrough, isolate it as a transport
   experiment and keep allocation, ordering and recovery guarantees explicit.
 - [ ] Measure tail latency under steady writes, fragmentation and background
-  discard. Test bounded TRIM batches and safe reuse ordering. Evaluate large
+  discard. Test bounded TRIM batches and safe reuse ordering. On format 2 a
+  discard follows the [rule for freed blocks](format1.md#reuse-of-freed-blocks)
+  or a stricter one. Evaluate large
   folios, atomic write units, flush/FUA support and zoned constraints only
   on compatible stacks. Maintain a tested fallback or reject unsupported media.
 

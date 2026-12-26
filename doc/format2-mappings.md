@@ -572,7 +572,7 @@ commit and at each flush of the following checkpoint:
 Nothing is discarded once a floor is durable. A damaged block fails its own
 reads, and a new write of the block makes the file whole.
 
-This is a selection. The full crash matrix with real operations is META2c.6.
+This is a selection. [META2c.6](format2-crash.md) has the full crash matrix with real operations.
 
 ### Limits measured in the blocks
 
@@ -1031,7 +1031,7 @@ scope, with the changed test of claims. The `core` job keeps `opt-level = 1`.
   small table shortens plans with many holes.
 - META2c.5: [FSCK](format2-fsck.md), which recounts blocks and owners of whole trees.
   Done.
-- META2c.6: the full crash matrix with real operations.
+- [META2c.6](format2-crash.md): the full crash matrix with real operations. Done.
 - Clearing of set-user-ID bits on a write belongs to the mount.
 
 ## Checks run

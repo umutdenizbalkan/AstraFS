@@ -542,6 +542,41 @@ pub fn survivors(
     initial: usize,
     limit: usize,
     seed: u64,
+    visit: impl FnMut(Survivor),
+) -> Coverage {
+    survivors_in(history, initial, &Reach::all(limit), seed, visit)
+}
+
+/// How far [`survivors_in`] goes.
+#[derive(Clone, Copy, Debug)]
+pub struct Reach {
+    /// The most whole-block outcomes of one barrier that are all tried.
+    pub limit: usize,
+    /// Random choices of whole blocks in a larger barrier.
+    pub random: usize,
+    /// Whether every block is torn at every sector boundary.
+    pub tears: bool,
+    /// Random sector masks over all blocks of a barrier.
+    pub masks: usize,
+}
+
+impl Reach {
+    pub const fn all(limit: usize) -> Self {
+        Self {
+            limit,
+            random: 32,
+            tears: true,
+            masks: 16,
+        }
+    }
+}
+
+/// The same with a choice of what each barrier gets.
+pub fn survivors_in(
+    history: &History,
+    initial: usize,
+    reach: &Reach,
+    seed: u64,
     mut visit: impl FnMut(Survivor),
 ) -> Coverage {
     let mut coverage = Coverage::default();
@@ -583,7 +618,7 @@ pub fn survivors(
                             label: format!("{kind:?} flush at {i}: {what}"),
                         });
                     };
-                    each_choice(&pending, limit, &mut rng, &mut coverage, &mut emit);
+                    each_choice(&pending, reach, &mut rng, &mut coverage, &mut emit);
                     if let Some(n) = commit {
                         state = n;
                     }
@@ -612,7 +647,7 @@ fn durable_equal(a: &Image, b: &Image) -> bool {
 
 fn each_choice(
     pending: &[(u64, Vec<Arc<Block>>)],
-    limit: usize,
+    reach: &Reach,
     rng: &mut Rng,
     coverage: &mut Coverage,
     emit: &mut dyn FnMut(&Choice, String),
@@ -620,7 +655,7 @@ fn each_choice(
     let total = pending
         .iter()
         .try_fold(1usize, |n, (_, v)| n.checked_mul(v.len() + 1))
-        .filter(|&n| n <= limit);
+        .filter(|&n| n <= reach.limit);
     let last = |i: usize| {
         let (block, versions) = &pending[i];
         (*block, (versions.len() - 1, 0xff))
@@ -652,14 +687,14 @@ fn each_choice(
             let rest = (0..n).filter(|&i| i != k).map(last).collect();
             whole(rest, "all but one of", coverage);
         }
-        for _ in 0..32 {
+        for _ in 0..reach.random {
             let mask = rng.next();
             let some = (0..n).filter(|i| mask >> (i % 64) & 1 == 1).map(last);
             whole(some.collect(), "random", coverage);
             coverage.sampled += 1;
         }
     }
-    for (block, versions) in pending {
+    for (block, versions) in pending.iter().filter(|_| reach.tears) {
         for cut in 1..8 {
             for mask in [0xffu8 >> (8 - cut), 0xff << cut] {
                 for others in [true, false] {
@@ -671,7 +706,7 @@ fn each_choice(
             }
         }
     }
-    for _ in 0..if n == 0 { 0 } else { 16 } {
+    for _ in 0..if n == 0 { 0 } else { reach.masks } {
         let choice: Choice = pending
             .iter()
             .map(|(b, v)| (*b, (v.len() - 1, rng.next() as u8)))

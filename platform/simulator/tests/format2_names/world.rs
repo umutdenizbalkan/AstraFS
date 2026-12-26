@@ -19,7 +19,7 @@ use astrafs_core::{
         Context,
         alloc::{Allocator, Need, Plan, PlanError, Purpose, Stats},
         inode::Timestamp,
-        journal::writer::{Checkpoint, Clean, CommitOrder},
+        journal::writer::{Checkpoint, Clean, CommitOrder, Trigger},
         mkfs::Integrity,
         mutate::Workspace,
         names::{InodeId, NameError},
@@ -102,7 +102,18 @@ pub fn apply<D: ReadBlocks>(
     op: &Op,
     seconds: i64,
 ) -> Result<Done, NameError<D::Error>> {
-    let id = |number| InodeId { group: 1, number };
+    apply_in(1, ns, plan, op, seconds)
+}
+
+/// The same in any group.
+pub fn apply_in<D: ReadBlocks>(
+    group: u32,
+    ns: &mut Namespace<'_, '_, '_, '_, D, Heap>,
+    plan: &mut Plan<'_, Heap>,
+    op: &Op,
+    seconds: i64,
+) -> Result<Done, NameError<D::Error>> {
+    let id = |number| InodeId { group, number };
     let now = at(seconds);
     let attributes = attributes(seconds);
     let mut create =
@@ -149,6 +160,8 @@ pub struct World<'w, 'a, 'l, D> {
     /// The next time stamp.
     pub clock: i64,
     pub checkpoints: u64,
+    /// Those that a refused plan asked for because freed blocks had to wait.
+    pub waits: u64,
     /// The most images of one transaction.
     pub most_images: usize,
     /// Work and size of the last plan, and whether it was refused.
@@ -190,6 +203,7 @@ where
             order,
             clock: 100,
             checkpoints: 0,
+            waits: 0,
             most_images: 0,
             last: Cost::default(),
         })
@@ -270,7 +284,8 @@ where
                 Ok(value)
             });
             self.ledger.abort(plan);
-            if let Err(NameError::Plan(PlanError::CheckpointRequired(_))) = result {
+            if let Err(NameError::Plan(PlanError::CheckpointRequired(why))) = result {
+                self.waits += u64::from(matches!(why, Trigger::Reuse { .. }));
                 self.checkpoint();
                 continue;
             }
@@ -319,12 +334,18 @@ where
 /// it too, with the same counts.
 pub fn state_of(image: &Image, ctx: &Context) -> State {
     let state = State::read(ctx, |home| peek(image, home));
+    check::agrees(image, ctx, &totals(&state, ctx));
+    state
+}
+
+/// What a checker has to count in this state.
+pub fn totals(state: &State, ctx: &Context) -> check::Totals {
     let entries = || state.names.values().flatten();
     let stranger = |(key, e): &(&u64, &Named)| {
         let own = astrafs_core::format2::dir::entry_key(&ctx.hash_key, &e.name, 0);
         **key >> 7 != own.unwrap() >> 7
     };
-    let totals = check::Totals {
+    check::Totals {
         inodes: state.inodes.len() as u64,
         directories: state.inodes.values().filter(|r| r.is_dir()).count() as u64,
         entries: entries().count() as u64,
@@ -332,9 +353,7 @@ pub fn state_of(image: &Image, ctx: &Context) -> State {
         items: state.files.values().map(|f| f.items.len() as u64).sum(),
         used: state.used.len() as u64,
         strangers: entries().filter(stranger).count() as u64,
-    };
-    check::agrees(image, ctx, &totals);
-    state
+    }
 }
 
 /// Recover from the device bytes alone. The new view and the installed homes
@@ -361,6 +380,8 @@ pub struct Rec {
     pub parent: u64,
     /// Root and level of the directory tree.
     pub tree: Option<(u64, u8)>,
+    /// The target of a short symlink, which lies in the record.
+    pub target: Vec<u8>,
 }
 
 impl Rec {
@@ -639,6 +660,11 @@ impl State {
                 change: u64_at(&r, 104),
                 parent: u64_at(&r, 112),
                 tree: (r[18] == 2).then(|| (u64_at(&r, 136), r[144])),
+                target: if r[18] == 3 {
+                    r[136..136 + u16_at(&r, 122)].to_vec()
+                } else {
+                    Vec::new()
+                },
             };
             forks.insert(u64_at(&r, 0), r[..248].to_vec());
             state.inodes.insert(u64_at(&r, 0), record);

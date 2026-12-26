@@ -164,9 +164,10 @@ META2c.2 [inode and directory trees](format2-namespace.md) that grow and
 shrink, META2c.3 [file contents and mappings](format2-mappings.md), and
 META2c.4 [orphans, long truncates and reclamation](format2-orphans.md).
 META2c.5 [checks whole volumes](format2-fsck.md) offline, from the same
-commands as the older formats, and stores ten golden images. Nothing mounts
-format 2, and the newest acknowledged transaction can be lost to [journal
-damage](q6-q7-outcome.md#policy). The owner accepted the [checksum
+commands as the older formats, and stores ten golden images. META2c.6 [crashes
+the real operations](format2-crash.md) at every write and flush. Nothing
+mounts format 2, and the newest acknowledged transaction can be lost to
+[journal damage](q6-q7-outcome.md#policy). The owner accepted the [checksum
 coverage](format1.md#checksum-coverage) correction and [amendment
 A1](format1.md#a1-review-follow-up) before this stage began. The [production
 roadmap](roadmap.md#production-roadmap) separates the disposable USB trial
@@ -185,6 +186,9 @@ Read the [source header and documentation rules](AI_AGENT_RULES.md) before
 contributing.
 
 ## Start here
+
+**AstraFS needs a 64-bit target.** The core does not compile for any other.
+CI builds it without an operating system for x86-64, AArch64 and RISC-V 64.
 
 Run the workspace tests on Linux with stable Rust from the repository root.
 Cargo fetches the Linux adapter dependencies. The core and simulator remain
@@ -247,6 +251,9 @@ cargo test --workspace
 - [Format 2 FSCK](format2-fsck.md) records META2c.5: the rules of the offline
   checker with a test for each, its memory, the summary repair, the golden
   images and the stack ceilings.
+- [Format 2 crash qualification](format2-crash.md) records META2c.6: crashes of
+  real operations at each barrier, one-block faults, long random histories, the
+  deterministic limits, the bug it found and what CI runs.
 - [Format 2 restart model](format1-model.md) gives the assumptions,
   transitions, results and counterexamples of the small state model behind
   the replay rules of amendment A1, and its extension to the decided rules
@@ -288,7 +295,8 @@ which needs root and does not run in CI. It compares every block the
 [independent Python encoder](../tools/format2_vectors.py). It unpacks the
 [golden images](format2-fsck.md#golden-images) with [another
 script](../tools/format2_golden.py), and fails if the measured
-[stacks of format 2](format2-fsck.md#stack-ceilings) grow.
+[stacks of format 2](format2-fsck.md#stack-ceilings) grow. A job of its own runs the
+[long crash tests](format2-crash.md#what-runs-where).
 These checks run on pull requests and pushes to main.
 
 ```sh
@@ -316,7 +324,7 @@ keeps nightly instrumentation separate.
 | --- | --- | --- |
 | `core/` | device, checksum, header, volume, allocator, btree, inode, directory, file extents, transaction, journal, recovery, header repair, file operations, paged catalog, incremental updates, shared positional reads, storage groups, offline diagnosis and repair; [provisional format 2 codecs](format2-codecs.md) | [format 2](format1.md): dynamic metadata, data digests, POSIX attributes; later snapshots |
 | `platform/` | simulator, Linux file images, FUSE read workers, parallel group writers, [performance experiments](../platform/linux/examples/perf/main.rs), [read handoff comparison](../platform/linux/examples/read1/main.rs) | yarm |
-| `fuzz/` | header, compact and paged catalogs, recovery, incremental publication, grouped repair, format 2 codecs, tree walks, names, files, orphans and whole-volume checks | broader metadata graphs |
+| `fuzz/` | header, compact and paged catalogs, recovery, incremental publication, grouped repair, format 2 codecs, tree walks, names, files, orphans, whole-volume checks and histories with crashes | broader metadata graphs |
 | Management | [Unified image CLI](../platform/linux/src/cli.rs), `astrafs-linux` compatibility and [Linux helpers](management.md#compatibility-gate) | device and boot qualification |
 | `tests/` | File, metadata, tree, allocator, crash, corruption, group isolation and concurrent reader and writer tests | sustained pressure and cancellation |
 

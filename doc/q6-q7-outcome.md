@@ -122,6 +122,60 @@ violation in 1,241,658 states.
   in the device cache.
 - States are compared by 128-bit hashes.
 
+- The searches above did not cover direct file data in reused blocks. With two
+  flushes they had no data block at all, and with `DATA_CHECK` one block that
+  nothing freed. That hid a violation. The next section corrects it.
+
+## Correction of 2026-12-26: reuse of freed blocks
+
+[META2c.6](format2-crash.md) found it with real operations. Transaction `t`
+truncates a file and is acknowledged. The next one writes file data into the
+freed blocks and is cut before its commit. Then the descriptor of `t` is lost,
+as garbage or as its previous content. Recovery falls back to the state before
+`t`, as the policy allows, but that state's blocks have been overwritten. In the
+test 39 or 40 blocks were, one of them a mapping leaf. All three modes were
+affected, `DATA_CHECK` for each commit without new data. The promise that no more
+than the newest transaction is lost did not hold.
+
+**Rule.** The [approved change](format1.md#reuse-of-freed-blocks): what the
+newest acknowledged transaction freed takes no direct file data until the next
+commit returns or a checkpoint completes.
+
+**Model.** The model has now a file of one block with direct data. A transaction
+overwrites it into one of three blocks, frees it or leaves it alone, in both
+commit orders. After each recovery the file must have the contents that its
+history gives it. `F` is the new rule. `data` is the order with `DATA_CHECK`.
+Runs marked * leave kernel crashes out.
+
+| Rules | Faults | Ring, commits, checkpoints, crashes | States | Result |
+| --- | ---: | --- | ---: | --- |
+| G+M+H | 1 | 6, 2, 1, 1 | 129,291 | 930 times other data in the file |
+| G+M+H data | 1 | 6, 2, 1, 1 | 177,413 | 540 times other data in the file |
+| G+M+H+F | 1 | 6, 2, 0, 4 | 16,366,708 | no violation |
+| G+M+H+F | 1 | 6, 3, 1, 2 | 16,656,443 | no violation |
+| G+M+H+F | 1 | 7, 3, 1, 2 | 20,724,608 | no violation |
+| G+M+H+F * | 1 | 8, 4, 1, 1 | 6,504,444 | no violation |
+| G+M+H+F data | 1 | 6, 2, 0, 3 | 9,354,834 | no violation |
+| G+M+H+F data | 1 | 6, 2, 1, 2 | 2,849,402 | no violation |
+| G+M+H+F data * | 1 | 6, 3, 1, 2 | 21,462,467 | no violation |
+| G+M+H+F data * | 1 | 8, 4, 1, 1 | 10,475,709 | no violation |
+| G+M+H+F * | 2 | 6, 2, 1, 3 | 37,584,491 | no violation |
+| G+M+H+F * | 2 | 6, 3, 1, 2 | 60,314,073 | no violation |
+| G+M+H+F data * | 2 | 6, 3, 0, 2 | 27,288,695 | no violation |
+| G+M+H+F | 0 | 6, 2, 1, 3 | 447,195 | no refusal |
+| G+M+H+F | 0 | 6, 3, 1, 2 | 872,786 | no refusal |
+| G+M+H+F data | 0 | 6, 2, 1, 3 | 792,800 | no refusal |
+| G+M+H+F data * | 0 | 6, 3, 1, 2 | 1,147,128 | no refusal |
+
+The shortest counterexample to the old rule has one commit, one cut and one lost
+block. The older searches give the same numbers of states as before.
+
+**Limits.** One file of one block, three blocks outside the ring, and no image
+that goes to a freed block. Unlike before, an image here names its attempt,
+because it holds the mapping. The bounds of the other searches apply. The
+[tests on real operations](../platform/simulator/tests/format2_crash/window.rs)
+cover tree blocks, longer extents and the boundaries of the rule.
+
 ### A note on the decision paper
 
 The paper's searches stopped at two crashes. The counterexample to G+M needs

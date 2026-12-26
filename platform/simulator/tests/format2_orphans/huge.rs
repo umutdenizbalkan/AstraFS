@@ -2,7 +2,7 @@
 // Copyright 2026 Umut Deniz Balkan
 
 //! Test G of the requirements: a sparse file of more than 4 GiB on a group of more
-//! than 4 GiB. The same tests run on a 32-bit target.
+//! than 4 GiB.
 
 use crate::{
     bench::{JUNK, MODES, clean, survives},

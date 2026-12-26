@@ -23,7 +23,7 @@ results are bounded simulator runs, not a proof, and nothing was timed.
 | META2c.3 | File mappings, copy on write, unwritten blocks, tails, merging queries | [Done in the simulator](format2-mappings.md) |
 | META2c.4 | Orphans, multi-step truncate, reclamation | [Done in the simulator](format2-orphans.md) |
 | META2c.5 | Format 2 FSCK, ownership, summary repair, whole-volume golden images | [Done offline](format2-fsck.md) |
-| META2c.6 | The META2b crash matrix and costs with real trees | Open |
+| META2c.6 | The META2b crash matrix and costs with real trees | [Done in the simulator](format2-crash.md) |
 | META2c.7 | Opt-in Linux mount without the fixed tables | Open |
 
 ## Code
@@ -251,7 +251,10 @@ later mapping checks and FSCK.
 image keeps direct file data away from its home. The written and freed
 blocks of a data-check commit with data are held against all uses until a
 checkpoint tail is durable. A metadata-only commit adds no such hold under
-either order.
+either order. In both orders new file data also stays away from what the newest
+transaction freed, until the next commit or a checkpoint
+([rule](format1.md#reuse-of-freed-blocks)). Held blocks count as free. When a
+search finds only them it asks for a checkpoint.
 
 **Anchor.** Its free count is advisory, so an allocation alone does not log
 the anchor. When something else changes the anchor, the plan writes its own

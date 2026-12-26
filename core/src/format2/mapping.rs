@@ -75,8 +75,8 @@ impl Item {
     /// `32 + 8n` for a written item with `INTEGRITY`, otherwise 32.
     pub const fn payload_len(&self, integrity: bool) -> usize {
         if self.has_digests(integrity) {
-            // An unchecked block count may be any u32; saturate where usize
-            // has 32 bits. No payload that long fits a block.
+            // An unchecked block count may be any u32. No payload that long
+            // fits a block.
             DIGEST
                 .saturating_mul(self.blocks as usize)
                 .saturating_add(ITEM_HEADER)

@@ -343,7 +343,7 @@ Each device operation of these transactions fails once before and once after its
 failed read leaves the state and the uses as they were, and the second try works. In
 the middle of a part it ends the part early, with what is done. A failed commit stops the
 writer, and recovery finds the old or the new state. 400 failed flushes with random
-losses (`0x3d24`) do the same. The full matrix is META2c.6.
+losses (`0x3d24`) do the same. [META2c.6](format2-crash.md) has the full matrix.
 
 ### Sensitivity
 
@@ -449,8 +449,8 @@ not in this stage.
 - Extended attributes do not exist yet. Their blocks must join the removal.
 - A crash loses the unlinked files that were in use. Every file system does.
 - Whole-volume ownership, a count of all links and orphans that nobody can reach through
-  a record are [META2c.5](format2-fsck.md). The full crash matrix is META2c.6. The stack
-  is AFS-KCORE1.
+  a record are [META2c.5](format2-fsck.md). The full crash matrix is
+  [META2c.6](format2-crash.md). The stack is AFS-KCORE1.
 
 ## For the owner to decide
 

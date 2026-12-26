@@ -66,7 +66,8 @@ pub struct Transaction<'a> {
     pub order: CommitOrder,
 }
 
-/// Blocks that a live data-check transaction wrote or freed.
+/// Blocks that must keep their content: those that a live data-check transaction
+/// wrote or freed, and those that the newest transaction freed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Held {
     pub start: u64,
@@ -77,6 +78,15 @@ impl Held {
     const fn contains(&self, block: u64) -> bool {
         block >= self.start && block - self.start < self.blocks as u64
     }
+}
+
+/// The length of the held table with which every transaction can be committed,
+/// at worst after a checkpoint. `freed` is the most extents that one transaction
+/// frees, so the length of the plan's table of them. `data` is the most blocks
+/// of new data in one data-check transaction, or 0 without that order. A longer
+/// table only saves data-check commits a checkpoint.
+pub const fn held_slots(freed: usize, data: usize) -> usize {
+    freed + data
 }
 
 /// Why a checkpoint is due or must come first.
@@ -215,7 +225,12 @@ pub struct GroupWriter<'a, 's, P: Pages + ?Sized> {
     data_count: u64,
     transactions: usize,
     images: usize,
+    /// The first `kept_count` of them stay until a checkpoint. The others were
+    /// freed by the newest transaction and stay until the next one is durable.
+    /// Until then the loss of one ring block can bring the state before the
+    /// newest transaction back, and that state still uses them.
     held_count: usize,
+    kept_count: usize,
     usage: Usage,
     stopped: bool,
     /// A reader found damaged metadata. Set through shared references.
@@ -242,6 +257,7 @@ impl<'a, 's, P: Pages + ?Sized> GroupWriter<'a, 's, P> {
             transactions: 0,
             images: 0,
             held_count: 0,
+            kept_count: 0,
             usage: Usage::default(),
             stopped: false,
             faulted: AtomicBool::new(false),
@@ -302,11 +318,19 @@ impl<'a, 's, P: Pages + ?Sized> GroupWriter<'a, 's, P> {
         &self.context
     }
 
-    /// Visit the extents that must keep their content until the next
-    /// checkpoint tail is durable: the held ones for every use and, for
-    /// direct file data, also each home with an image in the live ring.
+    /// Visit the extents that must keep their content for now. For every use:
+    /// what live data-check transactions hold. For direct file data also what
+    /// the newest transaction freed and each home with an image in the live
+    /// ring. A checkpoint ends all of it. An image for a freed block is
+    /// harmless: only a checkpoint writes it home, behind a floor record that
+    /// covers the newest transaction.
     pub(crate) fn each_restricted(&self, data: bool, visit: &mut dyn FnMut(u64, u32)) {
-        for held in &self.held[..self.held_count] {
+        let count = if data {
+            self.held_count
+        } else {
+            self.kept_count
+        };
+        for held in &self.held[..count] {
             visit(held.start, held.blocks);
         }
         if data {
@@ -402,13 +426,18 @@ impl<'a, 's, P: Pages + ?Sized> GroupWriter<'a, 's, P> {
         self.images += count;
         self.used += 1 + count as u64;
         self.data_count += next.data_count as u64;
+        // This one is durable, so the one before it cannot be lost any more.
+        self.held_count = self.kept_count;
         if data_check {
             for &(block, _) in transaction.data {
                 self.hold(block, 1);
             }
-            for &(start, blocks) in transaction.freed {
-                self.hold(start, blocks);
-            }
+        }
+        for &(start, blocks) in transaction.freed {
+            self.hold(start, blocks);
+        }
+        if data_check {
+            self.kept_count = self.held_count;
         }
         self.newest = sequence;
         self.chain = next.checksum;
@@ -423,9 +452,10 @@ impl<'a, 's, P: Pages + ?Sized> GroupWriter<'a, 's, P> {
         })
     }
 
-    /// Extend the newest held extent, or add one. [`Self::fits`] made room.
+    /// Extend the newest extent that this commit holds, or add one.
+    /// [`Self::fits`] made room.
     fn hold(&mut self, start: u64, blocks: u32) {
-        if let Some(last) = self.held[..self.held_count].last_mut()
+        if let Some(last) = self.held[self.kept_count..self.held_count].last_mut()
             && last.start + u64::from(last.blocks) == start
             && let Some(sum) = last.blocks.checked_add(blocks)
         {
@@ -551,14 +581,14 @@ impl<'a, 's, P: Pages + ?Sized> GroupWriter<'a, 's, P> {
         }
         let held = &self.held[..self.held_count];
         let live = &self.storage.records[..self.images];
-        let kept = |block: u64| held.iter().any(|h| h.contains(block));
+        let within = |held: &[Held], block| held.iter().any(|h| h.contains(block));
         for &(block, _) in t.images {
-            if kept(block) {
+            if within(&held[..self.kept_count], block) {
                 return Err(Required(Trigger::Reuse { block }));
             }
         }
         for &(block, _) in t.data {
-            if kept(block)
+            if within(held, block)
                 || live
                     .iter()
                     .any(|r| r.image().is_some_and(|r| r.home == block))
@@ -566,24 +596,21 @@ impl<'a, 's, P: Pages + ?Sized> GroupWriter<'a, 's, P> {
                 return Err(Required(Trigger::Reuse { block }));
             }
         }
-        if data_check {
-            let runs = t
-                .data
-                .iter()
-                .enumerate()
-                .filter(|&(i, d)| i == 0 || t.data[i - 1].0 + 1 != d.0)
-                .count();
-            let needed = self.held_count + runs + t.freed.len();
-            if needed > self.held.len() {
-                if self.held_count != 0 {
-                    return Err(Required(Trigger::Held));
-                }
-                return Err(WriteError::Resource(ResourceError {
-                    resource: Resource::HeldExtents,
-                    limit: self.held.len() as u64,
-                    needed: needed as u64,
-                }));
+        // What this transaction adds takes the place of what the one before it
+        // freed. A checkpoint gives all other entries back.
+        let runs = t.data.iter().enumerate();
+        let runs = runs.filter(|&(i, d)| i == 0 || t.data[i - 1].0 + 1 != d.0);
+        let runs = if data_check { runs.count() } else { 0 };
+        let needed = self.kept_count + runs + t.freed.len();
+        if needed > self.held.len() {
+            if self.kept_count != 0 {
+                return Err(Required(Trigger::Held));
             }
+            return Err(WriteError::Resource(ResourceError {
+                resource: Resource::HeldExtents,
+                limit: self.held.len() as u64,
+                needed: needed as u64,
+            }));
         }
         let images = (self.images + t.images.len()) as u64;
         let charged = self.storage.charge(
@@ -733,6 +760,7 @@ impl<'a, 's, P: Pages + ?Sized> GroupWriter<'a, 's, P> {
                 self.transactions = 0;
                 self.images = 0;
                 self.held_count = 0;
+                self.kept_count = 0;
                 Ok(done)
             }
             Err(halt) => {

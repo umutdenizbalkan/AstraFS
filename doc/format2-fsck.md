@@ -332,18 +332,18 @@ with little memory. It runs in CI in a job of its own.
 `stack_use` measures how much stack the operations take. In a release build it now fails
 above today's values. CI runs it on x86-64 in a step of its own.
 
-| KiB, release | x86-64 | i686 |
-| --- | --- | --- |
-| Names | 15 | 13 |
-| Files | 13 | 12 |
-| Orphans and reclamation | 14 | 12 |
-| Check and summary repair | 13 | 12 |
+| Release build | KiB |
+| --- | --- |
+| Names | 15 |
+| Files | 13 |
+| Orphans and reclamation | 14 |
+| Check and summary repair | 13 |
 
 The limits stop growth. They do not make the operations fit into a kernel stack: that is
 [AFS-KCORE1](TODO.md). The measurement has steps of 1 KiB and
 depends on the compiler. A new stable toolchain can fail the step without a change here.
-Measure the old code with it before you raise a limit. The i686 values were measured
-locally. CI has no i686 job.
+Measure the old code with it before you raise a limit. There were lower limits for i686
+until [64-bit became a requirement](format1.md#64-bit-targets-only).
 
 ## Costs of the mirrored tails
 

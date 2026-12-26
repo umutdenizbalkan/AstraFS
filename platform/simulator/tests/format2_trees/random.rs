@@ -3,7 +3,8 @@
 
 //! Random files on the real writer against a model that shares nothing with
 //! the allocator: a set of used blocks, the open plan, the homes with live
-//! images and the blocks that data-check commits hold.
+//! images, the blocks that data-check commits hold and those that the newest
+//! transaction freed.
 
 use crate::{
     desk::{Change, change_file, file, move_root, plant_file, session, sight, volume},
@@ -31,6 +32,8 @@ struct Model {
     /// Homes with an image in the live ring.
     live: BTreeSet<u64>,
     held: BTreeSet<u64>,
+    /// Freed by the newest transaction. No data goes there yet.
+    fresh: BTreeSet<u64>,
     root: u64,
     leaf: u64,
 }
@@ -39,13 +42,15 @@ impl Model {
     /// Blocks that new data may take.
     fn free_for_data(&self, ctx: &Context) -> BTreeSet<u64> {
         (ctx.group.data_start()..ctx.group.end())
-            .filter(|b| !self.used.contains(b) && !self.live.contains(b) && !self.held.contains(b))
+            .filter(|b| !self.used.contains(b) && !self.live.contains(b))
+            .filter(|b| !self.held.contains(b) && !self.fresh.contains(b))
             .collect()
     }
 
     fn checkpoint(&mut self) {
         self.live.clear();
         self.held.clear();
+        self.fresh.clear();
     }
 }
 
@@ -104,6 +109,7 @@ fn random_files(dynamic: u64, order: CommitOrder, seed: u64, steps: usize) {
                             assert!(!model.used.contains(&new) && !model.held.contains(&new));
                             model.used.remove(&model.root);
                             model.used.insert(new);
+                            model.fresh = [model.root].into();
                             model.root = new;
                             let k = (new - g.start()) / 32_224;
                             model.live.extend([g.start(), g.bitmap_start() + k, new]);
@@ -188,6 +194,7 @@ fn random_files(dynamic: u64, order: CommitOrder, seed: u64, steps: usize) {
                             touched.insert(g.bitmap_start() + (b - g.start()) / 32_224);
                         }
                         model.used.extend(&written);
+                        model.fresh = freed.iter().copied().collect();
                         if order == CommitOrder::DataCheck && !written.is_empty() {
                             model.held.extend(written);
                             model.held.extend(freed);
