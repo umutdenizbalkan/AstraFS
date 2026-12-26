@@ -18,6 +18,8 @@ mod power;
 mod recorder;
 #[path = "format2_mount/refusals.rs"]
 mod refusals;
+#[path = "format2_mount/reports.rs"]
+mod reports;
 #[path = "format2_mount/sessions.rs"]
 mod sessions;
 

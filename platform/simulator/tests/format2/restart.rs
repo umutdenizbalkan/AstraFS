@@ -17,7 +17,7 @@ use astrafs_core::{
         journal::{
             Step,
             descriptor::End,
-            recover::{RecoverError, recover},
+            recover::{RecoverError, recover, recover_observed},
             scan::{DiscardCause, StopReason},
             writer::{Clean, CommitOrder, GroupWriter},
         },
@@ -108,6 +108,65 @@ fn discarded_history_stays_discarded() {
         }
         assert!(reused > 0);
         println!("RESTART,discarded,{order:?},retirement crashes={crashes},retired ends={reused}");
+    }
+}
+
+/// An observer sees what the recovery decided, once, before the first flush or
+/// write. It changes no operation. It never sees a refusal or an earlier
+/// failure, and always what a later failure interrupts.
+#[test]
+fn the_evidence_comes_before_the_first_flush() {
+    for order in ORDERS {
+        let (image, ctx, mut v) = base(order);
+        let txns = [7, 8].map(|n| Do::Commit(v.apply(&[Op::Write("a", 0, vec![n])])));
+        let history = run(&image, &ctx, &txns);
+        let mut seen = [0; 4];
+        survivors(&history, 0, 16, 5, |s| {
+            let observed = |fault: Option<usize>| {
+                let mut sim = Simulator::reopen(s.image.clone());
+                if let Some(at) = fault {
+                    sim.inject_at(at, Fault::Io(Edge::Before)).unwrap();
+                }
+                let mut memory = Memory::new(&ctx);
+                let mut all = Vec::new();
+                let result = recover_observed(&mut sim, &ctx, &mut memory.storage(), |e| {
+                    let c = *e.classification;
+                    assert_eq!(e.damage.len(), c.damage);
+                    let txns = (0..c.transactions).map(|i| c.transaction(e.records, &ctx, i));
+                    let txns: Vec<_> = txns.map(|t| t.unwrap().sequence).collect();
+                    assert!(txns.iter().is_sorted());
+                    assert_eq!(txns.last().copied().unwrap_or(c.tail.c), c.newest);
+                    all.push(c);
+                });
+                (result, sim, all)
+            };
+            let mut plain = Simulator::reopen(s.image.clone());
+            let expected = recover(&mut plain, &ctx, &mut Memory::new(&ctx).storage());
+            let (result, sim, all) = observed(None);
+            assert_eq!(result, expected, "{}", s.label);
+            assert_eq!(sim.trace(), plain.trace(), "{}", s.label);
+            let Ok(result) = result else {
+                assert!(all.is_empty(), "{}", s.label);
+                seen[2] += 1;
+                return;
+            };
+            assert_eq!(all, [result.classification], "{}", s.label);
+            seen[usize::from(result.classification.discarded.is_some())] += 1;
+            if seen[0] + seen[1] > 40 {
+                return;
+            }
+            let trace = plain.trace();
+            let fence = trace.iter().position(|o| *o == Operation::Flush).unwrap();
+            assert_eq!(mutations(&trace[..fence]), 0);
+            for at in [0, fence - 1, fence, fence + 1, trace.len() - 1] {
+                let (result, _, all) = observed(Some(at));
+                assert!(result.is_err());
+                assert_eq!(all.len(), usize::from(at >= fence), "{} {at}", s.label);
+                seen[3] += 1;
+            }
+        });
+        assert!(seen[0] > 0 && seen[1] > 0 && seen[3] > 0);
+        println!("OBSERVED,{order:?},sound,discarded,refused,failures={seen:?}");
     }
 }
 

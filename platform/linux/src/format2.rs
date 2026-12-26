@@ -8,6 +8,7 @@ mod disk;
 mod engine;
 mod memory;
 mod mount;
+mod report;
 mod server;
 #[cfg(test)]
 mod tests;
