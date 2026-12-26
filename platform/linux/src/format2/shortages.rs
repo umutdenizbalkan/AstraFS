@@ -36,13 +36,13 @@ use tempfile::tempdir;
 std::thread_local! {
     /// The request that is refused, counted from now, and every request so far.
     static REFUSE: Cell<Option<usize>> = const { Cell::new(None) };
-    static ASKED: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    static ASKED: RefCell<Vec<(&'static str, u64)>> = const { RefCell::new(Vec::new()) };
     static OBSERVED: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Called at each request for memory.
-pub(super) fn refuses(what: &'static str) -> bool {
-    ASKED.with_borrow_mut(|all| all.push(what));
+pub(super) fn refuses(what: &'static str, bytes: u64) -> bool {
+    ASKED.with_borrow_mut(|all| all.push((what, bytes)));
     match REFUSE.get() {
         Some(0) => {
             REFUSE.set(None);
@@ -150,7 +150,7 @@ fn every_request_for_memory_can_be_refused() {
 
     fs::copy(&first, &path).unwrap();
     mounted(&path, &ids, |_| ()).unwrap();
-    let asked = ASKED.take();
+    let asked: Vec<_> = ASKED.take().into_iter().map(|(what, _)| what).collect();
     assert_eq!(OBSERVED.take(), ids);
     let start = asked.iter().position(|w| *w == GROWTH).unwrap();
     // Everything is there before the first scan, and a scan allocates nothing.
@@ -315,7 +315,13 @@ fn recovery_memory_follows_the_largest_group() {
         assert_eq!(Reservation::for_group(&contexts[0]).bytes(), fixed as u64);
         assert_eq!(Limits::for_group(&contexts[0]).bytes, bound);
 
+        ASKED.take();
         let group = GroupMemory::new(&contexts[0], &MountLimits::default()).unwrap();
+        let mut asked = BTreeMap::new();
+        for (what, bytes) in ASKED.take() {
+            *asked.entry(what).or_insert(0) += bytes;
+        }
+        println!("MEMORY,J={journal},asked for one group={asked:?}");
         let own = group.writer_capacities();
         println!("MEMORY,J={journal},N={groups},recovery={parts:?},writer of one group={own:?}");
         assert_eq!(own[0], 16 * (journal as usize - 4));

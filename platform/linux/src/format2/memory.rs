@@ -121,7 +121,7 @@ impl fmt::Display for Shortage {
 pub(super) fn reserve<T>(v: &mut Vec<T>, more: usize, what: &'static str) -> Result<(), Shortage> {
     let bytes = more.saturating_mul(size_of::<T>()) as u64;
     #[cfg(test)]
-    if super::shortages::refuses(what) {
+    if super::shortages::refuses(what, bytes) {
         return Err(Shortage { what, bytes });
     }
     v.try_reserve_exact(more)
@@ -198,7 +198,7 @@ impl Pages for Images {
             return Ok(());
         }
         #[cfg(test)]
-        if super::shortages::refuses(GROWTH) {
+        if super::shortages::refuses(GROWTH, 0) {
             return Err(Exhausted);
         }
         // This never allocates.
