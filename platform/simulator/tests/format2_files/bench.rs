@@ -351,7 +351,7 @@ where
         let free = self
             .w
             .ledger
-            .free_blocks(&mut *self.w.device, &self.w.writer);
+            .free_blocks(&mut *self.w.device, self.w.writer);
         let used = state.used.len() as u64;
         assert_eq!(free.ok(), Some(group.end() - group.data_start() - used));
         for (number, model) in &mut self.models {
