@@ -23,7 +23,7 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{Receiver, SyncSender},
     },
     time::{Duration, SystemTime},
@@ -52,6 +52,8 @@ pub(super) struct Server {
     send: SyncSender<Job>,
     /// See [`Engine::removed`].
     removed: Arc<AtomicUsize>,
+    /// Whether a request has come.
+    asked: Arc<AtomicBool>,
 }
 
 /// Run requests until the server is gone.
@@ -93,11 +95,16 @@ fn offset(offset: u64) -> Result<u64> {
 }
 
 impl Server {
-    pub fn new(send: SyncSender<Job>, removed: Arc<AtomicUsize>) -> Self {
-        Self { send, removed }
+    pub fn new(send: SyncSender<Job>, removed: Arc<AtomicUsize>, asked: Arc<AtomicBool>) -> Self {
+        Self {
+            send,
+            removed,
+            asked,
+        }
     }
 
     fn run(&self, job: impl FnOnce(&Engine<'_>, &mut Reader) + Send + 'static) {
+        self.asked.store(true, Ordering::Relaxed);
         // Without a worker the reply drops, and that is `EIO`.
         let _ = self.send.send(Box::new(job));
     }

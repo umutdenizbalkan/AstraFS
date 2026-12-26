@@ -341,10 +341,12 @@ pub(super) struct Parts {
     pub room: Vec<u8>,
 }
 
-/// The library allocates one buffer of this size for each session, and ends the process
-/// if it cannot. The mount holds as much from before the first recovery until right
-/// before the session, so that a shortage shows before anything is written.
-const SESSION: usize = (16 << 20) + 4096;
+/// The FUSE library allocates a buffer of this size for each session, and ends the process
+/// if it cannot. The mount holds as much from before the first recovery until right before
+/// the library asks, so that a shortage shows before anything is written. This makes the
+/// request likely to succeed. It cannot make it certain: between the two moments the
+/// memory belongs to nobody. The last part is for the small requests around it.
+pub(super) const SESSION: usize = (16 << 20) + 4096 + (64 << 10);
 
 impl GroupMemory {
     pub fn new(context: &Context, limits: &MountLimits) -> Result<Self, Shortage> {

@@ -641,7 +641,7 @@ impl<'a> State<'a> {
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     // Counters and flags. No panic can leave them half done.
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

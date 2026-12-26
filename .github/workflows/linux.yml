@@ -622,14 +622,14 @@ jobs:
             -- $TESTS --ignored --nocapture | tee mount.log
           # A filter that matches nothing must not pass.
           for name in $TESTS; do grep -q "^test $name" mount.log; done
-      - name: Test the read requests of the kernel and a refused chunk
+      - name: Test the read requests of the kernel, failed starts and a refused chunk
         if: matrix.part == 'sessions'
         shell: bash
         run: |
           set -o pipefail
           cargo test --locked --release -p astrafs-linux --lib --test format2_chunk \
-            -- format2::tests:: a_tree_too_high --ignored --nocapture | tee reads.log
-          for name in format2::tests:: a_tree_too_high; do grep -q "^test $name" reads.log; done
+            -- format2::tests:: format2::starts:: a_tree_too_high --ignored --nocapture | tee reads.log
+          for name in format2::tests:: format2::starts:: a_tree_too_high; do grep -q "^test $name" reads.log; done
       - name: Run the matched workloads once without timing thresholds
         if: matrix.part == 'limits'
         run: |
@@ -686,7 +686,7 @@ jobs:
         run: |
           cargo test --locked --release -p astrafs-linux --test format2_mount --test format2_chunk \
             -- --ignored
-          cargo test --locked --release -p astrafs-linux --lib format2::tests:: -- --ignored
+          cargo test --locked --release -p astrafs-linux --lib format2::tests:: format2::starts:: -- --ignored
   mounted:
     runs-on: ubuntu-latest
     timeout-minutes: 10

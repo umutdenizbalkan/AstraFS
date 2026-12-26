@@ -26,7 +26,7 @@ use std::{
     ops::Range,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -774,6 +774,110 @@ fn recovery_memory_is_not_multiplied() {
             assert!(more < two.1 + tables(count - 2), "{count}");
         }
     }
+}
+
+/// More and more address space for the same mount of three groups: first it refuses before
+/// anything is written, then after the recoveries, then it works. It never serves a part
+/// of the groups, never waits for an unmount and leaves no mount.
+///
+/// One arena, because the C library otherwise takes 64 MiB of address space for a thread
+/// whenever it finds them. See the guide of the mount for the runs without this.
+#[test]
+#[ignore = "requires FUSE"]
+fn an_address_space_limit_starts_all_or_nothing() {
+    let volume = Volume::new(1_000, 512, PLAIN, &[Files(3); 3]);
+    let mut ends = Vec::new();
+    for limit in (80_000..400_000).step_by(3_000) {
+        fs::write(&volume.image, &volume.bytes).unwrap();
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", "ulimit -c 0; ulimit -v \"$0\"; exec \"$@\""])
+            .arg(limit.to_string())
+            .args([ASTRAFS, "mount"])
+            .arg(&volume.image)
+            .arg("--groups");
+        for (id, root) in volume.pairs(&[1, 2, 3]) {
+            command.arg(id.to_string()).arg(root);
+        }
+        command.arg(OPT_IN).env("MALLOC_ARENA_MAX", "1");
+        let mut server = command.stderr(Stdio::piped()).spawn().unwrap();
+        let there = |root: &PathBuf| {
+            let table = fs::read_to_string("/proc/self/mountinfo").unwrap();
+            let place = |line: &str| Path::new(line.split(' ').nth(4).unwrap()) == root;
+            table.lines().any(place)
+        };
+        let start = Instant::now();
+        let status = loop {
+            if let Some(status) = server.try_wait().unwrap() {
+                break Some(status);
+            }
+            // The last mount can still be on its way back, and then this fails at once.
+            if volume.roots.iter().all(there)
+                && volume.roots.iter().all(|root| fs::read_dir(root).is_ok())
+            {
+                break None;
+            }
+            if start.elapsed() > Duration::from_secs(20) {
+                for root in &volume.roots {
+                    let mut command = Command::new("fusermount3");
+                    let _ = command.args(["-u", "-z", "-q"]).arg(root).status();
+                }
+                let _ = server.kill();
+                panic!("{limit}: neither an end nor a mount");
+            }
+            thread::sleep(Duration::from_millis(2));
+        };
+        if status.is_none() {
+            for (group, root) in volume.roots.iter().enumerate() {
+                for i in 0..3 {
+                    assert_eq!(fs::read(root.join(name(i))).unwrap(), content(group, i));
+                }
+                crate::unmount(root);
+            }
+        }
+        let out = server.wait_with_output().unwrap();
+        let said = String::from_utf8(out.stderr).unwrap();
+        assert!(!volume.roots.iter().any(there), "{limit}: {said}");
+        let live = report(&volume.image)
+            .groups
+            .iter()
+            .filter(|g| g.transactions != 0)
+            .count();
+        let end = if status.is_none() {
+            assert_eq!(out.status.code(), Some(0), "{limit}: {said}");
+            assert_eq!(live, 0);
+            "mounted"
+        } else if said.contains("Nothing was written.") {
+            assert_eq!(out.status.code(), Some(1));
+            assert!(fs::read(&volume.image).unwrap() == volume.bytes);
+            "refused"
+        } else if said.contains("alternative stack") {
+            // The standard library ends the process if a new thread finds no room for its
+            // signal stack. No request has run then.
+            assert_eq!(live, 0, "{limit}: {said}");
+            continue;
+        } else {
+            assert_eq!(out.status.code(), Some(1), "{limit}: {said}");
+            let all = "All groups have recovered, and none is mounted";
+            assert!(said.trim_end().ends_with(all), "{limit}: {said}");
+            assert_eq!(live, 0, "{limit}: {said}");
+            "not started"
+        };
+        if ends.last().is_none_or(|(_, last)| *last != end) {
+            ends.push((limit, end));
+        }
+        if start_is_sure(&ends, limit) {
+            break;
+        }
+    }
+    println!("LIMITS,KiB of address space,{ends:?}");
+    let order: Vec<_> = ends.iter().map(|(_, end)| *end).collect();
+    assert_eq!(order, ["refused", "not started", "mounted"], "{ends:?}");
+}
+
+/// Whether the mount has worked over the last 30 MB of limits.
+fn start_is_sure(ends: &[(u32, &str)], limit: u32) -> bool {
+    matches!(ends.last(), Some((from, "mounted")) if limit - from >= 30_000)
 }
 
 /// The real allocator refuses, because this server may use only so much address space.

@@ -65,7 +65,7 @@ pub(super) fn observed(group: u32) {
     OBSERVED.with_borrow_mut(|all| all.push(group));
 }
 
-const LIMITS: MountLimits = MountLimits {
+pub(super) const LIMITS: MountLimits = MountLimits {
     cache_bytes: 1 << 20,
     open_files: 8,
     inode_state: 8,
@@ -77,7 +77,7 @@ const LIMITS: MountLimits = MountLimits {
 };
 
 /// Open the image and recover these groups. `then` runs instead of a server.
-fn mounted<R>(
+pub(super) fn mounted<R>(
     path: &Path,
     ids: &[u32],
     then: impl FnOnce(&mut Vec<Ready<'_>>) -> R,
@@ -98,7 +98,7 @@ fn mounted<R>(
 
 /// Make a volume whose groups all have live transactions, as after a kill: from so many
 /// new files each.
-fn pending(path: &Path, journal: u32, files: &[usize], integrity: Integrity) {
+pub(super) fn pending(path: &Path, journal: u32, files: &[usize], integrity: Integrity) {
     let groups = files.len() as u32;
     let blocks = 2 + u64::from(groups) * (u64::from(journal) + 200);
     let options = Format2 {
@@ -123,7 +123,7 @@ fn pending(path: &Path, journal: u32, files: &[usize], integrity: Integrity) {
 }
 
 /// The transactions that each group still has to replay.
-fn live(path: &Path) -> Vec<u64> {
+pub(super) fn live(path: &Path) -> Vec<u64> {
     let checked = super::check(path, Options::default()).unwrap().unwrap();
     let status = checked.report.status();
     assert!(
