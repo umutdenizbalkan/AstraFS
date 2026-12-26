@@ -11,7 +11,7 @@
 
 use super::{
     disk::Disk,
-    memory::{Desk, MountLimits, Pool},
+    memory::{Desk, MAX_WRITE, MountLimits, One, Pool, Shortage, reserve},
 };
 use astrafs_core::{
     BLOCK_SIZE, Block, ReadBlocks,
@@ -243,9 +243,28 @@ enum Open {
 /// The work space of one thread for requests that only read.
 pub(super) struct Reader {
     disk: Disk,
-    work: Box<Workspace>,
-    page: Box<Block>,
+    work: One<Workspace>,
+    page: One<Block>,
     pub out: Vec<u8>,
+}
+
+/// The memory of a [`Reader`].
+pub(super) struct ReaderMemory {
+    work: One<Workspace>,
+    page: One<Block>,
+    out: Vec<u8>,
+}
+
+impl ReaderMemory {
+    pub fn new() -> std::result::Result<Self, Shortage> {
+        let mut out = Vec::new();
+        reserve(&mut out, MAX_WRITE as usize, "the threads")?;
+        Ok(Self {
+            work: One::new("the threads", Workspace::new)?,
+            page: One::new("the threads", || [0; BLOCK_SIZE])?,
+            out,
+        })
+    }
 }
 
 /// Everything behind the lock.
@@ -636,12 +655,15 @@ pub(super) struct Space {
 }
 
 impl<'a> Engine<'a> {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         context: Context,
         disk: Disk,
         writer: GroupWriter<'a, 'a, Pool>,
         ledger: Allocator<'a>,
         opens: Opens<'a>,
+        desk: Desk,
+        removed: Arc<AtomicUsize>,
         limits: &MountLimits,
     ) -> Self {
         let order = if context.features.data_check() {
@@ -650,7 +672,6 @@ impl<'a> Engine<'a> {
             CommitOrder::TwoFlush
         };
         let reader = disk.share();
-        let removed = Arc::default();
         Self {
             group: context.group.id(),
             state: RwLock::new(State {
@@ -659,7 +680,7 @@ impl<'a> Engine<'a> {
                 writer,
                 ledger,
                 opens,
-                desk: Desk::new(),
+                desk,
                 reclaimer: Reclaimer::new(),
                 order,
                 handles: HashMap::new(),
@@ -689,12 +710,13 @@ impl<'a> Engine<'a> {
         }
     }
 
-    pub fn reader(&self) -> Reader {
+    pub fn reader(&self, memory: ReaderMemory) -> Reader {
+        let ReaderMemory { work, page, out } = memory;
         Reader {
             disk: self.disk.share(),
-            work: Box::new(Workspace::new()),
-            page: Box::new([0; BLOCK_SIZE]),
-            out: Vec::new(),
+            work,
+            page,
+            out,
         }
     }
 

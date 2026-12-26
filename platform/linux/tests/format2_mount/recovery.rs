@@ -15,6 +15,7 @@ use astrafs_core::{
     BLOCK_SIZE, Block,
     format2::{
         Context,
+        fsck::Status,
         journal::tail::Tail,
         layout::{GroupLayout, TailSlot},
     },
@@ -720,4 +721,85 @@ fn losses_of_one_group_and_the_failure_of_another() {
         assert_eq!(recorder.writes_and_flushes(0), (0, 0));
         recorder.stop();
     }
+}
+
+/// The memory of the server for 1 to 8 groups that all have a half full ring.
+/// The images of one recovery take 6 MiB. They are there once and gone afterwards.
+#[test]
+#[ignore = "requires FUSE"]
+fn recovery_memory_is_not_multiplied() {
+    let volume = Volume::new(6_000, 4_096, PLAIN, &[Files(500); 8]);
+    let images: Vec<_> = report(&volume.image)
+        .groups
+        .iter()
+        .map(|g| g.images)
+        .collect();
+    assert!(images.iter().all(|n| *n > 1_400), "{images:?}");
+    let mut seen = Vec::new();
+    for count in [1, 2, 4, 8] {
+        fs::write(&volume.image, &volume.bytes).unwrap();
+        let ids: Vec<_> = (1..=count).collect();
+        let options = [&BARE[..4], &["--threads", "1"]].concat();
+        let mounted = Mounted::groups(&volume.image, &volume.pairs(&ids), &options);
+        let (peak, now) = (mounted.memory("VmHWM"), mounted.memory("VmRSS"));
+        println!("MEMORY,groups={count},peak={peak} KiB,mounted={now} KiB");
+        seen.push((u64::from(count), peak, now));
+        mounted.finish();
+    }
+    let image = images[0] * 4;
+    let (_, peak, now) = seen[0];
+    // The images are gone after the recovery.
+    assert!(now + image / 2 < peak, "{seen:?}");
+    // From the second group on, the C library reuses a buffer of the FUSE library and has
+    // to clear it. That makes its 16 MiB resident, once for all groups.
+    let buffer = 16_384 + 4;
+    let two = seen[1];
+    for (count, more, after) in seen {
+        // The tables of a group take less than 1 MiB. See the guide of the mount.
+        let tables = |others: u64| 1_024 * others + 2_048;
+        let once = if count > 1 { buffer } else { 0 };
+        assert!(more < peak + once + tables(count - 1), "{count}");
+        assert!(after < peak + once + tables(count - 1), "{count}");
+        if count > 1 {
+            assert!(more < two.1 + tables(count - 2), "{count}");
+        }
+    }
+}
+
+/// The real allocator refuses, because this server may use only so much address space.
+/// The image is untouched, and the same command works without the limit.
+#[test]
+#[ignore = "requires FUSE"]
+fn a_server_without_memory_says_so() {
+    let volume = Volume::new(66_300, 65_536, PLAIN, &[Files(5)]);
+    let recorder = Recorder::over(&volume.image);
+    let out = Command::new("sh")
+        .args([
+            "-c",
+            "ulimit -v 200000; exec timeout 20 \"$@\"",
+            "sh",
+            ASTRAFS,
+            "mount",
+        ])
+        .args([&recorder.image(), &volume.roots[0]])
+        .args([OPT_IN, "--threads", "1"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let end = outcome(&recorder.image(), "Nothing was written.", &[], &[1]);
+    assert_eq!(
+        lines(&String::from_utf8(out.stderr).unwrap()),
+        [format!(
+            "astrafs: not enough memory for the mount: 267345920 bytes for the images of a \
+             recovery. {end}"
+        )]
+    );
+    assert_eq!(recorder.writes_and_flushes(0), (0, 0));
+    let seen = traffic_of_all(&volume, &recorder.trace());
+    assert_eq!(seen.groups, [Group::default()]);
+    let mounted = Mounted::groups(&recorder.image(), &volume.pairs(&[1]), &QUIET);
+    volume.holds(&[1]);
+    mounted.finish();
+    recorder.stop();
+    assert_eq!(clean(&volume.image).report.status(), Status::Clean);
 }

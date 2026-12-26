@@ -13,6 +13,16 @@ use tempfile::tempdir;
 
 const ROOT: InodeId = InodeId::ROOT;
 
+std::thread_local! {
+    /// The transfers and syncs that this thread has asked for, failed ones included.
+    static CALLS: std::cell::Cell<[usize; 3]> = const { std::cell::Cell::new([0; 3]) };
+}
+
+/// Reads, writes and syncs since the last question.
+pub(crate) fn calls() -> [usize; 3] {
+    CALLS.take()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Call {
     Read,
@@ -50,6 +60,17 @@ impl Faults {
     }
 
     pub(super) fn limit(&self, call: Call, len: usize) -> Result<usize> {
+        let kind = match call {
+            Call::Read => Some(0),
+            Call::Write => Some(1),
+            Call::EnterSync => Some(2),
+            Call::Sync => None,
+        };
+        if let Some(kind) = kind {
+            let mut counts = CALLS.get();
+            counts[kind] += 1;
+            CALLS.set(counts);
+        }
         let mut steps = self.0.lock().unwrap();
         if steps.front().is_some_and(|(which, _)| *which == call) {
             // A scripted transfer may wait for another concurrent read.

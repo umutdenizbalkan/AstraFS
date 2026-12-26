@@ -3,6 +3,7 @@
 
 //! One group on the shared image, behind a bounded cache of metadata blocks.
 
+use super::memory::{Shortage, reserve, table};
 use crate::Image;
 use astrafs_core::{BLOCK_SIZE, Block, BlockDevice, ReadBlocks, SharedReadBlocks};
 use std::{
@@ -25,29 +26,41 @@ pub(super) struct Cache {
     sets: usize,
 }
 
+/// One place of a set.
+#[derive(Clone, Copy, Default)]
+struct Tag {
+    /// Address plus one, or 0.
+    block: u64,
+    /// The time of the last use.
+    used: u64,
+    /// Index of its page plus one, or 0 before the first use.
+    page: usize,
+}
+
 struct Shard {
-    /// Address plus one, or 0, and the time of the last use.
-    tags: Vec<(u64, u64)>,
+    tags: Vec<Tag>,
+    /// Reserved for all places. Each gets its page at its first use, so memory that
+    /// nobody uses is not touched.
     pages: Vec<Block>,
     clock: u64,
 }
 
 impl Cache {
-    pub fn new(bytes: u64) -> Self {
+    pub fn new(bytes: u64) -> Result<Self, Shortage> {
         let slots = bytes / BLOCK_SIZE as u64;
         let sets = (slots / SHARDS) as usize / WAYS;
-        let shard = |_| {
-            Mutex::new(Shard {
-                tags: vec![(0, 0); sets * WAYS],
-                // The system gives zeroed pages only when they are used.
-                pages: vec![[0; BLOCK_SIZE]; sets * WAYS],
+        let mut shards = Vec::new();
+        reserve(&mut shards, SHARDS as usize, "the metadata cache")?;
+        for _ in 0..SHARDS {
+            let mut pages = Vec::new();
+            reserve(&mut pages, sets * WAYS, "the metadata cache")?;
+            shards.push(Mutex::new(Shard {
+                tags: table(sets * WAYS, "the metadata cache", Tag::default)?,
+                pages,
                 clock: 0,
-            })
-        };
-        Self {
-            shards: (0..SHARDS).map(shard).collect(),
-            sets,
+            }));
         }
+        Ok(Self { shards, sets })
     }
 
     fn with<R>(&self, block: u64, f: impl FnOnce(&mut Shard, Range<usize>) -> R) -> Option<R> {
@@ -64,9 +77,12 @@ impl Cache {
 
     fn get(&self, block: u64, out: &mut Block) -> bool {
         let found = self.with(block, |shard, set| {
-            let at = set.into_iter().find(|i| shard.tags[*i].0 == block + 1)?;
-            shard.tags[at].1 = shard.clock;
-            out.copy_from_slice(&shard.pages[at]);
+            let at = set
+                .into_iter()
+                .find(|i| shard.tags[*i].block == block + 1)?;
+            shard.tags[at].used = shard.clock;
+            let page = shard.tags[at].page.checked_sub(1)?;
+            out.copy_from_slice(shard.pages.get(page)?);
             Some(())
         });
         found.flatten().is_some()
@@ -75,14 +91,22 @@ impl Cache {
     fn put(&self, block: u64, data: &Block, only_present: bool) {
         self.with(block, |shard, set| {
             let mut slots = set.clone();
-            let present = slots.find(|i| shard.tags[*i].0 == block + 1);
+            let present = slots.find(|i| shard.tags[*i].block == block + 1);
             if only_present && present.is_none() {
                 return;
             }
-            let oldest = set.min_by_key(|i| shard.tags[*i].1);
+            let oldest = set.min_by_key(|i| shard.tags[*i].used);
             if let Some(at) = present.or(oldest) {
-                shard.tags[at] = (block + 1, shard.clock);
-                shard.pages[at].copy_from_slice(data);
+                if shard.tags[at].page == 0 {
+                    // At most one for each place, so this never allocates.
+                    shard.pages.push(*data);
+                    shard.tags[at].page = shard.pages.len();
+                } else {
+                    let page = shard.tags[at].page - 1;
+                    shard.pages[page].copy_from_slice(data);
+                }
+                shard.tags[at].block = block + 1;
+                shard.tags[at].used = shard.clock;
             }
         });
     }
@@ -90,8 +114,9 @@ impl Cache {
     fn forget(&self, block: u64) {
         self.with(block, |shard, set| {
             for at in set {
-                if shard.tags[at].0 == block + 1 {
-                    shard.tags[at] = (0, 0);
+                if shard.tags[at].block == block + 1 {
+                    shard.tags[at].block = 0;
+                    shard.tags[at].used = 0;
                 }
             }
         });
@@ -106,10 +131,10 @@ pub(super) struct Disk {
 }
 
 impl Disk {
-    pub fn new(image: Image, cache_bytes: u64, range: Range<u64>) -> Self {
+    pub fn new(image: Image, cache: Arc<Cache>, range: Range<u64>) -> Self {
         Self {
             image,
-            cache: Arc::new(Cache::new(cache_bytes)),
+            cache,
             range,
         }
     }
@@ -182,7 +207,7 @@ mod tests {
 
     #[test]
     fn the_cache_is_bounded_and_never_old() {
-        let cache = Cache::new(256 * BLOCK_SIZE as u64);
+        let cache = Cache::new(256 * BLOCK_SIZE as u64).unwrap();
         assert_eq!(cache.shards.len() * cache.sets * WAYS, 256);
         let mut out = page(9);
         for block in 0..5_000 {
@@ -195,6 +220,11 @@ mod tests {
         // A write changes a block that is here and brings in no other.
         cache.put(4_999, &page(1), true);
         cache.put(7, &page(1), true);
+        // 5,000 blocks have been here, and no place has taken a second page.
+        for shard in &cache.shards {
+            let shard = shard.lock().unwrap();
+            assert_eq!((shard.pages.len(), shard.pages.capacity()), (16, 16));
+        }
         assert!(cache.get(4_999, &mut out) && out == page(1));
         assert!(!cache.get(7, &mut out));
         cache.forget(4_999);
@@ -203,7 +233,7 @@ mod tests {
 
     #[test]
     fn no_cache_is_a_cache() {
-        let cache = Cache::new(0);
+        let cache = Cache::new(0).unwrap();
         cache.put(1, &page(1), false);
         assert!(!cache.get(1, &mut page(0)));
     }

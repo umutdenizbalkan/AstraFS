@@ -55,8 +55,7 @@ pub(super) struct Server {
 }
 
 /// Run requests until the server is gone.
-pub(super) fn work(engine: &Engine<'_>, jobs: &Mutex<Receiver<Job>>) {
-    let mut reader = engine.reader();
+pub(super) fn work(engine: &Engine<'_>, mut reader: Reader, jobs: &Mutex<Receiver<Job>>) {
     loop {
         // One idle worker waits for the next request, the others for the lock.
         let job = jobs.lock().unwrap_or_else(PoisonError::into_inner).recv();

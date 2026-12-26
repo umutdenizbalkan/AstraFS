@@ -445,4 +445,4 @@ mod groups;
 pub use groups::{GroupVolume, GroupWriter};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

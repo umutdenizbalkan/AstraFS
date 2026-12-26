@@ -3,6 +3,7 @@
 
 //! Why a mount could not recover its groups, and what has become of each of them.
 
+use super::memory::Shortage;
 use astrafs_core::format2::journal::{
     Step,
     recover::RecoverError,
@@ -16,6 +17,8 @@ use std::{
 
 #[derive(Debug)]
 pub enum RecoveryCause {
+    /// The mount could not reserve its memory. It does so before the first group.
+    Memory(Shortage),
     Recovery(RecoverError<io::Error>),
 }
 
@@ -38,9 +41,12 @@ impl RecoveryFailure {
         self.order.get(..self.done).unwrap_or_default()
     }
 
-    /// The group that failed.
+    /// The group that failed. `None` if the mount never came to the first one.
     pub fn failed(&self) -> Option<u32> {
-        self.order.get(self.done).copied()
+        match self.cause {
+            RecoveryCause::Memory(_) => None,
+            RecoveryCause::Recovery(_) => self.order.get(self.done).copied(),
+        }
     }
 
     /// Groups that the mount has neither read nor written.
@@ -72,7 +78,8 @@ impl RecoveryFailure {
 
     fn kind(&self) -> ErrorKind {
         match &self.cause {
-            RecoveryCause::Recovery(RecoverError::Scan(ScanError::Resource(_))) => {
+            RecoveryCause::Memory(_)
+            | RecoveryCause::Recovery(RecoverError::Scan(ScanError::Resource(_))) => {
                 ErrorKind::OutOfMemory
             }
             RecoveryCause::Recovery(_) => ErrorKind::InvalidData,
@@ -94,6 +101,9 @@ impl fmt::Display for RecoveryFailure {
             write!(f, "group {group}: ")?;
         }
         match &self.cause {
+            RecoveryCause::Memory(shortage) => {
+                write!(f, "not enough memory for the mount: {shortage}. ")?;
+            }
             RecoveryCause::Recovery(RecoverError::Scan(ScanError::Refused(refusal))) => {
                 write!(f, "recovery refuses: {} ({refusal:?}). ", reason(refusal))?;
             }

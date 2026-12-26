@@ -6,9 +6,9 @@
 
 use super::{
     disk::Disk,
-    engine::Engine,
+    engine::{Engine, ReaderMemory},
     failure::{RecoveryCause, RecoveryFailure},
-    memory::{JournalMemory, MountLimits, Tables},
+    memory::{GroupMemory, MountLimits, Parts, RecoveryMemory, reserve},
     report,
     server::{Server, work},
 };
@@ -109,8 +109,9 @@ fn advice(path: &Path) -> String {
 /// Mount groups of a format 2 image, each at its own directory, until all of them
 /// are unmounted. `None` stands for the only group of a volume.
 ///
-/// First come the options, the header and the directories. Then the groups recover one
-/// after the other in the order of `roots`, each with one scan. The first failure
+/// First comes everything that can fail without a look at a journal: the options, the
+/// header, the directories and the memory of the whole mount. Then the groups recover
+/// one after the other in the order of `roots`, each with one scan. The first failure
 /// ends the mount with a [`RecoveryFailure`] inside the error. Groups before it have
 /// recovered and stay so, and later ones are not read. No request runs before the last
 /// group has recovered.
@@ -168,48 +169,86 @@ pub fn mount(path: &Path, roots: &[(Option<u32>, &Path)], limits: &MountLimits) 
         contexts.push(context.ok_or_else(|| invalid(format!("no storage group {id}")))?);
     }
 
-    let mut journals: Vec<_> = contexts
-        .iter()
-        .map(|context| JournalMemory::new(context, limits))
-        .collect();
-    let mut tables: Vec<_> = contexts.iter().map(|_| Tables::new(limits)).collect();
-    let mut engines = Vec::with_capacity(contexts.len());
-    for (done, ((context, journal), table)) in contexts
-        .iter()
-        .zip(&mut journals)
-        .zip(&mut tables)
-        .enumerate()
-    {
+    let mut memory = Vec::new();
+    let engines = recover(path, &image, &contexts, limits, &mut memory)?;
+    serve(engines, &dirs, limits)
+}
+
+/// A group that is ready to run.
+pub(super) struct Ready<'a> {
+    pub engine: Engine<'a>,
+    readers: Vec<ReaderMemory>,
+    /// Goes right before the session starts.
+    room: Vec<u8>,
+}
+
+/// Reserve the memory of the mount, then recover its groups. After the reservation this
+/// allocates nothing, and what only recovery needs is gone when it returns.
+pub(super) fn recover<'m>(
+    path: &Path,
+    image: &Image,
+    contexts: &[Context],
+    limits: &MountLimits,
+    memory: &'m mut Vec<GroupMemory>,
+) -> io::Result<Vec<Ready<'m>>> {
+    let failure = |done, cause| RecoveryFailure {
+        image: path.into(),
+        order: contexts.iter().map(|c| c.group.id()).collect(),
+        done,
+        cause,
+    };
+    let mut ready = Vec::new();
+    let mut prepare = || {
+        // The largest part first.
+        let scratch = RecoveryMemory::new(contexts)?;
+        reserve(&mut ready, contexts.len(), "the groups")?;
+        reserve(memory, contexts.len(), "the groups")?;
+        for context in contexts {
+            memory.push(GroupMemory::new(context, limits)?);
+        }
+        Ok(scratch)
+    };
+    let mut scratch = prepare().map_err(|e| failure(0, RecoveryCause::Memory(e)))?;
+    for (done, (context, memory)) in contexts.iter().zip(memory).enumerate() {
         let group = &context.group;
-        let mut disk = Disk::new(
-            image.share(),
-            limits.cache_bytes,
-            group.start()..group.end(),
-        );
-        let recovery = recover_observed(&mut disk, context, &mut journal.whole(), |evidence| {
+        let Some(parts) = memory.parts.take() else {
+            return Err(io::Error::other("the memory of a group is used twice"));
+        };
+        let Parts {
+            cache,
+            desk,
+            removed,
+            readers,
+            room,
+        } = parts;
+        let mut disk = Disk::new(image.share(), cache, group.start()..group.end());
+        let storage = &mut scratch.storage(context);
+        let recovery = recover_observed(&mut disk, context, storage, |evidence| {
+            #[cfg(test)]
+            super::shortages::observed(group.id());
             report::print(|out| report::losses(out, context, &evidence));
         })
-        .map_err(|cause| RecoveryFailure {
-            image: path.into(),
-            order: contexts.iter().map(|c| c.group.id()).collect(),
-            done,
-            cause: RecoveryCause::Recovery(cause),
-        })?;
+        .map_err(|e| failure(done, RecoveryCause::Recovery(e)))?;
         if limits.report {
             report::print(|out| report::counts(out, context, &recovery));
         }
-        let (storage, held) = journal.writer(limits);
+        let (storage, held) = memory.writer.split();
         let mut writer = GroupWriter::new(recovery.admission, storage, held);
-        let opens = Opens::new(&writer, &mut table.opens);
-        let ledger = Allocator::new(&mut writer, &mut table.buffers, &mut table.reserved)
+        let tables = &mut memory.tables;
+        let opens = Opens::new(&writer, &mut tables.opens);
+        let ledger = Allocator::new(&mut writer, &mut tables.buffers, &mut tables.reserved)
             .ok_or_else(|| io::Error::other("the group has an allocator already"))?;
-        engines.push(Engine::new(*context, disk, writer, ledger, opens, limits));
+        ready.push(Ready {
+            engine: Engine::new(*context, disk, writer, ledger, opens, desk, removed, limits),
+            readers,
+            room,
+        });
     }
-    serve(&engines, &dirs, limits)
+    Ok(ready)
 }
 
 fn serve(
-    engines: &[Engine<'_>],
+    ready: Vec<Ready<'_>>,
     dirs: &[std::path::PathBuf],
     limits: &MountLimits,
 ) -> io::Result<()> {
@@ -226,8 +265,14 @@ fn serve(
     ];
     // All mounts exist before the first request runs. An error here drops those
     // that came before.
-    let mut sessions = Vec::with_capacity(engines.len());
-    for (engine, dir) in engines.iter().zip(dirs) {
+    let mut sessions = Vec::with_capacity(ready.len());
+    for (ready, dir) in ready.into_iter().zip(dirs) {
+        let Ready {
+            engine,
+            readers,
+            room,
+        } = ready;
+        drop(room);
         let (send, receive) = mpsc::sync_channel(0);
         let server = Server::new(send, engine.removed.clone());
         let session = fuser::Session::new(server, dir, &config).map_err(|e| {
@@ -237,14 +282,14 @@ fn serve(
             );
             io::Error::new(e.kind(), text)
         })?;
-        sessions.push((engine, session, Mutex::new(receive)));
+        sessions.push((engine, readers, session, Mutex::new(receive)));
     }
     let failures = thread::scope(|scope| {
         let roots: Vec<_> = sessions
             .into_iter()
-            .map(|(engine, session, jobs)| {
+            .map(|(engine, readers, session, jobs)| {
                 scope.spawn(move || {
-                    run(engine, session, &jobs, limits)
+                    run(&engine, readers, session, &jobs, limits)
                         .map_err(|e| format!("group {}: {e}", engine.group))
                 })
             })
@@ -269,6 +314,7 @@ fn serve(
 /// Serve one group until it is unmounted, then bring everything home.
 fn run(
     engine: &Engine<'_>,
+    readers: Vec<ReaderMemory>,
     session: fuser::Session<Server>,
     jobs: &Mutex<mpsc::Receiver<super::server::Job>>,
     limits: &MountLimits,
@@ -277,8 +323,9 @@ fn run(
     let served = thread::scope(|scope| {
         let named = |name: &str| thread::Builder::new().name(format!("{name}-{}", engine.group));
         let mut workers = vec![named("keep").spawn_scoped(scope, || engine.keep())?];
-        for _ in 0..limits.threads {
-            let worker = named("work").spawn_scoped(scope, || work(engine, jobs));
+        for memory in readers {
+            let reader = engine.reader(memory);
+            let worker = named("work").spawn_scoped(scope, || work(engine, reader, jobs));
             match worker {
                 Ok(worker) => workers.push(worker),
                 Err(error) => {
