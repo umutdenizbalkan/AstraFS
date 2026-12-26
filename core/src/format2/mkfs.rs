@@ -171,7 +171,10 @@ fn group_block(
         }
         .encode(1, context, out);
     }
-    if address == group.tail_address(TailSlot::B) {
+    for slot in TailSlot::B.copies() {
+        if address != group.tail_address(slot) {
+            continue;
+        }
         return Tail {
             k: 1,
             c: 1,
@@ -181,7 +184,7 @@ fn group_block(
             epoch: 0,
             floor: 0,
         }
-        .encode(context, out);
+        .encode_at(slot, context, out);
     }
     if let Some(k) = group.bitmap_index(address) {
         let mut bits = [0; BODY];
@@ -212,7 +215,7 @@ fn group_block(
     if address == group.data_start() {
         return root_leaf(config, context, out);
     }
-    // Tail A and the ring stay blank.
+    // Tail A, its mirror and the ring stay blank.
     Ok(())
 }
 

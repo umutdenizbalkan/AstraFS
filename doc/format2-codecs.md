@@ -140,23 +140,23 @@ checks a refusal of each block encoder.
 | Structure | Local and context checks covered | Tests | Fuzz target | Deferred, and to which stage |
 | --- | --- | --- | --- | --- |
 | Header, features, layout | Copies, rows, features, algorithm byte, recomputed layout; `J × N ≤ 65,536`, group minima, uneven groups, large geometries, overflow; unknown and reserved feature bits; device capacity | H: `golden_headers`, `layouts_recompute_every_boundary`, `layout_limits_and_minima`, `group_geometry_of_the_fixture_volume`, `feature_combinations`, `every_header_field_is_checked_in_order`, `device_capacity_and_encoder_refusals` | `format2_header` | Device reads and `mkfs` (META2b); the mount path (META2c) |
-| Header copies | Blank, damaged, misplaced and contradictory valid copies, judged without device I/O | H: `blank_damaged_and_misplaced_copies`, `contradictory_valid_copies` | `format2_header` | FSCK's report of both copies (META2c) |
+| Header copies | Blank, damaged, misplaced and contradictory valid copies, judged without device I/O | H: `blank_damaged_and_misplaced_copies`, `contradictory_valid_copies` | `format2_header` | FSCK's report of both copies ([META2c.5](format2-fsck.md)) |
 | Envelope | Field order, magic, address, volume, group, level, flags, count, owner, generation, owner generation, reserved bytes; the type, level, tree placement and owner rules of each typed decoder | B: `envelope_checks_in_order`, `tree_envelopes_levels_counts_and_owners`, `coverage_is_selected_by_magic_and_level_only`; D: `a_leaf_decoder_takes_only_its_own_type`, `tree_blocks_lie_in_the_dynamic_area`, `owner_rules_hold_under_every_expectation`, `direct_and_image_checks_agree`, `a_volume_mismatch_shows_all_sixteen_bytes` | every block target | none |
-| Anchor | Roots in the dynamic area, counts, reserve bounds, reserved bytes | B: `anchor_fields`, `goldens_decode_to_their_values` | `format2_anchor` | Next inode above every inode, exact counts, free count against summaries (META2c) |
+| Anchor | Roots in the dynamic area, counts, reserve bounds, reserved bytes | B: `anchor_fields`, `goldens_decode_to_their_values` | `format2_anchor` | Next inode above every inode, exact counts, free count against summaries ([META2c.5](format2-fsck.md)) |
 | Internal node | Capacity, key order, children in the dynamic area, parent range when the caller supplies it | B: `internal_node_capacity_and_body`; D: `root_expectations_still_bound_the_fan_out`; F: `n7_internal_node_is_not_masked` | `format2_node` | Child levels and keys inside each entry's range across nodes (META2c tree walk) |
-| Inode leaf and records | C3 and C4 separately, slot zero rule, padding, number order, capacity, type table, field ranges, `blocks ≤ G` | B: `inode_records`, `inode_leaf_slots_order_and_capacity`; F: `n2_n3_n5_n6_n10_inode_leaf_coverage` | `format2_inode` | Link counts, directory sizes, parents, device numbers at use (META2c) |
+| Inode leaf and records | C3 and C4 separately, slot zero rule, padding, number order, capacity, type table, field ranges, `blocks ≤ G` | B: `inode_records`, `inode_leaf_slots_order_and_capacity`; F: `n2_n3_n5_n6_n10_inode_leaf_coverage` | `format2_inode` | Link counts, directory sizes, parents, device numbers at use ([META2c.5](format2-fsck.md)) |
 | Data forks and inline mappings | Inline items, tree roots, symlink bytes; exact capacity and one past it; inline digest offsets | B: `inline_items_capacity`, `golden_bytes_at_known_offsets`, `digests_in_leaves_verify_against_data`; D: `packed_items_are_validated_by_the_leaf` | `format2_inode` | Mapping query, merges, ownership against the bitmap (META2c) |
 | Orphan leaf | Record kinds, cursor rules, order, capacity, zero rule | B: `orphan_records` | `format2_orphan_leaf` | Inode exists, link count and cursor agree ([META2c.4](format2-orphans.md#checks-between-records)) |
-| Directory leaf | Dense disjoint slots, key order, keys below 2^62, inode, type, name length and bytes; key recomputation with the hash key as a separate check | B: `directory_entries`, `slotted_layout_is_dense` | `format2_dir_leaf` | Target type, link counts, reachability (META2c) |
-| Extent leaf | Item lengths, written and unwritten states, logical and physical ranges, allocation and data generations, order, exact capacity and one past it, the 459-block dense example, slotted digest offsets | B: `mapping_items_in_extent_leaves`, `slotted_layout_is_dense`, `golden_bytes_at_known_offsets`, `digests_in_leaves_verify_against_data` | `format2_extent_leaf` | Ownership, overlap across leaves, bitmap agreement (META2c) |
+| Directory leaf | Dense disjoint slots, key order, keys below 2^62, inode, type, name length and bytes; key recomputation with the hash key as a separate check | B: `directory_entries`, `slotted_layout_is_dense` | `format2_dir_leaf` | Target type, link counts, reachability ([META2c.5](format2-fsck.md)) |
+| Extent leaf | Item lengths, written and unwritten states, logical and physical ranges, allocation and data generations, order, exact capacity and one past it, the 459-block dense example, slotted digest offsets | B: `mapping_items_in_extent_leaves`, `slotted_layout_is_dense`, `golden_bytes_at_known_offsets`, `digests_in_leaves_verify_against_data` | `format2_extent_leaf` | Ownership, overlap across leaves, bitmap agreement ([META2c.5](format2-fsck.md)) |
 | Binding and C8 | 64-byte binding, XXH64 seed 0, `LE64` at the payload-relative offset; a data-generation change alone keeps the binding; no binding for a block address that would overflow | F: `n11_codeword_controls_and_xxh64_digests`, `binding_fields_each_change_the_digest`; D: `a_binding_never_wraps_an_address`; J: `kind_two_binding_in_isolation` | `format2_extent_leaf`, `format2_inode` | Verification on read, `check --data` (INTEGRITY1) |
-| Bitmap | Fixed bits of anchor, journal, bitmap and summary; bits past the group end; count 0 | B: `bitmap_and_summary_bodies` | `format2_bitmap` | Ownership against the trees (META2c) |
-| Summary | Entry bounds, the count from geometry and zero bytes after it (S1); comparison with a bitmap block of the same volume and group only when supplied | B: `bitmap_and_summary_bodies`; D: `summary_counts_follow_the_geometry`, `a_summary_compares_only_with_its_own_group` | `format2_bitmap` | Rebuild and report (META2b replay, META2c FSCK) |
-| Tail record and selection | Slot parity, floor bound up to `u64::MAX`, counters, reserved bytes; slot states; the three transitions; contradictory pairs; the clean flag against the floor, `c` and the transition (T1) | J: `epoch_and_floor_vectors`, `tail_slot_states`, `every_listed_pair_outcome`, `pair_rules_beyond_the_vectors`, `transition_predicate_over_the_five_tails`, `reachable_history_from_format`; R: `clean_flag_across_every_transition`, `a_clean_floor_never_exposes_the_other_slot`, `the_clean_flag_needs_a_completed_checkpoint`, `a_commit_after_a_clean_checkpoint_keeps_its_tail`, `install_floor_bound_up_to_the_largest_sequence`, `a_second_floor_at_the_largest_sequence_contradicts`, `slots_are_named_by_parity` | `format2_journal` | Fallback to an older tail (Q7), freshness, publication order, the writer's proof for CLEAN (META2b) |
+| Bitmap | Fixed bits of anchor, journal, bitmap and summary; bits past the group end; count 0 | B: `bitmap_and_summary_bodies` | `format2_bitmap` | Ownership against the trees ([META2c.5](format2-fsck.md)) |
+| Summary | Entry bounds, the count from geometry and zero bytes after it (S1); comparison with a bitmap block of the same volume and group only when supplied | B: `bitmap_and_summary_bodies`; D: `summary_counts_follow_the_geometry`, `a_summary_compares_only_with_its_own_group` | `format2_bitmap` | Rebuild and report (META2b replay, [META2c.5](format2-fsck.md)) |
+| Tail record and selection | Slot parity, floor bound up to `u64::MAX`, counters, reserved bytes; slot states; the three transitions; contradictory pairs; both copies of a publication and their agreement (2026-12-25); the clean flag against the floor, `c` and the transition (T1) | J: `epoch_and_floor_vectors`, `tail_slot_states`, `every_listed_pair_outcome`, `pair_rules_beyond_the_vectors`, `transition_predicate_over_the_five_tails`, `reachable_history_from_format`; R: `clean_flag_across_every_transition`, `a_clean_floor_never_exposes_the_other_slot`, `the_clean_flag_needs_a_completed_checkpoint`, `a_commit_after_a_clean_checkpoint_keeps_its_tail`, `install_floor_bound_up_to_the_largest_sequence`, `a_second_floor_at_the_largest_sequence_contradicts`, `slots_are_named_by_parity` | `format2_journal` | Repair of a lost copy ([2026-12-25](q6-q7-outcome.md)), freshness, publication order, the writer's proof for CLEAN (META2b) |
 | Descriptor | Count, homes, addresses, generations, kinds, padding, parity, epoch, data-check fields, ring budget | J: `descriptor_bodies`, `data_check_ring_budget` | `format2_journal` | Writing descriptors and the commit orders (META2b) |
-| Expected position | Invalid cursor, empty, incomplete, invalid body (META2a D1), retired, earlier lap, larger sequence, future epoch, chain conflict | J: `successors_after_each_pair`, `successor_classification_order`; R: `a_cursor_outside_the_ring_is_never_a_successor`, `a_sealed_descriptor_with_an_invalid_body_refuses`; F: `n9_wrong_predecessor_is_a_typed_chain_conflict` | `format2_journal` | The scan, the decision table and installation (META2b); raw hybrid images at the cursor (Q6, Q7) |
+| Expected position | Invalid cursor, empty, incomplete, invalid body (META2a D1), retired, earlier lap, larger sequence, future epoch, chain conflict | J: `successors_after_each_pair`, `successor_classification_order`; R: `a_cursor_outside_the_ring_is_never_a_successor`, `a_sealed_descriptor_with_an_invalid_body_refuses`; F: `n9_wrong_predecessor_is_a_typed_chain_conflict` | `format2_journal` | The scan, the decision table and installation (META2b); gap evidence ([2026-12-25](q6-q7-outcome.md)); raw hybrid images at the cursor |
 | Images, C6 and C7 | Recomputed, stored and entry values all equal; type checks of each image; the raw final byte | B: `journal_image_bodies_use_their_type_checks`; J: `hybrid_images_with_data_check`; F: `n1_substituted_image`, `n4_n4b_trailer_and_body_damage`, `n8_raw_data_image_final_byte`, `generation_two_pair_and_isolated_mismatch` | `format2_journal` | Judging failures by coverage and successor (META2b) |
-| Kind-2 binding | Every image first, then the binding; missing images as failures; a failed C8 before any contradiction, in every entry order; a complete set that contradicts its binding as a contradiction; C7 alone never binds | J: `kind_two_binding_in_isolation`, `hybrid_images_with_data_check`; R: `image_failure_outranks_a_contradiction_in_both_orders`, `the_entry_order_never_changes_the_class` | `format2_journal` | Hybrid enablement (open under Q6 and Q7) |
+| Kind-2 binding | Every image first, then the binding; missing images as failures; a failed C8 before any contradiction, in every entry order; a complete set that contradicts its binding as a contradiction; C7 alone never binds | J: `kind_two_binding_in_isolation`, `hybrid_images_with_data_check`; R: `image_failure_outranks_a_contradiction_in_both_orders`, `the_entry_order_never_changes_the_class` | `format2_journal` | Hybrid enablement (disabled, [requirement](format1.md#raw-hybrid-images-at-the-expected-cursor)) |
 | Data-check set | Block list, duplicates, generation and digest checks | J: `data_check_block_sets`, `data_check_ring_budget` | `format2_journal` | Reading the data blocks during replay (META2b) |
 
 ## Checksums
@@ -230,9 +230,9 @@ pair and keeps the isolated first-after-format descriptor as a mismatch.
 | Floor equal to `c`, or past the bound | `Invalid` slot, field install floor; `Sole` with the existing tail |
 
 A `Pair` is consistent and nothing more: it carries no freshness
-guarantee. `Sole` reports one valid slot and leaves the fallback decision
-to the caller, because Q7 is open. Replay is not implemented, so no test
-claims that a valid pair leads to a safe recovery.
+guarantee. `Sole` reports a selected publication without a valid
+predecessor. Since [2026-12-25](q6-q7-outcome.md) each publication has two
+copies, and recovery restores a lost one before it goes on.
 
 ### Arithmetic fixtures and reachable history
 
@@ -403,8 +403,7 @@ The local condition is necessary, not sufficient. At `c > 1` with floor 0 and
 no valid predecessor, `select_tail` returns `Sole` for a tail with CLEAN set:
 the bytes do not show whether a completion or a final recovery wrote it. The
 rule for final recovery tails is checked only against the stale slot. The
-codec certifies neither the writer nor the durable summaries, and Q7 stays
-open.
+codec certifies neither the writer nor the durable summaries.
 
 Other interpretations, none of which changes a published vector:
 
@@ -418,9 +417,9 @@ Other interpretations, none of which changes a published vector:
   differing duplicates.
 - The per-group minimum is checked defensively, though the header rules
   already imply it.
-- Kind-2 handling at the expected cursor is open under Q6 and Q7. The
-  classification assumes a metadata-only journal, and its typed refusals
-  apply only to genuine descriptors.
+- Kind-2 handling at the expected cursor is open, and hybrid images stay
+  disabled. The classification assumes a metadata-only journal, and its typed
+  refusals apply only to genuine descriptors.
 
 ## Fuzzing
 
@@ -512,9 +511,11 @@ format 2 codecs.
   the mapping's form, and the mapping query.
 - **META2c.4** (done in the simulator, see [its record](format2-orphans.md)): the orphan
   tree, its rules against inodes and mappings, and reclamation.
-- **Rest of META2c:** a full check of the same rules and of reachability; ownership of every block against the bitmap; summary rebuild;
-  FSCK for format 2.
-- **Outside META2:** the Q6 mechanism and the Q7 fallback policy, hybrid
+- **META2c.5** (done, see [its record](format2-fsck.md)): FSCK for format 2 with a full
+  check of the same rules and of reachability, ownership of every block against the
+  bitmap, and the rebuild of summaries.
+- **Rest of META2c:** the crash matrix with real operations, then a mount.
+- **Outside META2:** hybrid
   enablement, INTEGRITY1's measurement of XXH64 and CRC32C, and the freeze.
 
 ## Checks run

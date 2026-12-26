@@ -473,7 +473,10 @@ def main():
         "floor_epoch_1": tail(4, 3, 5, 7, 0x5C4ED587, epoch=1, floor=6),
         "checkpoint_below_floor": tail(3, 4, 5, 7, 0x5C4ED587),
         "floor_equal_c": tail(4, 3, 5, 7, 0x5C4ED587, floor=5),
-        "floor_past_bound": tail(4, 3, 5, 7, 0x5C4ED587, floor=517),
+        "floor_past_bound": tail(4, 3, 5, 7, 0x5C4ED587, floor=516),
+        # The copies at s + J and s + J - 1.
+        "floor_mirror": tail(1026, 3, 5, 7, 0x5C4ED587, floor=6),
+        "checkpoint_mirror": tail(1025, 4, 6, 9, 0xA0EEE6EB),
     }
     blocks["successor_epoch_1"] = succ_e1
     for name, block in tails.items():
@@ -487,7 +490,9 @@ def main():
         ("floor at epoch 1", tails["floor_epoch_1"], 0x7557730E, "2094566a447bd0aac9e79be34f72b0fe40b7765d9388754adfbf044a2ec26815"),
         ("checkpoint below floor", tails["checkpoint_below_floor"], 0xD0D4D664, "0a0d916c684885b6ce2ebdc6de7bd51bc100192e5935845411aef5b707460a06"),
         ("floor equal to c", tails["floor_equal_c"], 0x2306AC8E, "5e3654437ab69be4fc4c585df2362abe649af0220cc612007d8230a00fa89dbb"),
-        ("floor past the bound", tails["floor_past_bound"], 0xCB7C145A, "06ef6d12dc3f27cd3d402f02ac71318cf0bd3d11828f199c803176870842b200"),
+        ("floor past the bound", tails["floor_past_bound"], 0xC12C925C, "af63bc873f66c78c02c9fe09ee38781ec20da1c0e18c44687fa7ba13e72652d3"),
+        ("floor mirror", tails["floor_mirror"], 0x18F0E2A9, "9b659bdd848c7a2763eaf5ce14ffca8a28060008cc3a8def7150505ac01d0a3e"),
+        ("checkpoint mirror", tails["checkpoint_mirror"], 0xB3AE2284, "465f83a9d829ef9371f0a61fa89ed7811c11c3ea3468fd96707806bf8b71b942"),
     ]:
         check(f"{name} C2", u32(block, 4092), c2)
         check(f"{name} SHA-256", sha(block), digest)
@@ -544,24 +549,24 @@ def main():
 def boundary_cases(data):
     top = (1 << 64) - 1
     cases = {
-        # Both floors meet a - c <= 511 alone. The pair contradicts.
-        "case_floor_max_a": tail(3, 2, top - 511, 7, 5, epoch=1, floor=top),
-        "case_floor_max_b": tail(4, 3, top - 511, 7, 5, epoch=1, floor=top),
-        # A valid floor whose bound c + 511 does not fit in 64 bits.
+        # Both floors meet a - c <= 510 alone. The pair contradicts.
+        "case_floor_max_a": tail(3, 2, top - 510, 7, 5, epoch=1, floor=top),
+        "case_floor_max_b": tail(4, 3, top - 510, 7, 5, epoch=1, floor=top),
+        # A valid floor whose bound c + 510 does not fit in 64 bits.
         "case_floor_near_max": tail(4, 3, top - 100, 7, 5, epoch=1, floor=top - 50),
         # A sealed floor record with the clean flag.
         "case_floor_clean": tail(4, 3, 5, 7, 0x5C4ED587, floor=6, flags=1),
-        # A sealed descriptor one block past the ring, [5, 1026].
-        "case_descriptor_1027": descriptor(1027, 5, 0x11223344, [(1027, 0x2BC2AA2E, 1)]),
+        # A sealed descriptor one block past the ring, [5, 1024].
+        "case_descriptor_1025": descriptor(1025, 5, 0x11223344, [(1027, 0x2BC2AA2E, 1)]),
         # Empty leaves whose zero bodies satisfy another type's body checks.
         "case_orphan_empty": seal(envelope(b"AFS2ORPH", 1032, 0)),
         "case_extent_empty": seal(envelope(b"AFS2EXTT", 1034, 0, owner=2, owner_gen=2)),
         # An inode leaf at a bitmap block.
         "case_inode_leaf_1027": inode_leaf(1027, [record(2, 2, 0o100600)]),
     }
-    check("floor at MAX, slot A", u32(cases["case_floor_max_a"], 4092), 0x9E11E26B, published=False)
-    check("floor at MAX, slot B", u32(cases["case_floor_max_b"], 4092), 0x434FFAD8, published=False)
-    check("descriptor at 1027", u32(cases["case_descriptor_1027"], 4092), 0x794911AA, published=False)
+    check("floor at MAX, slot A", u32(cases["case_floor_max_a"], 4092), 0xBACEDFF0, published=False)
+    check("floor at MAX, slot B", u32(cases["case_floor_max_b"], 4092), 0x6790C743, published=False)
+    check("descriptor at 1025", u32(cases["case_descriptor_1025"], 4092), 0x6336AE1D, published=False)
 
     # Tails at c = 1, as after format and the first recovery. With the clean
     # flag set they are sealed contradictions.

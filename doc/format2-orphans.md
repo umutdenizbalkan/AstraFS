@@ -112,8 +112,8 @@ directory in the anchor until its removal. One that nobody uses goes at once.
 one transaction. After the commit `Opens::adopt` turns the returned token into the first
 reference. A dropped plan leaves neither. A crash before the adoption leaves an orphan
 for the worker. Giving such an inode a name later (`linkat`) is **not** included: it
-needs 23 + 15 + 3 = 41 images, more than the 28 of a link. That budget is a decision for
-the stage that adds the system call.
+needs 23 + 15 + 3 = 41 images, more than the 28 of a link. The owner
+[granted 41](format1.md#decisions-of-2026-12-25) for the stage that adds the system call.
 
 ## Operations and transactions
 
@@ -190,7 +190,7 @@ a plan ends that plan, and a failed read decides neither.
 **What this cannot see.** An inode with links 0 that no operation meets, a wrong count of
 blocks in a file that stays, a block with two owners, and a leaf of records that the
 bitmap calls free while it only changes in place. A scan of the whole volume finds
-them, which is META2c.5.
+them, which is [META2c.5](format2-fsck.md).
 
 ## Recovery and read-only mounts
 
@@ -202,7 +202,9 @@ them, which is META2c.5.
   on top of the read-only classification. `reclaim::orphans` lists inode, kind,
   cursor, size and blocks from there. It takes 42 to 47 device reads in the test, no
   write and no flush.
-- Q6, Q7, hybrid eligibility and the install floor are as they were.
+- Hybrid eligibility and the install floor are as they were. Q6 and Q7 were decided
+  [later](q6-q7-outcome.md). Since then a checkpoint writes two blocks more, a commit the
+  same, and every open reads the whole ring. The figures on this page are older.
 
 ## Budgets
 
@@ -446,12 +448,15 @@ not in this stage.
 - No name for an `O_TMPFILE` inode.
 - Extended attributes do not exist yet. Their blocks must join the removal.
 - A crash loses the unlinked files that were in use. Every file system does.
-- Whole-volume ownership, a count of all links and orphans that nobody can reach through a
-  record are META2c.5. The full crash matrix is META2c.6. The stack is AFS-KCORE1.
+- Whole-volume ownership, a count of all links and orphans that nobody can reach through
+  a record are [META2c.5](format2-fsck.md). The full crash matrix is META2c.6. The stack
+  is AFS-KCORE1.
 
 ## For the owner to decide
 
-Nothing here is approved yet.
+**The owner approved items 1 to 4 on 2026-12-25,** and later that day
+[item 5](format1.md#decisions-of-2026-12-25): 41 images with the call, and 28 for ordinary
+links. The call is not implemented.
 
 1. A record is also written for a **closed file that still holds blocks**. The
    specification asks for one only while the file is open.

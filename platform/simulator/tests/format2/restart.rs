@@ -241,6 +241,9 @@ fn every_failed_recovery_operation() {
         let ((), cut) = session(&image, &ctx, |w, sim| {
             commit(w, sim, &t3).unwrap();
         });
+        // One copy of the tail is lost, so that every step has work.
+        let mirror = selected(&cut, &ctx).slot().copies()[1];
+        let cut = store(&cut, &[(ctx.group.tail_address(mirror), [0xee; 4096])]);
         let mut clean = Recorder::new(Simulator::reopen(cut.clone()));
         recover(&mut clean, &ctx, &mut Memory::new(&ctx).storage()).unwrap();
         let trace = clean.sim.trace().to_vec();
@@ -292,7 +295,7 @@ fn every_failed_recovery_operation() {
             "RESTART,recovery I/O errors,{order:?},operations={},{steps:?}",
             trace.len()
         );
-        assert_eq!(steps.len(), 7);
+        assert_eq!(steps.len(), 9);
     }
 }
 
@@ -366,7 +369,7 @@ fn epochs_across_laps() {
                 v = before;
                 barrier.persist(!1)
             } else {
-                laps += u64::from(at + 1 + txn.images.len() as u64 >= ctx.group.ring_start() + 510);
+                laps += u64::from(at + 1 + txn.images.len() as u64 >= ctx.group.ring_start() + 508);
                 epoch += 1;
                 barrier.persist(!0)
             }
@@ -432,7 +435,9 @@ fn a_retry_needs_a_new_classification() {
     let (image, ctx, v2) = base(CommitOrder::TwoFlush);
     let mut sim = Simulator::reopen(image);
     let mut memory = Memory::new(&ctx);
-    sim.inject_at(3, Fault::Io(Edge::After)).unwrap();
+    // Four tails and the whole ring come before the fence.
+    sim.inject_at(4 + ctx.group.ring_len() as usize, Fault::Io(Edge::After))
+        .unwrap();
     let first = recover(&mut sim, &ctx, &mut memory.storage());
     assert!(matches!(
         first,

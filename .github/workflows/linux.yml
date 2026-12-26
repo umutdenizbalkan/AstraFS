@@ -174,10 +174,15 @@ jobs:
           mkdir -p "$dump"
           ASTRAFS_FORMAT2_DUMP="$dump" cargo test --locked -p astrafs-core --test format2
           python3 -I tools/format2_vectors.py --compare "$dump"
+      - name: Unpack the format 2 golden images without the Rust code
+        run: python3 -I tools/format2_golden.py
       - name: Run the format 2 journal matrix in release with its coverage counts
         # The workspace step runs the same tests in debug at a smaller recovery
         # depth. Rows marked LIMIT, Lost or StaleHome are known limitations.
-        run: cargo test --locked --release -p astrafs-simulator --test format2 --test format2_trees --test format2_names --test format2_files --test format2_orphans --test device -- --nocapture
+        run: cargo test --locked --release -p astrafs-simulator --test format2 --test format2_trees --test format2_names --test format2_files --test format2_orphans --test format2_fsck --test device -- --nocapture
+      - name: Keep the format 2 stacks within their ceilings
+        # The limits are in the stack_use tests, for release builds.
+        run: cargo test --locked --release -p astrafs-simulator --test format2_names --test format2_files --test format2_orphans --test format2_fsck stack_use -- --nocapture
       - name: Verify private Linux helper discovery, flags, exit codes and systemd gates
         run: |
           /usr/sbin/fsck --version
@@ -497,6 +502,8 @@ jobs:
               format2_extent_leaf format2_orphan_leaf format2_bitmap format2_journal format2_replay
           - part: trees
             targets: format2_tree_walk format2_files format2_orphans
+          - part: fsck
+            targets: format2_fsck
     name: fuzz-format2 (${{ matrix.part }})
     steps:
       - uses: actions/checkout@v6

@@ -216,7 +216,14 @@ fn stack_use() {
         "release"
     };
     println!("STACK,{build},KiB={}", idle - all);
-    assert!(idle - all <= if cfg!(debug_assertions) { 128 } else { 24 });
+    // The ceilings of `format2/stack.rs`. This harness stays as it was, because another
+    // one moves the result by 1 KiB.
+    let ceiling = match () {
+        () if cfg!(debug_assertions) => 128,
+        () if cfg!(target_pointer_width = "64") => 15,
+        () => 13,
+    };
+    assert!(idle - all <= ceiling, "{} KiB of stack", idle - all);
 }
 
 /// The operations of all cases on a thread with some of its stack taken. Runs

@@ -15,7 +15,7 @@ use crate::{
         envelope::{Context, Generation},
         error::{Error, Field, Problem, Structure},
         free::{Bitmap, Summary},
-        layout::SUMMARY_ENTRIES_PER_BLOCK,
+        layout::{SUMMARY_ENTRIES_PER_BLOCK, TailSlot},
     },
 };
 
@@ -32,6 +32,9 @@ pub struct Traffic {
 pub enum Step {
     /// Recovery's first flush, before any write.
     Fence,
+    /// Recovery restores the lost copy of the selected tail.
+    TailRepair,
+    TailRepairFlush,
     /// New data blocks of a two-flush commit.
     Data,
     DataFlush,
@@ -86,7 +89,7 @@ impl<D: BlockDevice> Io<'_, D> {
             .map_err(|error| Halt::Io { step, error })
     }
 
-    /// Write one tail and flush it: a publication.
+    /// Write both copies of one tail and flush them: a publication.
     pub fn publish(
         &mut self,
         steps: [Step; 2],
@@ -94,13 +97,25 @@ impl<D: BlockDevice> Io<'_, D> {
         context: &Context,
         page: &mut Block,
     ) -> Done<(), D> {
-        tail.encode(context, page)
-            .map_err(|error| Halt::Structure {
-                step: steps[0],
-                error,
-            })?;
-        self.write(steps[0], context.group.tail_address(tail.slot()), page)?;
+        self.write_tails(steps[0], tail, tail.slot().copies(), context, page)?;
         self.flush(steps[1])
+    }
+
+    /// Write `tail` to these blocks of its parity.
+    pub fn write_tails(
+        &mut self,
+        step: Step,
+        tail: &Tail,
+        slots: impl IntoIterator<Item = TailSlot>,
+        context: &Context,
+        page: &mut Block,
+    ) -> Done<(), D> {
+        for slot in slots {
+            tail.encode_at(slot, context, page)
+                .map_err(|error| Halt::Structure { step, error })?;
+            self.write(step, context.group.tail_address(slot), page)?;
+        }
+        Ok(())
     }
 
     /// Write the images to their homes in order, skipping superseded ones,

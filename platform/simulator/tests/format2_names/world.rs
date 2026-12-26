@@ -5,6 +5,10 @@
 //! checker reads raw blocks, follows the pointers with its own parser and
 //! holds what it finds against the bitmap and the counters.
 
+#[allow(dead_code)]
+#[path = "../format2_fsck/check.rs"]
+pub mod check;
+
 use crate::{
     desk::{Sheets, Writer, session_with, volume},
     rig::{Heap, peek},
@@ -311,9 +315,26 @@ where
     }
 }
 
-/// The state in the homes of an image at rest.
+/// The state in the homes of an image at rest. The format 2 checker has to accept
+/// it too, with the same counts.
 pub fn state_of(image: &Image, ctx: &Context) -> State {
-    State::read(ctx, |home| peek(image, home))
+    let state = State::read(ctx, |home| peek(image, home));
+    let entries = || state.names.values().flatten();
+    let stranger = |(key, e): &(&u64, &Named)| {
+        let own = astrafs_core::format2::dir::entry_key(&ctx.hash_key, &e.name, 0);
+        **key >> 7 != own.unwrap() >> 7
+    };
+    let totals = check::Totals {
+        inodes: state.inodes.len() as u64,
+        directories: state.inodes.values().filter(|r| r.is_dir()).count() as u64,
+        entries: entries().count() as u64,
+        orphans: state.orphans.len() as u64,
+        items: state.files.values().map(|f| f.items.len() as u64).sum(),
+        used: state.used.len() as u64,
+        strangers: entries().filter(stranger).count() as u64,
+    };
+    check::agrees(image, ctx, &totals);
+    state
 }
 
 /// Recover from the device bytes alone. The new view and the installed homes
@@ -645,7 +666,9 @@ impl State {
             assert_eq!(state.orphan_root.1, 0);
         }
         for (number, record) in &state.inodes {
-            if record.mode & 0o170_000 == 0o100_000 {
+            // A long symlink keeps its target in one mapped block.
+            let long = record.mode & 0o170_000 == 0o120_000 && forks[number][18] == 1;
+            if record.mode & 0o170_000 == 0o100_000 || long {
                 let owner = (*number, record.generation);
                 let mut file = Mapped::default();
                 let fork = &forks[number];

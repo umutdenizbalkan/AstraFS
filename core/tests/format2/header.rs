@@ -382,24 +382,24 @@ fn group_geometry_of_the_fixture_volume() {
         (TailSlot::for_count(2), TailSlot::for_count(3)),
         (TailSlot::A, TailSlot::B)
     );
-    assert_eq!((g.ring_start(), g.ring_len()), (5, 1022));
+    assert_eq!((g.ring_start(), g.ring_len()), (5, 1020));
     assert_eq!(
         (
             g.ring_index(4),
             g.ring_index(5),
-            g.ring_index(1026),
-            g.ring_index(1027)
+            g.ring_index(1024),
+            g.ring_index(1025)
         ),
-        (None, Some(0), Some(1021), None)
+        (None, Some(0), Some(1019), None)
     );
     assert_eq!(g.image_address(5, 0), Some(6));
     assert_eq!(g.next_descriptor(5, 1), Some(7));
     assert_eq!(
-        g.image_address(1026, 0),
+        g.image_address(1024, 0),
         Some(5),
         "images wrap to the ring start"
     );
-    assert_eq!(g.next_descriptor(1020, 10), Some(9));
+    assert_eq!(g.next_descriptor(1020, 10), Some(11));
     assert_eq!(g.image_address(1027, 0), None);
     assert_eq!(
         (g.bitmap_index(1027), g.bitmap_index(1028)),
@@ -418,7 +418,12 @@ fn group_geometry_of_the_fixture_volume() {
         ),
         (false, true, true, false)
     );
-    assert_eq!(g.floor_span(), 511);
+    assert_eq!(g.floor_span(), 510);
+    assert_eq!(g.data_cap(), 1022);
+    // The mirrors end the journal region, right before the bitmap.
+    assert_eq!(TailSlot::ALL.map(|s| g.tail_address(s)), [3, 4, 1025, 1026]);
+    let tails = (0..1030).filter(|&a| g.is_tail(a));
+    assert!(tails.eq([3, 4, 1025, 1026]));
 }
 
 #[test]

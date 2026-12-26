@@ -1,5 +1,10 @@
 # AFS-FORMAT1 · Q6 and Q7 decision paper
 
+**Decided on 2026-12-25.** The owner chose a different mechanism and a narrower
+policy: [decision and evidence](q6-q7-outcome.md). The text below is the paper
+as it was reviewed. Its searches stopped at two crashes, which may hide a
+missing tail repair in B2 and P2.
+
 **Evaluation, 2026-12-21, revised after the review of PR #41. Nothing here is
 approved.** This paper answers the evaluation that the [work checklist](TODO.md)
 registers for [Q6](format1.md#open-review-items) (journal damage after

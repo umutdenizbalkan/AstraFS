@@ -6,13 +6,17 @@ writer, checkpoint and recovery in the simulator, and what their tests
 show, as revised after the first review of PR #44. The layout is not frozen. The engine is explicitly selected by its
 caller. No mount path, CLI, probe or default uses it.
 
-**Limits first.** The engine does not meet the
-[Q6 policy](format1.md#journal-damage-after-acknowledgement). A lost write
-after the acknowledgement can still lose acknowledged transactions, and a
-lost tail can bring back discarded history ([known limits](#known-limits)).
-Q6, Q7, hybrid eligibility, META1, the overall META2 item and the freeze
-stay open. The results below are bounded simulator runs. They are not a
-proof, and they say nothing about real devices.
+**Revised 2026-12-25.** The [decision on Q6 and Q7](q6-q7-outcome.md) changed
+the tails, the ring length and phase 1. Every number below was measured again
+with the new layout, unless a heading names an earlier review.
+
+**Limits first.** The engine follows the
+[Q6 policy](format1.md#journal-damage-after-acknowledgement) of that date. One
+damaged ring or tail block between two completed recoveries no longer loses
+more than the newest acknowledged transaction in silence. That
+[window](#journal-damage) is accepted. Hybrid eligibility, META1, the overall
+META2 item and the freeze stay open. The results below are bounded simulator
+runs. They are not a proof, and they say nothing about real devices.
 
 ## Scope
 
@@ -21,7 +25,7 @@ proof, and they say nothing about real devices.
 | `mkfs` on the block-device abstraction, for fresh simulator devices and disposable image files | A CLI command, a default format, physical devices |
 | The first writable open, the ring writer in both commit orders, the checkpoint | Tree algorithms, names, allocation, FSCK and the Linux mount (META2c) |
 | Phase 1, shared by recovery and diagnostics, and phase 2 | Hybrid writes and raw kind-2 cursors: a transaction that names a kind-2 image refuses before any image is read |
-| Memory and I/O accounting against the decided bounds | Extra witnesses or replicas, G2, any changed fault allowance or guardrail, YARM |
+| Memory and I/O accounting against the decided bounds | Witnesses, parity, a mirrored ring, any changed guardrail, YARM |
 
 **Fixture-supplied metadata.** META2c owns the tree code. The tests
 therefore build complete before and after images in
@@ -42,8 +46,8 @@ dependency. The caller owns all memory.
 | --- | --- |
 | [mkfs.rs](../core/src/format2/mkfs.rs) | `format`, `open`, `open_writable`, the integrity choice |
 | [journal/storage.rs](../core/src/format2/journal/storage.rs) | Caller-owned memory, limits and accounting |
-| [journal/scan.rs](../core/src/format2/journal/scan.rs) | Phase 1: tail selection, ring scan, decision table |
-| [journal/recover.rs](../core/src/format2/journal/recover.rs) | Phase 2 and the writer's admission |
+| [journal/scan.rs](../core/src/format2/journal/scan.rs) | Phase 1: tail selection, ring scan, decision table, gap evidence |
+| [journal/recover.rs](../core/src/format2/journal/recover.rs) | Phase 2 with the tail repair, and the writer's admission |
 | [journal/install.rs](../core/src/format2/journal/install.rs) | Homes, summaries and tail publication, shared with the checkpoint |
 | [journal/writer.rs](../core/src/format2/journal/writer.rs) | Commit, reuse rules, triggers, checkpoint and the CLEAN proof |
 
@@ -108,19 +112,19 @@ needs one image page, and it cannot write, because it only takes a reader.
 
 The names are modules of
 [platform/simulator/tests/format2](../platform/simulator/tests/format2).
-Every row passed in debug and release on 2026-12-22.
+Every row passed in release on 2026-12-25.
 
 | Requirement | Test | Result |
 | --- | --- | --- |
 | End-to-end history from format to a second reopen, both image sets, homes and tail counters, with the stale-generation control | `history` | Tail counters equal the [reachable history](format1.md#adjacent-publications) in both orders. Checksums are the generated ones: descriptors 2 and 3 are `0xfebd5cc8` and `0xd560c956` in two-flush order, `0x5df2e0ba` and `0x9bb84eff` with `DATA_CHECK` |
-| Formatter layouts: minimum, uneven, two bitmap and two summary blocks, `J * N` = 65,536 | `mkfs` | Independent fixture state matches every home; first open costs 1 write and 2 flushes |
+| Formatter layouts: minimum, uneven, two bitmap and two summary blocks, `J * N` = 65,536 | `mkfs` | Independent fixture state matches every home; first open costs 2 writes and 2 flushes |
 | `J * N` above the limit, bad geometry, features and root times refused before journal I/O | `mkfs` | mkfs: zero operations, and the same device still formats afterwards. Open: capacity and the two header reads only |
 | Unsupported read-only features, bits 0 and 63, on an empty and a live ring | `mkfs::open_refuses_before_journal_io` | Recovery refuses with the mask and zero operations. Both diagnostics still work |
 | A device failure caused by another user | `preflight` | Refused at entry, or before the fence when it appears at any read of phase 1. Zero writes and flushes. A failed read or fence keeps its error |
 | Interrupted, failing or misdirected format | `mkfs` | No accepted volume with an incomplete group |
 | Disposable image file, legacy tools unchanged | [images/format2.rs](../platform/linux/tests/images/format2.rs) | Bytes equal the simulator's; `inspect` refuses the image and leaves it unchanged |
 | Flush order and costs of both orders | `writer::flush_order_and_costs` | [Costs](#costs) |
-| Exact fit, wrap, no space, data count, pins, held table | `writer` | An exactly full ring recovers with 510 reads and no probe |
+| Exact fit, wrap, no space, data count, pins, held table | `writer` | An exactly full ring recovers with 508 reads |
 | No wrap of `k`, epoch or sequence | `writer::counters_never_wrap` | Refused before the fence, or before the commit |
 | Reuse of freed, written and logged blocks | `writer::block_reuse_waits_for_the_tail` | Refused until the tail flush |
 | Every failed operation stops the writer and keeps its error | `writer::every_failed_operation_stops_the_writer` | 5 faults at each operation |
@@ -130,18 +134,18 @@ Every row passed in debug and release on 2026-12-22.
 | Expected-position rules, tail states, counts, substitution, kind-2 refusal | `replay` | Typed outcome for each; refusals repeat twice with zero writes and flushes |
 | A1 restarts, surviving cache, failed fence, failed final-tail flush | `restart` | [Coverage](#coverage) |
 | Tears, drops, misdirection, stale ring blocks, bit flips | `faults` | [Fault results](#fault-results) |
-| Two transactions of 250 images | `resources::five_hundred_retained_images` | 500 retained images, 503 ring reads, 2 tail reads, 0 phase-2 ring reads |
-| A successor that overlaps the live ring | `overlap`, `replay::a_descriptor_cannot_overlap_the_live_ring` | Typed refusal with and without a floor, 503 ring reads, no image of it read. An exact fit recovers 507 images with 510 reads |
+| Two transactions of 250 images | `resources::five_hundred_retained_images` | 500 retained images, 508 ring reads, 4 tail reads, 0 phase-2 ring reads |
+| A successor that overlaps the live ring | `overlap`, `replay::a_descriptor_cannot_overlap_the_live_ring` | Typed refusal with and without a floor, 503 ring reads, no image of it read. An exact fit recovers 505 images with 508 reads |
 | Descriptor bytes of that ring | `overlap::an_independent_byte_reference` | Four C2 values from the Python encoder match |
 | Summary reads and bytes, for recovery and checkpoint | `summaries::reads_follow_the_touched_pages` | [Summary reads](#summary-reads), by address |
 | A damaged bitmap home during a rebuild | `summaries::a_damaged_bitmap_home_stops_a_rebuild`, `faults::torn_summary_homes` | [Trace](#damaged-bitmap-during-a-rebuild) |
 | One reservation for every legal ring | `reservation::one_reservation_holds_every_ring`, `reservation::the_reservation_fits_at_every_ring_length` | [Fixed reservation](#fixed-reservation) |
-| 507 images and 510 damaged blocks together | `reservation::a_full_ring_with_full_damage` | 510 ring, 510 data and 2 tail reads, 0 phase-2 ring reads, homes in ring order |
+| 505 images and 510 damaged blocks together | `reservation::a_full_ring_with_full_damage` | 508 ring, 510 data and 4 tail reads, 0 phase-2 ring reads, homes in ring order |
 | Reports from shared slots: wrap, last sequence, staged discard | `reservation`, [unit test](../core/src/format2/journal/storage.rs) | Every field equals the value taken from the history |
 | Summary page of a bitmap block on 32-bit targets | [unit test](../core/src/format2/journal/install.rs) | Block `2^32 + 1` belongs to page 4,265,111, entry 520, and never to page 0 |
 | Every resource refusal precedes the fence; a second group fails alone | `resources` | Zero writes and zero flushes; the first group stays recovered |
 | Diagnostics agree with retained and released images | `replay`, `decision`, `resources`, fuzzing | Equal in every case |
-| Q6 cases and tail fallback | `limits` | [Known limits](#known-limits) |
+| Journal damage: lost and garbage tails, descriptors and images, cuts in the tail repair, repeated recovery | `limits` | [Journal damage](#journal-damage) |
 
 ## The oracle
 
@@ -166,8 +170,8 @@ and checkpoints. Totals over the nine classes:
 
 | Order | Barriers | With every whole-block subset | Whole-block cases | Torn cases | Random cases among these | Repeated interruptions |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Two flushes | 113 | 113 | 1,221 | 8,916 | 1,664 | 52,308 |
-| `DATA_CHECK` | 100 | 99 | 2,163 | 8,708 | 1,488 | 52,879 |
+| Two flushes | 113 | 113 | 1,311 | 10,176 | 1,664 | 60,803 |
+| `DATA_CHECK` | 100 | 99 | 2,253 | 9,968 | 1,488 | 63,555 |
 
 - **Exhaustive:** every whole-block subset of a barrier with at most 256
   outcomes. One truncation barrier is larger and gets prefixes, singles,
@@ -179,17 +183,17 @@ and checkpoints. Totals over the nine classes:
   interrupted at every barrier, exhaustively up to 64 outcomes. At most two
   of the survivors of each are interrupted again, to depth 3. Debug builds use one recovery and depth 1.
 - **Device faults:** the simulator's own tear at all nine sector counts of
-  every write, 207 cases per order, agrees with the enumerator.
+  every write, 234 cases per order, agrees with the enumerator.
 
 **Restarts.**
 
 | Case | Runs per order |
 | --- | --- |
-| Discarded history whose block, bytes and position are reused | 47 crash states of the retirement, then every subset of the new commit, plain and with the intended bytes complete |
-| Kernel crash, then power loss at each operation of recovery, 24 subsets each (seed 31) | Two-flush order: 126 old, 258 redo. `DATA_CHECK`: 152 old, 256 redo |
+| Discarded history whose block, bytes and position are reused | 77 crash states of the retirement, then every subset of the new commit, plain and with the intended bytes complete |
+| Kernel crash, then power loss at each operation of recovery, 24 subsets each (seed 31) | Two-flush order: 9,234 old, 3,342 redo. `DATA_CHECK`: 9,766 old, 2,834 redo. Most cuts now fall into the reads of the ring |
 | Failed fence with every subset of the cache lost | One subset redoes, the others give the old state (8 and 16 subsets) |
-| Failed final-tail flush, every sector mask of the slot | 192 old and 64 new tails, with and without an installation (two-flush order only) |
-| Every recovery operation failed in 5 ways | 16 and 17 operations |
+| Failed final-tail flush, every sector mask of the primary with the mirror lost | 192 old and 64 new tails, with and without an installation (two-flush order only) |
+| Every recovery operation failed in 5 ways, with one tail copy lost before | 526 and 527 operations, all nine steps |
 | 600 restarts with commits, discards and empty recoveries | `DATA_CHECK` only: final epoch 1,001 |
 | Repeated partial installation under two live transactions | Every subset of homes |
 
@@ -214,76 +218,91 @@ images.
 
 | Faulty write | Result, two flushes | Result, `DATA_CHECK` |
 | --- | --- | --- |
-| Ring, dropped | 18 exact, 4 refused, 14 lost | the same |
-| Tail, dropped | 3 exact, 3 refused | the same |
+| Ring, dropped | 18 exact, 6 refused, 12 lost | the same |
+| One copy of a tail, dropped | 12 exact | the same |
 | External data, dropped | 1 exact, 15 read errors | 1 exact, 10 read errors, **5 lost in the data-check window** |
 | Home, dropped | 4 exact, 2 stale homes | the same |
 | Summary, dropped | 2 exact, 1 stale | the same |
-| Any of these over the anchor | 7 refused, 60 damaged homes | the same |
+| Any of these over the anchor | 6 refused, 67 damaged homes | the same |
 
-- *Lost* means that acknowledged transactions are gone. For the ring this
-  is the Q6 limit. For external data it is the accepted window of the newest
-  `DATA_CHECK` transaction ([risks](format1.md#risks)), which is not a Q6
-  case. A data write that lands on a live descriptor is ring damage.
+- *Lost* means that acknowledged transactions are gone. For the ring this is
+  the accepted window: the lost transaction was the newest when power failed.
+  For external data it is the accepted window of the newest `DATA_CHECK`
+  transaction ([risks](format1.md#risks)), which is not a Q6 case. A data
+  write that lands on a live descriptor is ring damage.
 - *Refused* here is always a refusal of phase 1. The test checks that
   nothing was written or flushed and that no byte changed. A stop in phase 2
   is counted apart, and none occurs in this table.
 - *Stale home* means that a checkpointed home kept an older valid version.
-  Recovery never reads such homes. Only a check across blocks (META2c's
-  FSCK) can find it.
+  Recovery never reads such homes. Only a check across blocks can find it:
+  [FSCK](format2-fsck.md#stale-homes).
 - *Damaged home* means that the next read of that home fails its checks.
 - No ring or tail fault left a wrong home, unless the write itself landed
   on one.
 
-Bit flips, one per sector: an image of a followed transaction refuses. An
-image or descriptor of the newest transaction, or a middle descriptor,
-loses transactions (Q6). External data gives read errors, except in the
-newest `DATA_CHECK` transaction, which is discarded (the data-check
-window). Homes with a live image are
-repaired. A flipped newest tail was harmless here, only because the older
-floor record still led to the same history.
+Bit flips, one per sector: an image or the descriptor of a followed
+transaction refuses. An image or the descriptor of the newest transaction
+loses that transaction (the Q6 window). External data gives read errors,
+except in the newest `DATA_CHECK` transaction, which is discarded (the
+data-check window). Homes with a live image are repaired. A flipped tail block
+changes nothing.
 
-## Known limits
+## Journal damage
 
-[limits.rs](../platform/simulator/tests/format2/limits.rs) runs these with
-honest flushes and one write that is lost or reverted afterwards. The
-tests assert the observed outcome so that a change is noticed. They are
-counterexamples, never evidence of durability.
+[limits.rs](../platform/simulator/tests/format2/limits.rs) turns the
+counterexamples of the [search](q6-q7-outcome.md#evidence-before-the-change)
+into tests on the real engine. Flushes are honest. Afterwards one block
+becomes garbage or returns to its earlier content. Each case runs in both
+orders.
 
-| Case | Wanted | Observed |
+| Case | Result | Test |
 | --- | --- | --- |
-| Q6: newest descriptor missing | Transaction 3, or a refusal | **Lost, silently.** The scan reports an empty end |
-| Q6: newest image missing | Transaction 3, or a refusal | **Lost.** The discard report equals that of a torn commit |
-| Q6: middle descriptor missing | Transactions 3 and 4, or a refusal | **Both lost.** Transaction 4 is intact past the end |
-| Q6: latest tail lost after reuse | Transaction 3, or a refusal | Refusal for a future epoch. **Unavailable**, with the evidence kept |
-| Q7: the retiring tail reverts after its block was reused (`DATA_CHECK`) | Transaction 3 stays discarded | **Installed again.** The bytes equal an acknowledged transaction 3 |
-| Q7: the newest tail fails its check | The newest tail, or a refusal | The older tail, reported as a sole slot. One epoch is issued twice |
-| Q7: the stale slot reverts | The newest tail, which is intact | Refusal for contradictory tails |
+| Newest descriptor or any of its images, with one or two live transactions | That transaction is lost, and only that one: the accepted window. A lost descriptor leaves an empty end. A lost image is reported as a discard, as after a torn commit | `the_newest_transaction_has_a_window` |
+| The same under a durable floor record | Refused | `a_floor_record_closes_the_window` |
+| Descriptor of a followed transaction | Refused: gap evidence names the later one | `a_lost_middle_block_refuses` |
+| Image of a followed transaction | Refused | the same |
+| A newer descriptor at each of the 508 ring positions, across the wrap and inside a transaction that would be discarded | Refused. Older sequences and epochs there change nothing | `evidence_is_found_at_every_ring_position` |
+| Each of the four tail blocks, with zero to two live transactions | Exact state. A lost copy of the selected tail costs one write and one flush more | `any_one_tail_block_can_be_lost` |
+| Power cuts in the recovery that repairs a copy, 196 in each order | Exact state, and both copies are whole after the next recovery | `crashes_during_the_tail_repair` |
+| A discard, reuse of its data block, two interrupted recoveries with every outcome, then any one tail block lost: 544 faults | The discarded transaction never returns | `a_discarded_transaction_stays_away_after_five_crashes` |
+| Both copies of the newest tail, which is **outside the scope** | With a commit under that tail: refused for a future epoch. Without one: the older tail is selected in silence | `both_copies_lost_is_outside_the_scope` |
 
-**Three Q6 cases lose acknowledged data. The fourth does not.** The policy
-allows a specific refusal where safe recovery is impossible, and the
-future-epoch refusal is one: the older tail cannot prove what followed it.
-Keeping such a group available would be a stronger target, which nobody has
-decided. It would need evidence of the newest tail that the format does not
-keep. The policy stays unmet because of the first three.
+**The four former Q6 cases.** Three lost acknowledged transactions before. The
+lost middle descriptor now refuses. The lost newest descriptor and image are
+the accepted window. The lost tail now recovers instead of refusing. The Q7
+case that brought back a discarded transaction, and the refusal after a
+reverted stale slot, are gone.
 
-**Pairs that are not adjacent keep refusing.** If a stale floor slot
-reverts and the newer checkpoint survives, both slots are valid and
-contradict each other. This differs from an invalid slot beside a valid
-one, and from a sole tail, which are both accepted as a sole slot. Q7 stays
-open.
+**Do the tests need each part?** Every part was removed alone in a scratch
+copy, and the suite failed:
+
+| Removed or changed | Tests that fail |
+| --- | --- |
+| Gap evidence (G) | 12, first `limits::a_lost_middle_block_refuses` |
+| G in the blocks of a discarded transaction | `limits::evidence_is_found_at_every_ring_position` |
+| G in the last ring position | 7 |
+| G for later epochs | `limits::evidence_is_found_at_every_ring_position` |
+| G also refuses the newest examined sequence | 32, among them the crash matrix |
+| Second block of each publication (M) | 24 |
+| Selection looks at the primaries only (M) | 4 |
+| Tail repair (H) | 12, first `limits::a_discarded_transaction_stays_away_after_five_crashes` |
+| H without its flush | 12 |
+| H writes other fields than the selected tail | 9 |
+| Copies that differ are accepted | `replay::tail_states` |
+| `mkfs` writes one copy | 3, first `history::from_format_to_a_second_reopen` |
 
 ## Memory
 
-The six fixed pages are exactly the 24,576 bytes of the
-[Q8 bound](format1.md#recovery-bounds): three shared pages, two descriptor
-pages and one data page. The shared pages hold the two tails first, then up
-to 256 pending `DATA_CHECK` records of 48 bytes (12 KiB), and later the
-summary page, the tail page and one bit per summary entry. The pending records are therefore inside the bound.
+The six fixed pages are exactly the 24,576 bytes of the [Q8
+bound](format1.md#recovery-bounds): three shared pages, two descriptor pages
+and one data page. The first shared page takes the four tails one at a time.
+The shared pages then hold up to 256 pending `DATA_CHECK` records of 48 bytes
+(12 KiB), and later the summary page, the tail page and one bit per summary
+entry. The pending records are therefore inside the bound.
 
 | Case, `J = 512` | Charged bytes |
 | --- | ---: |
-| Limit for a group: bytes, and images | 2,121,792 and 507 |
+| Limit for a group: bytes, and images | 2,113,568 and 505 |
 | Recovery of 500 images: 2,048,000 image bytes, 8,000 in records, 128 in transactions | 2,080,704 |
 | Diagnostic of the same ring | 36,800 |
 | 510 damaged blocks with 11 images: 12,240 bytes of reports | 82,304 |
@@ -299,15 +318,15 @@ The charge counts live records at the sizes of the specification. A caller
 provisions tables, and cannot know before the scan what the ring holds. One
 [reservation](../core/src/format2/journal/storage.rs) (`Reservation`)
 depends on the ring length alone and holds every legal ring, without a retry
-or a second scan. With `R = J - 2` and `K = ceil(R / 251)`:
+or a second scan. With `R = J - 4` and `K = ceil(R / 251)`:
 
 | Part | Capacity | Bytes at `J = 512` |
 | --- | --- | ---: |
-| Image pages | `R - K` | 2,076,672 |
-| Record slots, 16 bytes each | `R` | 8,160 |
-| Damage records, 24 bytes each | `R` | 12,240 |
+| Image pages | `R - K` | 2,068,480 |
+| Record slots, 16 bytes each | `R` | 8,128 |
+| Damage records, 24 bytes each | `J - 2` | 12,240 |
 | Fixed pages | 6 | 24,576 |
-| Total | `4136 R - 4096 K + 24,576` | 2,121,648 |
+| Total | `4112 R - 4096 K + 24 (J - 2) + 24,576` | 2,113,424 |
 
 Every image and every descriptor takes one ring position, so `I + T <= R`,
 and both kinds of record share the slots. Images fill the table from the
@@ -317,10 +336,10 @@ before it stages any of them. The lookahead stays in its descriptor page
 until it is judged itself.
 
 - *Image slot:* home, checksum, kind and the superseded mark.
-- *Transaction slot:* the descriptor's checksum and five 16-bit fields:
-  first image, images, data count, first damage record and damage records.
-  Every value fits, because `R` is at most 65,534. A larger one is an error
-  and is never cut off.
+- *Transaction slot:* the descriptor's checksum and five 16-bit fields: first
+  image, images, data count, first damage record and damage records. Every
+  value fits, because `R` is at most 65,532 and a ring has at most 65,534
+  damage records. A larger one is an error and is never cut off.
 - *Derived:* transaction `q`, counted from 0, has sequence `c + q + 1` and
   its descriptor at ring index `ring_index(tail.next) + q + first_image`,
   modulo `R`. `Classification::transaction` returns the full record.
@@ -329,9 +348,9 @@ until it is judged itself.
 
 | `J` | Measured backing | Below the Q8 limit, `48 K` |
 | ---: | ---: | ---: |
-| 512 | 2,121,648 | 144 |
-| 1,024 | 4,231,088 | 240 |
-| 65,536 | 270,000,048 | 12,576 |
+| 512 | 2,113,424 | 144 |
+| 1,024 | 4,222,864 | 240 |
+| 65,536 | 269,991,824 | 12,576 |
 
 The backing is the real capacity of the test's vectors. The formula itself
 was evaluated for all 65,025 journal lengths. The same reservation at
@@ -339,12 +358,12 @@ was evaluated for all 65,025 journal lengths. The same reservation at
 
 | Ring | Logical charge | Backing |
 | --- | ---: | ---: |
-| 507 images in 3 transactions | 2,109,552 | 2,121,648 |
-| 255 images in 255 transactions | 1,089,456 | 2,121,648 |
-| 11 images in 4 transactions, 510 damaged blocks | 82,304 | 2,121,648 |
-| 507 images in 3 transactions, 93 damaged blocks | 2,111,784 | 2,121,648 |
-| The same with 94 | 2,111,808 | 2,121,648 |
-| The same with 510 | 2,121,792 | 2,121,648 |
+| 505 images in 3 transactions | 2,101,328 | 2,113,424 |
+| 254 images in 254 transactions | 1,085,280 | 2,113,424 |
+| 11 images in 4 transactions, 510 damaged blocks | 82,304 | 2,113,424 |
+| 505 images in 3 transactions, 93 damaged blocks | 2,103,560 | 2,113,424 |
+| The same with 94 | 2,103,584 | 2,113,424 |
+| The same with 510 | 2,113,568 | 2,113,424 |
 
 - The logical charge did not change: `4112 I + 64 T + 24 D + 24,576`. It
   still counts 64 bytes for a transaction, so the last ring charges exactly
@@ -357,19 +376,19 @@ was evaluated for all 65,025 journal lengths. The same reservation at
   add 8 bytes of pointer each. That and the allocator's own overhead are
   outside these numbers.
 
-**The gap before.** Separate tables needed a choice. Of the two splits shown
-earlier, the one for any ring stopped at damage report 94, and the one for
-any damage had 505 image records for 507 images. The last ring above is
-inside the logical limit, yet fitted neither. The refusal was typed and kept
-the journal. Commit `419ba7b` keeps the test of it.
+**The gap before**, with the ring of 510. Separate tables needed a choice. Of
+the two splits shown earlier, the one for any ring stopped at damage report
+94, and the one for any damage had 505 image records for 507 images. The last
+ring above is inside the logical limit, yet fitted neither. The refusal was
+typed and kept the journal. Commit `419ba7b` keeps the test of it.
 
 **The mixed ring** is a resource stress case, far outside the single-fault
 guarantee. Two `DATA_CHECK` transactions write 256 and 254 blocks and a
 metadata-only one follows. Fixture images in free space pad them to 250, 250
-and 7. All external data is damaged after the last commit is durable. The
-scan reads 510 ring blocks, 510 data blocks and 2 tails, and no end probe.
-Phase 2 reads one summary home and nothing of the ring. It installs 507
-homes in ring order. All 510 blocks are reported and fail their reads.
+and 5. All external data is damaged after the last commit is durable. The scan
+reads 508 ring blocks, 510 data blocks and 4 tails. Phase 2 reads one summary
+home and nothing of the ring. It installs 505 homes in ring order. All 510
+blocks are reported and fail their reads.
 
 ## Costs
 
@@ -387,13 +406,22 @@ Reported apart from commits:
 
 | Operation | Writes | Reads | Flushes |
 | --- | --- | --- | ---: |
-| Checkpoint of 11 commits | 1 floor, 4 homes, 1 summary, 1 tail | 1 summary | 3 |
+| Checkpoint of 11 commits | 2 floor, 4 homes, 1 summary, 2 tail | 1 summary | 3 |
 | `syncfs` and unmount | one checkpoint each, nothing if the ring is empty | the same | 3 or 0 |
 | Recovery with an installation | floor, each image, summaries, tail | phase 1 plus the summaries | 4 |
 | Recovery with a durable floor | without the floor | the same | 3 |
-| Recovery with nothing to install | 1 tail | phase 1 | 2 |
+| Recovery with nothing to install | 2 tail | phase 1 | 2 |
+| Any recovery that finds one copy of the selected tail lost | 1 more | the same | 1 more |
 
 `syncfs` is the engine's cost only. No mount path exists.
+
+**Change on 2026-12-25.** Commits write and flush what they did before. A
+checkpoint and an installing recovery write 8 KiB more, and an empty recovery
+4 KiB more, because each tail has two copies. The flushes stay the same unless
+a copy needs the repair. Phase 1 reads four tails instead of two and always the
+whole ring: 508 blocks at `J = 512` and 1,020 at the default 1,024. Before, an
+idle group took one ring read. The most that a volume can ask for stays 65,536
+ring blocks.
 
 ### Summary reads
 
@@ -425,7 +453,7 @@ changed.
 | --- | --- | --- |
 | `recover` ignored unsupported read-only features | Empty ring: 3 writes and flushes, and an admission. One live transaction: 11 | `ReadOnly` with the mask, zero operations |
 | A bad root time was found while formatting | Fresh claim spent and blocks 2 to 516 written before block 517 failed | `Config` error, empty trace, claim unspent |
-| An overlapping successor was judged after its charge | Same bytes: 508 of 507 pages for recovery, a discard for diagnostics | `RingOverlap` for both: 9 required, 8 remaining |
+| An overlapping successor was judged after its charge | Same bytes: 508 of 507 pages for recovery, a discard for diagnostics | `RingOverlap` for both: 9 required, 8 remaining, in the ring of that time |
 | A summary rebuild read every bitmap home and sealed the page for each entry | 1,008 reads for 250 bitmap images | 758 reads, sealed once |
 
 The scan for summary pages also walked the image list once for every page
@@ -443,16 +471,16 @@ The second review found two more:
   [reservation](#fixed-reservation) now does.
 
 The owner confirmed two rules on 2026-12-22 for provisional format 2, as
-reviewed at `6ebd213`. The third point stays open.
+reviewed at `6ebd213`. The decision of 2026-12-25 settles the third.
 
 1. **The [overlap rule](format1.md#descriptor-past-the-free-ring)**,
    confirmed. The specification did not name this case. The text now defines
    the offset `U` that the rule uses.
 2. **The [summary read count](format1.md#recovery-bounds)**, confirmed. The
    old text left out the rebuild.
-3. **Open: a dropped floor record** followed by the checkpoint tail refuses,
-   although the newest tail is intact. This is the strict pair rule, kept
-   as it is and part of Q7.
+3. **A dropped floor record** followed by the checkpoint tail refused,
+   although the newest tail is intact. Its second copy now satisfies the pair
+   rule, and a copy older than `k - 1` is ignored.
 
 ### Damaged bitmap during a rebuild
 
@@ -461,7 +489,7 @@ torn and the second bitmap home, block 516, is damaged:
 
 ```text
 flush                          fence
-write 4, flush                 floor record 2
+write 4, 514, flush            floor record 2, both copies
 write 2, 515, 518, 519         homes, not flushed
 read 517                       summary home, torn
 read 516                       fails its check: stop
@@ -492,7 +520,7 @@ inputs reach that branch 8 times. CI runs 4,096 inputs with seed 13.
 [META2c.3](format2-mappings.md) real file data in both commit orders.
 [META2c.1](format2-trees.md) adds tree walks and allocation. It also lets a
 metadata error found by a reader stop the writer, which `is_stopped` now
-reports. The rest of META2c: FSCK across blocks, the Linux mount, and the crash
-matrix with transactions from real tree code. INTEGRITY1: timing and the
-default. Before the freeze: a Q6 mechanism and a Q7 policy. A committed
-golden image of a whole volume also stays open.
+reports. [META2c.5](format2-fsck.md) checks across blocks. The rest of META2c:
+the Linux mount, and the crash matrix with transactions from real tree code.
+INTEGRITY1: timing and the default. The [freeze
+conditions](format1.md#implementation-plan) list what remains.

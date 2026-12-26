@@ -9,7 +9,7 @@
 use crate::{
     fixture::{Op, Txn, Volume, content},
     rig::{
-        commit, diagnose, formatted, peek, poke, reader, refusal, reopen, reseal, selected,
+        both, commit, diagnose, formatted, peek, poke, reader, refusal, reopen, reseal, selected,
         session, sole_tail, store,
     },
 };
@@ -162,8 +162,16 @@ fn expected_position_table() {
     let at = live.at[1];
     let good = peek(&live.image, at);
     let put = |block| store(&live.image, &[(at, block)]);
+    // Without the third transaction the scan ends at that position. Behind it,
+    // the third one is evidence, whatever the end looks like.
     let stop = |image: &Image| {
-        let r = accepted(image, &live, 1);
+        assert!(matches!(
+            refusal(image, &live.ctx),
+            Refusal::GapEvidence { position, sequence: 5, examined: 3, .. }
+                if position == live.at[2]
+        ));
+        let alone = store(image, &[(live.at[2], [0; 4096])]);
+        let r = accepted(&alone, &live, 1);
         assert_eq!(r.classification.discarded, None);
         let stop = r.classification.stop;
         assert_eq!((stop.position, stop.sequence), (at, 4));
@@ -184,8 +192,6 @@ fn expected_position_table() {
     assert_eq!(stop(&put(earlier)), End::Retired { epoch: 0 });
     let lap = redo(&good, &live, |h, _| h.sequence = 2);
     assert_eq!(stop(&put(lap)), End::EarlierLap { sequence: 2 });
-    let larger = redo(&good, &live, |h, _| h.sequence = 9);
-    assert_eq!(stop(&put(larger)), End::LargerSequence { sequence: 9 });
 
     // Typed refusals never become an end or a gap.
     let typed = |block| match refusal(&put(block), &live.ctx) {
@@ -200,6 +206,8 @@ fn expected_position_table() {
     assert!(matches!(typed(future), Bad::FutureEpoch { .. }));
     let conflict = redo(&good, &live, |h, _| h.chain ^= 1);
     assert!(matches!(typed(conflict), Bad::ChainConflict { .. }));
+    let larger = redo(&good, &live, |h, _| h.sequence = 9);
+    assert!(matches!(typed(larger), Bad::LargerSequence { .. }));
     // An invalid body outranks an earlier epoch, a sequence and a chain.
     let mut body = redo(&good, &live, |h, _| {
         h.epoch -= 1;
@@ -288,7 +296,7 @@ fn data_reads(image: &Image, ctx: &Context) -> usize {
         .count()
 }
 
-/// A ring whose counts sum above R. The writer cannot produce it, so the
+/// A ring whose counts sum above J - 2. The writer cannot produce it, so the
 /// second descriptor's count is raised by hand.
 #[test]
 fn cumulative_data_count() {
@@ -331,13 +339,13 @@ fn cumulative_data_count() {
     assert_eq!(data_reads(&image, &ctx), 256);
 }
 
-/// A sealed successor with more images than free ring positions, after 253
+/// A sealed successor with more images than free ring positions, after 252
 /// small transactions. It refuses and is never a discard.
 #[test]
 fn a_descriptor_cannot_overlap_the_live_ring() {
     let (image, ctx, mut v) = formatted(CommitOrder::TwoFlush, 64);
     let first = v.apply(&[Op::Create("a")]);
-    let touches: Vec<_> = (0..251).map(|_| v.apply(&[Op::Touch("a")])).collect();
+    let touches: Vec<_> = (0..250).map(|_| v.apply(&[Op::Touch("a")])).collect();
     let last = v.clone().apply(&[Op::Touch("a")]);
     let large = v.apply(&[Op::Create("b")]);
     assert_eq!(large.images.len(), 3);
@@ -354,7 +362,7 @@ fn a_descriptor_cannot_overlap_the_live_ring() {
         at
     });
     // Two ring blocks follow the descriptor, for three images.
-    assert_eq!(at + 3, ctx.group.ring_start() + 510);
+    assert_eq!(at + 3, ctx.group.ring_start() + 508);
     let descriptor = redo_in(&peek(&image, at), &ctx, |_, entries| {
         *entries = large
             .images
@@ -376,7 +384,7 @@ fn a_descriptor_cannot_overlap_the_live_ring() {
     );
     let overlap = Refusal::RingOverlap {
         position: at,
-        sequence: 254,
+        sequence: 253,
         required: 4,
         remaining: 3,
     };
@@ -407,7 +415,15 @@ fn tail_states() {
         reseal(&mut block);
         block
     };
-    let put = |blocks: &[(u64, Block)]| store(&live.image, blocks);
+    // Each block stands for both of its copies.
+    let put = |blocks: &[(u64, Block)]| {
+        let slot = |at| if at == a { TailSlot::A } else { TailSlot::B };
+        let all: Vec<_> = blocks
+            .iter()
+            .flat_map(|(at, block)| both(ctx, slot(*at), *block))
+            .collect();
+        store(&live.image, &all)
+    };
     let zero = [0; 4096];
     assert_eq!(
         refusal(&put(&[(a, zero), (b, zero)]), ctx),
@@ -453,7 +469,6 @@ fn tail_states() {
             ..floor
         },
         Tail { k: 5, ..floor },
-        Tail { k: 1, ..floor },
     ] {
         let image = put(&[(b, encode(stale))]);
         assert!(matches!(
@@ -465,21 +480,47 @@ fn tail_states() {
     // One valid slot recovers and stays distinguishable from a pair.
     let sole = put(&[(b, [9; 4096])]);
     let r = accepted(&sole, &live, 3);
-    match r.classification.tails {
-        TailSelection::Sole {
-            other: SlotState::Invalid(_),
-            ..
-        } => {}
-        other => panic!("{other:?}"),
-    }
-    let r = accepted(&sole_tail(&live.image, ctx, &tail), &live, 3);
     assert!(matches!(
-        r.classification.tails,
-        TailSelection::Sole {
-            other: SlotState::Blank,
-            ..
-        }
+        r.classification.tails.selection,
+        TailSelection::Sole { .. }
     ));
+    for slot in TailSlot::B.copies() {
+        assert!(matches!(
+            r.classification.tails.slot(slot),
+            SlotState::Invalid(_)
+        ));
+    }
+    // So does a copy of `k - 2`, which no rule compares.
+    let old = put(&[(b, encode(Tail { k: 1, ..older }))]);
+    let r = accepted(&old, &live, 3);
+    assert!(matches!(
+        r.classification.tails.selection,
+        TailSelection::Sole { .. }
+    ));
+    let r = accepted(&sole_tail(&live.image, ctx, &tail), &live, 3);
+    for slot in TailSlot::B.copies() {
+        assert_eq!(r.classification.tails.slot(slot), &SlotState::Blank);
+    }
+
+    // Copies that differ refuse, for the newest publication and the one
+    // before it.
+    for (tail, k) in [
+        (Tail { epoch: 9, ..tail }, 4),
+        (Tail { floor: 1, ..floor }, 3),
+    ] {
+        let mut block = [0; 4096];
+        let mirror = tail.slot().copies()[1];
+        let tail = Tail {
+            floor: if k == 3 { 7 } else { 0 },
+            ..tail
+        };
+        tail.encode_at(mirror, ctx, &mut block).unwrap();
+        let image = store(&live.image, &[(ctx.group.tail_address(mirror), block)]);
+        assert!(matches!(
+            refusal(&image, ctx),
+            Refusal::TailCopies { k: found, .. } if found == k
+        ));
+    }
 }
 
 /// The inline and the extent path of a data-check transaction, with inode

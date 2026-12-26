@@ -367,9 +367,6 @@ pub enum End {
     /// A valid current-epoch descriptor with a smaller sequence: an earlier
     /// lap.
     EarlierLap { sequence: u64 },
-    /// A valid current-epoch descriptor with a larger sequence. Never seen
-    /// without a fault in a metadata-only journal; evidence of a lost tail.
-    LargerSequence { sequence: u64 },
 }
 
 /// The block at the expected position.
@@ -413,6 +410,40 @@ pub enum Refusal {
         expected: u32,
         stored: u32,
     },
+    /// A valid current-epoch descriptor with a larger sequence. The writer
+    /// never leaves one here, so a tail or a transaction is lost.
+    LargerSequence {
+        position: u64,
+        expected: u64,
+        actual: u64,
+    },
+}
+
+/// Gap evidence: whether the block at `position`, which no accepted
+/// transaction owns, is a valid descriptor of a later epoch, or of the
+/// selected `epoch` with a sequence above `examined`, the newest one that the
+/// scan judged. Returns its epoch and sequence.
+///
+/// The writer issues a transaction only after the flush of the one before, and
+/// a tail before the epoch that it starts. So an honest crash leaves none.
+/// Such a block is a reason to refuse and never one to replay.
+pub fn gap_evidence(
+    block: &Block,
+    position: u64,
+    epoch: u64,
+    examined: u64,
+    context: &Context,
+) -> Option<(u64, u64)> {
+    // Most blocks here are images or zero. No other magic can pass the checks.
+    if block[..8] != Magic::Descriptor.bytes() {
+        return None;
+    }
+    let any = Generation::AtMost(u64::MAX);
+    let header = Descriptor::decode(block, position, any, context)
+        .ok()?
+        .header;
+    let newer = header.epoch > epoch || header.epoch == epoch && header.sequence > examined;
+    newer.then_some((header.epoch, header.sequence))
 }
 
 /// Classify the block read at `expected.position`: the position itself, a
@@ -460,9 +491,11 @@ pub fn classify<'a>(
         }));
     }
     if h.sequence > expected.sequence {
-        return Ok(Successor::End(End::LargerSequence {
-            sequence: h.sequence,
-        }));
+        return Err(Refusal::LargerSequence {
+            position: expected.position,
+            expected: expected.sequence,
+            actual: h.sequence,
+        });
     }
     if h.chain != expected.chain {
         return Err(Refusal::ChainConflict {
@@ -488,7 +521,7 @@ impl DataBudget {
     pub const fn new(context: &Context) -> Self {
         Self {
             used: 0,
-            limit: context.group.ring_len(),
+            limit: context.group.data_cap(),
         }
     }
 

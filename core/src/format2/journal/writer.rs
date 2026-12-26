@@ -546,7 +546,7 @@ impl<'a, 's, P: Pages + ?Sized> GroupWriter<'a, 's, P> {
         if self.used + 1 + t.images.len() as u64 > ring {
             return Err(Required(Trigger::RingSpace));
         }
-        if data_check && self.data_count + t.data.len() as u64 > ring {
+        if data_check && self.data_count + t.data.len() as u64 > self.context.group.data_cap() {
             return Err(Required(Trigger::DataCount));
         }
         let held = &self.held[..self.held_count];

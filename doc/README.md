@@ -96,28 +96,27 @@ the surviving bytes. A second root reports the shared failure. A combined
 sparse schedule checks dirty mappings, truncation, regrowth and refused
 hole punches against a byte oracle across remount. No production code changed.
 
-[AFS-FORMAT1](format1.md) designs format 2, the candidate for a format
-freeze. Metadata moves into on-disk trees loaded on demand. File data
-leaves the journal and gains a digest per 4 KiB block. Inodes store POSIX
-attributes. The design lists byte layouts, limits, crash states,
-migration and pre-registered performance guardrails. It changes no code
-or image. The owner recorded its [decisions](format1.md#decisions) on
-2026-12-18. On 2026-12-21 the owner accepted the
-[checksum coverage](format1.md#checksum-coverage) correction, with its
-[reference vectors](format1-crc.md), and
-[amendment A1](format1.md#a1-review-follow-up): XXH64 data digests,
-refusal of chain conflicts, an epoch that retires discarded history and an
-install floor that covers installation
-([A1 decisions](format1.md#a1-decisions)). A
-[restart model](format1-model.md) checks the restart rules. The format
-freezes only when the first codecs and golden vectors confirm the layout, a
-reviewed mechanism meets the policy for journal damage after
-acknowledgement (Q6), and a tail-fallback policy (Q7) is documented with
-restart evidence. The PR #40 review corrections make the install floor
-authoritative through one decision table, tighten the two-slot checks,
-bound recovery memory and reads, and qualify hybrid-image claims. Q8,
-retaining or rereading images during recovery, was decided on 2026-12-21:
-retention, one group at a time, with a typed resource error and no fallback.
+[AFS-FORMAT1](format1.md) designs format 2, the candidate for a format freeze.
+Metadata moves into on-disk trees loaded on demand. File data leaves the
+journal and gains a digest per 4 KiB block. Inodes store POSIX attributes. The
+design lists byte layouts, limits, crash states, migration and pre-registered
+performance guardrails. It changes no code or image. The owner recorded its
+[decisions](format1.md#decisions) on 2026-12-18. On 2026-12-21 the owner
+accepted the [checksum coverage](format1.md#checksum-coverage) correction,
+with its [reference vectors](format1-crc.md), and [amendment
+A1](format1.md#a1-review-follow-up): XXH64 data digests, refusal of chain
+conflicts, an epoch that retires discarded history and an install floor that
+covers installation ([A1 decisions](format1.md#a1-decisions)). A [restart
+model](format1-model.md) checks the restart rules. The owner decided the
+policy for journal damage (Q6) and the tail fallback (Q7) on 2026-12-25: two
+copies of every tail, a repair of a lost copy and a refusal on evidence of a
+gap ([record](q6-q7-outcome.md)). The format is still provisional. The [freeze
+conditions](format1.md#implementation-plan) list what remains. The PR #40
+review corrections make the install floor authoritative through one decision
+table, tighten the two-slot checks, bound recovery memory and reads, and
+qualify hybrid-image claims. Q8, retaining or rereading images during
+recovery, was decided on 2026-12-21: retention, one group at a time, with a
+typed resource error and no fallback.
 
 [AFS-FSTESTS1](fstests1.md) runs the 801 generic tests in fstests' `auto`
 group against the FUSE mount, with an ext4 control on loop devices. 80
@@ -157,22 +156,23 @@ shutdown identifies the journal phase and warns about ambiguous commits.
 [HARDEN1](hardening.md) covers image admission and partial persistence.
 
 The [mainline track](roadmap.md#mainline-track) has its [fstests
-baseline](fstests1.md). The FORMAT1 implementation stages have begun:
-META2a's [provisional codecs](format2-codecs.md) encode and decode format 2
-blocks, and META2b adds a [formatter and journal 5](format2-journal.md) in
-the simulator. META2c.1 adds [tree traversal and group
-allocation](format2-trees.md), META2c.2 [inode and directory
-trees](format2-namespace.md) that grow and shrink, META2c.3 [file
-contents and mappings](format2-mappings.md), and META2c.4 [orphans, long
-truncates and reclamation](format2-orphans.md). Nothing mounts format 2, and known
-journal damage cases stay open. The owner accepted the
-[checksum coverage](format1.md#checksum-coverage) correction and
-[amendment A1](format1.md#a1-review-follow-up) before this stage began.
-The [production roadmap](roadmap.md#production-roadmap)
-separates the disposable USB trial from long-duration and physical
-power-loss qualification.
-See the [work checklist](TODO.md) for milestone scopes and the
-[production readiness checklist](production-readiness.md) for open gates.
+baseline](fstests1.md). The FORMAT1 implementation stages have begun: META2a's
+[provisional codecs](format2-codecs.md) encode and decode format 2 blocks, and
+META2b adds a [formatter and journal 5](format2-journal.md) in the simulator.
+META2c.1 adds [tree traversal and group allocation](format2-trees.md),
+META2c.2 [inode and directory trees](format2-namespace.md) that grow and
+shrink, META2c.3 [file contents and mappings](format2-mappings.md), and
+META2c.4 [orphans, long truncates and reclamation](format2-orphans.md).
+META2c.5 [checks whole volumes](format2-fsck.md) offline, from the same
+commands as the older formats, and stores ten golden images. Nothing mounts
+format 2, and the newest acknowledged transaction can be lost to [journal
+damage](q6-q7-outcome.md#policy). The owner accepted the [checksum
+coverage](format1.md#checksum-coverage) correction and [amendment
+A1](format1.md#a1-review-follow-up) before this stage began. The [production
+roadmap](roadmap.md#production-roadmap) separates the disposable USB trial
+from long-duration and physical power-loss qualification. See the [work
+checklist](TODO.md) for milestone scopes and the [production readiness
+checklist](production-readiness.md) for open gates.
 
 ## Licensing and contributions
 
@@ -218,10 +218,9 @@ cargo test --workspace
 - [Volume format and crash model](v0.md) specifies the byte layout,
   selection rules, durability assumptions and expected failure outcomes.
 - [Format 2 design](format1.md) proposes the next on-disk layout: dynamic
-  metadata, data outside the journal, data digests, POSIX attributes,
-  feature flags and migration. Its decisions are recorded. It freezes
-  after the first codecs and golden vectors, a reviewed Q6 mechanism and a
-  tail-fallback policy.
+  metadata, data outside the journal, data digests, POSIX attributes, feature
+  flags and migration. Its decisions are recorded. It is provisional until its
+  [freeze conditions](format1.md#implementation-plan) hold.
 - [Format 2 checksum coverage vectors](format1-crc.md) give fixtures,
   reference values and negative cases for the accepted coverage correction,
   the XXH64 digest vectors of amendment A1, and the epoch and install floor
@@ -232,7 +231,7 @@ cargo test --workspace
   mount nothing and freeze nothing.
 - [Format 2 mkfs and journal 5](format2-journal.md) record META2b: the
   formatter, writer, checkpoint and recovery, their test coverage, costs,
-  memory, known Q6 and Q7 limits and findings for review.
+  memory, the behavior after journal damage and findings for review.
 - [Format 2 tree traversal and allocation](format2-trees.md) records
   META2c.1: the coherent view, the walks, the allocator's rules, their
   tests, costs and limits, and the open points for review.
@@ -245,10 +244,16 @@ cargo test --workspace
 - [Format 2 orphans](format2-orphans.md) record META2c.4: the states of an
   unlinked or shortened file, open references, long truncates, the reclaimer,
   their budgets, near-full groups, tests, costs and the points for review.
+- [Format 2 FSCK](format2-fsck.md) records META2c.5: the rules of the offline
+  checker with a test for each, its memory, the summary repair, the golden
+  images and the stack ceilings.
 - [Format 2 restart model](format1-model.md) gives the assumptions,
   transitions, results and counterexamples of the small state model behind
   the replay rules of amendment A1, and its extension to the decided rules
   with tail faults.
+- [Q6 and Q7: decision and evidence](q6-q7-outcome.md) records the owner's
+  policy for journal damage, the chosen mechanism and the searches that
+  support it. The next two papers led to it.
 - [Q6 feasibility across interrupted recoveries](q6-feasibility.md)
   analyses whether ordinary journal blocks can meet the accepted policy
   across unbounded interrupted recoveries, and the premises that decide it.
@@ -280,7 +285,10 @@ Then it runs two balanced smoke pairs and checks their pair coverage.
 It checks the syntax and source headers of the [fstests harness](fstests1.md#harness-design),
 which needs root and does not run in CI. It compares every block the
 [format 2 codec](format2-codecs.md) tests write with an
-[independent Python encoder](../tools/format2_vectors.py).
+[independent Python encoder](../tools/format2_vectors.py). It unpacks the
+[golden images](format2-fsck.md#golden-images) with [another
+script](../tools/format2_golden.py), and fails if the measured
+[stacks of format 2](format2-fsck.md#stack-ceilings) grow.
 These checks run on pull requests and pushes to main.
 
 ```sh
@@ -308,7 +316,7 @@ keeps nightly instrumentation separate.
 | --- | --- | --- |
 | `core/` | device, checksum, header, volume, allocator, btree, inode, directory, file extents, transaction, journal, recovery, header repair, file operations, paged catalog, incremental updates, shared positional reads, storage groups, offline diagnosis and repair; [provisional format 2 codecs](format2-codecs.md) | [format 2](format1.md): dynamic metadata, data digests, POSIX attributes; later snapshots |
 | `platform/` | simulator, Linux file images, FUSE read workers, parallel group writers, [performance experiments](../platform/linux/examples/perf/main.rs), [read handoff comparison](../platform/linux/examples/read1/main.rs) | yarm |
-| `fuzz/` | header, compact and paged catalogs, recovery, incremental publication, grouped repair, format 2 codecs, tree walks and names | broader metadata graphs |
+| `fuzz/` | header, compact and paged catalogs, recovery, incremental publication, grouped repair, format 2 codecs, tree walks, names, files, orphans and whole-volume checks | broader metadata graphs |
 | Management | [Unified image CLI](../platform/linux/src/cli.rs), `astrafs-linux` compatibility and [Linux helpers](management.md#compatibility-gate) | device and boot qualification |
 | `tests/` | File, metadata, tree, allocator, crash, corruption, group isolation and concurrent reader and writer tests | sustained pressure and cancellation |
 

@@ -477,6 +477,21 @@ pub enum CopiesError {
     Contradictory { offset: u16 },
 }
 
+/// Whether the header blocks belong to format 2 and not to an older version.
+/// Only the magic, the version and the checksum are judged. A copy with a good
+/// checksum decides. Without one, any copy that names version 2 does.
+pub fn is_format2(copies: &[Block; 2]) -> bool {
+    let named = |b: &&Block| b[..8] == MAGIC;
+    let ours = |b: &Block| u32_at(b, 8) == Some(VERSION);
+    let sealed = |b: &&Block| u32_at(*b, CRC) == Some(crc32c(&b[..CRC]));
+    let mut good = copies.iter().filter(named).filter(sealed).peekable();
+    if good.peek().is_some() {
+        good.any(ours)
+    } else {
+        copies.iter().filter(named).any(ours)
+    }
+}
+
 /// Compare the two copies of a header, already read from blocks 0 and 1.
 /// Pure: the caller does the reads, and this function only judges bytes.
 pub fn select_copies(

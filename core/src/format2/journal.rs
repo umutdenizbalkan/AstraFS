@@ -10,8 +10,8 @@
 //! images that the caller built. It knows no tree algorithm, no name and no
 //! allocator; those belong to META2c. Hybrid data images stay disabled.
 //!
-//! The engine does not meet the Q6 policy and decides nothing about Q7:
-//! `doc/format2-journal.md` records what each known case does.
+//! `doc/format2-journal.md` records what the engine promises after one fault
+//! (Q6 and Q7) and the window that stays open for the newest transaction.
 
 pub mod descriptor;
 pub mod image;

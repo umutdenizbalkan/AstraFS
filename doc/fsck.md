@@ -5,6 +5,11 @@ checks the filesystem that would be visible after recovery. **The image
 stays unchanged, even when the journal needs replay.** No FUSE mount,
 device node or elevated privileges are required.
 
+This page describes the formats that `mkfs` writes. The provisional format 2
+has a [checker of its own](format2-fsck.md), with the same commands and exit
+codes. The header of the image selects it. It alone accepts `--data`, which
+compares file digests.
+
 ## Try it
 
 From the repository root on Linux with procfs and stable Rust, create

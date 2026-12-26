@@ -54,9 +54,9 @@ enum Outcome {
 fn table(failure: Failure, covered: bool, followed: bool) -> Outcome {
     match (failure, covered, followed) {
         (Failure::None, _, _) => Outcome::Accept,
-        (Failure::Missing, true, _) => Outcome::RefuseGap,
-        // A block past the gap is not a successor.
-        (Failure::Missing, false, _) => Outcome::End,
+        // The floor or an intact transaction past the gap proves the loss.
+        (Failure::Missing, true, _) | (Failure::Missing, _, true) => Outcome::RefuseGap,
+        (Failure::Missing, false, false) => Outcome::End,
         (Failure::Image, true, _) => Outcome::RefuseCovered,
         (Failure::Image, false, true) => Outcome::RefuseFollowed,
         (Failure::Image, false, false) => Outcome::Discard,
@@ -96,7 +96,13 @@ fn judge(case: &Case<'_>, failure: Failure, bad: Option<u64>, at: u64) -> Outcom
                 }
                 Refusal::FollowedImage { sequence: 3, .. } => Outcome::RefuseFollowed,
                 Refusal::CoveredGap { stop, .. } => {
+                    assert!(case.covered);
                     assert_eq!((stop.position, stop.sequence), (at, 3));
+                    Outcome::RefuseGap
+                }
+                Refusal::GapEvidence { sequence, stop, .. } => {
+                    assert!(!case.covered);
+                    assert_eq!((stop.position, stop.sequence, sequence), (at, 3, 4));
                     Outcome::RefuseGap
                 }
                 other => panic!("{other:?}"),

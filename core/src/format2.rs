@@ -43,6 +43,7 @@ pub mod envelope;
 pub mod error;
 pub mod files;
 pub mod free;
+pub mod fsck;
 pub mod header;
 pub mod inode;
 pub mod journal;

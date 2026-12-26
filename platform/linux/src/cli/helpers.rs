@@ -6,9 +6,10 @@ use super::{
     Command, Layout,
     report::{self, Diagnosis},
 };
-use crate::{FsckError, ReadOnlyImage, Workspace, checked_image};
+use crate::{FsckError, ReadOnlyImage, Workspace, checked_image, format2};
 use astrafs_core::{
     Block, ReadBlocks,
+    format2::fsck::Options,
     journal::{CheckFailure, CheckReport},
 };
 use nix::sys::{
@@ -169,21 +170,31 @@ impl ReadBlocks for Scan<'_> {
     }
 }
 
-type Reports = Result<Vec<CheckReport>, FsckError>;
+/// The result for the version of the image.
+enum Reports {
+    Legacy(Result<Vec<CheckReport>, FsckError>),
+    Format2(Box<Result<format2::Checked, format2::CheckError>>),
+}
 
 fn scan(path: &Path, signals: &SignalFd) -> io::Result<Option<Reports>> {
     let image = match checked_image(path) {
         Ok(image) => image,
-        Err(err) => return Ok(Some(Err(err))),
+        Err(err) => return Ok(Some(Reports::Legacy(Err(err)))),
     };
     let mut scan = Scan {
         image,
         signals,
         cancelled: false,
     };
-    let result = Workspace::default()
-        .fsck_volume(&mut scan)
-        .map_err(FsckError::Check);
+    let result = match format2::detect(&mut scan) {
+        Err(e) => Reports::Legacy(Err(FsckError::Open(e))),
+        Ok(true) => Reports::Format2(Box::new(format2::check_on(&mut scan, Options::default()))),
+        Ok(false) => Reports::Legacy(
+            Workspace::default()
+                .fsck_volume(&mut scan)
+                .map_err(FsckError::Check),
+        ),
+    };
     if scan.cancelled || signals.read_signal()?.is_some() {
         return Ok(None);
     }
@@ -222,7 +233,11 @@ fn check(args: &[OsString]) -> io::Result<u8> {
         writeln!(io::stderr(), "status=cancelled")?;
         return Ok(CANCELLED);
     };
-    report::render(result).map(linux_status)
+    match result {
+        Reports::Legacy(result) => report::render(result),
+        Reports::Format2(result) => super::format2::render(*result),
+    }
+    .map(linux_status)
 }
 
 /// Entry point for the single-threaded fsck.astrafs executable.

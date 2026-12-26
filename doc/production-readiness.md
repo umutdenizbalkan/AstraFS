@@ -20,27 +20,28 @@ track](roadmap.md#mainline-track) adds the [kernel entry gates](#mainline-entry)
   limits](harden5.md#recovery-admission). Extend testing beyond these
   fixtures and address concurrent backing changes before marking this complete.
 - [ ] Bound the parsing of every new on-disk structure. Each structure in
-  [format 2](format1.md#untrusted-images) needs its listed decoder checks,
-  a fuzz target, golden images and FSCK cases before an image in that
-  format is accepted from untrusted media. Corrupt input must return an
-  error without a panic, a hang, unbounded allocation or out-of-bounds
-  access. Probe must refuse `J * N` above 65,536 before replay
-  ([recovery bounds](format1.md#recovery-bounds)), and unsupported feature
-  and digest algorithm combinations ([feature flags](format1.md#feature-flags)).
-  Tail slots must be checked for state, floor bound and pair rules before
-  the ring is read ([selecting a tail](format1.md#selecting-a-tail)).
-  META2a adds [provisional decoders](format2-codecs.md) for single blocks
-  and the two header copies, with typed errors, golden blocks and nine
-  short fuzz targets. META2b's simulator [recovery](format2-journal.md)
-  uses them and checks the ring limit before journal I/O, with one more fuzz
-  target. META2c.1 adds bounded [tree walks](format2-trees.md) with typed
-  errors and a fuzz target. META2c.2 adds [checks between
-  trees](format2-namespace.md#operations) and bounded parent walks to it, and
-  META2c.3 [bounded mapping queries](format2-mappings.md#mapping-query) with a
-  second fuzz target. META2c.4 checks [orphan records](format2-orphans.md#checks-between-records)
-  against their inodes, with a third one. No
-  probe or mount uses them. FSCK cases, golden images
-  of whole volumes and the freeze remain open, so this gate stays open.
+  [format 2](format1.md#untrusted-images) needs its listed decoder checks, a
+  fuzz target, golden images and FSCK cases before an image in that format is
+  accepted from untrusted media. Corrupt input must return an error without a
+  panic, a hang, unbounded allocation or out-of-bounds access. Probe must
+  refuse `J * N` above 65,536 before replay ([recovery
+  bounds](format1.md#recovery-bounds)), and unsupported feature and digest
+  algorithm combinations ([feature flags](format1.md#feature-flags)). Tail
+  slots must be checked for state, floor bound and pair rules before the ring
+  is read ([selecting a tail](format1.md#selecting-a-tail)). META2a adds
+  [provisional decoders](format2-codecs.md) for single blocks and the two
+  header copies, with typed errors, golden blocks and nine short fuzz targets.
+  META2b's simulator [recovery](format2-journal.md) uses them and checks the
+  ring limit before journal I/O, with one more fuzz target. META2c.1 adds
+  bounded [tree walks](format2-trees.md) with typed errors and a fuzz target.
+  META2c.2 adds [checks between trees](format2-namespace.md#operations) and
+  bounded parent walks to it, and META2c.3 [bounded mapping
+  queries](format2-mappings.md#mapping-query) with a second fuzz target.
+  META2c.4 checks [orphan records](format2-orphans.md#checks-between-records)
+  against their inodes, with a third one. No mount uses them. META2c.5 opens
+  whole images offline with a [checker](format2-fsck.md) that has bounded
+  reads and memory, a damage case for each rule, golden images and a fuzz
+  target. A mount and the freeze remain open, so this gate stays open.
 - [ ] Demonstrate atomic publication, restart and safe block reuse for
   multi-page metadata and incremental transactions. [CORE8](core8.md#verification)
   covers bounded full snapshots in the simulator and Linux image tests.
@@ -53,33 +54,34 @@ track](roadmap.md#mainline-track) adds the [kernel entry gates](#mainline-entry)
   their data blocks with them. Format 2's [reclamation](format2-orphans.md#crash-results)
   frees long files in bounded transactions that go on after a restart. They are not mounted.
 - [ ] Qualify durability and failure reporting on each supported backing
-  stack. Include physical power interruption, delayed errors, mixed writes
-  and repeated recovery. [HARDEN2](harden2.md#backing-errors) controls the
+  stack. Include physical power interruption, delayed errors, mixed writes and
+  repeated recovery. [HARDEN2](harden2.md#backing-errors) controls the
   surviving bytes in a test filesystem. [LINUX2](linux2.md#failure-matrix)
   adds one-shot faults at each phase, caller and shutdown sync failures and
-  recovery predicted from the surviving bytes. No device has been tested.
-  For format 2, a [restart model](format1-model.md) found three restart
-  defects in the design before any code: a discarded transaction that can
-  return, replay acting on blocks still in the device cache after a kernel
-  crash, and mixed homes after a partial installation or an interrupted
-  replay. [A1](format1.md#a1-review-follow-up), accepted on 2026-12-21,
-  answers all three with a fence flush, an epoch (R2) and an install
-  floor (F1) ([A1 decisions](format1.md#a1-decisions)). An
-  [extended model](format1-model.md#decided-rules-2026-12-21) found no
-  defect of these rules without a fault. With one fault it found
-  acknowledged history lost after journal damage, and lost tail writes that
-  restore retired history or mix homes. The
-  [Q6 policy](format1.md#journal-damage-after-acknowledgement) forbids that
-  loss but no mechanism is approved yet. The
-  [decision paper](q6-q7-decision.md) evaluates three candidates. None meets the
-  accepted policy when faults fall in two restart intervals, and none meets
-  every deterministic limit. The
-  [tail-fallback](format1.md#tail-fallback) policy is open. Both gate the
-  format freeze. Recovery memory against reads (Q8) is decided: retention, with a typed
-  resource error and no fallback to rereading. Raw hybrid
-  images at the expected cursor must be resolved before hybrid is enabled
+  recovery predicted from the surviving bytes. No device has been tested. For
+  format 2, a [restart model](format1-model.md) found three restart defects in
+  the design before any code: a discarded transaction that can return, replay
+  acting on blocks still in the device cache after a kernel crash, and mixed
+  homes after a partial installation or an interrupted replay.
+  [A1](format1.md#a1-review-follow-up), accepted on 2026-12-21, answers all
+  three with a fence flush, an epoch (R2) and an install floor (F1) ([A1
+  decisions](format1.md#a1-decisions)). An [extended
+  model](format1-model.md#decided-rules-2026-12-21) found no defect of these
+  rules without a fault. With one fault it found acknowledged history lost
+  after journal damage, and lost tail writes that restore retired history or
+  mix homes. The owner decided a
+  [policy](format1.md#journal-damage-after-acknowledgement) and a mechanism on
+  2026-12-25: mirrored tails, a tail repair and gap evidence. Two
+  [models](q6-q7-outcome.md) and [simulator
+  tests](format2-journal.md#journal-damage) found no silent loss beyond the
+  newest acknowledged transaction for one damaged journal block between two
+  completed recoveries. That newest transaction can still be lost, and faults
+  beyond this scope carry no guarantee. No device was tested. Recovery memory
+  against reads (Q8) is decided: retention, with a typed resource error and no
+  fallback to rereading. Raw hybrid images at the expected cursor must be
+  resolved before hybrid is enabled
   ([requirement](format1.md#raw-hybrid-images-at-the-expected-cursor)). The
-  model is not evidence for any implementation.
+  models are not evidence for any implementation.
 - [x] Ship [read-only consistency diagnosis](fsck.md#verification) for
   single-group v1–v3 images.
 - [x] Check [v4 group ownership](group1.md#verification) in read-only

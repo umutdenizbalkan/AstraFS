@@ -2,9 +2,11 @@
 // Copyright 2026 Umut Deniz Balkan
 
 //! Render validated reports for both command names.
+use super::format2;
 use crate::{FsckError, fsck_volume, inspect_volume};
 use astrafs_core::{
     Redundancy,
+    format2::fsck::Options,
     journal::{CheckFailure, CheckReport, JournalState},
 };
 use std::{
@@ -25,7 +27,7 @@ pub(super) enum Diagnosis {
 }
 
 impl Diagnosis {
-    fn native(self) -> (&'static str, u8) {
+    pub(super) const fn native(self) -> (&'static str, u8) {
         match self {
             Self::Clean => ("clean", 0),
             Self::Degraded => ("degraded", 1),
@@ -43,7 +45,7 @@ pub(super) fn check_failure(err: FsckError) -> io::Result<ExitCode> {
     failure(err).map(|d| ExitCode::from(d.native().1))
 }
 
-fn failure(err: FsckError) -> io::Result<Diagnosis> {
+pub(super) fn failure(err: FsckError) -> io::Result<Diagnosis> {
     let diagnosis = Diagnosis::Failed(err.kind());
     let status = diagnosis.native().0;
     let mut out = io::stderr().lock();
@@ -64,8 +66,25 @@ fn failure(err: FsckError) -> io::Result<Diagnosis> {
     Ok(diagnosis)
 }
 
-pub(super) fn check(path: &Path) -> io::Result<ExitCode> {
-    render(fsck_volume(path)).map(|d| ExitCode::from(d.native().1))
+/// Check an image of any version. `data` is for format 2 only.
+pub(super) fn check(path: &Path, data: bool) -> io::Result<ExitCode> {
+    let options = Options {
+        data,
+        ..Options::default()
+    };
+    let diagnosis = match crate::format2::check(path, options) {
+        Ok(None) if data => {
+            writeln!(
+                io::stderr(),
+                "--data needs an image with file digests (format 2)"
+            )?;
+            return Ok(ExitCode::from(64));
+        }
+        Ok(None) => render(fsck_volume(path)),
+        Ok(Some(checked)) => format2::render(Ok(checked)),
+        Err(error) => format2::render(Err(error)),
+    }?;
+    Ok(ExitCode::from(diagnosis.native().1))
 }
 
 pub(super) fn render(result: Result<Vec<CheckReport>, FsckError>) -> io::Result<Diagnosis> {

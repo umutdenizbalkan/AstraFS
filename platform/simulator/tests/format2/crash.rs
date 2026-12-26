@@ -9,7 +9,7 @@ use crate::{
     fixture::{Op, Volume},
     rig::{
         Coverage, Do, History, Kind, Memory, Recorder, Rng, Survivor, formatted, reader, reopen,
-        run, selected, survivors,
+        run, selected, survivors, tails,
     },
 };
 use astrafs_core::format2::journal::{recover::recover, writer::CommitOrder};
@@ -53,8 +53,12 @@ fn verify(states: &[Volume], survivor: &Survivor) -> Image {
     );
     assert_eq!(
         recovery.traffic.flushes,
-        2 + u64::from(installs) + u64::from(floor)
+        2 + u64::from(installs) + u64::from(floor) + u64::from(recovery.tail_repairs != 0)
     );
+    // A cut in a tail flush may leave one of its two copies.
+    let lost = tails(&survivor.image, ctx).lost_copies().count() as u64;
+    assert_eq!(recovery.tail_repairs, lost, "{}", survivor.label);
+    assert_eq!(tails(&image, ctx).lost_copies().count(), 0);
     image
 }
 

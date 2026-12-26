@@ -205,17 +205,44 @@ pub struct GroupLayout {
     data_start: u64,
 }
 
-/// One of the two tail record slots.
+/// Blocks of the journal region that hold tail records and not the ring.
+pub const TAIL_BLOCKS: u32 = 4;
+
+/// One of the four tail record blocks. Each publication goes to a slot and to
+/// its mirror at the other end of the ring.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TailSlot {
     /// Block `s + 1`, even publication counts.
     A,
     /// Block `s + 2`, odd publication counts.
     B,
+    /// Block `s + J - 1`, the copy of A.
+    MirrorA,
+    /// Block `s + J`, the copy of B.
+    MirrorB,
 }
 
 impl TailSlot {
-    /// The slot that holds publication count `k`.
+    /// Every tail block in address order.
+    pub const ALL: [Self; TAIL_BLOCKS as usize] = [Self::A, Self::B, Self::MirrorA, Self::MirrorB];
+
+    /// A or B: the parity that this block holds.
+    pub const fn primary(self) -> Self {
+        match self {
+            Self::A | Self::MirrorA => Self::A,
+            Self::B | Self::MirrorB => Self::B,
+        }
+    }
+
+    /// Both blocks of this parity, the primary first.
+    pub const fn copies(self) -> [Self; 2] {
+        match self.primary() {
+            Self::B => [Self::B, Self::MirrorB],
+            _ => [Self::A, Self::MirrorA],
+        }
+    }
+
+    /// The primary slot that holds publication count `k`.
     pub const fn for_count(k: u64) -> Self {
         if k.is_multiple_of(2) {
             Self::A
@@ -282,11 +309,24 @@ impl GroupLayout {
         match slot {
             TailSlot::A => self.start + 1,
             TailSlot::B => self.start + 2,
+            TailSlot::MirrorA => self.start + self.journal as u64 - 1,
+            TailSlot::MirrorB => self.start + self.journal as u64,
         }
     }
 
-    /// `R = J - 2` ring positions.
+    /// Whether `address` holds a tail record.
+    pub const fn is_tail(&self, address: u64) -> bool {
+        self.start < address && address < self.bitmap_start && self.ring_index(address).is_none()
+    }
+
+    /// `R = J - 4` ring positions, between the two pairs of tail blocks.
     pub const fn ring_len(&self) -> u64 {
+        (self.journal - TAIL_BLOCKS) as u64
+    }
+
+    /// `J - 2`: the most external data blocks that the transactions after the
+    /// tail may ask replay to verify.
+    pub const fn data_cap(&self) -> u64 {
         self.journal as u64 - 2
     }
 
@@ -338,7 +378,7 @@ impl GroupLayout {
     }
 
     /// How far an install floor may lie above the checkpoint sequence:
-    /// `floor((J - 2) / 2)`, since a transaction takes two ring blocks.
+    /// `floor(R / 2)`, since a transaction takes two ring blocks.
     pub const fn floor_span(&self) -> u64 {
         self.ring_len() / 2
     }

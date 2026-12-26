@@ -24,7 +24,10 @@ use astrafs_core::{
                 Successor,
             },
             image::{self, DataBlock, ImageError},
-            tail::{self, CheckedTail, PairError, SlotState, Tail, TailSelection, Transition},
+            tail::{
+                self, CheckedTail, PairError, SlotState, Tail, TailSelection, Tails as Slots,
+                Transition,
+            },
         },
         layout::TailSlot,
         mapping::{ExtentLeaf, Item, ItemSpec, State},
@@ -43,6 +46,8 @@ struct Tails {
     checkpoint_below_floor: Block,
     floor_equal_c: Block,
     floor_past_bound: Block,
+    floor_mirror: Block,
+    checkpoint_mirror: Block,
     successor_epoch_1: Block,
 }
 
@@ -50,6 +55,14 @@ fn with_floor(floor: u64) -> Block {
     // The encoder refuses these floors, so the bytes are built here.
     let mut block = tail(3, 5, 7, C2_A, 0, 6);
     put64(&mut block, 96, floor);
+    reseal(&mut block);
+    block
+}
+
+/// The copy of a tail at another block.
+fn mirror(primary: &Block, address: u64) -> Block {
+    let mut block = *primary;
+    put64(&mut block, 8, address);
     reseal(&mut block);
     block
 }
@@ -64,7 +77,9 @@ fn tails() -> Tails {
         floor_epoch_1: tail(3, 5, 7, C2_A, 1, 6),
         checkpoint_below_floor: tail(4, 5, 7, C2_A, 0, 0),
         floor_equal_c: with_floor(5),
-        floor_past_bound: with_floor(517),
+        floor_past_bound: with_floor(516),
+        floor_mirror: mirror(&tail(3, 5, 7, C2_A, 0, 6), 1026),
+        checkpoint_mirror: mirror(&tail(4, 6, 9, C2_SUCCESSOR, 0, 0), 1025),
         successor_epoch_1: descriptor_at(7, 6, C2_A, 1, &[metadata(1030, 0xa035_8960)]),
     }
 }
@@ -124,8 +139,20 @@ fn epoch_and_floor_vectors() {
         (
             "floor_past_bound",
             &t.floor_past_bound,
-            0xcb7c_145a,
-            "06ef6d12dc3f27cd3d402f02ac71318cf0bd3d11828f199c803176870842b200",
+            0xc12c_925c,
+            "af63bc873f66c78c02c9fe09ee38781ec20da1c0e18c44687fa7ba13e72652d3",
+        ),
+        (
+            "floor_mirror",
+            &t.floor_mirror,
+            0x18f0_e2a9,
+            "9b659bdd848c7a2763eaf5ce14ffca8a28060008cc3a8def7150505ac01d0a3e",
+        ),
+        (
+            "checkpoint_mirror",
+            &t.checkpoint_mirror,
+            0xb3ae_2284,
+            "465f83a9d829ef9371f0a61fa89ed7811c11c3ea3468fd96707806bf8b71b942",
         ),
         (
             "existing",
@@ -174,6 +201,8 @@ fn epoch_and_floor_vectors() {
         ("tail_checkpoint_below_floor", t.checkpoint_below_floor),
         ("tail_floor_equal_c", t.floor_equal_c),
         ("tail_floor_past_bound", t.floor_past_bound),
+        ("tail_floor_mirror", t.floor_mirror),
+        ("tail_checkpoint_mirror", t.checkpoint_mirror),
         ("successor_epoch_1", t.successor_epoch_1),
     ] {
         dump(name, &block);
@@ -236,10 +265,21 @@ pub fn pair_error(attempted: Transition, field: Field, problem: Problem) -> Pair
     }
 }
 
+/// Select from the primary blocks alone, with both mirrors blank.
+pub fn select_tail(
+    a: &Block,
+    b: &Block,
+    c: &astrafs_core::format2::envelope::Context,
+) -> TailSelection {
+    let state = |block, slot| tail::classify_slot(block, slot, c);
+    let states = [state(a, TailSlot::A), state(b, TailSlot::B)];
+    Slots::select([states[0], states[1], SlotState::Blank, SlotState::Blank]).selection
+}
+
 /// Place the two blocks in their own slots and select.
 fn select(x: &Block, y: &Block) -> TailSelection {
     let (a, b) = if x[8] == 3 { (x, y) } else { (y, x) };
-    tail::select_tail(a, b, &ctx())
+    select_tail(a, b, &ctx())
 }
 
 #[test]
@@ -338,21 +378,22 @@ fn every_listed_pair_outcome() {
         }
     );
     // An invalid floor makes the slot invalid; the other slot is used alone.
-    for (block, floor_value) in [(&t.floor_equal_c, 5), (&t.floor_past_bound, 517)] {
+    for (block, floor_value) in [(&t.floor_equal_c, 5), (&t.floor_past_bound, 516)] {
         assert_eq!(
             select(&t.existing, block),
-            TailSelection::Sole {
-                tail: existing,
-                other: SlotState::Invalid(tail_error(
-                    4,
-                    Field::InstallFloor,
-                    Problem::Range {
-                        min: 6,
-                        max: 516,
-                        actual: floor_value
-                    }
-                )),
-            }
+            TailSelection::Sole { tail: existing }
+        );
+        assert_eq!(
+            tail::classify_slot(block, B, &ctx()),
+            SlotState::Invalid(tail_error(
+                4,
+                Field::InstallFloor,
+                Problem::Range {
+                    min: 6,
+                    max: 515,
+                    actual: floor_value
+                }
+            ))
         );
     }
 }
@@ -364,7 +405,7 @@ fn successors_after_each_pair() {
     let c = ctx();
     let expected_after = |selection: TailSelection| {
         let tail = match selection {
-            TailSelection::Pair { selected, .. } | TailSelection::Sole { tail: selected, .. } => {
+            TailSelection::Pair { selected, .. } | TailSelection::Sole { tail: selected } => {
                 selected
             }
             other => panic!("no tail: {other:?}"),
@@ -458,7 +499,11 @@ fn successor_classification_order() {
     );
     assert_eq!(
         classify(&f.descriptor_a, &at(5, 3)),
-        Ok(Some(End::LargerSequence { sequence: 5 }))
+        Err(Refusal::LargerSequence {
+            position: 5,
+            expected: 3,
+            actual: 5
+        })
     );
     let other_chain = Expected {
         position: 5,
@@ -544,16 +589,13 @@ fn reachable_history_from_format() {
     // Format: B holds k 1, c 1, next s + 3, chain 0; A is zero.
     let format = publish(1, 1, 5, 0, 0, 0);
     assert!(
-        matches!(tail::select_tail(&blank, &format, &c), TailSelection::Sole { tail, other: SlotState::Blank } if tail.k == 1)
+        matches!(select_tail(&blank, &format, &c), TailSelection::Sole { tail } if tail.k == 1)
     );
-    assert_eq!(
-        tail::select_tail(&blank, &blank, &c),
-        TailSelection::Unformatted
-    );
+    assert_eq!(select_tail(&blank, &blank, &c), TailSelection::Unformatted);
     // First writable open: nothing to accept, final recovery tail.
     let open = publish(2, 1, 5, 0, 1, 0);
     assert!(matches!(
-        tail::select_tail(&open, &format, &c),
+        select_tail(&open, &format, &c),
         TailSelection::Pair {
             transition: Transition::RecoveryWithoutInstallation,
             ..
@@ -604,7 +646,7 @@ fn reachable_history_from_format() {
     // Checkpoint through 2: floor record, then the checkpoint tail.
     let floor = publish(3, 1, 5, 0, 1, 2);
     assert!(matches!(
-        tail::select_tail(&open, &floor, &c),
+        select_tail(&open, &floor, &c),
         TailSelection::Pair {
             transition: Transition::FloorRecord,
             ..
@@ -612,7 +654,7 @@ fn reachable_history_from_format() {
     ));
     let checkpoint = publish(4, 2, 8, desc2.checksum(), 1, 0);
     assert!(matches!(
-        tail::select_tail(&checkpoint, &floor, &c),
+        select_tail(&checkpoint, &floor, &c),
         TailSelection::Pair {
             transition: Transition::Completion {
                 final_recovery: false
@@ -648,7 +690,7 @@ fn reachable_history_from_format() {
     assert_eq!(desc3.next_position(&c), Some(11));
     let floor3 = publish(5, 2, 8, desc2.checksum(), 1, 3);
     assert!(matches!(
-        tail::select_tail(&checkpoint, &floor3, &c),
+        select_tail(&checkpoint, &floor3, &c),
         TailSelection::Pair {
             transition: Transition::FloorRecord,
             ..
@@ -659,7 +701,7 @@ fn reachable_history_from_format() {
         selected,
         transition,
         ..
-    } = tail::select_tail(&recovered, &floor3, &c)
+    } = select_tail(&recovered, &floor3, &c)
     else {
         panic!()
     };
@@ -792,7 +834,7 @@ fn tail_slot_states() {
             Field::NextPosition,
             Problem::Range {
                 min: 5,
-                max: 1026,
+                max: 1024,
                 actual: 4,
             },
         ),
@@ -802,7 +844,7 @@ fn tail_slot_states() {
             Field::NextPosition,
             Problem::Range {
                 min: 5,
-                max: 1026,
+                max: 1024,
                 actual: 1027,
             },
         ),
@@ -870,11 +912,8 @@ fn tail_slot_states() {
     ));
     // No valid slot, not both blank: replay refuses.
     assert!(matches!(
-        tail::select_tail(&damaged, &[0; 4096], &c),
-        TailSelection::NoValidSlot {
-            a: SlotState::Invalid(_),
-            b: SlotState::Blank
-        }
+        select_tail(&damaged, &[0; 4096], &c),
+        TailSelection::NoValidSlot
     ));
 }
 
@@ -1130,7 +1169,7 @@ fn descriptor_bodies() {
             "{home}"
         );
     }
-    for home in [0, 1, 3, 4, 5, 1026, 1028, 32_226] {
+    for home in [0, 1, 3, 4, 5, 1024, 1025, 1026, 1028, 32_226] {
         assert_eq!(
             encode(&PLAIN_HEADER, &[metadata(home, 0)]).unwrap_err(),
             descriptor_error(Some(0), Field::Home, Problem::Unsupported { value: home })
@@ -1253,16 +1292,16 @@ fn descriptor_bodies() {
         ))
     );
     assert_eq!(
-        Descriptor::decode(&one, 1027, Generation::Exactly(7), &c).map(|_| ()),
+        Descriptor::decode(&one, 1025, Generation::Exactly(7), &c).map(|_| ()),
         Err(Error {
             structure: Structure::Descriptor,
-            address: Some(1027),
+            address: Some(1025),
             index: None,
             field: Field::Position,
             problem: Problem::Range {
                 min: 5,
-                max: 1026,
-                actual: 1027
+                max: 1024,
+                actual: 1025
             }
         })
     );
@@ -1665,4 +1704,190 @@ fn data_check_ring_budget() {
         })
     );
     assert_eq!(budget.used(), 768);
+}
+
+/// The selection rules over all four blocks, against a plain restatement.
+/// Each block holds one of its own publications or nothing usable.
+#[test]
+fn four_blocks_select_the_newest_publication() {
+    let c = ctx();
+    let base = Tail {
+        k: 2,
+        c: 5,
+        next: 7,
+        chain: C2_A,
+        flags: 0,
+        epoch: 1,
+        floor: 0,
+    };
+    // A history: open, floor record, checkpoint, floor record.
+    let done = Tail {
+        k: 4,
+        c: 6,
+        next: 9,
+        chain: C2_SUCCESSOR,
+        ..base
+    };
+    let history = [
+        base,
+        Tail {
+            k: 3,
+            floor: 6,
+            ..base
+        },
+        done,
+        Tail {
+            k: 5,
+            floor: 8,
+            ..done
+        },
+    ];
+    let choices = |slot: TailSlot| {
+        let own = history.iter().filter(move |t| t.slot() == slot.primary());
+        let mut out: Vec<_> = own
+            .map(|t| {
+                let mut block = [0; 4096];
+                t.encode_at(slot, &c, &mut block).unwrap();
+                (Some(*t), tail::classify_slot(&block, slot, &c))
+            })
+            .collect();
+        // Another floor or epoch under the same count.
+        let mut other = out.last().unwrap().0.unwrap();
+        other.epoch += 1;
+        let mut block = [0; 4096];
+        other.encode_at(slot, &c, &mut block).unwrap();
+        out.push((Some(other), tail::classify_slot(&block, slot, &c)));
+        out.push((None, SlotState::Blank));
+        block[100] ^= 1;
+        out.push((None, tail::classify_slot(&block, slot, &c)));
+        out
+    };
+    let all = TailSlot::ALL.map(choices);
+    let mut seen = [0; 6];
+    for a in &all[0] {
+        for b in &all[1] {
+            for ma in &all[2] {
+                for mb in &all[3] {
+                    let four = [a, b, ma, mb];
+                    let got = Slots::select(four.map(|x| x.1));
+                    let tails: Vec<Tail> = four.iter().filter_map(|x| x.0).collect();
+                    let newest = tails.iter().map(|t| t.k).max();
+                    let of =
+                        |k| -> Vec<Tail> { tails.iter().filter(|t| t.k == k).copied().collect() };
+                    let differ = |v: &[Tail]| v.iter().any(|t| *t != v[0]);
+                    let (new, old) = match newest {
+                        Some(k) => (of(k), of(k - 1)),
+                        None => (vec![], vec![]),
+                    };
+                    let i = match got.selection {
+                        TailSelection::Unformatted => {
+                            assert!(four.iter().all(|x| x.1 == SlotState::Blank));
+                            0
+                        }
+                        TailSelection::NoValidSlot => {
+                            assert!(tails.is_empty());
+                            1
+                        }
+                        TailSelection::CopiesDiffer { k, .. } => {
+                            assert!(if differ(&new) {
+                                k == new[0].k
+                            } else {
+                                differ(&old) && k == old[0].k
+                            });
+                            2
+                        }
+                        TailSelection::Sole { tail } => {
+                            assert!(*tail == new[0] && !differ(&new) && old.is_empty());
+                            3
+                        }
+                        TailSelection::Pair {
+                            selected, stale, ..
+                        } => {
+                            assert!(*selected == new[0] && *stale == old[0]);
+                            assert!(!differ(&new) && !differ(&old));
+                            4
+                        }
+                        TailSelection::Contradictory {
+                            selected, stale, ..
+                        } => {
+                            assert!(*selected == new[0] && *stale == old[0]);
+                            assert!(tail::check_pair(&stale, &selected).is_err());
+                            5
+                        }
+                        TailSelection::CleanContradiction => panic!("no clean flag"),
+                    };
+                    seen[i] += 1;
+                    // The lost copies are those that do not hold the tail.
+                    let lost: Vec<TailSlot> = got.lost_copies().collect();
+                    let want: Vec<TailSlot> = match got.selected() {
+                        Some(t) => TailSlot::ALL
+                            .into_iter()
+                            .zip(four)
+                            .filter(|(s, x)| s.primary() == t.slot() && x.0 != Some(**t))
+                            .map(|(s, _)| s)
+                            .collect(),
+                        None => vec![],
+                    };
+                    assert_eq!(lost, want);
+                }
+            }
+        }
+    }
+    assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
+    assert_eq!(seen.iter().sum::<usize>(), 625);
+}
+
+/// A copy is bound to its own block, and the encoder keeps the parity.
+#[test]
+fn a_mirror_has_its_own_address() {
+    let c = ctx();
+    let t = tails();
+    let states = TailSlot::ALL.map(|slot| tail::classify_slot(&t.floor_mirror, slot, &c));
+    assert!(matches!(states[3], SlotState::Valid(_)));
+    for state in &states[..3] {
+        assert!(matches!(
+            state,
+            SlotState::Invalid(Error {
+                field: Field::Address,
+                ..
+            })
+        ));
+    }
+    let floor = *decoded(&t.floor_mirror, TailSlot::MirrorB);
+    assert_eq!(floor, *decoded(&t.floor, TailSlot::B));
+    let mut out = [0xa5; 4096];
+    for slot in [TailSlot::A, TailSlot::MirrorA] {
+        let error = floor.encode_at(slot, &c, &mut out).unwrap_err();
+        assert_eq!(error.field, Field::PublicationCount);
+        assert_eq!(out, [0; 4096]);
+    }
+}
+
+/// Which blocks are evidence, against each field of the rule.
+#[test]
+fn gap_evidence_needs_a_valid_newer_descriptor() {
+    let c = ctx();
+    let at = |position, sequence, epoch| {
+        descriptor_at(position, sequence, 9, epoch, &[metadata(1030, 1)])
+    };
+    for epoch in 0..4 {
+        for sequence in 1..9 {
+            let block = at(20, sequence, epoch);
+            let newer = epoch > 1 || epoch == 1 && sequence > 5;
+            assert_eq!(
+                descriptor::gap_evidence(&block, 20, 1, 5, &c),
+                newer.then_some((epoch, sequence))
+            );
+            // Another position, a tear and a body that is not valid.
+            assert_eq!(descriptor::gap_evidence(&block, 21, 1, 5, &c), None);
+            let mut torn = block;
+            torn[600] ^= 1;
+            assert_eq!(descriptor::gap_evidence(&torn, 20, 1, 5, &c), None);
+            let mut body = block;
+            body[92] = 9;
+            reseal(&mut body);
+            assert_eq!(descriptor::gap_evidence(&body, 20, 1, 5, &c), None);
+        }
+    }
+    assert_eq!(descriptor::gap_evidence(&[0; 4096], 20, 0, 0, &c), None);
 }

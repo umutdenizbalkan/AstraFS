@@ -17,7 +17,7 @@ use astrafs_core::{
             recover::{RecoverError, Recovery, recover},
             scan::{Classification, Refusal, Retention, ScanError, classify},
             storage::{Buffers, Damage, Exhausted, Limits, Pages, Record, Reservation, Storage},
-            tail::{Tail, TailSelection, select_tail},
+            tail::{Tail, Tails, classify_slot},
             writer::{Clean, Commit, CommitOrder, GroupWriter, Held, Transaction, WriteError},
         },
         layout::TailSlot,
@@ -127,7 +127,7 @@ impl Memory {
         Self {
             heap: Heap::default(),
             records: vec![Record::default(); ring],
-            damage: vec![Damage::default(); ring],
+            damage: vec![Damage::default(); ctx.group.data_cap() as usize],
             buffers: vec![Buffers::default()],
             held: vec![Held::default(); ring],
             limits: Limits::for_group(ctx),
@@ -284,17 +284,31 @@ pub fn reader(image: &Image) -> impl FnMut(u64) -> Block + '_ {
     |block| peek(image, block)
 }
 
-/// Both tails, straight from the device bytes.
-pub fn tails(image: &Image, ctx: &Context) -> TailSelection {
-    let slot = |slot| peek(image, ctx.group.tail_address(slot));
-    select_tail(&slot(TailSlot::A), &slot(TailSlot::B), ctx)
+/// The four tail blocks, straight from the device bytes.
+pub fn tails(image: &Image, ctx: &Context) -> Tails {
+    Tails::select(TailSlot::ALL.map(|slot| {
+        let block = peek(image, ctx.group.tail_address(slot));
+        classify_slot(&block, slot, ctx)
+    }))
+}
+
+/// `block` as both copies of `slot`. A sealed primary gets the address and
+/// the checksum of its mirror. Other bytes stay as they are.
+pub fn both(ctx: &Context, slot: TailSlot, block: Block) -> [(u64, Block); 2] {
+    let [primary, mirror] = slot.copies().map(|s| ctx.group.tail_address(s));
+    let mut copy = block;
+    if block[8..16] == primary.to_le_bytes() {
+        copy[8..16].copy_from_slice(&mirror.to_le_bytes());
+        reseal(&mut copy);
+    }
+    [(primary, block), (mirror, copy)]
 }
 
 pub fn selected(image: &Image, ctx: &Context) -> Tail {
-    match tails(image, ctx) {
-        TailSelection::Pair { selected, .. } => *selected,
-        TailSelection::Sole { tail, .. } => *tail,
-        other => panic!("no usable tail: {other:?}"),
+    let tails = tails(image, ctx);
+    match tails.selected() {
+        Some(tail) => **tail,
+        None => panic!("no usable tail: {tails:?}"),
     }
 }
 
@@ -320,7 +334,7 @@ pub fn reopen(
 
 /// How many ring blocks a trace reads. No position may be read twice.
 pub fn ring_reads(trace: &[Operation], ctx: &Context) -> usize {
-    let ring = ctx.group.ring_start()..ctx.group.bitmap_start();
+    let ring = ctx.group.ring_start()..ctx.group.ring_start() + ctx.group.ring_len();
     let mut seen: Vec<_> = trace
         .iter()
         .filter_map(|op| match op {
@@ -691,16 +705,12 @@ pub fn session_in<R>(
     (result, sim.into_durable())
 }
 
-/// Replace both slots by one sole tail.
+/// Replace all four tail blocks by both copies of one sole tail.
 pub fn sole_tail(image: &Image, ctx: &Context, tail: &Tail) -> Image {
     let mut block = [0; 4096];
     tail.encode(ctx, &mut block).unwrap();
-    let mut blocks = vec![
-        (ctx.group.tail_address(TailSlot::A), [0; 4096]),
-        (ctx.group.tail_address(TailSlot::B), [0; 4096]),
-    ];
-    blocks[usize::from(tail.slot() == TailSlot::B)].1 = block;
-    store(image, &blocks)
+    let blank = TailSlot::ALL.map(|slot| (ctx.group.tail_address(slot), [0; 4096]));
+    store(&store(image, &blank), &both(ctx, tail.slot(), block))
 }
 
 /// The writes of one flush, on top of what was durable before them.

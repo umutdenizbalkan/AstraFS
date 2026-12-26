@@ -1,5 +1,9 @@
 # AFS-FORMAT1 · Q6 feasibility across interrupted recoveries
 
+**Decided on 2026-12-25.** The owner chose a fault scope that ends at a completed
+recovery: [decision and evidence](q6-q7-outcome.md). The text below is the note
+as it was reviewed.
+
 **Design analysis, 2026-12-21, revised after the review of PR #42. Nothing
 here is approved.** This note supports an owner decision. It follows the
 [Q6 and Q7 decision paper](q6-q7-decision.md) (merged in PR #41) and changes

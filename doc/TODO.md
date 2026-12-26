@@ -40,24 +40,25 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
   and [burst grouping](conc3.md#hosted-linux-results) for the isolated
   queue. Exclude mounted writes and wall-clock progress guarantees.
 
-The [production roadmap](roadmap.md#production-roadmap) gives the order
-and evidence for each milestone. [READ1](read1.md#decision) has hosted
-results and [LINUX2](linux2.md) is complete. [FSTESTS1](fstests1.md)
-set the fstests baseline. META2a's [provisional codecs](format2-codecs.md)
-are merged. The owner confirmed their three
-[codec rules](format2-codecs.md#confirmed-rules) on 2026-12-22. META2b's
-[formatter and journal 5](format2-journal.md) are merged and run in the
-simulator. The owner confirmed their ring overlap and summary read rules on
-the same day. META2c.1 adds [tree traversal and group
-allocation](format2-trees.md) in the simulator, and META2c.2 adds
-[inode and directory trees](format2-namespace.md). The owner accepted the
-[checksum coverage correction](format1.md#checksum-coverage) and
-[amendment A1](format1.md#a1-review-follow-up) on 2026-12-21, with R2 and
-F1 ([A1 decisions](format1.md#a1-decisions)). The format freeze still
-waits for a Q6 mechanism, a tail-fallback policy and the layout evidence.
-Dedicated read
-qualification, dispatcher tuning, MEDIA1 and MEDIA2 are
-[deferred](roadmap.md#deferred-work).
+The [production roadmap](roadmap.md#production-roadmap) gives the order and
+evidence for each milestone. [READ1](read1.md#decision) has hosted results and
+[LINUX2](linux2.md) is complete. [FSTESTS1](fstests1.md) set the fstests
+baseline. META2a's [provisional codecs](format2-codecs.md) are merged. The
+owner confirmed their three [codec rules](format2-codecs.md#confirmed-rules)
+on 2026-12-22. META2b's [formatter and journal 5](format2-journal.md) are
+merged and run in the simulator. The owner confirmed their ring overlap and
+summary read rules on the same day. META2c.1 adds [tree traversal and group
+allocation](format2-trees.md) in the simulator, and META2c.2 adds [inode and
+directory trees](format2-namespace.md). META2c.3, META2c.4 and META2c.5 add
+[files](format2-mappings.md), [orphans](format2-orphans.md) and an [offline
+checker](format2-fsck.md). Next are META2c.6 and then META2c.7. The owner
+accepted the [checksum coverage correction](format1.md#checksum-coverage) and
+[amendment A1](format1.md#a1-review-follow-up) on 2026-12-21, with R2 and F1
+([A1 decisions](format1.md#a1-decisions)). Q6 and Q7 were
+[decided](q6-q7-outcome.md) on 2026-12-25 and are implemented in the
+simulator. The format freeze still waits for the conditions under
+**AFS-FORMAT1 format frozen**. Dedicated read qualification, dispatcher
+tuning, MEDIA1 and MEDIA2 are [deferred](roadmap.md#deferred-work).
 
 ## Mainline track
 
@@ -191,30 +192,56 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   lower bound for every mechanism. Verifies a scratch
   trace engine and arithmetic only. Excludes any mechanism choice, codec,
   code, CI, dependency or threshold change and any policy change.
-- [ ] **AFS-FORMAT1 Q6 mechanism and tail fallback (owner decision)** —
-  Decide the Q6 mechanism, the Q7 fallback policy and the
-  [owner decisions](q6-q7-decision.md#owner-decisions) the paper lists.
-  Unfinished until the owner chooses. The original scope follows. Evaluate
-  independent durable commit evidence against redundancy for
-  [journal damage after acknowledgement](format1.md#journal-damage-after-acknowledgement)
-  ([Q6](format1.md#open-review-items)), and settle the
-  [tail-fallback](format1.md#tail-fallback) policy (Q7). State the failure
-  assumptions and the write and flush order. Count false refusals on
-  ordinary crashes, which must stay zero. Bound the reads, and give byte and
-  flush budgets per commit, checkpoint and recovery. Cover tail fallback,
-  the stale-slot and torn-slot cases the model found, and repeated
-  recovery. A search past a gap may supply evidence for a refusal, never
-  authority to replay across it, and raw kind-2 payloads can resemble
-  descriptors. Check the result against restart traces. This item approves
-  no protocol and relaxes no guardrail; the owner decides the outcome.
-- [ ] **AFS-FORMAT1 format frozen** — Freeze format 2 only when all three
-  hold: META2a's codecs and golden vectors confirm the layout, including
-  the [tail vectors](format1-crc.md#epoch-and-install-floor-vectors); a
-  reviewed mechanism meets the [Q6 policy](format1.md#journal-damage-after-acknowledgement);
-  and a tail-fallback policy is documented with restart evidence. Until
-  then the specification is a freeze candidate, and META2a's
-  [codecs](format2-codecs.md) are provisional. META2, INTEGRITY1 and POSIX1
-  implement it.
+- [x] **AFS-FORMAT1 Q6 mechanism and tail fallback (owner decision)** —
+  Decided 2026-12-25: gap evidence, mirrored tails and a tail repair, under a
+  fault scope of one block between two completed recoveries
+  ([decision and evidence](q6-q7-outcome.md)). The newest acknowledged
+  transaction keeps an [accepted window](q6-q7-outcome.md#policy). Verified
+  before the code changed with the owner's model and with an
+  [independent model](../platform/simulator/tests/format2_restart_model.rs)
+  that adds `DATA_CHECK`, variable lengths, wrap and kernel crashes. Both show
+  that each part is necessary, and no violation or false refusal with all
+  three. Verifies a bounded abstract model only.
+- [x] **AFS-FORMAT1 Q6 and Q7 implementation** — Write the decided mechanism
+  into the [specification](format1.md#gap-evidence), the
+  [layout](../core/src/format2/layout.rs), the
+  [tail](../core/src/format2/journal/tail.rs) and descriptor codecs,
+  [`mkfs`](../core/src/format2/mkfs.rs), the
+  [scan](../core/src/format2/journal/scan.rs), the
+  [recovery](../core/src/format2/journal/recover.rs), the checkpoint, the fuzz
+  targets and the [vectors](../tools/format2_vectors.py). The
+  [simulator tests](../platform/simulator/tests/format2/limits.rs) run each
+  counterexample of the search on the real code: lost and garbage tails,
+  descriptors and images, cuts at the new barriers and repeated recovery. Each
+  part removed alone [fails a test](format2-journal.md#journal-damage). Verifies
+  the simulator only. The loss of the newest acknowledged transaction inside
+  the accepted window stays, and faults outside the scope carry no guarantee.
+- [x] Owner approval of items 1 to 4 of the META2c.4
+  [decisions](format2-orphans.md#for-the-owner-to-decide), given on 2026-12-25.
+  Item 5, `linkat` for `O_TMPFILE`, was decided later that day, as below.
+- [x] Owner decisions of 2026-12-25 on the idle checkpoint, `linkat` for
+  `O_TMPFILE`, the Linux error for `Chunk` and the freeze,
+  [recorded](format1.md#decisions-of-2026-12-25). This records them only. Their
+  implementation has open entries below.
+- [ ] **AFS-FORMAT1 format frozen** — Q6 and Q7 are [decided](q6-q7-outcome.md)
+  and implemented, so two of the
+  [freeze conditions](format1.md#implementation-plan) hold. The owner
+  [decided](format1.md#decisions-of-2026-12-25) that the freeze comes no earlier
+  than META2c.6, META2c.7 and a tested POSIX1. What still blocks it:
+  - the first condition, evidence for the layout: META2a's codecs and vectors,
+    including the [tail
+    vectors](format1-crc.md#epoch-and-install-floor-vectors), cover single
+    blocks, and META2c.5's [golden images](format2-fsck.md#golden-images)
+    whole volumes. The crash matrix of real metadata operations with the new
+    tails (META2c.6) and a mount that uses the format (META2c.7) are open;
+  - POSIX1: owners, modes and times, implemented and tested;
+  - the owner's decision to freeze, after these.
+
+  Xattrs, quotas (POSIX2) and [hybrid
+  images](format1.md#raw-hybrid-images-at-the-expected-cursor) block nothing.
+  They may change behind their feature bits until their first use. Hybrid
+  images have [no bit yet](format1.md#decisions-of-2026-12-25). The refusal in
+  trees of 8 levels stays, and `Chunk` is `EIO`.
 - [ ] **AFS-KCORE1** — Make the core usable inside a kernel module.
   Support format 2 only, use fallible allocation everywhere, bound stack
   use and keep input paths free of panics. Settle the
@@ -229,6 +256,8 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
     [14 KiB for file operations](format2-mappings.md#memory). Since META2c.4
     names take [15 KiB](format2-orphans.md#costs). Set a limit
     that fits a kernel thread and test it.
+  - [x] Stop growth: CI fails if a release build on x86-64 takes more than [today's
+    values](format2-fsck.md#stack-ceilings). This reduces nothing.
 - [ ] **AFS-FUSEIOMAP1** — Serve format-2 mappings through fuse-iomap
   where the kernel offers it. Compare it with classic FUSE. Verifies the
   data path, mapping invalidation and the [integrity gap](format1.md#risks),
@@ -340,12 +369,11 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   [restart rules of 2026-12-21](format1-model.md#decided-rules-2026-12-21),
   the recovery bounds and documented faults, all in bounded simulator runs.
   The metadata images are fixture-supplied. It excludes tree algorithms,
-  FSCK, a mount, hybrid images and timing, and does not meet the Q6 policy.
+  FSCK, a mount, hybrid images and timing.
 - [x] Run the four Q6 cases and the Q7 tail-fallback test on the real
-  engine as [known limits](format2-journal.md#known-limits). Three Q6 cases
-  lose acknowledged transactions. The fourth refuses, which the policy
-  allows, and loses availability. The Q7 test brings discarded history back.
-  Q6 and Q7 stay open.
+  engine as known limits. Three Q6 cases lost acknowledged transactions, one
+  refused, and the Q7 test brought discarded history back. The
+  [decision of 2026-12-25](format2-journal.md#journal-damage) changed all five.
 - [x] Correct the four defects of the first PR #44 review: read-only
   features and a shared failure at the entry of recovery, root times before
   any `mkfs` I/O, the ring overlap before any charge, and summary work
@@ -366,9 +394,9 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
 - [x] Owner confirmation of both rules, given on 2026-12-22 for provisional
   format 2 as reviewed at `6ebd213`
   ([record](format2-journal.md#findings-for-review)). The dropped floor
-  record stays open under Q7.
-- [ ] Commit a golden image of a whole format 2 volume with its expected
-  check output.
+  record was settled with Q7 on 2026-12-25.
+- [x] Commit a golden image of a whole format 2 volume with its expected
+  check output. There are [ten](format2-fsck.md#golden-images).
 - [x] **AFS-META2c.1** — Add a [coherent view](../core/src/format2/view.rs)
   of one group, [on-demand traversal](../core/src/format2/tree.rs) of the
   inode, orphan, directory and mapping trees, and a
@@ -405,8 +433,10 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   ([tests](../platform/simulator/tests/format2_trees/floor.rs)).
 - [x] Owner decision on summary repair, given on 2026-12-22: online checking
   is read-only ([rule](format2-trees.md#summary-damage)).
-- [ ] META2c.5: repair summary entries of untouched bitmap blocks offline,
-  with a preview by default and an explicit apply.
+- [x] META2c.5: [repair summary entries](format2-fsck.md#summary-repair) of
+  untouched bitmap blocks offline, with a preview by default and an explicit
+  apply. [Tested](../platform/simulator/tests/format2_fsck/summaries.rs) with
+  a stop at every step and torn writes.
 - [ ] Tune the [shares of the reserve](format2-trees.md#allocation) with the
   needs that META2c.2 to META2c.4 measure. META2c.2
   [measured](format2-namespace.md#reserve) names and trees, META2c.4
@@ -512,8 +542,8 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   of a plan's records. The
   [proposal](format2-mappings.md#work-of-the-check-at-the-commit) compares four ways.
   Performance only, after META2c.7 shows how many records real plans have.
-- [ ] Review the refusal in trees of 8 levels again before the format freeze. It is
-  accepted provisionally, with 98 images for a chunk.
+- [x] Review the refusal in trees of 8 levels before the format freeze. The owner
+  [keeps it](format1.md#decisions-of-2026-12-25), with 98 images for a chunk.
 - [x] META2c.4: orphans, truncates of more than one transaction and reclamation in the
   simulator ([record](format2-orphans.md),
   [tests](../platform/simulator/tests/format2_orphans.rs)). Verifies the state machine of
@@ -522,24 +552,51 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   after a power loss at each of its barriers, near-full groups, and files beyond 4 GiB on
   32-bit targets. Excludes a mount and its worker, FSCK, the full crash matrix, names for
   `O_TMPFILE` inodes, extended attributes and operations across groups.
-- [ ] Give an `O_TMPFILE` inode a name. It needs [41 images](format2-orphans.md#open-references),
-  more than the limit of a link, so the owner has to decide with the system call.
+- [ ] Give an `O_TMPFILE` inode a name. It needs [41
+  images](format2-orphans.md#open-references), more than the 28 of a link. The
+  owner [granted](format1.md#decisions-of-2026-12-25) 41 for this call alone.
+  Add the budget with the system call.
 - [ ] Keep the decoded bitmap block between two releases of one plan. It takes [most of the
   processor time](format2-orphans.md#costs) of reclamation. Performance only.
-- [ ] META2c.5: format 2 FSCK with ownership, and whole-volume golden
-  images. It has to accept [sparse blocks](format2-mappings.md#sparse-right-edge) and
-  nodes with one child. It also finds what a commit [cannot
-  prove](format2-mappings.md#ownership) from its own plan.
-- [ ] META2c.7: an opt-in Linux mount without the fixed tables, with
-  end-to-end tests. Choose the Linux error for
-  [`Chunk`](format2-mappings.md#operations) before the format freeze.
-- [ ] META2c.6 repeats the META2b crash matrix and costs with transactions
-  from the real tree code. The FSCK cases in the
-  [verification plan](format1.md#verification-plan) and the checks that the
-  META2a codecs
-  [defer](format2-codecs.md#what-meta2b-and-meta2c-still-need) belong to
-  META2c.5. `format2_xattr` waits for POSIX2 and `format2_migrate` for
-  migration.
+- [x] META2c.5: an offline [checker for format 2](format2-fsck.md) in the
+  [core](../core/src/format2/fsck.rs), behind `astrafs check` and
+  `fsck.astrafs`, selected by the header. Verifies each rule with a [damaged
+  image](../platform/simulator/tests/format2_fsck/cases.rs), its exact
+  findings and [both exit codes](../platform/linux/tests/format2_check.rs), the
+  [order of the status](format2-fsck.md#results) with too little memory,
+  the checks that the earlier parts [left to
+  it](format2-fsck.md#checks-that-earlier-records-left-to-this-milestone),
+  bounded memory and reads, valid sparse trees, and agreement with the
+  raw-block reader on every image that the suites of names, files and orphans
+  read at rest. Adds ten [golden images](../platform/simulator/tests/golden)
+  and a [fuzz target](../fuzz/fuzz_targets/format2_fsck.rs). Simulator and
+  image files only. Excludes an online check, a mount, and every repair except
+  the summaries.
+- [ ] Format 2 repair, each with a preview and an explicit apply
+  ([design](format1.md#fsck-and-repair)). `astrafs repair` refuses these today:
+  - [ ] restore a header copy from the valid one;
+  - [ ] replay an image offline with the two phases of recovery;
+  - [ ] rebuild the bitmap from the owners when every tree validates;
+  - [ ] correct the advisory free count of the anchor;
+  - [ ] reclaim orphans offline.
+- [ ] META2c.6, next: repeat the META2b crash matrix and costs with
+  transactions from the real tree code. The matrix must use **real metadata
+  operations with the tail protocol of 2026-12-25**: mirrored tails, the
+  repair of a lost copy and gap evidence, with crashes at each of their
+  barriers. The checker of META2c.5 can judge each result. `format2_xattr`
+  waits for POSIX2 and `format2_migrate` for migration.
+- [ ] META2c.7, after META2c.6: an opt-in Linux mount without the fixed tables, with
+  end-to-end tests.
+  - [ ] Return `EIO` for [`Chunk`](format2-mappings.md#operations), as
+    [decided](format1.md#decisions-of-2026-12-25).
+  - [ ] Keep `mkfs` from writing version 2 without an explicit experimental
+    option, until the freeze. No public command writes it today.
+  - [ ] Run one checkpoint in a group after 5 seconds idle, only if it has
+    live transactions ([decided](format1.md#decisions-of-2026-12-25)). Make
+    the interval configurable, and measure its writes and flushes. It shortens
+    the [accepted window](q6-q7-outcome.md#policy) in which the newest
+    acknowledged transaction rests on one copy. Until then an idle group stays
+    in the window until its next commit or checkpoint.
 - [x] **AFS-CORE4** — Implement [volatile inode records](../core/src/metadata.rs),
   nonzero 64-bit identities and B+ tree lookup. Evaluate fixed and variable
   records in the [metadata guide](metadata.md#representation-choices).

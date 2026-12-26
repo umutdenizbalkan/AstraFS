@@ -27,9 +27,14 @@ use astrafs_simulator::Image;
 const ORDERS: [CommitOrder; 2] = [CommitOrder::TwoFlush, CommitOrder::DataCheck];
 
 fn slots(image: &Image, volume: &Volume) -> [Option<Tail>; 2] {
-    let read = |slot| {
+    let copy = |slot| {
         let block = peek(image, volume.ctx.group.tail_address(slot));
         Tail::decode(&block, slot, &volume.ctx).ok().map(|t| *t)
+    };
+    let read = |slot: TailSlot| {
+        let [primary, mirror] = slot.copies().map(copy);
+        assert_eq!(primary, mirror);
+        primary
     };
     [read(TailSlot::A), read(TailSlot::B)]
 }
@@ -133,13 +138,14 @@ fn from_format_to_a_second_reopen() {
         assert_eq!(slots(&installed, &v1), [Some(done3), Some(floor3)]);
         assert_eq!(recovery.admission.tail(), &done3);
         assert_eq!((recovery.traffic.flushes, recovery.traffic.reads), (4, 1));
-        // Homes, one summary block and two tails.
-        assert_eq!(recovery.traffic.writes, t3.images.len() as u64 + 3);
+        // Homes, one summary block and two copies of two tails.
+        assert_eq!(recovery.traffic.writes, t3.images.len() as u64 + 5);
+        assert_eq!(recovery.tail_repairs, 0);
         v3.check(&mut reader(&installed), &[]).unwrap();
 
         let (again, last, _) = reopen(&installed, &ctx).unwrap();
         assert_eq!(again.classification.transactions, 0);
-        assert_eq!((again.traffic.writes, again.traffic.flushes), (1, 2));
+        assert_eq!((again.traffic.writes, again.traffic.flushes), (2, 2));
         assert_eq!(
             selected(&last, &ctx),
             Tail {
@@ -149,7 +155,7 @@ fn from_format_to_a_second_reopen() {
             }
         );
         assert!(matches!(
-            again.classification.tails,
+            again.classification.tails.selection,
             TailSelection::Pair {
                 transition: Transition::Completion {
                     final_recovery: true

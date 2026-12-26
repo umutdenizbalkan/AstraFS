@@ -32,7 +32,7 @@ use astrafs_simulator::{Image, Operation, SimError, Simulator};
 use std::collections::BTreeSet;
 
 /// Two `DATA_CHECK` transactions with 256 and 254 new data blocks and a
-/// metadata-only follower, padded to 250, 250 and 7 images: a full ring.
+/// metadata-only follower, padded to 250, 250 and 5 images: a full ring.
 pub struct Mixed {
     pub image: Image,
     pub ctx: Context,
@@ -60,7 +60,7 @@ pub fn mixed() -> Mixed {
     ];
     // Pad with copies of a leaf in the free space at the end of the group.
     let mut home = ctx.group.end() - 600;
-    for (txn, (sequence, count)) in txns.iter_mut().zip([(3, 250), (4, 250), (5, 7)]) {
+    for (txn, (sequence, count)) in txns.iter_mut().zip([(3, 250), (4, 250), (5, 5)]) {
         let more = count - txn.images.len() as u64;
         txn.images
             .extend(copies(&leaf, home..home + more, sequence));
@@ -86,7 +86,7 @@ pub fn mixed() -> Mixed {
         for t in &txns {
             commit(w, sim, t).unwrap();
         }
-        assert_eq!((w.ring_used(), w.usage().images), (510, 507));
+        assert_eq!((w.ring_used(), w.usage().images), (508, 505));
     });
     assert_eq!(selected(&image, &ctx).c, 2);
     Mixed {
@@ -178,33 +178,33 @@ fn one_reservation_holds_every_ring() {
     let (many, many_ctx) = {
         let (image, ctx, mut v) = formatted(CommitOrder::TwoFlush, 64);
         let create = v.apply(&[Op::Create("a")]);
-        let touches: Vec<_> = (0..255).map(|_| v.apply(&[Op::Touch("a")])).collect();
+        let touches: Vec<_> = (0..254).map(|_| v.apply(&[Op::Touch("a")])).collect();
         let ((), image) = session(&image, &ctx, |w, sim| {
             commit(w, sim, &create).unwrap();
             w.checkpoint(sim, Clean::Never).unwrap();
             for t in &touches {
                 commit(w, sim, t).unwrap();
             }
-            assert_eq!(w.ring_used(), 510);
+            assert_eq!(w.ring_used(), 508);
         });
         (image, ctx)
     };
     let mut cases = vec![
-        ("507 images", large, large_ctx, [507, 3, 0]),
-        ("255 transactions", many, many_ctx, [255, 255, 0]),
+        ("505 images", large, large_ctx, [505, 3, 0]),
+        ("254 transactions", many, many_ctx, [254, 254, 0]),
         ("510 damaged blocks", damaged, damaged_ctx, [11, 4, 510]),
     ];
     for n in [93, 94, 510] {
         let name =
             ["mixed, 93", "mixed, 94", "mixed, 510"][usize::from(n > 93) + usize::from(n > 94)];
-        cases.push((name, m.damaged(n), m.ctx, [507, 3, n as u64]));
+        cases.push((name, m.damaged(n), m.ctx, [505, 3, n as u64]));
     }
     for (name, image, ctx, [images, transactions, damage]) in &cases {
         let size = Reservation::for_group(ctx);
-        assert_eq!((size.pages, size.records, size.damage), (507, 510, 510));
+        assert_eq!((size.pages, size.records, size.damage), (505, 508, 510));
         let mut memory = fresh(ctx);
         let backing = memory.backing();
-        assert_eq!((backing, size.bytes()), (2_121_648, 2_121_648));
+        assert_eq!((backing, size.bytes()), (2_113_424, 2_113_424));
         assert_eq!(memory.limits.bytes - backing, 144);
         let (result, _) = attempt(image, ctx, &mut memory);
         let c = result.unwrap().classification;
@@ -246,7 +246,7 @@ fn a_full_ring_with_full_damage() {
     let (result, sim) = attempt(&image, &m.ctx, &mut memory);
     let r = result.unwrap();
     let c = r.classification;
-    assert_eq!((c.reads.ring, c.reads.data, c.reads.tails), (510, 510, 2));
+    assert_eq!((c.reads.ring, c.reads.data, c.reads.tails), (508, 510, 4));
     assert_eq!(c.stop.reason, StopReason::RingFull);
     assert_eq!(c.usage.bytes, memory.limits.bytes);
     assert_eq!(c.next, selected(&image, &m.ctx).next);
@@ -272,8 +272,8 @@ fn a_full_ring_with_full_damage() {
     assert_eq!(reads, [&Operation::Read(g.summary_start())]);
     let homes = m.txns.iter().flat_map(|t| &t.images).map(|i| i.0);
     let homes: Vec<_> = homes.map(Operation::Write).collect();
-    assert_eq!(trace[fence + 3..fence + 3 + 507], homes);
-    assert_eq!((r.traffic.writes, r.traffic.flushes), (507 + 3, 4));
+    assert_eq!(trace[fence + 4..fence + 4 + 505], homes);
+    assert_eq!((r.traffic.writes, r.traffic.flushes), (505 + 5, 4));
     println!(
         "MIXED,ring={},data={},tails={},phase-2 reads={},writes={},flushes={}",
         c.reads.ring,
@@ -303,8 +303,8 @@ fn too_little_still_refuses() {
         damage: full.damage - damage,
     };
     for (kind, size, bytes, needed) in [
-        (Resource::Pages, less(1, 0, 0), limit, 507),
-        (Resource::Records, less(0, 1, 0), limit, 510),
+        (Resource::Pages, less(1, 0, 0), limit, 505),
+        (Resource::Records, less(0, 1, 0), limit, 508),
         (Resource::DamageRecords, less(0, 0, 1), limit, 510),
         (Resource::Bytes, full, limit - 1, limit),
     ] {
@@ -330,13 +330,13 @@ fn a_staged_discard_keeps_the_report() {
     let m = mixed();
     let g = &m.ctx.group;
     let next = selected(&m.image, &m.ctx).next;
-    let last = g.ring_start() + (next - g.ring_start() + 509) % g.ring_len();
+    let last = g.ring_start() + (next - g.ring_start() + 507) % g.ring_len();
     let image = poke(&m.damaged(510), last, |b| b[700] ^= 1);
     let mut memory = fresh(&m.ctx);
     let (result, _) = attempt(&image, &m.ctx, &mut memory);
     let c = result.unwrap().classification;
     assert_eq!(c.discarded.unwrap().sequence, 5);
-    assert_eq!((c.usage.images, c.usage.transactions), (507, 3));
+    assert_eq!((c.usage.images, c.usage.transactions), (505, 3));
     check_report(&image, &m.ctx, &c, &memory, 3, &m.txns[..2], &[256, 254]);
 }
 
@@ -354,7 +354,7 @@ fn reports_across_the_ring_end_and_the_last_sequences() {
     let leaf = txns[0].images[0].1.clone();
     let g = ctx.group;
     let start = selected(&base, &ctx);
-    for index in [0, 1, 9, 258, 259, 260, 508, 509] {
+    for index in [0, 1, 9, 258, 259, 260, 506, 507] {
         let tail = Tail {
             c: u64::MAX - 3,
             next: g.ring_start() + index,
@@ -362,7 +362,7 @@ fn reports_across_the_ring_end_and_the_last_sequences() {
         };
         let image = sole_tail(&base, &ctx, &tail);
         let mut home = g.end() - 600;
-        let txns = [(2, 250), (1, 250), (0, 7)].map(|(back, count)| {
+        let txns = [(2, 250), (1, 250), (0, 5)].map(|(back, count)| {
             let images = copies(&leaf, home..home + count, u64::MAX - back);
             home += count;
             metadata(images)
@@ -375,7 +375,7 @@ fn reports_across_the_ring_end_and_the_last_sequences() {
         let mut memory = fresh(&ctx);
         let (result, sim) = attempt(&image, &ctx, &mut memory);
         let c = result.unwrap().classification;
-        assert_eq!((c.newest, c.reads.ring), (u64::MAX, 510));
+        assert_eq!((c.newest, c.reads.ring), (u64::MAX, 508));
         check_report(&image, &ctx, &c, &memory, u64::MAX - 2, &txns, &[0; 3]);
         let end = sim.into_durable();
         for (home, bytes) in txns.iter().flat_map(|t| &t.images) {
@@ -393,10 +393,10 @@ fn the_reservation_fits_at_every_ring_length() {
     for journal in 512..=65_536 {
         let layout = Layout::new(1 << 20, 1, journal).unwrap();
         ctx.group = layout.group_by_id(1).unwrap();
-        let r = u64::from(journal) - 2;
+        let r = u64::from(journal) - 4;
         let k = r.div_ceil(251);
         let size = Reservation::for_group(&ctx);
-        assert_eq!(size.bytes(), 4136 * r - 4096 * k + 24_576);
+        assert_eq!(size.bytes(), 4136 * r - 4096 * k + 48 + 24_576);
         assert_eq!(Limits::for_group(&ctx).bytes - size.bytes(), 48 * k);
         assert!(size.pages * 4096 <= 256 << 20 && r <= u64::from(u16::MAX));
         if [512, 1024, 65_536].contains(&journal) {

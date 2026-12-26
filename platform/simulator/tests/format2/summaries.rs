@@ -23,6 +23,7 @@ use astrafs_core::{
             tail::TailSelection,
             writer::{Clean, CommitOrder, WriteError},
         },
+        layout::TailSlot,
         mkfs::{Integrity, format},
     },
 };
@@ -181,7 +182,7 @@ fn reads_follow_the_touched_pages() {
             assert_eq!(home_reads(sim.trace(), &ctx), want, "{name} {torn:?}");
             assert_eq!(r.traffic.reads, want.len() as u64);
             // Every version is installed, in order.
-            assert_eq!(r.traffic.writes, versions as u64 + touched + 2);
+            assert_eq!(r.traffic.writes, versions as u64 + touched + 4);
             let flushes = r.traffic.flushes;
             assert_eq!(flushes, 4);
             let recovered = sim.into_durable();
@@ -304,11 +305,10 @@ fn a_damaged_bitmap_home_stops_a_rebuild() {
     let mut sim = Simulator::reopen(bad);
     stopped(&mut sim);
     // The fence, the durable floor, every home, the summary, the damage.
-    let mut want = vec![
-        Operation::Flush,
-        Operation::Write(g.start() + 1 + (before.k + 1) % 2),
-        Operation::Flush,
-    ];
+    let mut want = vec![Operation::Flush];
+    let floor = TailSlot::for_count(before.k + 1).copies();
+    want.extend(floor.map(|slot| Operation::Write(g.tail_address(slot))));
+    want.push(Operation::Flush);
     want.extend(&homes);
     want.append(&mut tail);
     let fence = sim.trace().iter().position(|o| *o == Operation::Flush);
@@ -334,7 +334,10 @@ fn a_damaged_bitmap_home_stops_a_rebuild() {
             (tail.floor, tail.k, tail.epoch),
             (2, before.k + 1, before.epoch)
         );
-        assert!(matches!(tails(&image, &ctx), TailSelection::Pair { .. }));
+        assert!(matches!(
+            tails(&image, &ctx).selection,
+            TailSelection::Pair { .. }
+        ));
         let survived = txn.images.iter().all(|(h, b)| peek(&image, *h) == **b);
         assert_eq!(survived, name == "homes kept");
         // Again: no second floor record, the same stop, no lost history.
@@ -344,7 +347,7 @@ fn a_damaged_bitmap_home_stops_a_rebuild() {
         let trace = &sim.trace()[fence.unwrap()..];
         println!("REBUILD,{name},{trace:?}");
         assert_eq!(trace[0], Operation::Flush);
-        assert_eq!(&trace[1..], &want[3..]);
+        assert_eq!(&trace[1..], &want[4..]);
         // With that block repaired, the transaction is still there.
         let repaired = store(&image, &[(other, good)]);
         let mut sim = Simulator::reopen(repaired);
