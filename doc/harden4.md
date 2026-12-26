@@ -189,6 +189,21 @@ its mount. In-flight operations complete before their permits are freed.
 including cached directory reads. No new dependency, raw descriptor
 operation or unsafe exception was introduced.
 
+The opt-in [format 2 mount](format2-mount.md) has a server of its own and
+shares only the image descriptor with the older mount. The
+[callbacks](../platform/linux/src/format2/server.rs) copy names, targets and
+write payloads, with their lengths checked first, before they hand an owned
+job to a zero-capacity channel. A fixed number of scoped threads take the
+jobs. Each job owns its reply and sends it once. If a job drops, its reply
+sends `EIO`. A read copies into the buffer of its thread under the shared
+lock of the group. The reply borrows that buffer and goes out on the same
+thread before the next job. So no block of the cache or the image leaves the
+lock, and the older rule that a guard covers the reply attempt is not needed.
+Joining the threads drains accepted jobs before the last checkpoint and
+before the image closes. There is no new dependency, FFI, unsafe code, lint
+exception or pin. Its [tests](../platform/linux/tests/format2_mount/recorder.rs)
+serve the file below an image with fuser's safe interface.
+
 There is no registered DMA buffer or asynchronous storage operation in this
 path. [PERF1](perf1.md) measures command handoff and the allocation and
 copy of the write buffer together. [HARDEN5](harden5.md#read-cancellation) lets an interrupt take

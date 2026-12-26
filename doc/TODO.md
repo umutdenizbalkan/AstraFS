@@ -52,7 +52,7 @@ allocation](format2-trees.md) in the simulator, and META2c.2 adds [inode and
 directory trees](format2-namespace.md). META2c.3, META2c.4 and META2c.5 add
 [files](format2-mappings.md), [orphans](format2-orphans.md) and an [offline
 checker](format2-fsck.md). META2c.6 [crashed them](format2-crash.md) in every
-mode. Next is META2c.7. The owner
+mode, and META2c.7 adds an [opt-in Linux mount](format2-mount.md). The owner
 accepted the [checksum coverage correction](format1.md#checksum-coverage) and
 [amendment A1](format1.md#a1-review-follow-up) on 2026-12-21, with R2 and F1
 ([A1 decisions](format1.md#a1-decisions)). Q6 and Q7 were
@@ -228,14 +228,15 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   and implemented, so two of the
   [freeze conditions](format1.md#implementation-plan) hold. The owner
   [decided](format1.md#decisions-of-2026-12-25) that the freeze comes no earlier
-  than META2c.6, META2c.7 and a tested POSIX1. What still blocks it:
+  than META2c.6, META2c.7 and a tested POSIX1. The first two are done. What still
+  blocks it:
   - the first condition, evidence for the layout: META2a's codecs and vectors,
     including the [tail
     vectors](format1-crc.md#epoch-and-install-floor-vectors), cover single
     blocks, and META2c.5's [golden images](format2-fsck.md#golden-images)
     whole volumes. META2c.6 [crashed real metadata
-    operations](format2-crash.md) with the new tails. A mount that uses the
-    format (META2c.7) is open;
+    operations](format2-crash.md) with the new tails. The [opt-in
+    mount](format2-mount.md) of META2c.7 uses the format;
   - POSIX1: owners, modes and times, implemented and tested;
   - the owner's decision to freeze, after these.
 
@@ -601,13 +602,22 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   (`format2_xattr` waits for POSIX2) and migration.
   - [ ] Give `fdatasync` a path that does not log an unchanged inode leaf. A 4 KiB
     overwrite of a file with a mapping leaf writes 20 KiB, and the
-    [limit](format1.md#deterministic-limits) is 16 KiB. The mount needs it before
-    its timed limits. Not a layout change.
+    [limit](format1.md#deterministic-limits) is 16 KiB. Open for the owner, with
+    the [timings](format2-mount.md#open). Not a layout change.
   - [ ] Let recovery skip images that a later one in the ring replaces, as a
     checkpoint does. Performance only: it [wrote up to 207
     blocks](format2-crash.md#longer-workloads) where a checkpoint writes about 15.
-- [ ] META2c.7, next: an opt-in Linux mount without the fixed tables, with
-  end-to-end tests.
+- [x] META2c.7: an opt-in Linux mount without the fixed tables
+  ([record](format2-mount.md), [code](../platform/linux/src/format2.rs),
+  [tests](../platform/linux/tests/format2_mount.rs)). Verifies sessions
+  against a model with parallel readers and remounts, kills under load, power
+  cuts in a recorded log of writes and flushes, failed writes and flushes,
+  full groups, 6,000 inodes, a file above 4 GiB, several groups and memory
+  limits, each with a clean FSCK. It reports
+  [fstests](format2-mount.md#fstests) against version 3 and
+  [timings](format2-mount.md#timings) against the guardrails. Excludes power
+  loss of a device or a virtual machine, POSIX1, xattrs, `O_TMPFILE`,
+  migration, io_uring and tuning. The format stays unfrozen.
   - [x] First, before the mount: create symlinks, [short ones in the inode and
     long ones in a block](format2-namespace.md#symlinks)
     ([code](../core/src/format2/symlink.rs),
@@ -615,16 +625,27 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
     budgets, length checks, typed errors, a model, crashes at each write and flush in
     [all modes](format2-crash.md#symlinks), FSCK damage cases, one more golden image
     and two fuzz targets. Simulator only, one group.
-  - [ ] Return `EIO` for [`Chunk`](format2-mappings.md#operations), as
-    [decided](format1.md#decisions-of-2026-12-25).
-  - [ ] Keep `mkfs` from writing version 2 without an explicit experimental
-    option, until the freeze. No public command writes it today.
-  - [ ] Run one checkpoint in a group after 5 seconds idle, only if it has
+  - [x] Return `EIO` for [`Chunk`](format2-mappings.md#operations), as
+    [decided](format1.md#decisions-of-2026-12-25)
+    ([code](../platform/linux/src/format2/engine.rs)). By review: no test builds a
+    tree of 8 levels in a mount.
+  - [x] Keep `mkfs` from writing version 2 without an explicit [experimental
+    option](format2-mount.md#use), until the freeze
+    ([tests](../platform/linux/src/cli/experimental.rs)).
+  - [x] Run one checkpoint in a group after 5 seconds idle, only if it has
     live transactions ([decided](format1.md#decisions-of-2026-12-25)). Make
-    the interval configurable, and measure its writes and flushes. It shortens
+    the interval configurable, and measure its [writes and
+    flushes](format2-mount.md#checkpoints-mounts-and-recovery). It shortens
     the [accepted window](q6-q7-outcome.md#policy) in which the newest
-    acknowledged transaction rests on one copy. Until then an idle group stays
-    in the window until its next commit or checkpoint.
+    acknowledged transaction rests on one copy.
+  - [ ] Write a read-only rescue tool that copies files out of a group whose journal
+    recovery refuses. It must warn that the state may be old or inconsistent, and
+    never write to the image. **Required before format 2 is offered to users.**
+  - [ ] Meet the timed limits that the mount [misses](format2-mount.md#timings).
+    META2c.7 only says where the time goes.
+  - [ ] Decide whether [several operations share a
+    commit](format2-mount.md#several-operations-in-one-commit). The mount does not
+    batch.
 - [x] **AFS-CORE4** — Implement [volatile inode records](../core/src/metadata.rs),
   nonzero 64-bit identities and B+ tree lookup. Evaluate fixed and variable
   records in the [metadata guide](metadata.md#representation-choices).

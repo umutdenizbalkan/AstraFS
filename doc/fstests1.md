@@ -249,8 +249,8 @@ calls the test helper.
 | [mount.fuse.astrafs](../platform/linux/fstests/mount.fuse.astrafs) | Test-only mount(8) helper. Not shipped; TOOLS1 keeps helpers out of the image CLI. |
 | [mount-source.c](../platform/linux/fstests/mount-source.c) | Test-only preload that makes the mount report the image path as its source. |
 | [local.config](../platform/linux/fstests/local.config) | fstests configuration for the AstraFS and ext4 modes. |
-| [run.sh](../platform/linux/fstests/run.sh) | Setup, per-test runner, shards and teardown. |
-| [summarize.py](../platform/linux/fstests/summarize.py) | xunit parsing, classification and tables. |
+| [run.sh](../platform/linux/fstests/run.sh) | Setup, per-test runner, shards and teardown. Its mode `format2` runs the [format 2 mount](format2-mount.md#fstests). |
+| [summarize.py](../platform/linux/fstests/summarize.py) | xunit parsing, classification, tables and the comparison of two runs. |
 
 **Mount helper.** mount(8) passes `IMAGE DIR -o OPTIONS`. The helper
 accepts `rw`, `defaults`, `nosuid`, `nodev`, `noexec` and `noatime`, which

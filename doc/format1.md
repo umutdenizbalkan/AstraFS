@@ -1750,7 +1750,8 @@ Where the bytes are identical, no rule that reads only those bytes can keep
 ordinary power cuts usable and also keep acknowledged history. That is why the
 window stays. On an idle group it can last long. A checkpoint after an idle
 interval would close it. The owner [chose one](#decisions-of-2026-12-25) for
-META2c.7, after 5 seconds. It is not implemented.
+META2c.7, after 5 seconds, and the [Linux
+mount](format2-mount.md#how-it-works) runs it.
 
 A search past a gap supplies evidence for a refusal and never authority to
 replay across it: replay cannot verify the missing descriptor's chain or
@@ -3357,8 +3358,8 @@ changes no layout. META1, META2a and production readiness stay open.
 ### Decisions of 2026-12-25
 
 The owner decided Q6 and Q7 that day ([record](q6-q7-outcome.md)) and then the
-points below. **The code for points 1 to 3 is not written yet.** The refusal at
-8 levels exists already, and no public command formats version 2 today.
+points below. META2c.7 implements points 1, 3 and 5 in the [Linux
+mount](format2-mount.md). **The code for point 2 is not written yet.**
 
 1. **Idle checkpoint: yes, in META2c.7.** The mount runs one checkpoint in a
    group after 5 seconds without activity, and only if the group has live
@@ -3814,7 +3815,8 @@ tests. No stage changes the default format until its guardrails pass.
    - a reviewed mechanism meets the Q6 policy (met, 2026-12-25);
    - a tail-fallback policy is documented with restart evidence (Q7) (met,
      2026-12-25);
-   - META2c.6 ([done](format2-crash.md)), META2c.7 and a tested POSIX1 are done
+   - META2c.6 ([done](format2-crash.md)), META2c.7 ([done](format2-mount.md)) and
+     a tested POSIX1 are done
      ([decided 2026-12-25](#decisions-of-2026-12-25)).
 
    The [work checklist](TODO.md) lists what still blocks the freeze.
@@ -3839,8 +3841,8 @@ tests. No stage changes the default format until its guardrails pass.
    [orphans](format2-orphans.md), run in the simulator. The fifth is the
    [offline check](format2-fsck.md) with golden images, and the sixth the [crash
    matrix with real operations](format2-crash.md). The seventh is
-   META2c.7: the [creation of symlinks](format2-namespace.md#symlinks), which is done,
-   then the mount.
+   META2c.7: the [creation of symlinks](format2-namespace.md#symlinks),
+   then the [opt-in mount](format2-mount.md).
 4. **INTEGRITY1.** Digests and binding on the Linux path, verification on
    read, `check --data`, damage reporting, the integrity flag and
    `mkfs --no-integrity`. Implement XXH64 in safe Rust, usable without
@@ -3884,7 +3886,8 @@ stable pages and verification before up-to-date folios
   installs it and reports the damaged blocks. On an idle group the window can
   last until the next `syncfs` or unmount, because no other checkpoint trigger
   fires. A checkpoint after an idle interval would close it. It is
-  [decided](#decisions-of-2026-12-25) for META2c.7, which measures its cost.
+  [decided](#decisions-of-2026-12-25), and the mount [runs
+  it](format2-mount.md#checkpoints-mounts-and-recovery).
   The commit-order choice should weigh this window.
 - **Fragmentation.** Random overwrites can leave one item per block.
   Large files then cost more metadata and lose sequential read speed until
@@ -3919,8 +3922,8 @@ stable pages and verification before up-to-date folios
 - **Journal damage after acknowledgement.** A damaged descriptor or image of
   the newest acknowledged transaction can lose that transaction until the next
   commit or checkpoint. On an idle group that can take long. A checkpoint
-  after 5 idle seconds, [decided](#decisions-of-2026-12-25) for META2c.7, will
-  shorten it. Damage to
+  after 5 idle seconds, [decided](#decisions-of-2026-12-25) and implemented in the
+  mount, shortens it. Damage to
   an older transaction refuses, which costs availability
   ([policy](#journal-damage-after-acknowledgement)).
 - **Two lost blocks.** Faults outside the agreed scope, such as both copies of

@@ -55,7 +55,9 @@ track](roadmap.md#mainline-track) adds the [kernel entry gates](#mainline-entry)
   them. Format 2's [reclamation](format2-orphans.md#crash-results) frees long
   files in bounded transactions that go on after a restart. META2c.6 [crashed
   all of them](format2-crash.md) at each barrier in the simulator, and closed
-  a gap in the reuse of freed blocks. They are not mounted.
+  a gap in the reuse of freed blocks. The [opt-in mount](format2-mount.md#tests) of
+  META2c.7 repeats this with kills and cuts in a recorded write log. The format is
+  not frozen, so this gate stays open.
 - [ ] Qualify durability and failure reporting on each supported backing
   stack. Include physical power interruption, delayed errors, mixed writes and
   repeated recovery. [HARDEN2](harden2.md#backing-errors) controls the
