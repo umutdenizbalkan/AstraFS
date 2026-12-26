@@ -52,7 +52,7 @@ pub enum Fault {
     Read {
         block: usize,
     },
-    /// Every read of this block gets no answer until another fault is armed.
+    /// Every read of this block gets no answer until [`Recorder::release`].
     #[allow(dead_code)]
     Hold {
         block: usize,
@@ -200,7 +200,7 @@ impl Filesystem for Server {
             media = lock(&self.0);
         }
         if let Some(Fault::Read { block }) = media.fault
-            && (offset as usize..offset as usize + size as usize).contains(&(block * BLOCK_SIZE))
+            && (first..last).contains(&block)
         {
             return reply.error(Errno::EIO);
         }
@@ -313,6 +313,12 @@ impl Recorder {
 
     pub fn arm(&self, fault: Fault) {
         lock(&self.media).fault = Some(fault);
+    }
+
+    /// End a [`Fault::Hold`].
+    #[allow(dead_code)]
+    pub fn release(&self) {
+        lock(&self.media).fault = None;
     }
 
     /// Everything that the server asked for so far.

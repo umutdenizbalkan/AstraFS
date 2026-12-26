@@ -671,7 +671,7 @@ fn no_group_is_there_before_the_last_has_recovered() {
         thread::sleep(Duration::from_millis(300));
         let (held, early) = (held(), mounts());
         let flushes = recorder.writes_and_flushes(0).1;
-        recorder.arm(Fault::Read { block: usize::MAX });
+        recorder.release();
         let served = mount.join();
         assert_eq!(
             early, 0,
