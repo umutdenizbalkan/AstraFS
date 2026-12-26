@@ -227,7 +227,7 @@ pub(super) fn recover<'m>(
             readers,
             room,
         } = parts;
-        let mut disk = Disk::new(image.share(), cache, group.start()..group.end());
+        let mut disk = Disk::new(image.share(), cache, *group);
         let storage = &mut scratch.storage(context);
         let recovery = recover_observed(&mut disk, context, storage, |evidence| {
             #[cfg(test)]

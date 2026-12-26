@@ -5,7 +5,9 @@
 
 use super::memory::{Shortage, reserve, table};
 use crate::Image;
-use astrafs_core::{BLOCK_SIZE, Block, BlockDevice, ReadBlocks, SharedReadBlocks};
+use astrafs_core::{
+    BLOCK_SIZE, Block, BlockDevice, ReadBlocks, SharedReadBlocks, format2::layout::GroupLayout,
+};
 use std::{
     io,
     ops::Range,
@@ -126,16 +128,15 @@ impl Cache {
 pub(super) struct Disk {
     image: Image,
     cache: Arc<Cache>,
-    /// The blocks of the group. No write may leave them.
-    range: Range<u64>,
+    group: GroupLayout,
 }
 
 impl Disk {
-    pub fn new(image: Image, cache: Arc<Cache>, range: Range<u64>) -> Self {
+    pub fn new(image: Image, cache: Arc<Cache>, group: GroupLayout) -> Self {
         Self {
             image,
             cache,
-            range,
+            group,
         }
     }
 
@@ -143,7 +144,7 @@ impl Disk {
         Self {
             image: self.image.share(),
             cache: Arc::clone(&self.cache),
-            range: self.range.clone(),
+            group: self.group,
         }
     }
 }
@@ -160,6 +161,11 @@ impl ReadBlocks for Disk {
     }
 
     fn read(&mut self, block: u64, out: &mut Block) -> io::Result<()> {
+        // A recovery reads each block of the ring once, and the mount never again. In the
+        // cache they would only take the place of metadata.
+        if self.group.ring_index(block).is_some() {
+            return self.image.read_shared(block, out);
+        }
         if self.cache.get(block, out) {
             return Ok(());
         }
@@ -176,7 +182,8 @@ impl ReadBlocks for Disk {
 
 impl BlockDevice for Disk {
     fn write(&mut self, block: u64, data: &Block) -> io::Result<()> {
-        if !self.range.contains(&block) {
+        // No write may leave the group.
+        if !self.group.contains(block) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "write outside the storage group",
@@ -198,6 +205,7 @@ impl BlockDevice for Disk {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use astrafs_core::format2::layout::Layout;
 
     fn page(value: u64) -> Block {
         let mut page = [0; BLOCK_SIZE];
@@ -236,5 +244,31 @@ mod tests {
         let cache = Cache::new(0).unwrap();
         cache.put(1, &page(1), false);
         assert!(!cache.get(1, &mut page(0)));
+    }
+
+    /// The ring goes around the cache in both directions. Everything else goes through it.
+    #[test]
+    fn the_ring_leaves_the_cache_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::new(2_000, 1, 512).unwrap();
+        let group = layout.group(0).unwrap();
+        let image = Image::create(dir.path().join("image"), 2_000).unwrap();
+        let cache = Arc::new(Cache::new(16 << 20).unwrap());
+        let mut disk = Disk::new(image, Arc::clone(&cache), group);
+        let mut out = page(0);
+        for block in group.start()..group.end() {
+            disk.write(block, &page(block)).unwrap();
+            disk.read(block, &mut out).unwrap();
+            assert!(out == page(block));
+            disk.write(block, &page(block + 1)).unwrap();
+            disk.read(block, &mut out).unwrap();
+            assert!(out == page(block + 1));
+        }
+        let kept = (group.start()..group.end()).filter(|b| cache.get(*b, &mut out));
+        let outside = (group.start()..group.end()).filter(|b| group.ring_index(*b).is_none());
+        assert!(kept.eq(outside));
+        for block in [group.start() - 1, group.end()] {
+            assert!(disk.write(block, &out).is_err());
+        }
     }
 }

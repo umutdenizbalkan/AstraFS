@@ -161,6 +161,13 @@ impl Mounted {
         let line = text.lines().find(|l| l.starts_with(field)).unwrap();
         line.split_whitespace().nth(1).unwrap().parse().unwrap()
     }
+
+    /// All bytes that the server has read, also from the page cache of the host.
+    fn bytes_read(&self) -> u64 {
+        let text = std::fs::read_to_string(format!("/proc/{}/io", self.server.id())).unwrap();
+        let line = text.lines().find_map(|l| l.strip_prefix("rchar: "));
+        line.unwrap().parse().unwrap()
+    }
 }
 
 impl Drop for Mounted {

@@ -733,45 +733,81 @@ fn losses_of_one_group_and_the_failure_of_another() {
     }
 }
 
-/// The memory of the server for 1 to 8 groups that all have a half full ring.
-/// The images of one recovery take 6 MiB. They are there once and gone afterwards.
+/// The memory of the server for 1, 2, 4 and 8 groups, from the kernel. The images of the
+/// recovery are there once. The first rows leave out what else a mount has, and the second
+/// ones are the defaults: 16 MiB of cache for each group and four threads.
 #[test]
 #[ignore = "requires FUSE"]
 fn recovery_memory_is_not_multiplied() {
-    let volume = Volume::new(6_000, 4_096, PLAIN, &[Files(500); 8]);
-    let images: Vec<_> = report(&volume.image)
+    let empty = Volume::new(6_000, 4_096, PLAIN, &[Clean; 8]);
+    let full = Volume::new(6_000, 4_096, PLAIN, &[Files(500); 8]);
+    let images: Vec<_> = report(&full.image)
         .groups
         .iter()
         .map(|g| g.images)
         .collect();
     assert!(images.iter().all(|n| *n > 1_400), "{images:?}");
-    let mut seen = Vec::new();
-    for count in [1, 2, 4, 8] {
-        fs::write(&volume.image, &volume.bytes).unwrap();
-        let ids: Vec<_> = (1..=count).collect();
-        let options = [&BARE[..4], &["--threads", "1"]].concat();
-        let mounted = Mounted::groups(&volume.image, &volume.pairs(&ids), &options);
-        let (peak, now) = (mounted.memory("VmHWM"), mounted.memory("VmRSS"));
-        println!("MEMORY,groups={count},peak={peak} KiB,mounted={now} KiB");
-        seen.push((u64::from(count), peak, now));
-        mounted.finish();
-    }
-    let image = images[0] * 4;
-    let (_, peak, now) = seen[0];
-    // The images are gone after the recovery.
-    assert!(now + image / 2 < peak, "{seen:?}");
-    // From the second group on, the C library reuses a buffer of the FUSE library and has
-    // to clear it. That makes its 16 MiB resident, once for all groups.
-    let buffer = 16_384 + 4;
-    let two = seen[1];
-    for (count, more, after) in seen {
-        // The tables of a group take less than 1 MiB. See the guide of the mount.
-        let tables = |others: u64| 1_024 * others + 2_048;
-        let once = if count > 1 { buffer } else { 0 };
-        assert!(more < peak + once + tables(count - 1), "{count}");
-        assert!(after < peak + once + tables(count - 1), "{count}");
-        if count > 1 {
-            assert!(more < two.1 + tables(count - 2), "{count}");
+    let bare = ["--cache-mib", "0", "--threads", "1"];
+    let rows = [("--cache-mib 0 --threads 1", &bare[..]), ("defaults", &[])];
+    for (settings, more) in rows {
+        for (journal, volume) in [("empty", &empty), ("pending", &full)] {
+            let mut seen = Vec::new();
+            for count in [1, 2, 4, 8] {
+                fs::write(&volume.image, &volume.bytes).unwrap();
+                let ids: Vec<_> = (1..=count).collect();
+                let options = [&QUIET[..], more].concat();
+                let mounted = Mounted::groups(&volume.image, &volume.pairs(&ids), &options);
+                // An answer of every group: all of it has started.
+                for root in &volume.roots[..ids.len()] {
+                    fs::read_dir(root).unwrap();
+                }
+                let [peak, now, space] = ["VmHWM", "VmRSS", "VmSize"].map(|f| mounted.memory(f));
+                println!(
+                    "MEMORY,{settings},journals={journal},groups={count},peak={peak} KiB,\
+                     mounted={now} KiB,address space={space} KiB"
+                );
+                seen.push((u64::from(count), peak, now));
+                // The row has the settings of its name: 3 threads of a group and its workers,
+                // and names that are only found on the disk without a cache.
+                let workers = if more.is_empty() { 4 } else { 1 };
+                assert_eq!(
+                    mounted.memory("Threads"),
+                    1 + u64::from(count) * (3 + workers)
+                );
+                if journal == "pending" {
+                    let before = mounted.bytes_read();
+                    for i in 0..500 {
+                        fs::metadata(volume.roots[0].join(name(i))).unwrap();
+                    }
+                    let read = mounted.bytes_read() - before;
+                    println!("LOOKUPS,{settings},groups={count},bytes read={read}");
+                    assert_eq!(read < 2 << 20, more.is_empty(), "{settings}: {read}");
+                }
+                mounted.finish();
+            }
+            let (_, peak, now) = seen[0];
+            if journal == "pending" {
+                // The images are gone after the recovery.
+                assert!(now + images[0] * 4 / 2 < peak, "{seen:?}");
+            }
+            // From the second group on, the C library reuses a buffer of the FUSE library
+            // and has to clear it. That makes its 16 MiB resident, once for all groups.
+            let buffer = 16_384 + 4;
+            let two = seen[1];
+            for (count, more, after) in seen {
+                // The tables and threads of a group take less than 2 MiB while nothing uses
+                // its cache. The ring of 16 MiB that its recovery has read is not there.
+                let tables = |others: u64| 2_048 * others + 2_048;
+                let once = if count > 1 { buffer } else { 0 };
+                assert!(more < peak + once + tables(count - 1), "{settings} {count}");
+                assert!(
+                    after < peak + once + tables(count - 1),
+                    "{settings} {count}"
+                );
+                if count > 1 {
+                    assert!(more < two.1 + tables(count - 2), "{settings} {count}");
+                }
+            }
         }
     }
 }
