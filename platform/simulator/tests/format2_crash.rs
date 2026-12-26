@@ -46,8 +46,16 @@ mod lab;
 #[path = "format2_names/model.rs"]
 mod kin;
 
+#[path = "format2_crash/deep.rs"]
+mod deep;
+#[path = "format2_crash/groups.rs"]
+mod groups;
 #[path = "format2_crash/judge.rs"]
 mod judge;
+#[path = "format2_crash/life.rs"]
+mod life;
+#[path = "format2_crash/long.rs"]
+mod long;
 #[path = "format2_crash/matrix.rs"]
 mod matrix;
 #[path = "format2_crash/matrix_runs.rs"]

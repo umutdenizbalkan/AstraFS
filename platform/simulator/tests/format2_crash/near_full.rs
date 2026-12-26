@@ -10,22 +10,13 @@ use crate::{
     grove::seal,
     lab::{Lab, lab_with, unlink},
     model::{BLOCK, FileOp},
-    play::Failed,
+    play::no_space,
     rig::{Rng, poke},
 };
-use astrafs_core::format2::{
-    alloc::PlanError, names::NameError, query::FileError, reclaim::Reclaimed,
-};
+use astrafs_core::format2::reclaim::Reclaimed;
 use astrafs_simulator::Simulator;
 
 type L<'x, 'b, 'w, 'a, 'l, 'o> = Lab<'x, 'b, 'w, 'a, 'l, 'o, Simulator>;
-
-fn no_space(error: &Failed) -> bool {
-    matches!(
-        error,
-        FileError::Inode(NameError::Plan(PlanError::NoSpace { .. }))
-    )
-}
 
 #[derive(Default)]
 struct Tally {

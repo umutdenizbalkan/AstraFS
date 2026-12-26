@@ -16,7 +16,7 @@ use crate::{
 };
 use astrafs_core::{
     Block, BlockDevice,
-    format2::{Context, query::FileError, reclaim::Reclaimed},
+    format2::{Context, alloc::PlanError, names::NameError, query::FileError, reclaim::Reclaimed},
 };
 use astrafs_simulator::{Image, SimError, Simulator};
 use std::{ops::Range, sync::Arc};
@@ -135,7 +135,8 @@ fn act_join(
                 assert_eq!(truth.name(op, now, sequence, &stored), done);
             }
             (Part::File(n, op), Err(done)) => {
-                assert_eq!(done, op.length(), "{op:?} needs more than this plan");
+                // A full group or a full plan can end it early.
+                assert!(done > 0 || op.length() == 0, "{op:?} does nothing");
                 truth.file(*n, op, done, now, sequence);
             }
             _ => unreachable!(),
@@ -196,13 +197,21 @@ pub struct Tape {
     pub acts: Vec<String>,
     /// Events before this one belong to the recovery.
     pub opened: usize,
+    /// Operations that found no space, before and after a checkpoint.
+    pub full: usize,
 }
 
 /// Space for released extents. Few slots make long truncates and removals.
 pub const SLOTS: usize = 128;
 
-/// Recover, then do `acts`. An error of an act ends the session if `strict` is not
-/// set, and is given back.
+pub fn no_space(error: &Failed) -> bool {
+    matches!(
+        error,
+        FileError::Inode(NameError::Plan(PlanError::NoSpace { .. }))
+    )
+}
+
+/// Recover, then do `acts`.
 pub fn session(cut: &Cut, ctx: &Context, mode: Mode, slots: usize, acts: &[Act]) -> Tape {
     let mut next = acts.iter();
     live(cut, ctx, mode, slots, &mut |_, _| next.next().cloned())
@@ -230,6 +239,7 @@ pub fn live(
     points.extend(cut.new.clone());
     points.iter_mut().for_each(|p| p.truth.restart());
     let key = ctx.hash_key;
+    let mut full = 0;
     let (steps, names, points, opened) = lab_on(&mut device, ctx, mode, |l| {
         l.b.w.sheets = Sheets::new(250, slots);
         let opened = l.b.w.device.log.len();
@@ -246,8 +256,16 @@ pub fn live(
             while let Some(now) = left {
                 let what = format!("{now:?}");
                 let (from, old) = (l.b.w.device.log.len(), l.b.w.writer.newest());
-                left =
-                    act(l, &mut truth, &now).unwrap_or_else(|e| panic!("{}: {e:?}", brief(&what)));
+                left = act(l, &mut truth, &now).unwrap_or_else(|error| {
+                    assert!(no_space(&error), "{}: {error:?}", brief(&what));
+                    l.b.w.checkpoint();
+                    let again = act(l, &mut truth, &now);
+                    let again = again.expect_err("a checkpoint was enough");
+                    assert!(no_space(&again), "{again:?}");
+                    assert!(l.state() == *last, "a refused operation left something");
+                    full += 1;
+                    None
+                });
                 let to = l.b.w.device.log.len();
                 let kind = if l.b.w.writer.newest() == old {
                     Kind::Checkpoint
@@ -282,6 +300,7 @@ pub fn live(
         points,
         acts: names,
         opened,
+        full,
     }
 }
 
@@ -381,7 +400,6 @@ impl Tape {
         }
     }
 
-    /// The number of a new inode in the last state, by its name.
     pub fn end(&self) -> Cut {
         Cut::rest(
             self.history.finished.clone(),
