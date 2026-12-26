@@ -42,5 +42,15 @@ mod world;
 #[path = "format2_orphans/lab.rs"]
 mod lab;
 
+#[allow(dead_code)]
+#[path = "format2_names/model.rs"]
+mod kin;
+
+#[allow(dead_code)]
+#[path = "format2_crash/play.rs"]
+mod play;
+#[allow(dead_code)]
+#[path = "format2_crash/truth.rs"]
+mod truth;
 #[path = "format2_crash/window.rs"]
 mod window;
