@@ -39,6 +39,8 @@ pub struct Shape {
     pub acts: u64,
     /// How many damaged copies of an image to try. 0 for histories without faults.
     pub faults: usize,
+    /// Also create symlinks. Without it the seeds of META2c.6 keep their histories.
+    pub links: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -173,7 +175,18 @@ fn file_op(pick: Pick, short: bool) -> FileOp {
     }
 }
 
-fn chosen(truth: &Truth, state: &State, pick: Pick) -> Option<Act> {
+/// A target around both limits of its two forms.
+fn target(pick: Pick) -> Vec<u8> {
+    let length = [1, 40, 111, 112, 113, 600, 4_095][pick(7) as usize];
+    vec![b'a' + pick(26) as u8; length]
+}
+
+fn chosen(truth: &Truth, state: &State, links: bool, pick: Pick) -> Option<Act> {
+    if links && pick(8) == 0 {
+        let (dir, name) = (one(&truth.directories(), pick)?, name(pick));
+        let free = !truth.names.names.contains_key(&(dir, name.clone()));
+        return free.then(|| Act::Symlink(dir, name, target(pick)));
+    }
     // A file whose truncate goes on takes no writes behind its end.
     let ready = |n: &u64| state.pending(*n).is_none();
     let open: Vec<_> = truth.open.keys().copied().collect();
@@ -197,8 +210,8 @@ fn chosen(truth: &Truth, state: &State, pick: Pick) -> Option<Act> {
     }
 }
 
-fn next(truth: &Truth, state: &State, pick: Pick) -> Act {
-    let some = (0..12).find_map(|_| chosen(truth, state, pick));
+fn next(truth: &Truth, state: &State, links: bool, pick: Pick) -> Act {
+    let some = (0..12).find_map(|_| chosen(truth, state, links, pick));
     some.unwrap_or(Act::Checkpoint)
 }
 
@@ -478,7 +491,7 @@ pub fn history(shape: &Shape, seen: &mut dyn FnMut(&Act), pick: Pick) -> Counts 
         let slots = [22, 40, 128][pick(3) as usize];
         let tape = live(&line.cut, &ctx, mode, slots, &mut |truth, state| {
             left = left.checked_sub(1)?;
-            let act = next(truth, state, pick);
+            let act = next(truth, state, shape.links, pick);
             seen(&act);
             Some(act)
         });

@@ -7,7 +7,9 @@ use crate::{
     desk::volume,
     model::{BLOCK, FileOp, Model},
     rig::{Heap, store},
-    world::{Cost, Op, PURPOSES, State, World, apply, at, on, open, recovered, state_of},
+    world::{
+        Cost, Op, PURPOSES, State, World, apply, at, attributes, on, open, recovered, state_of,
+    },
 };
 use astrafs_core::{
     BlockDevice, ReadBlocks,
@@ -21,7 +23,7 @@ use astrafs_core::{
         names::{InodeId, NameError},
         namespace::Namespace,
         query::{FileData, FileError, Intent, Kind, Mapping, OpenFile},
-        view::Counts,
+        view::{Committed, Counts},
     },
 };
 use astrafs_simulator::{Image, Simulator};
@@ -474,6 +476,24 @@ pub fn name_in<D: ReadBlocks>(
         counts: Counts::default(),
     };
     apply(&mut ns, plan, op, seconds)
+}
+
+/// A new symlink inside a plan of other operations.
+pub fn link_in<D: ReadBlocks>(
+    files: &mut Tools<'_, '_, '_, '_, D>,
+    plan: &mut Plan<'_, Heap>,
+    dir: u64,
+    name: &[u8],
+    target: &[u8],
+    seconds: i64,
+) -> Result<u64, NameError<D::Error>> {
+    let parent = InodeId {
+        group: files.writer.context().group.id(),
+        number: dir,
+    };
+    let (attributes, now) = (attributes(seconds), at(seconds));
+    let made = files.symlink(plan, parent, name, target, &attributes, now)?;
+    Ok(made.number)
 }
 
 /// Recover from the bytes alone, twice. The files must be as in `state`.

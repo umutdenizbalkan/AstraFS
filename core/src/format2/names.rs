@@ -21,7 +21,7 @@ use super::{
     alloc::PlanError,
     dir::{KEY_LIMIT, MAX_NAME, entry_key},
     error::{Error, Field, Problem, Structure},
-    inode::{FileType, InodeRecord, fork},
+    inode::{FileType, InodeRecord, MAX_SYMLINK, fork},
     mutate::Workspace,
     tree::{
         Cursor, Directory, MAX_HEIGHT, Root, Stop, Tree, TreeError, descend, directory_root,
@@ -58,6 +58,16 @@ pub enum BadName {
     Dot,
 }
 
+/// Why a symlink target cannot be stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BadTarget {
+    Empty,
+    /// More than 4,095 bytes.
+    TooLong,
+    /// A NUL byte ends a path in Linux, so the target would come back shorter.
+    Nul,
+}
+
 /// Why a namespace operation did not happen. The comment names the Linux error
 /// for each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +78,9 @@ pub enum NameError<E> {
     Plan(PlanError<E>),
     /// `EINVAL`, or `ENAMETOOLONG` for [`BadName::TooLong`].
     Name(BadName),
+    /// `ENOENT` for [`BadTarget::Empty`], `ENAMETOOLONG` for
+    /// [`BadTarget::TooLong`], else `EINVAL`.
+    Target(BadTarget),
     /// A permission outside `0o7777`, or a time with a second or more in its
     /// nanoseconds (`EINVAL`).
     Attributes,
@@ -140,6 +153,20 @@ pub fn check_name(name: &[u8]) -> Result<(), BadName> {
     }
     if matches!(name, b"." | b"..") {
         return Err(BadName::Dot);
+    }
+    Ok(())
+}
+
+/// The rule for stored symlink targets. They are not resolved.
+pub fn check_target(target: &[u8]) -> Result<(), BadTarget> {
+    if target.is_empty() {
+        return Err(BadTarget::Empty);
+    }
+    if target.len() as u64 > MAX_SYMLINK {
+        return Err(BadTarget::TooLong);
+    }
+    if target.contains(&0) {
+        return Err(BadTarget::Nul);
     }
     Ok(())
 }

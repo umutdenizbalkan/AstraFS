@@ -70,6 +70,7 @@ fuzz_target!(|input: &[u8]| {
         rounds: 5,
         acts: 5,
         faults: choice / 6 % 3,
+        links: choice / 18 % 2 == 1,
     };
     let mut pick = |n: u64| u64::from(fields.u16()) % n;
     history(&shape, &mut |_| {}, &mut pick);

@@ -90,7 +90,7 @@ fn golden_reports() {
         .map(|p| p.file_stem().unwrap().to_str().unwrap().to_owned())
         .collect();
     names.sort();
-    assert_eq!(names.len(), 10);
+    assert_eq!(names.len(), 11);
     for name in names {
         let image = golden(&name);
         let sum = fs::read_to_string(folder().join(format!("{name}.sha256"))).unwrap();

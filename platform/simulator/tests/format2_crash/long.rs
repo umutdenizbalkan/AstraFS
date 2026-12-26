@@ -3,7 +3,7 @@
 
 //! Random histories with fixed seeds. Every operation is judged when it is done, so
 //! the first failure ends the shortest failing prefix, and that is what a test prints.
-//! `CRASH_REPLAY=mode,blocks,rounds,acts,faults,seed` with the test `replay` runs one
+//! `CRASH_REPLAY=mode,blocks,rounds,acts,faults,seed,links` with the test `replay` runs one
 //! history again. The failed test prints the line.
 
 use crate::{
@@ -34,13 +34,14 @@ fn run(shape: Shape, seed: u64) -> Counts {
                 .iter()
                 .position(|m| format!("{m:?}") == format!("{:?}", shape.mode));
             println!(
-                "FAILED after {} acts. CRASH_REPLAY={},{},{},{},{},{seed}",
+                "FAILED after {} acts. CRASH_REPLAY={},{},{},{},{},{seed},{}",
                 acts.len(),
                 mode.unwrap(),
                 shape.blocks,
                 shape.rounds,
                 shape.acts,
-                shape.faults
+                shape.faults,
+                u8::from(shape.links)
             );
             acts.iter().for_each(|a| println!("    {a}"));
             resume_unwind(cause);
@@ -55,7 +56,7 @@ fn label(shape: &Shape) -> &'static str {
 /// Small groups are full most of the time, and all of them have the smallest ring.
 const SIZES: [u64; 3] = [90, 300, 900];
 
-fn set(mode: Mode, seeds: std::ops::Range<u64>, rounds: usize, faults: usize) {
+fn set(mode: Mode, seeds: std::ops::Range<u64>, rounds: usize, faults: usize, links: bool) {
     let mut all = Counts::default();
     for seed in seeds {
         let shape = Shape {
@@ -64,11 +65,12 @@ fn set(mode: Mode, seeds: std::ops::Range<u64>, rounds: usize, faults: usize) {
             rounds,
             acts: 12,
             faults,
+            links,
         };
-        let base = if faults == 0 {
-            0x2c60_1000
-        } else {
-            0x2c60_2000
+        let base = match (links, faults) {
+            (false, 0) => 0x2c60_1000,
+            (false, _) => 0x2c60_2000,
+            (true, _) => 0x2c70_1000,
         };
         let c = run(shape, base + seed);
         all += c;
@@ -98,15 +100,16 @@ fn replay() {
         rounds: n[2] as usize,
         acts: n[3],
         faults: n[4] as usize,
+        links: n.get(6) == Some(&1),
     };
     run(shape, n[5]);
 }
 
 macro_rules! runs {
-    ($($short:ident $long:ident $mode:literal $faults:literal,)*) => { $(
+    ($($short:ident $long:ident $mode:literal $faults:literal $links:literal,)*) => { $(
         #[test]
         fn $short() {
-            set(MODES[$mode], 0..6, 40, $faults);
+            set(MODES[$mode], 0..6, 40, $faults, $links);
         }
 
         #[test]
@@ -114,16 +117,19 @@ macro_rules! runs {
         fn $long() {
             // Those with faults take longer.
             let last = if $faults == 0 { 46 } else { 21 };
-            set(MODES[$mode], 6..last, 250, $faults * 2);
+            set(MODES[$mode], 6..last, 250, $faults * 2, $links);
         }
     )* };
 }
 
 runs! {
-    histories_plain long_histories_plain 0 0,
-    histories_digests long_histories_digests 1 0,
-    histories_data_check long_histories_data_check 2 0,
-    faults_plain long_faults_plain 0 8,
-    faults_digests long_faults_digests 1 8,
-    faults_data_check long_faults_data_check 2 8,
+    histories_plain long_histories_plain 0 0 false,
+    histories_digests long_histories_digests 1 0 false,
+    histories_data_check long_histories_data_check 2 0 false,
+    faults_plain long_faults_plain 0 8 false,
+    faults_digests long_faults_digests 1 8 false,
+    faults_data_check long_faults_data_check 2 8 false,
+    symlinks_plain long_symlinks_plain 0 4 true,
+    symlinks_digests long_symlinks_digests 1 4 true,
+    symlinks_data_check long_symlinks_data_check 2 4 true,
 }

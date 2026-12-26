@@ -116,6 +116,7 @@ golden! {
     orphans 7,
     groups 8,
     sparse_trees 9,
+    symlinks 10,
 }
 
 /// The digests of the standard, and the ends of the padding.

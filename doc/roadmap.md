@@ -63,8 +63,8 @@ directory trees](format2-namespace.md), META2c.3 [file contents and
 mappings](format2-mappings.md), META2c.4 [orphans and
 reclamation](format2-orphans.md) and META2c.5 an [offline checker with golden
 images](format2-fsck.md). META2c.6 [crashed the real
-operations](format2-crash.md) in every mode. META2c.7 is next: first the creation
-of symlinks, then an opt-in mount. The mount adds one checkpoint
+operations](format2-crash.md) in every mode. META2c.7 has added the [creation
+of symlinks](format2-namespace.md#symlinks), and an opt-in mount is next. The mount adds one checkpoint
 after 5 idle seconds and returns `EIO` for `Chunk`, and the freeze waits for
 it and for a tested POSIX1 ([decisions of
 2026-12-25](format1.md#decisions-of-2026-12-25)). The owner accepted the

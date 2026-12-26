@@ -280,10 +280,11 @@ planted block by block, because this writer never makes such trees.
 | `orphans` | 1,496 | 48,621 | A truncate that goes on, two files and a directory without names |
 | `groups` | 2,102 | 76,465 | Three groups: at rest; one transaction to install and a damaged newest one to discard; fresh |
 | `sparse-trees` | 817 | 9,298 | Leaves with one record, nodes with one child, gaps between separators, a mapping past the end, every type of inode |
+| `symlinks` | 817 | 25,383 | Targets of 1, 112, 113 and 4,095 bytes, a long one with two names, and one that waits for its removal, with `DATA_CHECK` |
 
 `NAME.gold` stores the geometry and the bytes that are not zero. `NAME.sha256` is the
 digest of the full image. `NAME.txt` is the expected output of `astrafs check --data`.
-All 30 files take **641,576 bytes**, for images of 40.7 MB. Git packs them to about 60
+All 33 files take **671,712 bytes**, for images of 44.0 MB. Git packs them to about 60
 KB.
 
 - `golden::*` builds each image again and compares every byte and the digest. It
@@ -373,7 +374,7 @@ and flushes once more only when a copy is lost.
 | Format 2 in release: codecs, journal, trees, names, files, orphans, check | 80, 79, 90, 75, 112, 60 and 36 passed |
 | The same on i686 | The same numbers passed |
 | Core without default features, three no-OS builds, API docs with `-D warnings` | Pass |
-| Comparison of the 73 dumped blocks, and of the ten golden images | Pass |
+| Comparison of the 73 dumped blocks, and of the eleven golden images | Pass |
 | All 20 fuzz targets, 4,096 runs with the CI flags | Pass |
 | `format2_orphans` and `format2_files` with the seeds 116 to 119, `format2_fsck` and `format2_tree_walk` with 116 to 118, 4,096 runs each | Pass |
 | Relative links in `doc/`, `git diff --check` | Pass |

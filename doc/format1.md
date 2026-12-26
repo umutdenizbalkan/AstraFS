@@ -3838,8 +3838,9 @@ tests. No stage changes the default format until its guardrails pass.
    trees](format2-namespace.md), [file mappings](format2-mappings.md) and
    [orphans](format2-orphans.md), run in the simulator. The fifth is the
    [offline check](format2-fsck.md) with golden images, and the sixth the [crash
-   matrix with real operations](format2-crash.md). Next is META2c.7: the creation
-   of symlinks, then the mount.
+   matrix with real operations](format2-crash.md). The seventh is
+   META2c.7: the [creation of symlinks](format2-namespace.md#symlinks), which is done,
+   then the mount.
 4. **INTEGRITY1.** Digests and binding on the Linux path, verification on
    read, `check --data`, damage reporting, the integrity flag and
    `mkfs --no-integrity`. Implement XXH64 in safe Rust, usable without

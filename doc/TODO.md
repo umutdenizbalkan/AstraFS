@@ -597,7 +597,7 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   found one bug: new data could take blocks that the newest transaction had
   freed. The owner [approved the rule](format1.md#reuse-of-freed-blocks) that
   closes it. Simulator only. Symlinks were planted, because no operation
-  creates one. Excludes a mount, several groups under one operation, xattrs
+  created one yet. Excludes a mount, several groups under one operation, xattrs
   (`format2_xattr` waits for POSIX2) and migration.
   - [ ] Give `fdatasync` a path that does not log an unchanged inode leaf. A 4 KiB
     overwrite of a file with a mapping leaf writes 20 KiB, and the
@@ -608,10 +608,13 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
     blocks](format2-crash.md#longer-workloads) where a checkpoint writes about 15.
 - [ ] META2c.7, next: an opt-in Linux mount without the fixed tables, with
   end-to-end tests.
-  - [ ] First, before the mount: create symlinks, short ones in the inode and long
-    ones in a block, with crash cases of their own in the
-    [matrix](format2-crash.md#what-was-missing). The core reads, renames, links and
-    removes them already, but no operation makes one.
+  - [x] First, before the mount: create symlinks, [short ones in the inode and
+    long ones in a block](format2-namespace.md#symlinks)
+    ([code](../core/src/format2/symlink.rs),
+    [tests](../platform/simulator/tests/format2_files/symlinks.rs)). Verifies exact
+    budgets, length checks, typed errors, a model, crashes at each write and flush in
+    [all modes](format2-crash.md#symlinks), FSCK damage cases, one more golden image
+    and two fuzz targets. Simulator only, one group.
   - [ ] Return `EIO` for [`Chunk`](format2-mappings.md#operations), as
     [decided](format1.md#decisions-of-2026-12-25).
   - [ ] Keep `mkfs` from writing version 2 without an explicit experimental

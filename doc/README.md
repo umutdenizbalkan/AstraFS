@@ -164,7 +164,7 @@ META2c.2 [inode and directory trees](format2-namespace.md) that grow and
 shrink, META2c.3 [file contents and mappings](format2-mappings.md), and
 META2c.4 [orphans, long truncates and reclamation](format2-orphans.md).
 META2c.5 [checks whole volumes](format2-fsck.md) offline, from the same
-commands as the older formats, and stores ten golden images. META2c.6 [crashes
+commands as the older formats, and stores eleven golden images. META2c.6 [crashes
 the real operations](format2-crash.md) at every write and flush. Nothing
 mounts format 2, and the newest acknowledged transaction can be lost to
 [journal damage](q6-q7-outcome.md#policy). The owner accepted the [checksum

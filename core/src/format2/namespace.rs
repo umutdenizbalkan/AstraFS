@@ -95,6 +95,14 @@ impl<E> From<PrepareError<E>> for NameError<E> {
     }
 }
 
+/// A new inode with a name.
+pub(crate) struct New<'n> {
+    pub(crate) kind: FileType,
+    pub(crate) operation: Operation,
+    pub(crate) attributes: &'n Attributes,
+    pub(crate) now: Timestamp,
+}
+
 struct Resolved {
     dir: InodeRecord,
     entry: Entry,
@@ -316,6 +324,81 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editing<'_, '_, '_, '_
             a.next_inode += 1;
             a.inodes += 1;
             a.directories += u64::from(is_dir);
+        })
+    }
+
+    /// Store a new inode with its first name. `fill` gives it contents, with a place
+    /// near its record. It comes before the first change, so its refusal undoes all.
+    pub(crate) fn create(
+        &mut self,
+        parent: InodeId,
+        name: &[u8],
+        new: &New<'_>,
+        fill: impl FnOnce(&mut Self, &mut InodeRecord, u64) -> Outcome<(), D>,
+    ) -> Outcome<InodeId, D> {
+        let e = self;
+        checked_name(name)?;
+        let (attributes, now) = (new.attributes, new.now);
+        if attributes.permissions > 0o7777 || !check_time(now) {
+            return Err(NameError::Attributes);
+        }
+        let parent = e.here(parent)?;
+        let dir = e.directory(parent)?;
+        let key = match e.probe(&dir, name)? {
+            Slot::Found(_) => return Err(NameError::Exists),
+            Slot::Full => return Err(NameError::BucketFull),
+            Slot::Free(key) => key,
+        };
+        let is_dir = new.kind == FileType::Directory;
+        if is_dir && dir.links == u32::MAX {
+            return Err(NameError::Links);
+        }
+        let (inodes, of_inode, number) = e.next_number()?;
+        let (root, exists) = tree_of(&dir);
+        let payload = Payload::new(number, new.kind.entry_kind(), name);
+        let of_name = e.prepare(1, exists.then_some(&root), key, payload.length)?;
+        let near = of_inode.path.leaf().map_or(0, |l| l.envelope.address);
+        let goal = of_name.path.leaf().map_or(near, |l| l.envelope.address);
+        let wanted = [(of_inode.fresh, near), (of_name.fresh, goal)];
+        let (mark, mut pools) = e.reserve(new.operation, Purpose::Ordinary, 0, wanted, 0)?;
+
+        let format = match new.kind {
+            FileType::Directory => mode::S_IFDIR,
+            FileType::Symlink => mode::S_IFLNK,
+            _ => mode::S_IFREG,
+        };
+        let mut record = InodeRecord {
+            number,
+            generation: e.plan.sequence(),
+            mode: format | attributes.permissions,
+            links: 1 + u32::from(is_dir),
+            uid: attributes.uid,
+            gid: attributes.gid,
+            atime: now,
+            mtime: now,
+            ctime: now,
+            birth: now,
+            change: 1,
+            type_word: if is_dir { parent } else { 0 },
+            ..InodeRecord::default()
+        };
+        if let Err(error) = fill(e, &mut record, near) {
+            e.ledger.rewind(e.writer, e.plan, &mark);
+            return Err(error);
+        }
+        let result = (|| {
+            e.add_inode(&inodes, &of_inode, &record, &mut pools[0])?;
+            let named = e.insert(1, &root, &of_name, key, payload.get(), &mut pools[1])?;
+            e.update(parent, None, |dir| {
+                dir.stamp(now, true);
+                dir.relink(i32::from(is_dir))?;
+                dir.follow(&named)
+            })
+        })();
+        e.finish(&mark, result)?;
+        Ok(InodeId {
+            group: e.writer.context().group.id(),
+            number,
         })
     }
 
@@ -579,66 +662,18 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
         attributes: &Attributes,
         now: Timestamp,
     ) -> Outcome<InodeId, D> {
-        checked_name(name)?;
-        if attributes.permissions > 0o7777 || !check_time(now) {
-            return Err(NameError::Attributes);
-        }
-        let mut e = self.edit(plan)?;
-        let parent = e.here(parent)?;
-        let dir = e.directory(parent)?;
-        let key = match e.probe(&dir, name)? {
-            Slot::Found(_) => return Err(NameError::Exists),
-            Slot::Full => return Err(NameError::BucketFull),
-            Slot::Free(key) => key,
+        let kind = match new {
+            NewInode::File => FileType::Regular,
+            NewInode::Directory => FileType::Directory,
         };
-        let is_dir = new == NewInode::Directory;
-        if is_dir && dir.links == u32::MAX {
-            return Err(NameError::Links);
-        }
-        let (inodes, of_inode, number) = e.next_number()?;
-        let (root, exists) = tree_of(&dir);
-        let kind = if is_dir {
-            FileType::Directory
-        } else {
-            FileType::Regular
+        let new = New {
+            kind,
+            operation: Operation::Create,
+            attributes,
+            now,
         };
-        let payload = Payload::new(number, kind.entry_kind(), name);
-        let of_name = e.prepare(1, exists.then_some(&root), key, payload.length)?;
-        let near = of_inode.path.leaf().map_or(0, |l| l.envelope.address);
-        let goal = of_name.path.leaf().map_or(near, |l| l.envelope.address);
-        let wanted = [(of_inode.fresh, near), (of_name.fresh, goal)];
-        let (mark, mut pools) = e.reserve(Operation::Create, Purpose::Ordinary, 0, wanted, 0)?;
-
-        let format = if is_dir { mode::S_IFDIR } else { mode::S_IFREG };
-        let record = InodeRecord {
-            number,
-            generation: e.plan.sequence(),
-            mode: format | attributes.permissions,
-            links: 1 + u32::from(is_dir),
-            uid: attributes.uid,
-            gid: attributes.gid,
-            atime: now,
-            mtime: now,
-            ctime: now,
-            birth: now,
-            change: 1,
-            type_word: if is_dir { parent } else { 0 },
-            ..InodeRecord::default()
-        };
-        let result = (|| {
-            e.add_inode(&inodes, &of_inode, &record, &mut pools[0])?;
-            let named = e.insert(1, &root, &of_name, key, payload.get(), &mut pools[1])?;
-            e.update(parent, None, |dir| {
-                dir.stamp(now, true);
-                dir.relink(i32::from(is_dir))?;
-                dir.follow(&named)
-            })
-        })();
-        e.finish(&mark, result)?;
-        Ok(InodeId {
-            group: e.writer.context().group.id(),
-            number,
-        })
+        self.edit(plan)?
+            .create(parent, name, &new, |_, _, _| Ok(()))
     }
 
     /// Give a file another name.

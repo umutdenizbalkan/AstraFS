@@ -516,7 +516,8 @@ format 2 codecs.
   bitmap, and the rebuild of summaries.
 - **META2c.6** (done in the simulator, see [its record](format2-crash.md)): the crash
   matrix, faults and costs with real operations.
-- **Rest of META2c:** symlink creation, then a mount.
+- **META2c.7** (in progress): [symlink creation](format2-namespace.md#symlinks), done, then
+  a mount.
 - **Outside META2:** hybrid
   enablement, INTEGRITY1's measurement of XXH64 and CRC32C, and the freeze.
 

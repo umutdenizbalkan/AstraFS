@@ -80,7 +80,7 @@ All of it is in [`format2_crash`](../platform/simulator/tests/format2_crash.rs).
 | Gap | Closed by |
 | --- | --- |
 | Names with integrity off | `matrix` |
-| Rename, link, unlink and removal of symlinks, short and long | `matrix`, on **planted** symlinks |
+| Rename, link, unlink and removal of symlinks, short and long | `matrix`, on **planted** symlinks. Since META2c.7 also their [creation](#symlinks) |
 | Append, write in chunks, short truncate, truncate of several steps with reclamation | `matrix` |
 | Several operations in one transaction | `matrix`, `long` |
 | Splits, root growth and collapse of names, inodes and mappings in all modes | `matrix`. Each case proves that the tree really grows and shrinks |
@@ -94,8 +94,8 @@ All of it is in [`format2_crash`](../platform/simulator/tests/format2_crash.rs).
 | Long histories with crashes, and a fuzz target | `long`, `format2_crash` |
 | Costs of real trees | `costs` |
 
-**Open:** no operation creates a symlink. That is the [first step of
-META2c.7](TODO.md), with crash cases of its own.
+No operation created a symlink at that time. META2c.7 added it, with [crash cases of its
+own](#symlinks).
 
 ## How a result is judged
 
@@ -288,6 +288,33 @@ one lost ring block, and a home that only the newest transaction changed. `fault
 written for that. The rule for live images is checked twice, by the allocator and by the
 writer, so the change has to remove both checks.
 
+## Symlinks
+
+META2c.7 added the [creation of symlinks](format2-namespace.md#symlinks) and these tests.
+The seeds and histories above stay as they were.
+
+- Four cases of the matrix, `0x2c60000f` to `0x2c600012`: short targets, long targets
+  with reclamation and reuse of their blocks, a plan with symlinks, writes and a rename
+  over one of them, and a long symlink that splits the roots of names and inodes.
+- `long::symlinks_*`: random histories in which an eighth of the choices are symlinks
+  with targets of 1, 40, 111, 112, 113, 600 or 4,095 bytes. They have crashes at any
+  event, restarts and damaged journal blocks. Seeds from `0x2c701000`.
+- The [fuzz target](../fuzz/fuzz_targets/format2_crash.rs) makes them in half of its
+  histories.
+
+The model knows a long target as a file of one block, with the same rules for its place,
+its bytes and its generations.
+
+Results of 2026-12-26, all right:
+
+| Run | Transactions | Crashes | Of them in a recovery | Most in a row |
+| --- | --- | --- | --- | --- |
+| Short histories, three modes | 6,341 | 720 | 471 | 17 |
+| Long histories, three modes | 81,449 | 11,250 | 7,288 | 23 |
+
+The four matrix cases have 6,199 power cuts and 679 kernel crashes in the short
+selection. No defect of the core was found.
+
 ## What runs where
 
 | Where | What |
@@ -305,7 +332,6 @@ cargo test --locked --release -p astrafs-simulator --test format2_crash -- --inc
 
 - Simulator and portable core. No mount, no real device, no thread. One operation runs at a
   time in a group, and none spans two groups.
-- Symlinks are planted. Their creation is not tested, because it does not exist.
 - Faults hit one journal block. Damaged homes, lost file data and two faults at once are
   outside this policy. [Files](format2-mappings.md#crash-results) and
   [FSCK](format2-fsck.md) have tests for the first two.
@@ -324,7 +350,7 @@ cargo test --locked --release -p astrafs-simulator --test format2_crash -- --inc
 | Format 2 in release: codecs, journal, trees, names, files, orphans, check, crashes | 80, 80, 90, 75, 112, 60, 36 and 45 passed |
 | The same on i686, before 64-bit became a requirement | The same numbers passed |
 | Core without default features, three no-OS builds, API docs with `-D warnings` | Pass |
-| The dumped blocks and the ten golden images against the Python encoders | Pass |
+| The dumped blocks and the eleven golden images against the Python encoders | Pass |
 | All 21 fuzz targets, 4,096 runs with the CI flags. `format2_crash` also with the seeds 14 to 16 | Pass |
 | Relative links in `doc/`, `git diff --check` | Pass |
 

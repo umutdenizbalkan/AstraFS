@@ -261,11 +261,40 @@ pub(crate) fn file<D: ReadBlocks>(
     asks: bool,
     page: &mut Block,
 ) -> Result<(InodeRecord, Option<OrphanRecord>), FileError<D::Error>> {
+    let (record, orphan) = held(view, file, asks, page)?;
+    match record.file_type() {
+        Some(FileType::Regular) => Ok((record, orphan)),
+        Some(FileType::Directory) => Err(NameError::IsDirectory.into()),
+        _ => Err(FileError::NotRegular),
+    }
+}
+
+/// The same for a symbolic link.
+pub(crate) fn link<D: ReadBlocks>(
+    view: &mut View<'_, D>,
+    file: &OpenFile,
+    page: &mut Block,
+) -> Result<InodeRecord, FileError<D::Error>> {
+    let (record, _) = held(view, file, false, page)?;
+    if record.file_type() == Some(FileType::Symlink) {
+        Ok(record)
+    } else {
+        Err(FileError::NotRegular)
+    }
+}
+
+/// The inode of `file`, whatever it is.
+fn held<D: ReadBlocks>(
+    view: &mut View<'_, D>,
+    file: &OpenFile,
+    asks: bool,
+    page: &mut Block,
+) -> Result<(InodeRecord, Option<OrphanRecord>), FileError<D::Error>> {
     let id = file.id;
     if id.group != view.context().group.id() {
         return Err(NameError::CrossGroup.into());
     }
-    let (record, orphan) = judge(view, |view| {
+    let pair = judge(view, |view| {
         let (record, orphan) = match stored_with_orphan(view, id.number, asks, page)? {
             Ok((Some(record), orphan)) => (record, orphan),
             Ok((None, _)) => return Err(NameError::NotFound),
@@ -280,11 +309,7 @@ pub(crate) fn file<D: ReadBlocks>(
         let (context, horizon) = (*view.context(), view.horizon());
         Ok(sound_file(&record, horizon, &context).map(|()| (record, orphan)))
     })?;
-    match record.file_type() {
-        Some(FileType::Regular) => Ok((record, orphan)),
-        Some(FileType::Directory) => Err(NameError::IsDirectory.into()),
-        _ => Err(FileError::NotRegular),
-    }
+    Ok(pair)
 }
 
 /// A range that grows with each item of a walk in order.

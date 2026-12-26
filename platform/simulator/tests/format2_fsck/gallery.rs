@@ -5,7 +5,7 @@
 //! identities and times, by the format 2 code or by the block builders of the tests.
 
 use crate::{
-    bench::{DATA_CHECK, DIGESTS, Mode, PLAIN, clean},
+    bench::{DATA_CHECK, DIGESTS, Mode, PLAIN, clean, link_in},
     desk::volume,
     fixture::{self, Volume},
     graft::{Ext, Shape, deeper, graft, stacked},
@@ -265,6 +265,29 @@ fn sparse() -> (Image, Context) {
     (image, ctx)
 }
 
+/// Targets of 1, 112, 113 and 4,095 bytes as inodes 2 to 5, then a long one with a
+/// second name (6), and one that waits for its removal (7).
+fn symlinks() -> (Image, Context) {
+    let (image, ctx) = clean(300, DATA_CHECK, 0);
+    let ((), image) = lab(&image, &ctx, DATA_CHECK, |l| {
+        let made = l.b.plan(|files, plan, _| {
+            let mut made = Vec::new();
+            for length in [1, 112, 113, 4_095, 500, 501] {
+                let target = &b"../some/other/place/".repeat(205)[..length];
+                let name = format!("to-{length}");
+                made.push(link_in(files, plan, 1, name.as_bytes(), target, 20)?);
+            }
+            Ok(made)
+        });
+        assert_eq!(made.unwrap(), [2, 3, 4, 5, 6, 7]);
+        l.name(&Op::Link(6, 1, b"again".to_vec())).unwrap();
+        l.name(&unlink("to-501")).unwrap();
+        l.b.w.checkpoint();
+        assert_eq!(l.state().orphans.len(), 1);
+    });
+    (image, ctx)
+}
+
 fn fresh() -> (Image, Context) {
     let (image, ctx, _) = formatted_with(CommitOrder::TwoFlush, 100, Integrity::Off);
     (image, ctx)
@@ -287,7 +310,7 @@ const fn piece(name: &'static str, make: fn() -> (Image, Context), at_rest: bool
 
 /// All golden images. `filled` and `pending` exist for each kind of integrity and
 /// commit order.
-pub const GALLERY: [Piece; 10] = [
+pub const GALLERY: [Piece; 11] = [
     piece("fresh", fresh, true),
     piece("filled-plain", || filled(PLAIN), true),
     piece("filled-digests", || filled(DIGESTS), true),
@@ -298,4 +321,5 @@ pub const GALLERY: [Piece; 10] = [
     piece("orphans", orphans, true),
     piece("groups", groups, false),
     piece("sparse-trees", sparse, true),
+    piece("symlinks", symlinks, true),
 ];
