@@ -60,7 +60,8 @@ fn until(what: &str, mut done: impl FnMut() -> bool) {
 
 /// Ends this process after 5 minutes, unless it is dropped before. After a mistake in the
 /// start a file call can wait in the kernel for a mount that nobody serves. No other wait
-/// here can end that, and the mount goes with the process.
+/// here can end that. The end of the process closes the connection, so the call fails. The
+/// disconnected mountpoint stays, and has to be unmounted by hand.
 struct Alarm(#[expect(dead_code, reason = "only its end matters")] mpsc::Sender<()>);
 
 impl Alarm {
