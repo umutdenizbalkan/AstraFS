@@ -52,7 +52,8 @@ allocation](format2-trees.md) in the simulator, and META2c.2 adds [inode and
 directory trees](format2-namespace.md). META2c.3, META2c.4 and META2c.5 add
 [files](format2-mappings.md), [orphans](format2-orphans.md) and an [offline
 checker](format2-fsck.md). META2c.6 [crashed them](format2-crash.md) in every
-mode, and META2c.7 adds an [opt-in Linux mount](format2-mount.md). The owner
+mode, and META2c.7 adds an [opt-in Linux mount](format2-mount.md), with
+[corrections](format2-mount.md#corrections-after-the-merge) in FIX1. The owner
 accepted the [checksum coverage correction](format1.md#checksum-coverage) and
 [amendment A1](format1.md#a1-review-follow-up) on 2026-12-21, with R2 and F1
 ([A1 decisions](format1.md#a1-decisions)). Q6 and Q7 were
@@ -627,8 +628,10 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
     and two fuzz targets. Simulator only, one group.
   - [x] Return `EIO` for [`Chunk`](format2-mappings.md#operations), as
     [decided](format1.md#decisions-of-2026-12-25)
-    ([code](../platform/linux/src/format2/engine.rs)). By review: no test builds a
-    tree of 8 levels in a mount.
+    ([code](../platform/linux/src/format2/engine.rs)). A [mounted
+    test](../platform/linux/tests/format2_chunk.rs) in all modes writes to a tree
+    of 8 levels: `EIO`, nothing written, and both groups go on. The simulator builds
+    that tree, because no quick workload does.
   - [x] Keep `mkfs` from writing version 2 without an explicit [experimental
     option](format2-mount.md#use), until the freeze
     ([tests](../platform/linux/src/cli/experimental.rs)).
@@ -646,6 +649,43 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   - [ ] Decide whether [several operations share a
     commit](format2-mount.md#several-operations-in-one-commit). The mount does not
     batch.
+- [x] **AFS-META2c-FIX1** — Correct two findings of a review of the format 2 mount
+  ([record](format2-mount.md#corrections-after-the-merge)). A read request with a bad
+  block behind good ones is `EIO` now, where Linux could show zeros before
+  ([core](../core/src/format2/query.rs), [tests](../platform/linux/src/format2/tests.rs)).
+  A mount [reports](format2-mount.md#recovery-reports) discarded transactions and
+  installed damage before recovery writes
+  ([code](../platform/linux/src/format2/report.rs),
+  [tests](../platform/linux/tests/format2_mount/reports.rs)). Verifies both through
+  real mounts in all modes and in the simulator. No change to the layout, recovery
+  decisions, writes, flushes or limits. Excludes real devices, a kernel with more than
+  128 KiB of readahead, and the findings below.
+- [ ] **AFS-META2c-FIX2** — Recovery limits. Findings of the same review, **not yet
+  reproduced**. No relaxation of a limit is approved.
+  - [ ] F3: a mount of several groups seems to classify each group twice, first to
+    examine all of them and then to recover. That would double the ring reads: with two
+    groups and `J = 512`, 2,032 instead of 1,016. The first pass also seems to skip
+    `require_counters()`, so a later group could fail after an earlier one has changed,
+    while the message says that nothing was written. Measure the traffic at a mount, and
+    settle how "all groups are examined before the first write" fits the Q8 limits.
+  - [ ] F4: the page pool reserves its pointers with `try_reserve` but allocates each
+    page with `Box::new`, and other tables may allocate without a way to fail. Find
+    what is really reserved, how much stays across groups, and return typed errors
+    before the fence.
+- [ ] **AFS-META2c-FIX3** — Reclamation, admission and `statfs`. Findings of the same
+  review, **not yet reproduced**.
+  - [ ] F5: the survey of a truncate may omit the bitmap regions of the last removals from
+    the orphan and inode trees. Boundary: 128 data regions and an orphan leaf in a 129th. The
+    limits helper prints bitmap counts but asserts only leaves and images.
+  - [ ] F6: a closed regular inode with no links, an empty mapping, an orphan record and
+    `blocks = 1` may be removed without the check of its block count.
+  - [ ] F7: a search of the reclaimer that wraps may get a second allowance of four
+    leaves, so up to eight.
+  - [ ] F8: the adoption token names its plan only by a number that is used again. Test an
+    old token after the commit of a replacement, with other groups and with another
+    admission of the volume.
+  - [ ] F9: the cached free count comes from summary hints that nothing has verified, which
+    can show in `statfs`. Summary repair stays offline.
 - [x] **AFS-CORE4** — Implement [volatile inode records](../core/src/metadata.rs),
   nonzero 64-bit identities and B+ tree lookup. Evaluate fixed and variable
   records in the [metadata guide](metadata.md#representation-choices).
