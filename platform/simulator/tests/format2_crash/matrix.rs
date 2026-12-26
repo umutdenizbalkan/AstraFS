@@ -547,11 +547,13 @@ pub fn crash(case: &Case, mode: Mode, depth: &Depth, seed: u64) {
         add(&mut total, &c);
     }
     works -= left.keys().filter(|s| **s == Signs::default()).count();
+    let any = |f: fn(&Signs) -> bool| left.keys().any(f);
     assert!(
         works >= 3,
         "a kind of recovery is missing: {:?}",
         left.keys()
     );
+    assert!(any(|s| s.lone) && any(|s| s.discarded) && any(|s| s.replayed));
 
     // The system stops at each event and the device keeps its cache.
     let (mut kernel, mut twice) = (0, 0);

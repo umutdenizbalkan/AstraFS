@@ -46,6 +46,8 @@ mod lab;
 #[path = "format2_names/model.rs"]
 mod kin;
 
+#[path = "format2_crash/costs.rs"]
+mod costs;
 #[path = "format2_crash/deep.rs"]
 mod deep;
 #[path = "format2_crash/groups.rs"]

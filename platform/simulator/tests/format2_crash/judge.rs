@@ -13,7 +13,10 @@ use crate::{
 };
 use astrafs_core::format2::{Context, fsck::Code};
 use astrafs_simulator::Image;
-use std::{collections::BTreeSet, ops::AddAssign};
+use std::{
+    collections::BTreeSet,
+    ops::{AddAssign, Range},
+};
 
 /// How many images were judged in each way.
 #[derive(Clone, Copy, Debug, Default)]
@@ -100,37 +103,69 @@ pub fn goes_on(image: &Image, ctx: &Context, mode: Mode, point: &Point) {
     let mut tape = reclaims(&cut, ctx, mode);
     guard(&tape);
     let mut stage = 0;
-    let mut file = 0;
     tape = live(&tape.end(), ctx, mode, SLOTS, &mut |truth, _| {
-        stage += 1;
-        let name = |i: u8| vec![b'~', b'0' + i];
-        let write = |at: u64, blocks: usize| {
-            Act::File(file, FileOp::Write(at, vec![stage as u8; blocks * 4096]))
+        // A full group may have refused a step, and then those behind it have no file.
+        let find = |i: u8| {
+            let key = (1, vec![b'~', b'0' + i]);
+            truth.names.names.get(&key).copied()
         };
-        Some(match stage {
-            1 => {
-                file = truth.names.next;
-                Act::Name(Op::Create(1, name(1)))
+        let name = |i: u8| vec![b'~', b'0' + i];
+        let (file, dir) = (find(1).or(truth.open.keys().next().copied()), find(2));
+        loop {
+            stage += 1;
+            let write = |at: u64, blocks: usize| {
+                Some(Act::File(
+                    file?,
+                    FileOp::Write(at, vec![stage as u8; blocks * 4096]),
+                ))
+            };
+            let act = match stage {
+                1 => Some(Act::Name(Op::Create(1, name(1)))),
+                2 => file.map(Act::Open),
+                3 => write(100, 5),
+                4 => Some(Act::Name(Op::Mkdir(1, name(2)))),
+                5 => write(3 * BLOCK, 1),
+                6 => dir
+                    .zip(file)
+                    .map(|(d, _)| Act::Name(Op::Rename(1, name(1), d, name(3), true))),
+                7 => file.map(|f| Act::File(f, FileOp::Truncate(BLOCK + 1))),
+                8 | 15 => Some(Act::Checkpoint),
+                9 => write(2 * BLOCK, 1),
+                10 => dir.map(|d| Act::Name(Op::Unlink(d, name(3)))),
+                11 => file.map(Act::Close),
+                12 | 13 => Some(Act::Reclaim),
+                14 => dir.map(|_| Act::Name(Op::Rmdir(1, name(2)))),
+                _ => return None,
+            };
+            let known = |act: &Act| match act {
+                Act::Name(op) => truth.names.clone().apply(op, 0, 0).is_ok(),
+                Act::File(n, _) | Act::Close(n) => truth.is_open(*n),
+                _ => true,
+            };
+            if let Some(act) = act.filter(known) {
+                return Some(act);
             }
-            2 => Act::Open(file),
-            3 => write(100, 5),
-            4 => Act::Name(Op::Mkdir(1, name(2))),
-            5 => write(3 * BLOCK, 1),
-            6 => Act::Name(Op::Rename(1, name(1), file + 1, name(3), true)),
-            7 => Act::File(file, FileOp::Truncate(BLOCK + 1)),
-            8 => Act::Checkpoint,
-            9 => write(2 * BLOCK, 1),
-            10 => Act::Name(Op::Unlink(file + 1, name(3))),
-            11 => Act::Close(file),
-            12 | 13 => Act::Reclaim,
-            14 => Act::Name(Op::Rmdir(1, name(2))),
-            15 => Act::Checkpoint,
-            _ => return None,
-        })
+        }
     });
     guard(&tape);
     let end = tape.end();
     clean(&end.image, ctx, &end.old);
+}
+
+/// Where the commit of a step starts, behind the checkpoint that it asked for.
+pub fn commit_from(tape: &Tape, events: &Range<usize>) -> usize {
+    let g = tape.ctx.group;
+    let ring_end = g.ring_start() + g.ring_len();
+    let fixed = |e: &Event| match e {
+        Event::Write(b, _) => *b < g.ring_start() || (*b >= ring_end && !g.is_dynamic(*b)),
+        _ => false,
+    };
+    let log = &tape.history.log[events.clone()];
+    let Some(last) = log.iter().rposition(fixed) else {
+        return events.start;
+    };
+    let flush = log[last..].iter().position(|e| matches!(e, Event::Flush));
+    events.start + last + flush.unwrap() + 1
 }
 
 /// No write of a session hits a block that a state still needs. This follows from the
@@ -147,7 +182,6 @@ pub fn goes_on(image: &Image, ctx: &Context, mode: Mode, point: &Point) {
 pub fn guard(tape: &Tape) {
     let g = tape.ctx.group;
     let checks = tape.mode.order == astrafs_core::format2::journal::writer::CommitOrder::DataCheck;
-    let ring_end = g.ring_start() + g.ring_len();
     let mut ring = BTreeSet::new();
     let mut held: BTreeSet<u64> = BTreeSet::new();
     let mut images: BTreeSet<u64> = BTreeSet::new();
@@ -169,18 +203,13 @@ pub fn guard(tape: &Tape) {
             continue;
         }
         // The writer asked for a checkpoint first. The commit comes behind it.
-        let fixed = |e: &Event| match e {
-            Event::Write(b, _) => *b < g.ring_start() || (*b >= ring_end && !g.is_dynamic(*b)),
-            _ => false,
-        };
-        let homes = tape.history.log[events.clone()].iter().rposition(fixed);
-        if homes.is_some() {
+        let from = commit_from(tape, events);
+        if from != events.start {
             ring.clear();
             held.clear();
             images.clear();
             live = 0;
         }
-        let from = events.start + homes.map_or(0, |i| i + 1);
         let writes = tape.history.log[from..events.end].iter();
         let writes = writes.filter_map(|e| match e {
             Event::Write(block, _) => Some(*block),

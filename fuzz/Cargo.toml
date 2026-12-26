@@ -151,6 +151,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "format2_crash"
+path = "fuzz_targets/format2_crash.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "format2_orphans"
 path = "fuzz_targets/format2_orphans.rs"
 test = false

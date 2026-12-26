@@ -10,7 +10,7 @@ use crate::{
     desk::Sheets,
     lab::{Lab, lab_on, names},
     model::FileOp,
-    rig::{Event, History, Kind, Recorder},
+    rig::{Event, History, Kind, Recorder, peek},
     truth::Truth,
     world::{Done, Op, State, apply_in},
 };
@@ -19,7 +19,7 @@ use astrafs_core::{
     format2::{Context, alloc::PlanError, names::NameError, query::FileError, reclaim::Reclaimed},
 };
 use astrafs_simulator::{Image, SimError, Simulator};
-use std::{ops::Range, sync::Arc};
+use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
 #[derive(Clone, Debug)]
 pub enum Act {
@@ -344,6 +344,10 @@ pub struct Moment {
     pub acknowledged: usize,
     /// The point that the whole cache completes.
     pub complete: Option<usize>,
+    /// The transaction in progress with the final contents of all its blocks. It is
+    /// complete as soon as the device has those. Some can be there from the start,
+    /// when an earlier try with the same images was cut.
+    pub current: Option<(usize, BTreeMap<u64, Arc<Block>>)>,
 }
 
 pub fn moment(history: &History, at: usize) -> Moment {
@@ -362,29 +366,35 @@ pub fn moment(history: &History, at: usize) -> Moment {
             }
         }
     }
-    let (mut acknowledged, mut complete) = (0, None);
+    let durable = sim.into_durable();
+    let (mut acknowledged, mut current) = (0, None);
     for (kind, range) in &history.steps {
         let Kind::Commit(n) = kind else { continue };
-        let last = range.clone().rev();
-        let mut last = last.filter(|i| matches!(history.log[*i], Event::Flush));
-        let last = last.next().unwrap();
-        if last < at {
+        let mut last = range.clone().rev();
+        let last = last.find(|i| matches!(history.log[*i], Event::Flush));
+        if last.unwrap() < at {
             acknowledged = *n;
         } else if range.start < at {
-            let rest = &history.log[at..last];
-            if !rest
-                .iter()
-                .any(|e| matches!(e, Event::Write(..) | Event::Flush))
-            {
-                complete = Some(*n);
-            }
+            let writes = history.log[range.clone()].iter();
+            let writes = writes.filter_map(|e| match e {
+                Event::Write(b, bytes) => Some((*b, bytes.clone())),
+                _ => None,
+            });
+            current = Some((*n, writes.collect::<BTreeMap<_, _>>()));
         }
     }
+    let there = |(block, bytes): (&u64, &Arc<Block>)| {
+        let cached = cache.iter().rev().find(|(b, _)| b == block);
+        cached.map_or_else(|| peek(&durable, *block), |(_, b)| **b) == **bytes
+    };
+    let done = |c: &&(usize, BTreeMap<u64, Arc<Block>>)| c.1.iter().all(there);
+    let complete = current.as_ref().filter(done).map(|c| c.0);
     Moment {
-        durable: sim.into_durable(),
+        durable,
         cache,
         acknowledged,
         complete,
+        current,
     }
 }
 

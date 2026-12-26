@@ -133,23 +133,14 @@ fn cut(
         let mut point = 0;
         for (kind, events) in &history.steps {
             let Kind::Commit(n) = kind else { continue };
-            let last = |b: u64| {
-                let mut before = history.log[..done[g]].iter().rev();
-                before.find_map(|e| match e {
-                    Event::Write(block, bytes) if *block == b => Some(bytes.clone()),
-                    _ => None,
-                })
-            };
-            let writes = || {
-                events.clone().filter_map(|i| match &history.log[i] {
-                    Event::Write(b, _) => Some((i, *b)),
-                    _ => None,
-                })
-            };
-            let acknowledged = events.end <= done[g];
-            let written = writes().all(|(i, _)| i < done[g]);
-            let whole = || writes().all(|(_, b)| peek(&image, b) == *last(b).unwrap());
-            if acknowledged || written && whole() {
+            let writes = history.log[events.clone()].iter();
+            let writes = writes.filter_map(|e| match e {
+                Event::Write(b, bytes) => Some((*b, bytes)),
+                _ => None,
+            });
+            let last: BTreeMap<_, _> = writes.collect();
+            let whole = || last.iter().all(|(b, bytes)| peek(&image, *b) == ***bytes);
+            if events.end <= done[g] || events.start < done[g] && whole() {
                 point = *n;
             }
         }

@@ -235,12 +235,15 @@ pub fn lose(tape: &Tape, at: usize, pick: Pick) -> (Cut, usize) {
         }
         kept.push((*block, bytes));
     }
-    let intact = |(block, bytes): &(u64, Block)| cache[block].last().unwrap()[..] == bytes[..];
-    let point = match m.complete {
-        Some(n) if kept.iter().all(intact) => n,
+    let image = store(&m.durable, &kept);
+    let done = |blocks: &BTreeMap<u64, Arc<Block>>| {
+        let mut blocks = blocks.iter();
+        blocks.all(|(b, bytes)| peek(&image, *b) == **bytes)
+    };
+    let point = match m.current {
+        Some((n, blocks)) if done(&blocks) => n,
         _ => m.acknowledged,
     };
-    let image = store(&m.durable, &kept);
     (Cut::rest(image, tape.points[point].clone()), point)
 }
 

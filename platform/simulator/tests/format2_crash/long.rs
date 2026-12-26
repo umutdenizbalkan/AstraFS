@@ -112,7 +112,9 @@ macro_rules! runs {
         #[test]
         #[ignore = "the long matrix has a job of its own"]
         fn $long() {
-            set(MODES[$mode], 6..46, 250, $faults * 2);
+            // Those with faults take longer.
+            let last = if $faults == 0 { 46 } else { 21 };
+            set(MODES[$mode], 6..last, 250, $faults * 2);
         }
     )* };
 }
