@@ -683,10 +683,14 @@ jobs:
           test -r /dev/fuse && test -w /dev/fuse
       - name: Test the format 2 mount
         if: matrix.part == 'mount'
+        shell: bash
         run: |
+          set -o pipefail
           cargo test --locked --release -p astrafs-linux --test format2_mount --test format2_chunk \
             -- --ignored
-          cargo test --locked --release -p astrafs-linux --lib format2::tests:: format2::starts:: -- --ignored
+          cargo test --locked --release -p astrafs-linux --lib \
+            -- format2::tests:: format2::starts:: --ignored | tee reads.log
+          for name in format2::tests:: format2::starts::; do grep -q "^test $name" reads.log; done
   mounted:
     runs-on: ubuntu-latest
     timeout-minutes: 10
