@@ -1183,6 +1183,26 @@ impl<'a> Allocator<'a> {
         self.report.take()
     }
 
+    /// Free blocks of the acknowledged state, if they are known without a read. The
+    /// count of the anchor is behind after an allocation, and this one is not.
+    pub fn known_free<P: Pages + ?Sized>(&self, writer: &GroupWriter<'_, '_, P>) -> Option<u64> {
+        self.free.filter(|_| Stamp::of(writer) == self.stamp)
+    }
+
+    /// The same, and add up the summaries if it is not known: one read for each
+    /// summary block at most, or none at all. A damaged one counts as nothing.
+    pub fn free_blocks<D: ReadBlocks, P: Pages + ?Sized>(
+        &mut self,
+        device: &mut D,
+        writer: &GroupWriter<'_, '_, P>,
+    ) -> Result<u64, PlanError<D::Error>> {
+        self.sync(writer)?;
+        if self.free.is_none() {
+            self.sum(device, writer)?;
+        }
+        Ok(self.free.unwrap_or_default())
+    }
+
     /// Blocks promised to open plans for `purpose`.
     pub const fn promised(&self, purpose: Purpose) -> u64 {
         self.promised[purpose as usize]

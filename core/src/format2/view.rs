@@ -407,7 +407,7 @@ impl<'v, D: ReadBlocks> View<'v, D> {
         self.admit()?;
         self.counts.data_reads += 1;
         self.device
-            .read(block, page)
+            .read_file_block(block, page)
             .map_err(|error| ViewError::Read { block, error })
     }
 

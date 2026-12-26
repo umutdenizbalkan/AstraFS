@@ -3,7 +3,7 @@
 
 //! Linux helper conventions for private regular images. No repair entry point.
 use super::{
-    Command, Layout,
+    Command, Layout, experimental,
     report::{self, Diagnosis},
 };
 use crate::{FsckError, ReadOnlyImage, Workspace, checked_image, format2};
@@ -26,6 +26,8 @@ use std::{
 
 const MKFS: &str =
     "usage: mkfs.astrafs [--paged | --incremental | --groups COUNT] [--] IMAGE BLOCKS
+       mkfs.astrafs --experimental-format2 [--groups COUNT] [--journal BLOCKS]
+           [--experimental-digests | --experimental-data-check] [--] IMAGE BLOCKS
 Create a new private regular image. BLOCKS counts 4096-byte blocks.
 No overwrite, device formatting or automatic sizing.";
 const FSCK: &str = "usage: fsck.astrafs [-fv] [-n | -a | -p | -y] [--] IMAGE
@@ -58,6 +60,9 @@ fn format_args(args: &[OsString]) -> Option<Command<'_>> {
     };
     if image.is_empty() {
         return None;
+    }
+    if let Some(command) = experimental::format_helper(Path::new(image), count, opts) {
+        return command;
     }
     Some(Command::Format(
         Path::new(image),

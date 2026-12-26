@@ -347,6 +347,13 @@ where
     /// The first half of [`Self::check`].
     pub fn check_state(&mut self, before: &State) -> State {
         let state = self.w.state();
+        let group = self.w.writer.context().group;
+        let free = self
+            .w
+            .ledger
+            .free_blocks(&mut *self.w.device, &self.w.writer);
+        let used = state.used.len() as u64;
+        assert_eq!(free.ok(), Some(group.end() - group.data_start() - used));
         for (number, model) in &mut self.models {
             let (record, file) = (&state.inodes[number], &state.files[number]);
             let Some(cut) = state.pending(*number) else {

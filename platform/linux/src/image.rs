@@ -339,6 +339,16 @@ impl Image {
         })
     }
 
+    /// Another handle to the same open image, for the reads of another thread or
+    /// for another group. Failures and the lock are shared.
+    pub(crate) fn share(&self) -> Self {
+        Self {
+            backing: Arc::clone(&self.backing),
+            group: self.group,
+            fresh: false,
+        }
+    }
+
     /// Atomically create a private image. Never truncate an existing path.
     pub fn create(path: impl AsRef<Path>, blocks: u64) -> Result<Self> {
         let geometry = geometry(blocks)?;
