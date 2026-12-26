@@ -7,6 +7,7 @@
 use super::{
     disk::Disk,
     engine::Engine,
+    failure::{RecoveryCause, RecoveryFailure},
     memory::{JournalMemory, MountLimits, Tables},
     report,
     server::{Server, work},
@@ -17,11 +18,7 @@ use astrafs_core::format2::{
     alloc::Allocator,
     header::HeaderChoice,
     inode::Timestamp,
-    journal::{
-        recover::{RecoverError, recover_observed},
-        scan::{Refusal, Retention, ScanError, classify},
-        writer::GroupWriter,
-    },
+    journal::{recover::recover_observed, writer::GroupWriter},
     layout::Layout,
     mkfs::{self, Integrity, MkfsConfig, MkfsError, OpenError, open_writable},
     opens::Opens,
@@ -109,52 +106,14 @@ fn advice(path: &Path) -> String {
     format!("Run `astrafs check {}` for a report.", path.display())
 }
 
-fn refused(path: &Path, group: u32, error: RecoverError<io::Error>) -> io::Error {
-    let nothing = "Nothing was written.";
-    let (what, state) = match &error {
-        RecoverError::Scan(ScanError::Refused(refusal)) => {
-            (format!("recovery refuses: {}", reason(refusal)), nothing)
-        }
-        RecoverError::Io { .. } | RecoverError::Structure { .. } => (
-            format!("recovery failed: {error:?}"),
-            "The image may have changed, and the next recovery starts over.",
-        ),
-        _ => (format!("recovery failed: {error:?}"), nothing),
-    };
-    io::Error::new(
-        io::ErrorKind::InvalidData,
-        format!("group {group}: {what}. {state} {}", advice(path)),
-    )
-}
-
-/// The refusal in words, with its evidence.
-fn reason(refusal: &Refusal) -> String {
-    let text = match refusal {
-        Refusal::Unformatted => "the group has no journal tail",
-        Refusal::NoValidTail(_) => "no journal tail is valid",
-        Refusal::CleanContradiction(_) => "a journal tail contradicts itself",
-        Refusal::ContradictoryTails(_) => "the journal tails contradict each other",
-        Refusal::TailCopies { .. } => "two copies of a journal tail differ",
-        Refusal::Descriptor { .. } => "a transaction in the journal is not valid",
-        Refusal::RingOverlap { .. } => "a transaction overlaps an older one",
-        Refusal::Hybrid { .. } => "a transaction uses an unsupported feature",
-        Refusal::DataBudget { .. } | Refusal::DataCount { .. } => {
-            "a transaction disagrees with its data count"
-        }
-        Refusal::CoveredImage { .. } | Refusal::CoveredGap { .. } => {
-            "a transaction that was being installed is damaged or missing"
-        }
-        Refusal::FollowedImage { .. } => "a transaction before the newest one is damaged",
-        Refusal::GapEvidence { .. } => "the journal shows that a transaction is lost",
-    };
-    format!("{text} ({refusal:?})")
-}
-
 /// Mount groups of a format 2 image, each at its own directory, until all of them
 /// are unmounted. `None` stands for the only group of a volume.
 ///
-/// Every group is examined before the first one is changed. So a refused recovery
-/// writes nothing, whichever group it is.
+/// First come the options, the header and the directories. Then the groups recover one
+/// after the other in the order of `roots`, each with one scan. The first failure
+/// ends the mount with a [`RecoveryFailure`] inside the error. Groups before it have
+/// recovered and stay so, and later ones are not read. No request runs before the last
+/// group has recovered.
 pub fn mount(path: &Path, roots: &[(Option<u32>, &Path)], limits: &MountLimits) -> io::Result<()> {
     limits.check()?;
     let mut dirs = Vec::with_capacity(roots.len());
@@ -214,19 +173,13 @@ pub fn mount(path: &Path, roots: &[(Option<u32>, &Path)], limits: &MountLimits) 
         .map(|context| JournalMemory::new(context, limits))
         .collect();
     let mut tables: Vec<_> = contexts.iter().map(|_| Tables::new(limits)).collect();
-    if contexts.len() > 1 {
-        for (context, journal) in contexts.iter().zip(&mut journals) {
-            classify(
-                &mut image,
-                context,
-                &mut journal.whole(),
-                Retention::Release,
-            )
-            .map_err(|e| refused(path, context.group.id(), RecoverError::Scan(e)))?;
-        }
-    }
     let mut engines = Vec::with_capacity(contexts.len());
-    for ((context, journal), table) in contexts.iter().zip(&mut journals).zip(&mut tables) {
+    for (done, ((context, journal), table)) in contexts
+        .iter()
+        .zip(&mut journals)
+        .zip(&mut tables)
+        .enumerate()
+    {
         let group = &context.group;
         let mut disk = Disk::new(
             image.share(),
@@ -236,7 +189,12 @@ pub fn mount(path: &Path, roots: &[(Option<u32>, &Path)], limits: &MountLimits) 
         let recovery = recover_observed(&mut disk, context, &mut journal.whole(), |evidence| {
             report::print(|out| report::losses(out, context, &evidence));
         })
-        .map_err(|e| refused(path, group.id(), e))?;
+        .map_err(|cause| RecoveryFailure {
+            image: path.into(),
+            order: contexts.iter().map(|c| c.group.id()).collect(),
+            done,
+            cause: RecoveryCause::Recovery(cause),
+        })?;
         if limits.report {
             report::print(|out| report::counts(out, context, &recovery));
         }
@@ -272,8 +230,13 @@ fn serve(
     for (engine, dir) in engines.iter().zip(dirs) {
         let (send, receive) = mpsc::sync_channel(0);
         let server = Server::new(send, engine.removed.clone());
-        let session = fuser::Session::new(server, dir, &config)
-            .map_err(|e| io::Error::new(e.kind(), format!("group {}: {e}", engine.group)))?;
+        let session = fuser::Session::new(server, dir, &config).map_err(|e| {
+            let text = format!(
+                "group {}: {e}. All groups have recovered, and none is mounted",
+                engine.group
+            );
+            io::Error::new(e.kind(), text)
+        })?;
         sessions.push((engine, session, Mutex::new(receive)));
     }
     let failures = thread::scope(|scope| {

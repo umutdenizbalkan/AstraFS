@@ -16,6 +16,8 @@ mod model;
 mod power;
 #[path = "format2_mount/recorder.rs"]
 mod recorder;
+#[path = "format2_mount/recovery.rs"]
+mod recovery;
 #[path = "format2_mount/refusals.rs"]
 mod refusals;
 #[path = "format2_mount/reports.rs"]

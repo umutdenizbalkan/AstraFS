@@ -30,6 +30,15 @@ pub enum Event {
     Flush,
 }
 
+/// One request of the server for one block, or its flush, in the order of arrival. A
+/// failed one is here, too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Op {
+    Read(usize),
+    Write(usize),
+    Flush,
+}
+
 /// The next write or flush after `skip` others fails. A failed one leaves nothing.
 #[derive(Clone, Copy, Debug)]
 pub enum Fault {
@@ -41,6 +50,11 @@ pub enum Fault {
     },
     /// Every read of this block, until another fault is armed.
     Read {
+        block: usize,
+    },
+    /// Every read of this block gets no answer until another fault is armed.
+    #[allow(dead_code)]
+    Hold {
         block: usize,
     },
 }
@@ -84,6 +98,7 @@ struct Media {
     first: Vec<Block>,
     now: Place,
     log: Vec<Event>,
+    trace: Vec<Op>,
     fault: Option<Fault>,
 }
 
@@ -173,7 +188,17 @@ impl Filesystem for Server {
         _: Option<LockOwner>,
         reply: ReplyData,
     ) {
-        let media = lock(&self.0);
+        let mut media = lock(&self.0);
+        let first = offset as usize / BLOCK_SIZE;
+        let last = (offset as usize + size as usize).div_ceil(BLOCK_SIZE);
+        media.trace.extend((first..last).map(Op::Read));
+        while let Some(Fault::Hold { block }) = media.fault
+            && (first..last).contains(&block)
+        {
+            drop(media);
+            std::thread::sleep(Duration::from_millis(2));
+            media = lock(&self.0);
+        }
         if let Some(Fault::Read { block }) = media.fault
             && (offset as usize..offset as usize + size as usize).contains(&(block * BLOCK_SIZE))
         {
@@ -207,6 +232,7 @@ impl Filesystem for Server {
         if !(offset as usize).is_multiple_of(BLOCK_SIZE) || at >= media.now.blocks() {
             return reply.error(Errno::EINVAL);
         }
+        media.trace.push(Op::Write(at));
         if media.fails(true) {
             return reply.error(Errno::EIO);
         }
@@ -219,6 +245,7 @@ impl Filesystem for Server {
 
     fn fsync(&self, _: &Request, _: INodeNo, _: FileHandle, _: bool, reply: ReplyEmpty) {
         let mut media = lock(&self.0);
+        media.trace.push(Op::Flush);
         if media.fails(false) {
             return reply.error(Errno::EIO);
         }
@@ -261,6 +288,7 @@ impl Recorder {
             first,
             now,
             log: Vec::new(),
+            trace: Vec::new(),
             fault: None,
         }));
         let dir = tempfile::tempdir().unwrap();
@@ -285,6 +313,12 @@ impl Recorder {
 
     pub fn arm(&self, fault: Fault) {
         lock(&self.media).fault = Some(fault);
+    }
+
+    /// Everything that the server asked for so far.
+    #[allow(dead_code)]
+    pub fn trace(&self) -> Vec<Op> {
+        lock(&self.media).trace.clone()
     }
 
     /// Whether the fault has happened.

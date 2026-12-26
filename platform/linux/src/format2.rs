@@ -6,6 +6,7 @@
 
 mod disk;
 mod engine;
+mod failure;
 mod memory;
 mod mount;
 mod report;
@@ -13,6 +14,7 @@ mod server;
 #[cfg(test)]
 mod tests;
 pub use engine::MountStats;
+pub use failure::{RecoveryCause, RecoveryFailure};
 pub use memory::MountLimits;
 pub use mount::{Format2, WARNING, format, mount};
 
