@@ -15,11 +15,12 @@ use astrafs_core::format2::mkfs::Integrity;
 use std::{
     cell::RefCell,
     collections::BTreeSet,
-    fs, io,
+    fs,
+    io::{self, Write as _},
     os::unix::fs::MetadataExt,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, abort},
     sync::{Arc, Mutex, mpsc},
     thread::{self, JoinHandle, sleep},
     time::{Duration, Instant},
@@ -54,6 +55,26 @@ fn until(what: &str, mut done: impl FnMut() -> bool) {
     while !done() {
         assert!(start.elapsed() < LIMIT, "no end: {what}");
         sleep(Duration::from_millis(2));
+    }
+}
+
+/// Ends this process after 5 minutes, unless it is dropped before. After a mistake in the
+/// start a file call can wait in the kernel for a mount that nobody serves. No other wait
+/// here can end that, and the mount goes with the process.
+struct Alarm(#[expect(dead_code, reason = "only its end matters")] mpsc::Sender<()>);
+
+impl Alarm {
+    fn new() -> Self {
+        let (send, ended) = mpsc::channel();
+        thread::spawn(move || {
+            let end = ended.recv_timeout(Duration::from_secs(300));
+            if end == Err(mpsc::RecvTimeoutError::Timeout) {
+                // Not through the macro, whose text the test harness keeps until the end.
+                let _ = writeln!(io::stderr(), "no end: a call waits for a dead mount");
+                abort();
+            }
+        });
+        Self(send)
     }
 }
 
@@ -223,6 +244,7 @@ fn steps(groups: u32, threads: usize) -> Vec<(&'static str, u32)> {
 /// Refuse each step in turn. Each time nothing stays, nothing ran, and the next mount works.
 fn every_step(groups: u32, threads: usize) {
     let _alone = one_mount_at_a_time();
+    let _alarm = Alarm::new();
     let volume = Volume::new(groups as usize);
     let all = steps(groups, threads);
     for (at, (role, id)) in all.iter().enumerate() {
@@ -320,6 +342,7 @@ fn several_groups_start_together_or_not_at_all() {
 #[ignore = "requires FUSE"]
 fn an_early_request_waits_for_the_start() {
     let _alone = one_mount_at_a_time();
+    let _alarm = Alarm::new();
     let volume = Volume::new(3);
     fs::write(&volume.image, &volume.killed).unwrap();
     let (first, image) = (volume.roots[0].clone(), volume.image.clone());
