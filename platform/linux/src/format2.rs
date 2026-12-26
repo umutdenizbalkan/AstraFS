@@ -10,12 +10,15 @@ mod failure;
 mod memory;
 mod mount;
 mod report;
+#[cfg(test)]
+mod running;
 mod server;
 #[cfg(test)]
 mod shortages;
 mod start;
 #[cfg(test)]
 mod starts;
+mod tables;
 #[cfg(test)]
 mod tests;
 pub use engine::MountStats;

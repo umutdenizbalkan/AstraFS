@@ -60,6 +60,21 @@ pub(super) fn refuses(what: &'static str, bytes: u64) -> bool {
     }
 }
 
+/// Refuse the request after `skip` others.
+pub(super) fn refuse(skip: usize) {
+    REFUSE.set(Some(skip));
+}
+
+/// Whether a refusal still waits for its request. None waits afterwards.
+pub(super) fn still_waiting() -> bool {
+    REFUSE.take().is_some()
+}
+
+/// The requests since the last question.
+pub(super) fn asked() -> Vec<(&'static str, u64)> {
+    ASKED.take()
+}
+
 /// Called when a recovery shows its evidence.
 pub(super) fn observed(group: u32) {
     OBSERVED.with_borrow_mut(|all| all.push(group));
@@ -243,6 +258,8 @@ fn every_request_for_memory_can_be_refused() {
         ("ledger buffers", 1),
         ("the ledger", 1),
         ("open files", 1),
+        ("open references", 1),
+        ("removed inodes", 2),
         ("a plan", 5),
         ("file work", 2),
         ("the metadata cache", 33),

@@ -222,6 +222,7 @@ pub(super) fn recover<'m>(
         let Parts {
             cache,
             desk,
+            handles,
             removed,
             readers,
             room,
@@ -244,7 +245,9 @@ pub(super) fn recover<'m>(
         let ledger = Allocator::new(&mut writer, &mut tables.buffers, &mut tables.reserved)
             .ok_or_else(|| io::Error::other("the group has an allocator already"))?;
         ready.push(Ready {
-            engine: Engine::new(*context, disk, writer, ledger, opens, desk, removed, limits),
+            engine: Engine::new(
+                *context, disk, writer, ledger, opens, desk, handles, removed, limits,
+            ),
             readers,
             room,
         });

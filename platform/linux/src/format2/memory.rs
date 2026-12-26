@@ -7,7 +7,11 @@
 //! can fail. [`RecoveryMemory`] exists once, for the largest group, and only until the
 //! last group has recovered. [`GroupMemory`] stays with each group.
 
-use super::{disk::Cache, engine::ReaderMemory};
+use super::{
+    disk::Cache,
+    engine::ReaderMemory,
+    tables::{Handles, Removed},
+};
 use astrafs_core::{
     BLOCK_SIZE, Block,
     format2::{
@@ -25,7 +29,7 @@ use astrafs_core::{
 use std::{
     fmt, io,
     ops::{Deref, DerefMut},
-    sync::{Arc, atomic::AtomicUsize},
+    sync::Arc,
     time::Duration,
 };
 
@@ -33,7 +37,7 @@ use std::{
 const FREED: usize = 128;
 /// New data blocks of one transaction. A request of [`MAX_WRITE`] bytes that
 /// begins inside a block has 33, and the end of the file can add one.
-const DATA: usize = 64;
+pub(super) const DATA: usize = 64;
 /// Runs of new blocks in the ledger.
 const RUNS: usize = 128;
 /// The largest write request.
@@ -334,7 +338,8 @@ pub(super) struct GroupMemory {
 pub(super) struct Parts {
     pub cache: Arc<Cache>,
     pub desk: Desk,
-    pub removed: Arc<AtomicUsize>,
+    pub handles: Handles,
+    pub removed: Removed,
     /// One for each thread.
     pub readers: Vec<ReaderMemory>,
     /// See [`SESSION`].
@@ -363,7 +368,8 @@ impl GroupMemory {
             parts: Some(Parts {
                 cache: Arc::new(Cache::new(limits.cache_bytes)?),
                 desk: Desk::new()?,
-                removed: Arc::default(),
+                handles: Handles::new(limits.open_files)?,
+                removed: Removed::new(limits.inode_state)?,
                 readers,
                 room,
             }),
