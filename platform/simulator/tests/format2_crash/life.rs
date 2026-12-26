@@ -276,6 +276,14 @@ impl Line {
         line
     }
 
+    /// A loss of power in the session that began here.
+    pub fn next(&self, tape: &Tape, at: usize, pick: Pick) -> Self {
+        let mut line = self.clone();
+        let (cut, point) = lose(tape, at, pick);
+        line.go(tape, at, cut, point, None);
+        line
+    }
+
     /// The same group with other durable blocks and the same state.
     pub fn with(&self, image: Image) -> Self {
         let mut line = self.clone();

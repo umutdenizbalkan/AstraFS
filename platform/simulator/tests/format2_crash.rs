@@ -50,6 +50,8 @@ mod kin;
 mod costs;
 #[path = "format2_crash/deep.rs"]
 mod deep;
+#[path = "format2_crash/faults.rs"]
+mod faults;
 #[path = "format2_crash/groups.rs"]
 mod groups;
 #[path = "format2_crash/judge.rs"]

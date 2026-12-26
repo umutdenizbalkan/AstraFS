@@ -93,8 +93,10 @@ fn measure(mode: Mode, work: &str, reserve: Option<u64>, spare: u64) {
         let whole = |n: u64, at: u64| FileOp::Write(at * BLOCK, vec![7; (n * BLOCK) as usize]);
         run(l, &mut t, file, whole(FILE, 0));
         let mut size = 0;
-        while l.chunk(filler, &whole(1, size)).is_ok() {
-            size += 1;
+        for step in [64, 8, 1] {
+            while let Ok(done) = l.chunk(filler, &whole(step, size)) {
+                size += done / BLOCK;
+            }
         }
         run(l, &mut t, filler, FileOp::Truncate((size - spare) * BLOCK));
         l.b.w.checkpoint();
