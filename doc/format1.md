@@ -3728,6 +3728,10 @@ than without the floor. A writable mount adds the fence and the final
 recovery tail per group ([commit and selection](#commit-and-selection)).
 These counts do not change any threshold here.
 
+[META2c.6 measured these rows](format2-crash.md#deterministic-limits) with real
+trees. All are met but one: `fdatasync` of a file with a mapping leaf writes
+20 KiB, because the core has no path yet that leaves the inode out.
+
 ### Timed limits
 
 Run in the PERF1 guest with both builds, or on PERF5 hardware. Use
@@ -3800,7 +3804,7 @@ tests. No stage changes the default format until its guardrails pass.
    - a reviewed mechanism meets the Q6 policy (met, 2026-12-25);
    - a tail-fallback policy is documented with restart evidence (Q7) (met,
      2026-12-25);
-   - META2c.6, META2c.7 and a tested POSIX1 are done
+   - META2c.6 ([done](format2-crash.md)), META2c.7 and a tested POSIX1 are done
      ([decided 2026-12-25](#decisions-of-2026-12-25)).
 
    The [work checklist](TODO.md) lists what still blocks the freeze.
@@ -3823,9 +3827,9 @@ tests. No stage changes the default format until its guardrails pass.
    allocation](format2-trees.md), [inode and directory
    trees](format2-namespace.md), [file mappings](format2-mappings.md) and
    [orphans](format2-orphans.md), run in the simulator. The fifth is the
-   [offline check](format2-fsck.md) with golden images. Next come the crash
-   matrix with real operations (META2c.6) and the mount (META2c.7), in this
-   order.
+   [offline check](format2-fsck.md) with golden images, and the sixth the [crash
+   matrix with real operations](format2-crash.md). Next is META2c.7: the creation
+   of symlinks, then the mount.
 4. **INTEGRITY1.** Digests and binding on the Linux path, verification on
    read, `check --data`, damage reporting, the integrity flag and
    `mkfs --no-integrity`. Implement XXH64 in safe Rust, usable without

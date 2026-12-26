@@ -514,7 +514,9 @@ format 2 codecs.
 - **META2c.5** (done, see [its record](format2-fsck.md)): FSCK for format 2 with a full
   check of the same rules and of reachability, ownership of every block against the
   bitmap, and the rebuild of summaries.
-- **Rest of META2c:** the crash matrix with real operations, then a mount.
+- **META2c.6** (done in the simulator, see [its record](format2-crash.md)): the crash
+  matrix, faults and costs with real operations.
+- **Rest of META2c:** symlink creation, then a mount.
 - **Outside META2:** hybrid
   enablement, INTEGRITY1's measurement of XXH64 and CRC32C, and the freeze.
 

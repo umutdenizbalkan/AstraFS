@@ -310,8 +310,8 @@ recovery with the transaction still in the ring.
 | Read errors inside an operation in a plan | Each read. 16 plans stayed usable and 9 were spoiled |
 
 Recovery always gave the whole state before or after the operation, and the
-later one once acknowledged. The complete crash matrix with real operations is
-META2c.6.
+later one once acknowledged. [META2c.6](format2-crash.md) has the complete crash matrix with real
+operations, also with integrity off.
 
 **Sensitivity.** Each of these 27 faults was put into a scratch copy, one at a time, and
 removed again. Every one fails at least one test:
@@ -522,7 +522,7 @@ Given on 2026-12-22 in the first review of PR #48:
   edits.
 - META2c.5: [FSCK](format2-fsck.md), which recounts links, sizes, parents and buckets.
   Done.
-- META2c.6: the full crash matrix with real operations.
+- [META2c.6](format2-crash.md): the full crash matrix with real operations. Done.
 - Operations across groups, permissions and hard links between groups.
 
 ## Checks run

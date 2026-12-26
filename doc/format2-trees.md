@@ -23,7 +23,7 @@ results are bounded simulator runs, not a proof, and nothing was timed.
 | META2c.3 | File mappings, copy on write, unwritten blocks, tails, merging queries | [Done in the simulator](format2-mappings.md) |
 | META2c.4 | Orphans, multi-step truncate, reclamation | [Done in the simulator](format2-orphans.md) |
 | META2c.5 | Format 2 FSCK, ownership, summary repair, whole-volume golden images | [Done offline](format2-fsck.md) |
-| META2c.6 | The META2b crash matrix and costs with real trees | Open |
+| META2c.6 | The META2b crash matrix and costs with real trees | [Done in the simulator](format2-crash.md) |
 | META2c.7 | Opt-in Linux mount without the fixed tables | Open |
 
 ## Code

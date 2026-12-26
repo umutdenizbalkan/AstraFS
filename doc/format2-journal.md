@@ -536,6 +536,6 @@ inputs reach that branch 8 times. CI runs 4,096 inputs with seed 13.
 [META2c.1](format2-trees.md) adds tree walks and allocation. It also lets a
 metadata error found by a reader stop the writer, which `is_stopped` now
 reports. [META2c.5](format2-fsck.md) checks across blocks. The rest of META2c:
-the Linux mount, and the crash matrix with transactions from real tree code.
-INTEGRITY1: timing and the default. The [freeze
-conditions](format1.md#implementation-plan) list what remains.
+the Linux mount. [META2c.6](format2-crash.md) repeats the crash matrix with
+transactions from real tree code. INTEGRITY1: timing and the default. The
+[freeze conditions](format1.md#implementation-plan) list what remains.

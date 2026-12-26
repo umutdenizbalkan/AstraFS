@@ -504,6 +504,10 @@ jobs:
             targets: format2_tree_walk format2_files format2_orphans
           - part: fsck
             targets: format2_fsck
+          - part: crash
+            targets: format2_crash
+            # Each input is a history of several restarts.
+            runs: 2048
     name: fuzz-format2 (${{ matrix.part }})
     steps:
       - uses: actions/checkout@v6
@@ -518,12 +522,47 @@ jobs:
         env:
           CARGO_NET_OFFLINE: "true"
           TARGETS: ${{ matrix.targets }}
+          RUNS: ${{ matrix.runs || 4096 }}
         run: |
           for target in $TARGETS
           do
-            cargo +nightly fuzz run "$target" -- -runs=4096 -max_len=4097 \
+            cargo +nightly fuzz run "$target" -- -runs="$RUNS" -max_len=4097 \
               -len_control=0 -seed=13 -timeout=10 -rss_limit_mb=1024
           done
+  # The long part of AFS-META2c.6. The core job runs a short selection.
+  format2-crash:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: operations
+            tests: "matrix_runs::"
+          - part: histories
+            tests: "long::"
+          - part: faults
+            tests: "faults:: deep:: groups:: costs:: near_full:: window::"
+    name: format2-crash (${{ matrix.part }})
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install stable Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Crash real metadata operations
+        shell: bash
+        env:
+          TESTS: ${{ matrix.tests }}
+        run: |
+          set -o pipefail
+          # shellcheck disable=SC2086
+          cargo test --locked --release -p astrafs-simulator --test format2_crash \
+            -- $TESTS --include-ignored --nocapture | tee crash.log
+          # A filter that matches nothing must not pass.
+          for name in $TESTS; do grep -q "^test $name" crash.log; done
   mounted:
     runs-on: ubuntu-latest
     timeout-minutes: 10

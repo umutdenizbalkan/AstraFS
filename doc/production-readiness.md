@@ -43,16 +43,19 @@ track](roadmap.md#mainline-track) adds the [kernel entry gates](#mainline-entry)
   reads and memory, a damage case for each rule, golden images and a fuzz
   target. A mount and the freeze remain open, so this gate stays open.
 - [ ] Demonstrate atomic publication, restart and safe block reuse for
-  multi-page metadata and incremental transactions. [CORE8](core8.md#verification)
-  covers bounded full snapshots in the simulator and Linux image tests.
-  [CORE9](core9.md#verification) covers incremental publication and fixed
-  page reuse in an exclusive session. [CONC1](conc1.md#verification)
-  exercises reuse after all active read guards drain. Dynamic metadata
-  allocation and cross-group reclamation remain open. Format 2's
-  [simulated operations](format2-namespace.md#tests) publish trees of any
-  height atomically, and [file writes](format2-mappings.md#crash-results) publish
-  their data blocks with them. Format 2's [reclamation](format2-orphans.md#crash-results)
-  frees long files in bounded transactions that go on after a restart. They are not mounted.
+  multi-page metadata and incremental transactions.
+  [CORE8](core8.md#verification) covers bounded full snapshots in the
+  simulator and Linux image tests. [CORE9](core9.md#verification) covers
+  incremental publication and fixed page reuse in an exclusive session.
+  [CONC1](conc1.md#verification) exercises reuse after all active read guards
+  drain. Dynamic metadata allocation and cross-group reclamation remain open.
+  Format 2's [simulated operations](format2-namespace.md#tests) publish trees
+  of any height atomically, and [file
+  writes](format2-mappings.md#crash-results) publish their data blocks with
+  them. Format 2's [reclamation](format2-orphans.md#crash-results) frees long
+  files in bounded transactions that go on after a restart. META2c.6 [crashed
+  all of them](format2-crash.md) at each barrier in the simulator, and closed
+  a gap in the reuse of freed blocks. They are not mounted.
 - [ ] Qualify durability and failure reporting on each supported backing
   stack. Include physical power interruption, delayed errors, mixed writes and
   repeated recovery. [HARDEN2](harden2.md#backing-errors) controls the

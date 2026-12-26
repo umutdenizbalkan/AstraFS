@@ -57,8 +57,8 @@ mod world;
 
 use astrafs_properties::format2::Fields;
 use bench::MODES;
-use life::{Shape, history};
 use libfuzzer_sys::fuzz_target;
+use life::{Shape, history};
 
 fuzz_target!(|input: &[u8]| {
     let mut fields = Fields::new(input);
