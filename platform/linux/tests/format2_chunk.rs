@@ -24,6 +24,9 @@ mod grove;
 #[path = "../../simulator/tests/format2_files/model.rs"]
 mod model;
 #[allow(dead_code)]
+#[path = "format2_mount/recorder.rs"]
+mod recorder;
+#[allow(dead_code)]
 #[path = "../../simulator/tests/format2/rig.rs"]
 mod rig;
 #[allow(dead_code)]
@@ -44,9 +47,9 @@ use astrafs_linux::{
 };
 use bench::{DATA_CHECK, DIGESTS, Mode, PLAIN};
 use nix::libc::EIO;
+use recorder::Recorder;
 use std::{
-    collections::BTreeMap,
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     os::unix::fs::{FileExt, MetadataExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -56,6 +59,14 @@ use std::{
 use tempfile::tempdir;
 
 const B: usize = 4096;
+
+/// The recorder asks for one to cut its log. Nothing here does.
+struct Rng;
+impl Rng {
+    fn below(&mut self, _: usize) -> usize {
+        0
+    }
+}
 
 struct Mounted {
     server: Child,
@@ -95,6 +106,13 @@ impl Mounted {
                 sleep(Duration::from_millis(20));
             }
         }
+    }
+
+    /// End the server without a chance to write anything.
+    fn kill(mut self) {
+        self.server.kill().unwrap();
+        self.server.wait().unwrap();
+        self.unmount();
     }
 
     fn finish(mut self) {
@@ -141,26 +159,98 @@ fn volume(path: &Path, image: &astrafs_simulator::Image, ctx: &Context, mode: Mo
     }
 }
 
+/// The complete check of the image. Its counts have every finding, also those that
+/// are not listed.
 fn checked(image: &Path) -> Checked {
     let options = Options {
         data: true,
-        ..Options::default()
+        shown: u64::MAX,
     };
-    check(image, options).unwrap().unwrap()
+    let checked = check(image, options).unwrap().unwrap();
+    assert_eq!(checked.report.omitted, 0);
+    checked
 }
 
-/// How often the check has found what. The fixture marks blocks as used that no
-/// file has. Only the free count of the anchor may change.
-fn findings(checked: &Checked) -> BTreeMap<String, u64> {
-    let all = checked
-        .findings
-        .iter()
-        .filter(|f| f.code != Code::FreeCount);
-    let mut counts = BTreeMap::new();
-    for finding in all {
-        *counts.entry(format!("{:?}", finding.code)).or_default() += 1;
+/// Clean, with nothing found at all but the free count of an anchor, which may lag
+/// behind plain data writes.
+fn clean(image: &Path, what: &str) {
+    let checked = checked(image);
+    let found: Vec<_> = checked.report.counts.iter().collect();
+    println!("CHECK,{what},{:?},{found:?}", checked.report.status());
+    assert_eq!(checked.report.status(), Status::Clean, "{what}: {found:?}");
+    assert_eq!(checked.report.pending, 0, "{what}");
+    assert!(found.iter().all(|(code, _)| *code == Code::FreeCount));
+}
+
+/// Everything that `stat` tells about a file.
+fn attributes(path: &Path) -> impl PartialEq + std::fmt::Debug + use<> {
+    let m = path.metadata().unwrap();
+    let times = [m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec()];
+    let owner = (m.mode(), m.uid(), m.gid(), m.nlink());
+    (m.ino(), m.len(), m.blocks(), times, owner)
+}
+
+/// What the tests know about the two groups.
+struct Case<'a> {
+    recorder: &'a Recorder,
+    roots: &'a [PathBuf; 2],
+    at: u64,
+    bytes: Vec<u8>,
+}
+
+impl Case<'_> {
+    /// The write is refused, and nobody can tell that it was tried.
+    fn refused(&self) {
+        let path = self.roots[0].join("file0");
+        let file = OpenOptions::new().read(true).write(true).open(&path);
+        let file = file.unwrap();
+        let old = fs::read(&path).unwrap();
+        let names = ["file0", "file1", ""].map(|n| self.roots[0].join(n));
+        let before = names.each_ref().map(|n| attributes(n));
+        assert!(self.at > old.len() as u64);
+        let events = self.recorder.len();
+        for _ in 0..3 {
+            let error = file.write_all_at(&self.bytes, self.at).unwrap_err();
+            assert_eq!(error.raw_os_error(), Some(EIO));
+        }
+        let (writes, flushes) = self.recorder.writes_and_flushes(events);
+        println!("REFUSED,3 calls,writes={writes},flushes={flushes},events before={events}");
+        assert_eq!((writes, flushes), (0, 0));
+        assert_eq!(names.each_ref().map(|n| attributes(n)), before);
+        assert!(fs::read(&path).unwrap() == old);
+        // Nor does it follow later.
+        file.sync_all().unwrap();
+        assert_eq!(self.recorder.len(), events);
     }
-    counts
+
+    /// A change of the file and new files in both groups, each of which reaches the
+    /// device.
+    fn usable(&self, tag: u8) {
+        let path = self.roots[0].join("file0");
+        let file = OpenOptions::new().write(true).open(path).unwrap();
+        let events = self.recorder.len();
+        file.write_all_at(&[tag; B], 0).unwrap();
+        assert!(self.recorder.len() > events, "the recorder sees writes");
+        for root in self.roots {
+            let events = self.recorder.len();
+            fs::write(root.join(format!("new{tag}")), [tag; 100]).unwrap();
+            assert!(self.recorder.writes_and_flushes(events).1 > 0);
+        }
+    }
+
+    /// The contents after `usable` with each of `tags`. `old` is what the file began with.
+    fn contents(&self, tags: &[u8], old: &[u8]) {
+        let whole = fs::read(self.roots[0].join("file0")).unwrap();
+        assert_eq!(whole.len(), old.len());
+        assert_eq!(whole[..B], [*tags.last().unwrap(); B]);
+        assert!(whole[B..] == old[B..]);
+        for root in self.roots {
+            for tag in tags {
+                let new = fs::read(root.join(format!("new{tag}"))).unwrap();
+                assert_eq!(new, [*tag; 100]);
+            }
+        }
+    }
 }
 
 fn refusal(mode: Mode) {
@@ -170,69 +260,64 @@ fn refusal(mode: Mode) {
     roots.iter().for_each(|r| fs::create_dir(r).unwrap());
     let tall = tall::fixture(mode, 8, true);
     volume(&image, &tall.image, &tall.ctx, mode);
-    let before = findings(&checked(&image));
-
-    let mounted = Mounted::start(&image, &roots);
-    let path = roots[0].join("file0");
-    let file = OpenOptions::new().read(true).write(true).open(&path);
-    let file = file.unwrap();
-    // One acknowledged change of the same file, and one of the other group.
-    file.write_all_at(&[0x5a; B], 0).unwrap();
-    fs::write(roots[1].join("other"), "before").unwrap();
-    let old = fs::read(&path).unwrap();
-    let state = path.metadata().unwrap();
-    assert!(old[..B] == [0x5a; B] && old.len() as u64 == state.len());
-
     let (at, bytes) = (tall.op_start(), tall.op_bytes());
-    assert!(at > state.len());
-    let written = image.metadata().unwrap();
-    sleep(Duration::from_millis(20));
-    for _ in 0..3 {
-        let error = file.write_all_at(&bytes, at).unwrap_err();
-        assert_eq!(error.raw_os_error(), Some(EIO));
-    }
-    // Not one block was written, not even beside the volume's state.
-    let now = image.metadata().unwrap();
-    let time = |m: &fs::Metadata| (m.mtime(), m.mtime_nsec(), m.blocks());
-    assert_eq!(time(&now), time(&written));
-    let same = path.metadata().unwrap();
-    assert_eq!((same.len(), same.blocks()), (state.len(), state.blocks()));
-    assert_eq!(same.modified().unwrap(), state.modified().unwrap());
-    assert!(fs::read(&path).unwrap() == old);
+    drop(tall.image);
+    let base = checked(&image);
+    let found: Vec<_> = base.report.counts.iter().collect();
+    assert_eq!((base.report.status(), found), (Status::Clean, Vec::new()));
 
-    // Neither this group nor the other one has stopped.
-    file.sync_all().unwrap();
-    fs::write(roots[0].join("new"), "new").unwrap();
-    fs::write(roots[1].join("other"), "after").unwrap();
+    // The server writes to the image through this, so it sees every write and flush.
+    let recorder = Recorder::over(&image);
+    let source = recorder.image();
+    let case = Case {
+        recorder: &recorder,
+        roots: &roots,
+        at,
+        bytes,
+    };
+
+    // The refusal in a fresh mount, after changes, and then an orderly end.
+    let mounted = Mounted::start(&source, &roots);
+    let old = fs::read(roots[0].join("file0")).unwrap();
+    case.refused();
+    case.usable(1);
+    case.refused();
+    case.usable(2);
+    mounted.finish();
+    clean(&source, "after a checkpoint");
+
+    // The same, and the server is killed with transactions in the journals.
+    let mounted = Mounted::start(&source, &roots);
+    case.contents(&[1, 2], &old);
+    case.usable(3);
+    case.refused();
+    mounted.kill();
+    assert_eq!(checked(&source).report.pending, 2, "both have to replay");
+    let mounted = Mounted::start(&source, &roots);
+    case.contents(&[1, 2, 3], &old);
+    case.refused();
+    mounted.finish();
+    clean(&source, "after a recovery");
+
     // A smaller step: the file ends behind its last blocks first.
-    let copy = |root: &Path| File::open(root.join("file0")).unwrap();
+    let mounted = Mounted::start(&source, &roots);
+    let path = roots[0].join("file0");
+    let file = OpenOptions::new().write(true).open(&path).unwrap();
     file.set_len(at).unwrap();
-    file.write_all_at(&bytes, at).unwrap();
+    file.write_all_at(&case.bytes, at).unwrap();
     drop(file);
     mounted.finish();
-
-    let after = checked(&image);
-    assert_eq!(findings(&after), before);
-    assert_eq!(after.report.pending, 0);
-    println!("CHUNK,{mode:?},{:?},{before:?}", after.report.status());
-    assert_ne!(
-        after.report.status(),
-        Status::Clean,
-        "the fixture has leaks"
-    );
-
-    let mounted = Mounted::start(&image, &roots);
-    let mut page = vec![0; B];
-    let file = copy(&roots[0]);
-    file.read_exact_at(&mut page, at).unwrap();
-    assert!(page == bytes);
-    let mut whole = vec![0; at as usize];
-    file.read_exact_at(&mut whole, 0).unwrap();
-    assert!(whole[..old.len()] == old && whole[old.len()..].iter().all(|b| *b == 0));
-    assert_eq!(fs::read(roots[1].join("other")).unwrap(), b"after");
-    assert_eq!(fs::read(roots[0].join("new")).unwrap(), b"new");
-    drop(file);
+    clean(&source, "after the smaller step");
+    let mounted = Mounted::start(&source, &roots);
+    let whole = fs::read(&path).unwrap();
+    assert_eq!(whole.len(), at as usize + B);
+    assert!(whole[..B] == [3; B] && whole[B..old.len()] == old[B..]);
+    assert!(whole[old.len()..at as usize].iter().all(|b| *b == 0));
+    assert!(whole[at as usize..] == case.bytes);
     mounted.finish();
+    recorder.stop();
+    // The file below says the same.
+    clean(&image, "without the recorder");
 }
 
 #[test]

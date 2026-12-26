@@ -6,10 +6,9 @@
 
 use crate::{
     bench::{Mode, clean},
-    graft::{Ext, Shape, crowd, graft},
+    graft::{Ext, Shape, graft, occupy},
     model::{BLOCK, FileOp},
     rig::Rng,
-    world::state_of,
 };
 use astrafs_core::format2::Context;
 use astrafs_simulator::Image;
@@ -116,7 +115,7 @@ pub struct Fixture {
 /// its own.
 pub fn fixture(mode: Mode, levels: usize, spread: bool) -> Fixture {
     let regions = 60;
-    let (image, ctx) = clean(if spread { regions * BITS } else { 45_000 }, mode, 1);
+    let (image, ctx) = clean(if spread { regions * BITS } else { 45_000 }, mode, 2);
     let g = ctx.group;
     // The tree and the data lie in the first two regions.
     let top = if spread {
@@ -152,12 +151,12 @@ pub fn fixture(mode: Mode, levels: usize, spread: bool) -> Fixture {
     let size = (b.crossing[0] + 1) * BLOCK + 100;
     let image = graft(&image, &ctx, 2, size, &shape, top);
     let image = if spread {
-        let used = state_of(&image, &ctx).used;
-        crowd(&image, &ctx, |at| {
+        // Another file has everything that must not be free.
+        occupy(&image, &ctx, 3, g.start() + 58 * BITS - 1, |at| {
             let region = (at - g.start()) / BITS;
             let one =
                 (2..56).contains(&region) && region != 41 && at == g.start() + region * BITS + 500;
-            (one || at >= g.end() - 20_000) && !used.contains(&at)
+            one || at >= g.end() - 20_000
         })
     } else {
         image
