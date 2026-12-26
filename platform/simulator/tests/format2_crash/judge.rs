@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+// Copyright 2026 Umut Deniz Balkan
+
+//! What every crash image has to show. `check` is the judgement of one image, and
+//! `guard` holds the writes of a whole session against the states around them.
+
+use crate::{
+    bench::Mode,
+    model::{BLOCK, FileOp},
+    play::{Act, Cut, Point, SLOTS, Tape, live, reclaims},
+    rig::{Event, Kind},
+    world::{Op, check, on, state_of, totals},
+};
+use astrafs_core::format2::{Context, fsck::Code};
+use astrafs_simulator::Image;
+use std::{collections::BTreeSet, ops::AddAssign};
+
+/// How many images were judged in each way.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Judged {
+    pub images: usize,
+    /// Images on which work went on.
+    pub continued: usize,
+}
+
+impl AddAssign for Judged {
+    fn add_assign(&mut self, other: Self) {
+        self.images += other.images;
+        self.continued += other.continued;
+    }
+}
+
+/// Damage that a crash may leave and recovery mends: one tail publication, and
+/// summaries that are older or newer than their bitmap blocks.
+fn ordinary(code: Code) -> bool {
+    matches!(
+        code,
+        Code::TailCopy
+            | Code::TailBlock
+            | Code::SummaryBlock
+            | Code::SummaryEntry
+            | Code::CleanFlag
+    )
+}
+
+/// The state that FSCK expects from recovery, and how far the journal goes.
+/// Returns the newest sequence.
+fn predicted(image: &Image, ctx: &Context, point: &Point) -> (u64, Signs) {
+    let (_, found) = check::check(image);
+    check::agree(&found, ctx, &totals(&point.state, ctx), ordinary);
+    let report = &found.groups[ctx.group.id() as usize - 1];
+    let signs = Signs {
+        lone: report.counts.of(Code::TailCopy) != 0,
+        discarded: report.discarded.is_some(),
+        replayed: report.transactions != 0,
+    };
+    (report.newest, signs)
+}
+
+/// What recovery has to do with an image.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Signs {
+    /// Restore the lost copy of the selected tail.
+    pub lone: bool,
+    /// Discard an incomplete transaction whose descriptor is there.
+    pub discarded: bool,
+    /// Install something.
+    pub replayed: bool,
+}
+
+/// Recover from the bytes alone. The state must be the one of `point` in everything
+/// that is stored, FSCK must have expected it, and with data checks it finds nothing
+/// afterwards. A second recovery changes nothing.
+pub fn check(image: &Image, ctx: &Context, mode: Mode, point: &Point) -> (Image, Signs) {
+    let (newest, signs) = predicted(image, ctx, point);
+    let (found, after) = on(image, ctx, mode.order, |w| (w.writer.newest(), w.state()));
+    assert_eq!(found.0, newest, "FSCK expects another end of the journal");
+    assert!(found.1 == *point.state, "another state");
+    clean(&after, ctx, point);
+    (after, signs)
+}
+
+/// An image after a completed recovery or a checkpoint.
+pub fn clean(image: &Image, ctx: &Context, point: &Point) {
+    assert!(
+        state_of(image, ctx) == *point.state,
+        "another state at rest"
+    );
+    let (_, found) = check::check_data(image);
+    check::agree(&found, ctx, &totals(&point.state, ctx), |_| false);
+}
+
+/// Work goes on from there: the orphans come to an end, then more operations of each
+/// kind, a checkpoint, a restart and one more look. Each step is held against the
+/// model, and no write may hit a block that still counts.
+pub fn goes_on(image: &Image, ctx: &Context, mode: Mode, point: &Point) {
+    let mut old = point.clone();
+    old.truth.restart();
+    let cut = Cut::rest(image.clone(), old);
+    let mut tape = reclaims(&cut, ctx, mode);
+    guard(&tape);
+    let mut stage = 0;
+    let mut file = 0;
+    tape = live(&tape.end(), ctx, mode, SLOTS, &mut |truth, _| {
+        stage += 1;
+        let name = |i: u8| vec![b'~', b'0' + i];
+        let write = |at: u64, blocks: usize| {
+            Act::File(file, FileOp::Write(at, vec![stage as u8; blocks * 4096]))
+        };
+        Some(match stage {
+            1 => {
+                file = truth.names.next;
+                Act::Name(Op::Create(1, name(1)))
+            }
+            2 => Act::Open(file),
+            3 => write(100, 5),
+            4 => Act::Name(Op::Mkdir(1, name(2))),
+            5 => write(3 * BLOCK, 1),
+            6 => Act::Name(Op::Rename(1, name(1), file + 1, name(3), true)),
+            7 => Act::File(file, FileOp::Truncate(BLOCK + 1)),
+            8 => Act::Checkpoint,
+            9 => write(2 * BLOCK, 1),
+            10 => Act::Name(Op::Unlink(file + 1, name(3))),
+            11 => Act::Close(file),
+            12 | 13 => Act::Reclaim,
+            14 => Act::Name(Op::Rmdir(1, name(2))),
+            15 => Act::Checkpoint,
+            _ => return None,
+        })
+    });
+    guard(&tape);
+    let end = tape.end();
+    clean(&end.image, ctx, &end.old);
+}
+
+/// No write of a session hits a block that a state still needs. This follows from the
+/// log and the states of the raw reader, and not from what the writer says.
+///
+/// - Direct data goes neither to a block of the state before, nor to one of the state
+///   before that as long as only one ring block says that it is over. Unwritten
+///   blocks of the file are the exception: they have no contents to lose.
+/// - Nothing at all goes to a block that a live data-check transaction wrote or freed.
+/// - The ring takes a block once until the tail moves.
+/// - Homes change only in a recovery or a checkpoint.
+pub fn guard(tape: &Tape) {
+    let g = tape.ctx.group;
+    let checks = tape.mode.order == astrafs_core::format2::journal::writer::CommitOrder::DataCheck;
+    let mut ring = BTreeSet::new();
+    let mut held: BTreeSet<u64> = BTreeSet::new();
+    let mut live = 0;
+    let mut now = 0;
+    for (i, (kind, events)) in tape.history.steps.iter().enumerate() {
+        let what = || format!("step {i}, {}", tape.acts[i]);
+        let writes = tape.history.log[events.clone()].iter();
+        let writes = writes.filter_map(|e| match e {
+            Event::Write(block, _) => Some(*block),
+            _ => None,
+        });
+        let Kind::Commit(n) = kind else {
+            ring.clear();
+            held.clear();
+            live = 0;
+            continue;
+        };
+        let (old, new) = (&tape.points[now].state, &tape.points[*n].state);
+        now = *n;
+        if events.start == 0 {
+            // The rest of a transaction that a cache kept.
+            continue;
+        }
+        let blank: BTreeSet<u64> = old
+            .files
+            .values()
+            .flat_map(|f| f.cells.values())
+            .filter(|c| c.written == 0)
+            .map(|c| c.physical)
+            .collect();
+        let mut wrote = false;
+        for block in writes {
+            if !g.is_dynamic(block) {
+                assert!(block >= g.ring_start(), "a home in a commit, {}", what());
+                assert!(block < g.ring_start() + g.ring_len(), "{}", what());
+                assert!(ring.insert(block), "ring block {block} is live, {}", what());
+                continue;
+            }
+            wrote = true;
+            let before = (live > 0).then(|| &tape.points[n - 2].state.used);
+            let needed = old.used.contains(&block) || before.is_some_and(|b| b.contains(&block));
+            assert!(
+                !needed || blank.contains(&block),
+                "{block} is still needed, {}",
+                what()
+            );
+            assert!(new.used.contains(&block), "data for nobody, {}", what());
+        }
+        for block in new.used.difference(&old.used) {
+            assert!(!held.contains(block), "{block} is held, {}", what());
+        }
+        if checks && wrote {
+            held.extend(old.used.difference(&new.used));
+            held.extend(new.used.difference(&old.used));
+        }
+        live += 1;
+    }
+}

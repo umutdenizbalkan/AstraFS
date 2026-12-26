@@ -33,6 +33,9 @@ pub enum Act {
     /// One step of the worker, if there is work.
     Reclaim,
     Checkpoint,
+    /// From here on a plan has room for so many blocks of data, as with a frontend
+    /// that writes in chunks.
+    Pages(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -92,6 +95,7 @@ fn act(
         Act::Checkpoint => {
             l.b.w.checkpoint();
         }
+        Act::Pages(n) => l.b.heap.cap = Some(*n),
     }
     Ok(None)
 }
@@ -138,6 +142,13 @@ fn act_join(
         }
     }
     Ok(())
+}
+
+/// Recover and let the worker do all that is left.
+pub fn reclaims(cut: &Cut, ctx: &Context, mode: Mode) -> Tape {
+    live(cut, ctx, mode, SLOTS, &mut |_, state| {
+        (!state.orphans.is_empty()).then_some(Act::Reclaim)
+    })
 }
 
 /// A state that was acknowledged, or that a complete cache holds.

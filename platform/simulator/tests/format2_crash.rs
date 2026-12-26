@@ -46,6 +46,12 @@ mod lab;
 #[path = "format2_names/model.rs"]
 mod kin;
 
+#[path = "format2_crash/judge.rs"]
+mod judge;
+#[path = "format2_crash/matrix.rs"]
+mod matrix;
+#[path = "format2_crash/matrix_runs.rs"]
+mod matrix_runs;
 #[path = "format2_crash/near_full.rs"]
 mod near_full;
 #[allow(dead_code)]
