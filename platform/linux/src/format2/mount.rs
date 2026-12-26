@@ -8,6 +8,7 @@ use super::{
     disk::Disk,
     engine::Engine,
     memory::{JournalMemory, MountLimits, Tables},
+    report,
     server::{Server, work},
 };
 use crate::{Image, mount::mountpoint};
@@ -17,7 +18,7 @@ use astrafs_core::format2::{
     header::HeaderChoice,
     inode::Timestamp,
     journal::{
-        recover::{RecoverError, recover},
+        recover::{RecoverError, recover_observed},
         scan::{Refusal, Retention, ScanError, classify},
         writer::GroupWriter,
     },
@@ -232,8 +233,13 @@ pub fn mount(path: &Path, roots: &[(Option<u32>, &Path)], limits: &MountLimits) 
             limits.cache_bytes,
             group.start()..group.end(),
         );
-        let recovery = recover(&mut disk, context, &mut journal.whole())
-            .map_err(|e| refused(path, group.id(), e))?;
+        let recovery = recover_observed(&mut disk, context, &mut journal.whole(), |evidence| {
+            report::print(|out| report::losses(out, context, &evidence));
+        })
+        .map_err(|e| refused(path, group.id(), e))?;
+        if limits.report {
+            report::print(|out| report::counts(out, context, &recovery));
+        }
         let (storage, held) = journal.writer(limits);
         let mut writer = GroupWriter::new(recovery.admission, storage, held);
         let opens = Opens::new(&writer, &mut table.opens);

@@ -13,7 +13,7 @@
 use super::{
     install::{Halt, Io, Step, Traffic},
     scan::{self, Classification, Refusal, Retention, ScanError},
-    storage::{Pages, Storage},
+    storage::{Damage, Pages, Record, Storage},
     tail::Tail,
 };
 use crate::{
@@ -91,12 +91,40 @@ pub struct Recovery {
     pub summaries_rebuilt: u64,
 }
 
+/// What phase 1 decided, with the records of the accepted transactions and the
+/// damaged data blocks that these install. Their
+/// [`first_damage`](super::storage::TransactionRecord::first_damage) counts
+/// into `damage`.
+#[derive(Debug, Clone, Copy)]
+pub struct Evidence<'a> {
+    pub classification: &'a Classification,
+    pub records: &'a [Record],
+    pub damage: &'a [Damage],
+}
+
 /// Recover one group and leave the storage with its report: the accepted
 /// transactions and the damaged blocks. Recover groups one at a time.
 pub fn recover<D: BlockDevice, P: Pages + ?Sized>(
     device: &mut D,
     context: &Context,
     storage: &mut Storage<'_, P>,
+) -> Result<Recovery, RecoverError<D::Error>> {
+    recover_observed(device, context, storage, |_| {})
+}
+
+/// As [`recover`], and `observe` sees the evidence once: after the last check
+/// that can refuse and before the first flush or write. The final recovery tail
+/// starts a new epoch. After it, no later scan can tell that a transaction was
+/// discarded, also if this call then fails or the power goes. So a report that
+/// must not get lost belongs here.
+///
+/// A refusal is never observed. It changes nothing, and its error has the
+/// evidence.
+pub fn recover_observed<D: BlockDevice, P: Pages + ?Sized>(
+    device: &mut D,
+    context: &Context,
+    storage: &mut Storage<'_, P>,
+    observe: impl FnOnce(Evidence<'_>),
 ) -> Result<Recovery, RecoverError<D::Error>> {
     // Preflight. A context also exists for a volume that is only inspected.
     if let Access::ReadOnly { unsupported } = context.features.access() {
@@ -115,6 +143,11 @@ pub fn recover<D: BlockDevice, P: Pages + ?Sized>(
     if device.requires_reopen() {
         return Err(RecoverError::ReopenRequired);
     }
+    observe(Evidence {
+        classification: &classification,
+        records: storage.records,
+        damage: &storage.damage[..classification.damage],
+    });
 
     let mut io = Io {
         device,

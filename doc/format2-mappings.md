@@ -60,7 +60,11 @@ returns the bytes done, and the caller repeats it for the rest.
   frees blocks beyond it.
 - **Reads** give zeros for holes and unwritten blocks without a device read.
   With integrity each written block is checked against its digest before its
-  bytes reach the caller.
+  bytes reach the caller. `read` returns the good bytes before a bad block, and the
+  next call returns the error. `read_whole` returns the error at once, so a short
+  result is always the end of the file. The [Linux
+  mount](format2-mount.md#corrections-after-the-merge) needs that. Both read the
+  same blocks.
 
 **A step** changes one item, one hole, or the items of one leaf that go. It
 first checks and reserves everything: the images, the blocks, the slots for

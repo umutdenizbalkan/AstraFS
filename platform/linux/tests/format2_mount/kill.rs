@@ -63,8 +63,8 @@ fn kills(mode: &[&str], seed: u64) {
             };
             let workers: Vec<_> = sessions.iter_mut().map(work).collect();
             thread::sleep(Duration::from_millis(20 + rng.next() % 250));
-            mounted.kill();
-            workers.into_iter().map(|w| w.join().unwrap()).sum::<u64>()
+            let join = || workers.into_iter().map(|w| w.join().unwrap()).sum::<u64>();
+            mounted.kill_under(join)
         });
         sound(&image);
     }

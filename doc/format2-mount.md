@@ -7,7 +7,9 @@ you need.** The mount of the older formats has not changed.
 
 ## Results in short
 
-- **Two bugs found and fixed**, both in the new mount. [Below](#bugs-found). None in the core.
+- **Two bugs found and fixed** in META2c.7, both in the new mount. [Below](#bugs-found). A later
+  review found [two more](#corrections-after-the-merge): zeros in place of damaged data, and silent
+  losses in recovery.
 - **Durability:** every change is flushed before its reply, as on the older mount.
 - **fstests:** 98 pass, against 80 on version 3. Nothing that passed there fails here, but one test
   passed there and ran out of time here. No crash and no FSCK damage.
@@ -82,6 +84,7 @@ private regular files only, one writer, and no path is ever overwritten.
   seconds, and only if it has live transactions.
 - **Mount.** All chosen groups are examined before the first write. A refusal in any of them fails
   the mount, writes nothing, names the group and the reason and points to `astrafs check`.
+- **Recovery** [reports](#recovery-reports) what it discards or installs damaged.
 - **Unmount** runs a checkpoint in each group. An orphan that is left goes to the next mount.
 
 ## Durability
@@ -135,6 +138,31 @@ time shrinks. The choice is open and belongs to the owner.
 | `EXDEV` | A rename or link between groups, each of which is a mount of its own |
 | `EOPNOTSUPP` | `chmod`, `chown`, set times, `mknod`, exchange rename, extended attributes, `O_TMPFILE`, and every `fallocate` but punching a hole |
 
+**One FUSE request is answered whole or with an error.** If any block of a request fails, the answer
+is `EIO`, also when earlier blocks were good. Linux takes a short answer for the end of the file, so
+the server gives one only there.
+
+**That is no promise for one `read` of an application.** Linux may turn it into several requests, ask
+again, and put the answers together. An application can get the good bytes before a damaged block as
+a short `read` without an error, and `EIO` from its next `read` there. As always with a short `read`,
+only a result of 0 is the end of the file. This is what Linux 6.18 does:
+
+- A normal read asks again page by page after a failed readahead. The good blocks arrive, and only
+  the damaged one returns `EIO`.
+- A read with `O_DIRECT` that fits into one request fails as a whole.
+- A longer one is split into requests of up to 128 KiB. If the first one fails, so does the call. If
+  a later one fails, the call returns a prefix. Linux then even goes on through the page cache, so
+  with 100 blocks and block 70 damaged the call returned 70 blocks, although the third request
+  covers blocks 64 to 95. Another kernel may stop at block 64. A read that starts at 64 or at
+  70 returned `EIO`, one of blocks 64 to 69 or from 71 on succeeded.
+
+The server repeats nothing by itself. A digest that does not match stops nothing else. A read that
+the image itself refuses counts as a failure of the image, and every later request returns `EIO`,
+as below.
+
+One request has at most 128 KiB. The mount asks the kernel for no longer readahead, and refuses a
+longer request with `EINVAL` instead of cutting it.
+
 `lseek` for holes takes a whole file for data, because a shared mapping can have filled a hole that
 the mount has not seen yet.
 
@@ -142,6 +170,39 @@ the mount has not seen yet.
 returns `EIO`, and so does each later write, `fsync` and `close`. The failure is known for the
 whole image, so all groups of one mount stop. An error in the background shows on the next call.
 Mount again to recover. Nothing is retried, because Linux may have dropped the pages.
+
+## Recovery reports
+
+A mount writes these to standard error, with or without `--stats`:
+
+| Event | Message |
+| --- | --- |
+| The newest transaction is discarded | Group, transaction, the block of its descriptor, and the journal image or the data block that is not valid, with inode and file block. It ends with the transaction after which the group goes on |
+| A transaction is installed although data that it wrote is damaged | One line for each such block, with transaction, inode, file block and block. Reads of it return `EIO` |
+| Recovery refuses a group | The reason and its evidence, as before. Nothing is written |
+
+A **discard has two possible causes**, and the message names both: a commit that was cut off before
+its acknowledgement, which is normal after a crash, or damage to a transaction that was
+acknowledged. The journal cannot tell them apart.
+
+The report comes **before the first write of recovery**. Afterwards the evidence is gone: the final
+tail starts a new epoch, and `astrafs check` finds nothing to report. So it is also there if
+recovery fails later or the machine stops. Keep the output of the mount if you need it.
+
+A clean start and an ordinary replay print nothing. **No message is no proof that nothing is
+missing.** If the descriptor of the newest transaction is lost, or its place in the ring holds
+something else, the journal ends one transaction earlier and looks complete. This is the [accepted
+window](q6-q7-outcome.md#policy), and the mount says nothing about it.
+
+`--stats` adds one line for each group: the newest transaction, how many were replayed with how many
+images, discards, damaged blocks, where the scan stopped and why, which tail copies were repaired,
+how many summary blocks were rebuilt, and the reads, writes and flushes. Repairs are not warnings,
+because they lose nothing. The report names no summary block, only their number.
+
+The report takes a buffer of 4 KiB, keeps nothing and reads nothing from the device. A standard error
+that is closed does not stop the mount. The code is
+[`report.rs`](../platform/linux/src/format2/report.rs), over
+[`recover_observed`](format2-journal.md#behavior) in the core.
 
 ## Memory
 
@@ -180,7 +241,10 @@ crash.
 | [Sessions](../platform/linux/tests/format2_mount/sessions.rs) | Random operations against a [model](../platform/linux/tests/format2_mount/model.rs) in all three modes and with tight limits: parallel readers, handles kept across rename and unlink, remounts. Also reclamation after a mount while files are written |
 | [Kills](../platform/linux/tests/format2_mount/kill.rs) | `SIGKILL` at random points under load, then a mount and a comparison with everything acknowledged |
 | [Power cuts](../platform/linux/tests/format2_mount/power.rs) | A [file system below the image](../platform/linux/tests/format2_mount/recorder.rs) records each write and flush of the server. A cut is any place in that log: what was flushed is there, and of the later writes any subset |
-| [Faults](../platform/linux/tests/format2_mount/faults.rs) | One failed write or flush in a commit and in an idle checkpoint |
+| [Faults](../platform/linux/tests/format2_mount/faults.rs) | One failed write or flush in a commit and in an idle checkpoint, and a block that cannot be read |
+| [Reads](../platform/linux/src/format2/tests.rs) | A damaged or unreadable block at each place in one request, in all modes, with the reply of the server to each request. Also one direct read of several requests |
+| [Reports](../platform/linux/tests/format2_mount/reports.rs) | Discards, installed damage, repairs and refusals in the output of the mount, and the check before and after |
+| [Chunk](../platform/linux/tests/format2_chunk.rs) | A write that a mapping tree of 8 levels cannot take, in one of two groups, with every write and flush of the server counted |
 | [Limits](../platform/linux/tests/format2_mount/limits.rs) | A full group, 6,000 inodes in one directory, a file above 4 GiB, several groups, the limit of open files, memory |
 | [Refusals](../platform/linux/tests/format2_mount/refusals.rs) | Missing and wrong options, a refused recovery byte for byte, the image lock, unsupported calls |
 
@@ -200,6 +264,64 @@ a lost block is whole. Torn blocks are tested in the [simulator](format2-crash.m
   advisory and lags behind plain data writes. It now takes the count of the allocator.
 
 Both were in the new mount and fixed before the first commit of it. The tests above cover them.
+
+### Corrections after the merge
+
+AFS-META2c-FIX1, 2026-12-26, on `93e90e7`. Two findings of a review were reproduced there and fixed.
+The layout, the recovery decisions, the order of writes and flushes and all limits are unchanged.
+
+**1. Damaged data could read as zeros.** The core ends a read before the first bad block and returns
+the good bytes, and the mount sent them as a short reply. Linux takes that for the end of the file,
+fills the rest of its pages with zeros and corrects the size that it knows. While another process
+called `stat` on the file, the size was corrected back and the zeros stayed: **496 of 500 reads of a
+damaged block returned zeros and no error.** Now none does.
+
+| One request for blocks 0 to 2 | Reply before | Reply now |
+| --- | --- | --- |
+| Block 0 is bad | `EIO` | `EIO` |
+| Block 1 is bad | 4,096 bytes | `EIO` |
+| Block 2 is bad | 8,192 bytes | `EIO` |
+| All are good, or the file ends there | Everything up to the end | The same |
+
+The first and the last row are controls. The same held for a failed device read in all three modes,
+and for a hole before the bad block. Version 3 returns such errors already. The mount now calls
+[`read_whole`](format2-mappings.md#operations). The older `read` keeps its contract.
+
+**2. Recovery lost its findings.** The mount used the result of recovery to go on and dropped the
+rest. A discard or damage to installed data was printed nowhere, and a later check cannot find a
+discard. Now both are [reported](#recovery-reports). Refusals were reported in full already.
+
+| Requirement | Test |
+| --- | --- |
+| Each place of a bad block, in one request; the retries of the kernel | `a_damaged_block_fails_the_whole_request`, `an_unreadable_block_fails_the_whole_request` in [Reads](../platform/linux/src/format2/tests.rs) |
+| No zeros while the attributes are refreshed: 500 times all healthy bytes, then `EIO` | `a_damaged_block_never_reads_as_zeros` |
+| A direct read of several requests, and new reads at the damaged block | `a_direct_read_of_several_requests_ends_before_the_damaged_one` |
+| Short only at the end of the file; at most 128 KiB for a request | `sound_reads_end_only_at_the_end` |
+| Holes, unwritten blocks, the end of the file, unaligned ranges, mapping trees, across 4 GiB, after a commit, a checkpoint and a recovery; the same device reads for both calls | [whole](../platform/simulator/tests/format2_files/whole.rs), 69 bad blocks for each mode and kind of failure |
+| A discard after a bad image or bad data; one with two flushes is none | `a_discard_after_a_bad_image_is_reported`, `a_discard_after_bad_data_is_reported`, `bad_data_with_two_flushes_is_not_a_discard` in [Reports](../platform/linux/tests/format2_mount/reports.rs) |
+| Damage in an installed transaction, then `EIO` for its reads | `installed_damage_is_reported` |
+| Several damaged blocks, each with its transaction, inode, file block and block | `each_damaged_block_names_its_transaction`; every set of ten blocks of three transactions in `damage_belongs_to_its_transaction` in the [simulator](../platform/simulator/tests/format2/observer.rs) |
+| The report comes before the evidence goes | `a_discard_is_reported_before_the_evidence_goes` |
+| Tail and summary repairs, refusals, quiet starts, silence | `repairs_are_in_the_counts`, `a_refusal_names_its_evidence`, `a_sound_journal_is_quiet`, `silence_is_no_proof` |
+| The evidence is shown once, before any write, with the same operations | `the_evidence_comes_before_the_first_flush` in the [simulator](../platform/simulator/tests/format2/observer.rs), over crashes at each barrier |
+| It is never shown at a refusal: missing covered history, gap evidence, a failed image before a valid successor, contradictory tails, spent counters, a device that failed elsewhere, a failed read | `a_refusal_is_never_observed`, there |
+| `Chunk` is `EIO`, writes nothing and stops no group | [Chunk](../platform/linux/tests/format2_chunk.rs), in all modes, below. It passed before the corrections too |
+
+**The volume of the `Chunk` test** needs a group that is full but for one block in each of 53 bitmap
+blocks and the end. A [second file](../platform/simulator/tests/format2_files/graft.rs) owns
+everything else, about 1.9 million blocks, as reserved space that nobody has written. So the check
+finds nothing at all in it, and the image stays sparse. The refused calls come in a fresh mount, after
+changes and after a recovery. Each time the [file system
+below](../platform/linux/tests/format2_mount/recorder.rs) counts 0 writes and 0 flushes, and
+contents and attributes are the same. The check is clean after a checkpoint, a recovery and each
+remount. The only entry is the free count of an anchor, which may lag.
+
+**Cost.** A healthy read has the same device reads in the same order, and a recovery the same reads,
+writes and flushes. The release stack ceilings and measured stacks have not changed. A report needs
+4 KiB for as long as it is written.
+
+**Not tested:** a kernel that offers more than 128 KiB of readahead. The one here never did, so the
+new limit and its `EINVAL` are by review. Damage was made in the image file, not by a real device.
 
 ## fstests
 

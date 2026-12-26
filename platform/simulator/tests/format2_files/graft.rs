@@ -8,7 +8,7 @@
 use crate::{
     grove::seal,
     rig::{peek, store},
-    world::state_of,
+    world::{check::check, state_of},
 };
 use astrafs_core::{
     Block,
@@ -16,6 +16,7 @@ use astrafs_core::{
         Context,
         envelope::{Envelope, Expect, Generation, Magic, MagicRule, Owner, Position},
         free::{Bitmap, Summary},
+        fsck::Status,
         inode::record_crc,
         mapping::{Binding, ExtentLeaf, Item, ItemSpec, State},
         node::{InternalNode, NodeEntry},
@@ -38,6 +39,12 @@ impl Shape {
     pub const fn key(&self) -> u64 {
         match self {
             Self::Leaf(key, _) | Self::Node(key, _) => *key,
+        }
+    }
+    fn nodes(&self) -> u64 {
+        match self {
+            Self::Leaf(..) => 1,
+            Self::Node(_, all) => 1 + all.iter().map(Self::nodes).sum::<u64>(),
         }
     }
     fn items(&self) -> Vec<Ext> {
@@ -196,6 +203,21 @@ pub fn graft_at(
     top: u64,
     first: Option<u64>,
 ) -> Image {
+    let image = place(image, ctx, number, size, shape, top, first);
+    state_of(&image, ctx);
+    image
+}
+
+/// The same without a look at the result.
+fn place(
+    image: &Image,
+    ctx: &Context,
+    number: u64,
+    size: u64,
+    shape: &Shape,
+    top: u64,
+    first: Option<u64>,
+) -> Image {
     let state = state_of(image, ctx);
     let record = &state.inodes[&number];
     assert_eq!(record.blocks, 0);
@@ -242,8 +264,61 @@ pub fn graft_at(
     seal(&mut page);
     blocks.insert(at, page);
 
-    let image = mark(image, ctx, blocks, |b| used.contains(&b));
-    state_of(&image, ctx);
+    mark(image, ctx, blocks, |b| used.contains(&b))
+}
+
+/// Give every block but the ones that are `free`, and those with an owner, to the
+/// empty file `number`, as reserved space that nobody has written. Its tree lies at
+/// `top` and below. The result is a volume that the checker finds nothing in, not
+/// even an old free count.
+pub fn occupy(
+    image: &Image,
+    ctx: &Context,
+    number: u64,
+    top: u64,
+    free: impl Fn(u64) -> bool,
+) -> Image {
+    let g = ctx.group;
+    let owned = state_of(image, ctx).used;
+    // The tree needs no more than this.
+    let tree = top - 199..=top;
+    let mut runs: Vec<Ext> = Vec::new();
+    for block in g.data_start()..g.end() {
+        if free(block) || owned.contains(&block) || tree.contains(&block) {
+            continue;
+        }
+        match runs.last_mut() {
+            // As the allocator does, no item goes on in the next bitmap block.
+            Some((_, first, blocks, _))
+                if *first + u64::from(*blocks) == block
+                    && !(block - g.start()).is_multiple_of(32_224) =>
+            {
+                *blocks += 1;
+            }
+            _ => runs.push((block, block, 1, false)),
+        }
+    }
+    let shape = |runs: &[Ext]| {
+        let leaves = runs.chunks(91).map(|c| Shape::Leaf(c[0].0, c.to_vec()));
+        stacked(leaves.collect(), 251)
+    };
+    // What the tree leaves of its own place. One item more, so it is as large.
+    let rest = |n: u64| (top - 199, top - 199, (200 - n) as u32, false);
+    let at = runs.partition_point(|r| r.1 < top);
+    runs.insert(at, rest(1));
+    let nodes = shape(&runs).nodes();
+    runs[at] = rest(nodes);
+    let shape = shape(&runs);
+    assert_eq!(shape.nodes(), nodes);
+    let image = place(image, ctx, number, g.end() * 4096, &shape, top, None);
+
+    let mut anchor = peek(&image, g.start());
+    let count = (g.data_start()..g.end()).filter(|b| free(*b) && !owned.contains(b));
+    anchor[120..128].copy_from_slice(&(count.count() as u64).to_le_bytes());
+    seal(&mut anchor);
+    let image = store(&image, &[(g.start(), anchor)]);
+    let (report, found) = check(&image);
+    assert_eq!((report.status(), found.all), (Status::Clean, Vec::new()));
     image
 }
 

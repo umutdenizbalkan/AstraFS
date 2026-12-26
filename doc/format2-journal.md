@@ -74,6 +74,12 @@ that volume itself, before any I/O, and names the unsupported bits. It also
 refuses a device that must be reopened, at entry and again right before the
 fence. A failing operation keeps its own error. Diagnostics accept both.
 
+**Evidence.** `recover_observed` shows the classification, the transaction records
+and the damaged data blocks to its caller once, after the last check that can refuse
+and before the first flush or write. The final recovery tail starts a new epoch, so
+no later scan can find a discard. `recover` is the same without a listener. A refusal
+is not shown, because it changes nothing and its error has the evidence.
+
 **Commit.** A commit is checked completely before its first write. Every
 image passes its codec and carries the new sequence, the data-check set
 must equal the supplied data, and the ring, data count, pins, held blocks

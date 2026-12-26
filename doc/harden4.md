@@ -197,7 +197,8 @@ job to a zero-capacity channel. A fixed number of scoped threads take the
 jobs. Each job owns its reply and sends it once. If a job drops, its reply
 sends `EIO`. A read copies into the buffer of its thread under the shared
 lock of the group. The reply borrows that buffer and goes out on the same
-thread before the next job. So no block of the cache or the image leaves the
+thread before the next job. A request that the buffer cannot hold is refused, and
+a request with a failed block sends the error and no bytes. So no block of the cache or the image leaves the
 lock, and the older rule that a guard covers the reply attempt is not needed.
 Joining the threads drains accepted jobs before the last checkpoint and
 before the image closes. There is no new dependency, FFI, unsafe code, lint

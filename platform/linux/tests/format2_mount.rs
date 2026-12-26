@@ -18,6 +18,8 @@ mod power;
 mod recorder;
 #[path = "format2_mount/refusals.rs"]
 mod refusals;
+#[path = "format2_mount/reports.rs"]
+mod reports;
 #[path = "format2_mount/sessions.rs"]
 mod sessions;
 
@@ -126,10 +128,19 @@ impl Mounted {
     }
 
     /// Kill the server, then remove the dead mount.
-    fn kill(mut self) {
+    fn kill(self) {
+        self.kill_under(|| ());
+    }
+
+    /// The same with `wait` between both. Whoever still works in the mount has to end
+    /// there. Without the mount its paths would lead into the directory below, which
+    /// answers for no server.
+    fn kill_under<R>(mut self, wait: impl FnOnce() -> R) -> R {
         self.server.kill().unwrap();
         self.server.wait().unwrap();
+        let result = wait();
         self.detach();
+        result
     }
 
     fn detach(&mut self) {

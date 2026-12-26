@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 // Copyright 2026 Umut Deniz Balkan
 
-//! A file system below the image: one file in memory that records each write and
+//! A file system below the image: one file, in memory or on disk, that records each write and
 //! each flush of the server in order. A power cut is a place in that log. What was
 //! flushed before it is there, and of everything after the last flush any part.
 
-use crate::Rng;
+use super::Rng;
 use astrafs_core::{BLOCK_SIZE, Block};
 use fuser::{
     Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation, INodeNo, LockOwner,
@@ -15,6 +15,9 @@ use fuser::{
 use nix::unistd::{getegid, geteuid};
 use std::{
     ffi::OsStr,
+    fs::File,
+    ops::Range,
+    os::unix::fs::FileExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, UNIX_EPOCH},
@@ -30,14 +33,56 @@ pub enum Event {
 /// The next write or flush after `skip` others fails. A failed one leaves nothing.
 #[derive(Clone, Copy, Debug)]
 pub enum Fault {
-    Write { skip: usize },
-    Flush { skip: usize },
+    Write {
+        skip: usize,
+    },
+    Flush {
+        skip: usize,
+    },
+    /// Every read of this block, until another fault is armed.
+    Read {
+        block: usize,
+    },
 }
 
-#[derive(Default)]
+/// Where the bytes are.
+enum Place {
+    Memory(Vec<Block>),
+    /// A large image with holes, written in place.
+    File(File, usize),
+}
+
+impl Place {
+    fn blocks(&self) -> usize {
+        match self {
+            Self::Memory(all) => all.len(),
+            Self::File(_, blocks) => *blocks,
+        }
+    }
+
+    fn read(&self, from: Range<usize>) -> std::io::Result<Vec<u8>> {
+        match self {
+            Self::Memory(all) => Ok(all.as_flattened()[from].to_vec()),
+            Self::File(file, _) => {
+                let mut out = vec![0; from.len()];
+                file.read_exact_at(&mut out, from.start as u64)?;
+                Ok(out)
+            }
+        }
+    }
+
+    fn write(&mut self, at: usize, block: &Block) -> std::io::Result<()> {
+        match self {
+            Self::Memory(all) => all[at] = *block,
+            Self::File(file, _) => file.write_all_at(block, (at * BLOCK_SIZE) as u64)?,
+        }
+        Ok(())
+    }
+}
+
 struct Media {
     first: Vec<Block>,
-    now: Vec<Block>,
+    now: Place,
     log: Vec<Event>,
     fault: Option<Fault>,
 }
@@ -70,7 +115,7 @@ impl Server {
         let size = if dir {
             0
         } else {
-            lock(&self.0).now.len() * BLOCK_SIZE
+            lock(&self.0).now.blocks() * BLOCK_SIZE
         };
         FileAttr {
             ino: INodeNo(ino),
@@ -129,9 +174,17 @@ impl Filesystem for Server {
         reply: ReplyData,
     ) {
         let media = lock(&self.0);
-        let bytes = media.now.as_flattened();
-        let start = (offset as usize).min(bytes.len());
-        reply.data(&bytes[start..(start + size as usize).min(bytes.len())]);
+        if let Some(Fault::Read { block }) = media.fault
+            && (offset as usize..offset as usize + size as usize).contains(&(block * BLOCK_SIZE))
+        {
+            return reply.error(Errno::EIO);
+        }
+        let end = media.now.blocks() * BLOCK_SIZE;
+        let start = (offset as usize).min(end);
+        match media.now.read(start..(start + size as usize).min(end)) {
+            Ok(bytes) => reply.data(&bytes),
+            Err(_) => reply.error(Errno::EIO),
+        }
     }
 
     fn write(
@@ -151,13 +204,15 @@ impl Filesystem for Server {
         let Ok(block) = <&Block>::try_from(data) else {
             return reply.error(Errno::EINVAL);
         };
-        if !(offset as usize).is_multiple_of(BLOCK_SIZE) || at >= media.now.len() {
+        if !(offset as usize).is_multiple_of(BLOCK_SIZE) || at >= media.now.blocks() {
             return reply.error(Errno::EINVAL);
         }
         if media.fails(true) {
             return reply.error(Errno::EIO);
         }
-        media.now[at] = *block;
+        if media.now.write(at, block).is_err() {
+            return reply.error(Errno::EIO);
+        }
         media.log.push(Event::Write(at, Box::new(*block)));
         reply.written(data.len() as u32);
     }
@@ -188,10 +243,25 @@ impl Recorder {
         let bytes = std::fs::read(image).unwrap();
         let (blocks, rest) = bytes.as_chunks::<BLOCK_SIZE>();
         assert!(rest.is_empty());
+        Self::serve(blocks.to_vec(), Place::Memory(blocks.to_vec()))
+    }
+
+    /// Serve `image` itself, without a copy. Writes go to it. It takes no memory for the
+    /// blocks that nobody asks for, and its log has no beginning, so it cannot be cut.
+    #[allow(dead_code)]
+    pub fn over(image: &Path) -> Self {
+        let file = File::options().read(true).write(true).open(image).unwrap();
+        let size = file.metadata().unwrap().len() as usize;
+        assert!(size.is_multiple_of(BLOCK_SIZE));
+        Self::serve(Vec::new(), Place::File(file, size / BLOCK_SIZE))
+    }
+
+    fn serve(first: Vec<Block>, now: Place) -> Self {
         let media = Arc::new(Mutex::new(Media {
-            first: blocks.to_vec(),
-            now: blocks.to_vec(),
-            ..Media::default()
+            first,
+            now,
+            log: Vec::new(),
+            fault: None,
         }));
         let dir = tempfile::tempdir().unwrap();
         let mut config = fuser::Config::default();
@@ -249,6 +319,7 @@ impl Log {
     /// The image after a power cut behind the first `cut` events. `keep` is how many
     /// of four unflushed writes survive on average.
     pub fn cut(&self, cut: usize, keep: usize, rng: &mut Rng, image: &Path) {
+        assert!(!self.first.is_empty(), "an image served in place");
         let mut blocks = self.first.clone();
         let done = &self.events[..cut];
         let flushed = done.iter().rposition(|e| matches!(e, Event::Flush));

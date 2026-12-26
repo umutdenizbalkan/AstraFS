@@ -21,6 +21,8 @@ mod history;
 mod limits;
 #[path = "format2/mkfs.rs"]
 mod mkfs;
+#[path = "format2/observer.rs"]
+mod observer;
 #[path = "format2/overlap.rs"]
 mod overlap;
 #[path = "format2/preflight.rs"]

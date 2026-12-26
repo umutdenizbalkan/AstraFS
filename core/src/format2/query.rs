@@ -613,6 +613,9 @@ pub(crate) fn load<D: ReadBlocks, S: Pages + ?Sized>(
 /// read. Holes and unwritten blocks give zeros without a device read. After an
 /// error the bytes before it count, and the next read meets the error again.
 ///
+/// So a short result is not always the end of the file. A caller that cannot
+/// ask again needs [`read_whole`].
+///
 /// `staged` holds the new blocks of the view's plan. `None` for the committed
 /// state.
 pub fn read<D: ReadBlocks, S: Pages + ?Sized>(
@@ -622,6 +625,41 @@ pub fn read<D: ReadBlocks, S: Pages + ?Sized>(
     offset: u64,
     out: &mut [u8],
     work: &mut Workspace,
+) -> Result<usize, FileError<D::Error>> {
+    let mut done = 0;
+    match transfer(view, staged, file, offset, out, work, &mut done) {
+        Err(FileError::Damaged { .. } | FileError::Unread { .. }) if done > 0 => Ok(done),
+        result => result,
+    }
+}
+
+/// As [`read`], with the same device reads, but any error up to the end of the
+/// range or of the file is returned. A result shorter than `out` is always the
+/// end of the file. After an error the contents of `out` mean nothing.
+///
+/// For callers that take a short result for the end of the file, such as a page
+/// cache.
+pub fn read_whole<D: ReadBlocks, S: Pages + ?Sized>(
+    view: &mut View<'_, D>,
+    staged: Option<&FileData<'_, S>>,
+    file: &OpenFile,
+    offset: u64,
+    out: &mut [u8],
+    work: &mut Workspace,
+) -> Result<usize, FileError<D::Error>> {
+    transfer(view, staged, file, offset, out, work, &mut 0)
+}
+
+/// Fill `out` up to the end of the file. At an error `done` is the number of
+/// bytes before the block that failed.
+fn transfer<D: ReadBlocks, S: Pages + ?Sized>(
+    view: &mut View<'_, D>,
+    staged: Option<&FileData<'_, S>>,
+    file: &OpenFile,
+    offset: u64,
+    out: &mut [u8],
+    work: &mut Workspace,
+    done: &mut usize,
 ) -> Result<usize, FileError<D::Error>> {
     let Workspace { paths, near, .. } = work;
     let (record, _) = self::file(view, file, false, near)?;
@@ -634,48 +672,43 @@ pub fn read<D: ReadBlocks, S: Pages + ?Sized>(
     out.fill(0);
     let end = offset + length as u64;
     let owner = (record.number, record.generation);
-    let mut done = 0;
-    let mut copy = |view: &mut View<'_, D>, item: &ItemRef<'_>| {
-        let own = item.item();
-        if own.state == State::Unwritten {
-            return Ok(());
-        }
-        let from = own.logical.max(offset / BLOCK);
-        for block in from..own.end().min(end.div_ceil(BLOCK)) {
-            let j = (block - own.logical) as u32;
-            let start = (block * BLOCK).max(offset);
-            let stop = (block * BLOCK + BLOCK).min(end);
-            let (to, inside) = ((start - offset) as usize, (start % BLOCK) as usize);
-            done = to;
-            load(view, staged, owner, item, j, near)?;
-            let bytes = (stop - start) as usize;
-            out[to..to + bytes].copy_from_slice(&near[inside..inside + bytes]);
-        }
-        Ok(())
-    };
+    let mut copy =
+        |view: &mut View<'_, D>, item: &ItemRef<'_>| -> Result<(), FileError<D::Error>> {
+            let own = item.item();
+            if own.state == State::Unwritten {
+                return Ok(());
+            }
+            let from = own.logical.max(offset / BLOCK);
+            for block in from..own.end().min(end.div_ceil(BLOCK)) {
+                let j = (block - own.logical) as u32;
+                let start = (block * BLOCK).max(offset);
+                let stop = (block * BLOCK + BLOCK).min(end);
+                let (to, inside) = ((start - offset) as usize, (start % BLOCK) as usize);
+                *done = to;
+                load(view, staged, owner, item, j, near)?;
+                let bytes = (stop - start) as usize;
+                out[to..to + bytes].copy_from_slice(&near[inside..inside + bytes]);
+            }
+            Ok(())
+        };
     let context = *view.context();
-    let result = match extent_root(&record).map_err(ViewError::Structure)? {
-        FileMap::Tree(root) => (|| {
+    match extent_root(&record).map_err(ViewError::Structure)? {
+        FileMap::Tree(root) => {
             let mut cursor = Cursor::<Extents>::seek(view, &root, offset / BLOCK, &mut paths[0])?;
             cursor.end_before(end.div_ceil(BLOCK));
             cursor.step_back(view)?;
             while let Some(item) = cursor.next(view)? {
                 copy(view, &item)?;
             }
-            Ok(())
-        })(),
+        }
         FileMap::Inline => {
             let items = inline_of(&record, view.horizon(), &context);
             let items = items.map_err(ViewError::Structure)?;
             (0..items.len())
                 .filter_map(|i| items.item(i, &context))
-                .try_for_each(|item| copy(view, &item))
+                .try_for_each(|item| copy(view, &item))?;
         }
-        FileMap::Empty | FileMap::Target => Ok(()),
-    };
-    match result {
-        Ok(()) => Ok(length),
-        Err(FileError::Damaged { .. } | FileError::Unread { .. }) if done > 0 => Ok(done),
-        Err(error) => Err(error),
+        FileMap::Empty | FileMap::Target => {}
     }
+    Ok(length)
 }
