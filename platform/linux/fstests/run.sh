@@ -10,7 +10,7 @@
 #   bash run.sh serial MODE LIST       run LIST alone, after the shards
 #   bash run.sh teardown               remove the helper, restore core_pattern
 #
-# MODE is astrafs or ext4. For FSTYP=fuse, fstests never formats a device,
+# MODE is astrafs (version 3), format2 or ext4. For FSTYP=fuse, fstests never formats a device,
 # so every test gets fresh TEST and SCRATCH filesystems here, runs alone
 # under a timeout, and is unmounted and checked with fsck -n afterwards.
 # Each shard runs in a private mount namespace, as check-parallel does.
@@ -175,7 +175,7 @@ daemon_verdict() {
 fsck_one() {
 	local mode=$1 target=$2 out=$3 rc
 	case $mode in
-	astrafs)
+	astrafs|format2)
 		[ -f "$target" ] || { echo missing; return; }
 		"$ASTRAFS_FSCK" -n "$target" > "$out" 2>&1
 		;;
@@ -199,10 +199,12 @@ fsck_one() {
 fresh_filesystems() {
 	local mode=$1 dir=$2
 	case $mode in
-	astrafs)
+	astrafs|format2)
+		local option=--incremental
+		[ $mode = format2 ] && option=--experimental-format2
 		rm -f "$dir/test.img" "$dir/scratch.img"
-		"$ASTRAFS_BIN" format "$dir/test.img" "$blocks" --incremental > /dev/null &&
-			"$ASTRAFS_BIN" format "$dir/scratch.img" "$blocks" --incremental > /dev/null
+		"$ASTRAFS_BIN" format "$dir/test.img" "$blocks" $option > /dev/null &&
+			"$ASTRAFS_BIN" format "$dir/scratch.img" "$blocks" $option > /dev/null
 		;;
 	ext4)
 		mkfs.ext4 -F -q "$ASTRAFS_FSTESTS_TEST_LOOP" &&
@@ -242,7 +244,7 @@ run_test() {
 		mv "$work"/cores/core.*."$pid".* "$out/" 2>/dev/null
 	done
 	local ft fs
-	if [ $mode = astrafs ]; then
+	if [ $mode != ext4 ]; then
 		ft=$(fsck_one astrafs "$dir/test.img" "$out/fsck-test.log")
 		fs=$(fsck_one astrafs "$dir/scratch.img" "$out/fsck-scratch.log")
 	else
@@ -294,7 +296,7 @@ shard() {
 run() {
 	local mode=$1 shards=$2 listfile=$3 prefix=${4:-s} i pids=()
 	need_fstests
-	case $mode in astrafs|ext4) ;; *) die "MODE is astrafs or ext4" ;; esac
+	case $mode in astrafs|format2|ext4) ;; *) die "MODE is astrafs, format2 or ext4" ;; esac
 	[ -x "$helper" ] && [ -r "$ASTRAFS_FSTESTS_SHIM" ] || die "run setup first"
 	listfile=$(cd "$(dirname "$listfile")" && pwd)/$(basename "$listfile")
 	mkdir -p "$work/$mode"

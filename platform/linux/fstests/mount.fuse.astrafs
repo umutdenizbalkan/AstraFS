@@ -76,6 +76,8 @@ for opt in "${list[@]}"; do
 	*) fail "unsupported option $opt" ;;
 	esac
 done
+# The root comes before the option of format 2, and its limits after it.
+[ "${ASTRAFS_FSTESTS_MODE:-}" = format2 ] && flags+=(--experimental-format2)
 [ $fake -eq 1 ] && exit 0
 
 mkdir -p "$ASTRAFS_FSTESTS_LOGS" || fail "cannot create $ASTRAFS_FSTESTS_LOGS"
