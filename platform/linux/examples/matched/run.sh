@@ -56,6 +56,7 @@ start() {
 	case $1 in
 	ext4 | xfs)
 		loop=$(losetup -f --show "$work/image")
+		before=$(sectors)
 		mount -o noatime "$loop" "$mnt"
 		return
 		;;
@@ -79,12 +80,14 @@ stop() {
 
 # Bytes to the image. `write_bytes` of a process counts whole folios of the host's page
 # cache, so this is what the server passed to write(2), less the 4 MiB of read replies.
-# The other replies are a few hundred bytes for each request.
+# The other replies are a few hundred bytes for each request. A loop device counts from
+# the start of the host, so its count before the mount is taken off.
+sectors() { awk '{ print $7 * 512 }' "/sys/block/${loop#/dev/}/stat"; }
 written() {
 	if [ -n "$pid" ]; then
 		awk '/^wchar/ { print $2 - 4194304 }' "/proc/$pid/io"
 	else
-		awk '{ print $7 * 512 }' "/sys/block/${loop#/dev/}/stat"
+		echo $(($(sectors) - before))
 	fi
 }
 
