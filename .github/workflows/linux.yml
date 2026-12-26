@@ -591,7 +591,7 @@ jobs:
       matrix:
         include:
           - part: sessions
-            tests: "sessions:: refusals::"
+            tests: "sessions:: refusals:: reports::"
           - part: crashes
             tests: "kill:: power:: faults::"
           - part: limits
@@ -622,6 +622,14 @@ jobs:
             -- $TESTS --ignored --nocapture | tee mount.log
           # A filter that matches nothing must not pass.
           for name in $TESTS; do grep -q "^test $name" mount.log; done
+      - name: Test the read requests of the kernel and a refused chunk
+        if: matrix.part == 'sessions'
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked --release -p astrafs-linux --lib --test format2_chunk \
+            -- format2::tests:: a_tree_too_high --ignored --nocapture | tee reads.log
+          for name in format2::tests:: a_tree_too_high; do grep -q "^test $name" reads.log; done
       - name: Run the matched workloads once without timing thresholds
         if: matrix.part == 'limits'
         run: |
@@ -675,7 +683,10 @@ jobs:
           test -r /dev/fuse && test -w /dev/fuse
       - name: Test the format 2 mount
         if: matrix.part == 'mount'
-        run: cargo test --locked --release -p astrafs-linux --test format2_mount -- --ignored
+        run: |
+          cargo test --locked --release -p astrafs-linux --test format2_mount --test format2_chunk \
+            -- --ignored
+          cargo test --locked --release -p astrafs-linux --lib format2::tests:: -- --ignored
   mounted:
     runs-on: ubuntu-latest
     timeout-minutes: 10
