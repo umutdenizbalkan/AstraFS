@@ -220,7 +220,12 @@ pub struct Totals {
 /// The checker finds nothing in a group that the raw reader has accepted, and counts
 /// the same.
 pub fn agrees(image: &Image, ctx: &Context, totals: &Totals) {
-    let (_, found) = check(image);
+    agree(&check(image).1, ctx, totals, |_| false);
+}
+
+/// The same for findings that are there already. `expected` names those that the
+/// image must be allowed to have.
+pub fn agree(found: &Findings, ctx: &Context, totals: &Totals, expected: impl Fn(Code) -> bool) {
     let group = ctx.group.id();
     let report = found.groups[group as usize - 1];
     let strangers = report.counts.of(Code::EntryKey);
@@ -237,7 +242,9 @@ pub fn agrees(image: &Image, ctx: &Context, totals: &Totals) {
     let dynamic = ctx.group.end() - ctx.group.data_start();
     assert_eq!(report.free_blocks, dynamic - totals.used);
     let other = |f: &&Finding| {
-        f.group == Some(group) && !matches!(f.code, Code::EntryKey | Code::FreeCount)
+        f.group == Some(group)
+            && !matches!(f.code, Code::EntryKey | Code::FreeCount)
+            && !expected(f.code)
     };
     let others: Vec<_> = found.all.iter().filter(other).collect();
     assert!(others.is_empty(), "{others:#?}");
