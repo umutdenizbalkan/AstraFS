@@ -11,7 +11,10 @@ use super::{
     memory::{GROWTH, GroupMemory, MountLimits, One, Pool, RecoveryMemory},
     mount::{Format2, Ready, format, recover},
 };
-use crate::{Image, image::tests::calls};
+use crate::{
+    Image,
+    image::tests::{Call, calls, watch},
+};
 use astrafs_core::{
     BLOCK_SIZE,
     format2::{
@@ -22,6 +25,7 @@ use astrafs_core::{
             scan::ScanError,
             storage::{Exhausted, Limits, Pages, Reservation, Resource},
         },
+        layout::GroupLayout,
         mkfs::{Integrity, open_writable},
     },
 };
@@ -29,6 +33,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
     fs, io,
+    ops::Range,
     path::Path,
 };
 use tempfile::tempdir;
@@ -83,7 +88,7 @@ fn mounted<R>(
         .iter()
         .map(|id| Context::new(choice.decoded(), *id).unwrap())
         .collect();
-    calls();
+    watch();
     OBSERVED.take();
     ASKED.take();
     let mut memory = Vec::new();
@@ -133,6 +138,62 @@ fn failure(error: &io::Error) -> &RecoveryFailure {
     error.get_ref().unwrap().downcast_ref().unwrap()
 }
 
+fn layouts(path: &Path) -> Vec<GroupLayout> {
+    let choice = open_writable(&mut Image::open(path).unwrap()).unwrap();
+    let layout = choice.decoded().layout;
+    (0..layout.groups())
+        .map(|i| layout.group(i).unwrap())
+        .collect()
+}
+
+fn bytes_of(group: &GroupLayout) -> Range<usize> {
+    group.start() as usize * BLOCK_SIZE..group.end() as usize * BLOCK_SIZE
+}
+
+/// What reached one group below the mount.
+#[derive(Debug, Default)]
+struct Traffic {
+    reads: usize,
+    flushes: usize,
+    /// The number of flushes before each write, and whether the write went to a tail.
+    writes: Vec<(usize, bool)>,
+}
+
+impl Traffic {
+    /// The fence, one floor record, the homes, the new tail, each with its flush.
+    fn phases_of_a_recovery(&self) -> bool {
+        let count = |phase, tail| self.writes.iter().filter(|w| **w == (phase, tail)).count();
+        self.flushes == 4
+            && count(1, true) != 0
+            && count(2, false) != 0
+            && count(3, true) != 0
+            && count(1, true) + count(2, false) + count(3, true) == self.writes.len()
+    }
+}
+
+/// Sort the calls by the group that they went to. A flush has no address. It belongs to
+/// the group of the transfer before it.
+fn traffic(path: &Path, calls: &[(Call, u64)]) -> Vec<Traffic> {
+    let layouts = layouts(path);
+    let mut all: Vec<_> = layouts.iter().map(|_| Traffic::default()).collect();
+    let mut last = None;
+    for (call, block) in calls {
+        if *call != Call::EnterSync {
+            last = layouts.iter().position(|g| g.contains(*block));
+        }
+        let at = last.expect("a call outside every group");
+        match call {
+            Call::Read => all[at].reads += 1,
+            Call::Write => {
+                let phase = (all[at].flushes, layouts[at].is_tail(*block));
+                all[at].writes.push(phase);
+            }
+            Call::EnterSync | Call::Sync => all[at].flushes += 1,
+        }
+    }
+    all
+}
+
 /// Refuse each request of a mount of three groups in turn.
 #[test]
 fn every_request_for_memory_can_be_refused() {
@@ -150,6 +211,15 @@ fn every_request_for_memory_can_be_refused() {
 
     fs::copy(&first, &path).unwrap();
     mounted(&path, &ids, |_| ()).unwrap();
+    for (n, group) in traffic(&path, &calls()).into_iter().enumerate() {
+        println!("RECOVERED,group={},{group:?}", n + 1);
+        assert!(
+            group.reads != 0 && group.phases_of_a_recovery(),
+            "{group:?}"
+        );
+    }
+    // Every group as its recovery leaves it.
+    let recovered = fs::read(&path).unwrap();
     let asked: Vec<_> = ASKED.take().into_iter().map(|(what, _)| what).collect();
     assert_eq!(OBSERVED.take(), ids);
     let start = asked.iter().position(|w| *w == GROWTH).unwrap();
@@ -183,6 +253,11 @@ fn every_request_for_memory_can_be_refused() {
     let expected = expected.chain(each.map(|(what, n)| (what, 3 * n)));
     let expected: BTreeMap<_, _> = expected.chain([("the groups", 2)]).collect();
     assert_eq!(requests, expected);
+    println!(
+        "REQUESTS,{} of the allocator,{} of a scan in memory that it has",
+        start,
+        asked.len() - start
+    );
 
     let mut seen = BTreeMap::new();
     for (n, what) in asked.iter().enumerate() {
@@ -190,7 +265,7 @@ fn every_request_for_memory_can_be_refused() {
         REFUSE.set(Some(n));
         let error = mounted(&path, &ids, |_| panic!("{what} was not missed")).unwrap_err();
         assert_eq!(REFUSE.take(), None);
-        let [reads, writes, flushes] = calls();
+        let calls = calls();
         let after = fs::read(&path).unwrap();
         let failure = failure(&error);
         assert_eq!(error.kind(), io::ErrorKind::OutOfMemory);
@@ -209,10 +284,10 @@ fn every_request_for_memory_can_be_refused() {
                 panic!("{failure:?}");
             };
             assert_eq!(e.resource, Resource::Pages);
+            // The scan of this group had begun, and it is the only one of its phases that
+            // asks for memory.
             assert_eq!(failure.failed(), Some(ids[done]));
             assert_eq!(failure.untouched(), &ids[done + 1..]);
-            // Fence, floor record, homes, tail for each group before.
-            assert_eq!(flushes, 4 * done);
         } else {
             let RecoveryCause::Memory(Shortage {
                 what: missed,
@@ -223,15 +298,40 @@ fn every_request_for_memory_can_be_refused() {
             };
             assert!(missed == *what && bytes != 0);
             assert_eq!((failure.failed(), failure.untouched()), (None, &ids[..]));
-            assert_eq!([reads, writes, flushes], [0; 3], "{what}");
+            assert_eq!(calls, [], "{what}");
             assert!(error.to_string().ends_with(&format!(
                 "{missed}. Nothing was written. Not examined: groups 2, 1, 3. No group is \
                  mounted. Run `astrafs check {}` for a report.",
                 path.display()
             )));
         }
+        // Each group by itself, from the calls below the mount and from the bytes.
+        let layouts = layouts(&path);
+        let seen_below = traffic(&path, &calls);
+        for (at, id) in ids.iter().enumerate() {
+            let (group, below) = (*id as usize - 1, &seen_below[*id as usize - 1]);
+            let range = bytes_of(&layouts[group]);
+            if at < done {
+                assert!(below.phases_of_a_recovery(), "{what}: {below:?}");
+                assert!(after[range.clone()] == recovered[range], "{what} {id}");
+                continue;
+            }
+            assert_eq!(
+                (&below.writes[..], below.flushes),
+                (&[][..], 0),
+                "{what} {id}"
+            );
+            assert_eq!(
+                below.reads != 0,
+                *what == GROWTH && at == done,
+                "{what} {id}"
+            );
+            assert!(after[range.clone()] == before[range], "{what} {id}");
+        }
+        let header = ..layouts[0].start() as usize * BLOCK_SIZE;
+        assert!(after[header] == before[header]);
         if done == 0 {
-            assert!((writes, flushes) == (0, 0) && after == before);
+            assert!(after == before);
         }
         *seen.entry((*what, done)).or_insert(0) += 1;
 
@@ -247,6 +347,11 @@ fn every_request_for_memory_can_be_refused() {
                         .lookup(&mut reader, 1, name.as_bytes())
                         .unwrap();
                     assert_eq!(attr.size, 100);
+                    let id = group.engine.group;
+                    let fh = group.engine.open(attr.ino.0).unwrap();
+                    let bytes = group.engine.read(&mut reader, attr.ino.0, fh, 0, 200);
+                    assert_eq!(bytes.unwrap(), [id as u8; 100]);
+                    group.engine.release(fh).unwrap();
                 }
             }
         })

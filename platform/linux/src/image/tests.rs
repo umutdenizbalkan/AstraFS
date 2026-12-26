@@ -14,17 +14,32 @@ use tempfile::tempdir;
 const ROOT: InodeId = InodeId::ROOT;
 
 std::thread_local! {
-    /// The transfers and syncs that this thread has asked for, failed ones included.
-    static CALLS: std::cell::Cell<[usize; 3]> = const { std::cell::Cell::new([0; 3]) };
+    /// The transfers and syncs that this thread asks for, failed ones included, while a
+    /// test wants to know.
+    static CALLS: std::cell::RefCell<Option<Vec<(Call, u64)>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
-/// Reads, writes and syncs since the last question.
-pub(crate) fn calls() -> [usize; 3] {
-    CALLS.take()
+/// Note every call of this thread from now on.
+pub(crate) fn watch() {
+    CALLS.set(Some(Vec::new()));
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Call {
+/// The calls since [`watch`], each with its block.
+pub(crate) fn calls() -> Vec<(Call, u64)> {
+    CALLS.take().unwrap_or_default()
+}
+
+pub(super) fn note(call: Call, offset: u64) {
+    CALLS.with_borrow_mut(|calls| {
+        if let Some(calls) = calls {
+            calls.push((call, offset / BLOCK_SIZE as u64));
+        }
+    });
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Call {
     Read,
     Write,
     EnterSync,
@@ -60,17 +75,6 @@ impl Faults {
     }
 
     pub(super) fn limit(&self, call: Call, len: usize) -> Result<usize> {
-        let kind = match call {
-            Call::Read => Some(0),
-            Call::Write => Some(1),
-            Call::EnterSync => Some(2),
-            Call::Sync => None,
-        };
-        if let Some(kind) = kind {
-            let mut counts = CALLS.get();
-            counts[kind] += 1;
-            CALLS.set(counts);
-        }
         let mut steps = self.0.lock().unwrap();
         if steps.front().is_some_and(|(which, _)| *which == call) {
             // A scripted transfer may wait for another concurrent read.
