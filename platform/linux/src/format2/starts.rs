@@ -1145,6 +1145,10 @@ fn superuser() -> bool {
 /// When the stranger comes, and what ends the start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Moment {
+    /// Right after its own mount, before anybody has looked which one that is.
+    Seen,
+    /// The same, and the start fails at once.
+    Unseen,
     /// Before the last mount, which fails.
     Mount,
     /// Before the last mount, and the question of the mount finds it.
@@ -1155,7 +1159,8 @@ enum Moment {
     Admission,
 }
 
-/// The path of group 1 leads to something else at any moment of a start: the start fails,
+/// The path of group 1 leads to something else at any moment of a start, also before the mount
+/// has seen which one is its own: the start fails,
 /// its three mounts go, and the something is still mounted, still works and is unchanged. An
 /// unmount by path would take it instead.
 #[test]
@@ -1176,6 +1181,8 @@ fn something_else_at_a_mountpoint_cancels_the_start() {
             continue;
         }
         for moment in [
+            Moment::Seen,
+            Moment::Unseen,
             Moment::Mount,
             Moment::Question,
             Moment::Request,
@@ -1207,7 +1214,8 @@ fn something_else_at_a_mountpoint_cancels_the_start() {
                 1,
                 move |role, id| {
                     match (role, id, moment) {
-                        ("mount", 3, Moment::Mount) => {
+                        ("look", 1, Moment::Seen) => come(),
+                        ("mount", 3, Moment::Mount) | ("look", 1, Moment::Unseen) => {
                             come();
                             return Err(no_thread());
                         }
@@ -1224,6 +1232,7 @@ fn something_else_at_a_mountpoint_cancels_the_start() {
             assert_eq!(*numbers.lock().unwrap(), stranger.numbers(), "{case}");
             stranger.is_well();
             let begin = match moment {
+                Moment::Unseen => format!("group 1: {}", no_thread()),
                 Moment::Mount => format!("group 3: {}", no_thread()),
                 _ => format!(
                     "group 1: {} does not lead to the new mount",
@@ -1515,6 +1524,307 @@ fn a_connection_that_is_cut_off_is_no_unmount() {
     }
 }
 
+/// After the admission somebody moves the mount of group 2, and then the kernel cuts it off.
+/// The library reports that like an unmount, and the known path leads nowhere.
+#[test]
+#[ignore = "requires FUSE"]
+fn a_moved_mount_without_a_server_is_no_unmount() {
+    let _one = one_mount_at_a_time();
+    let volume = Volume::new(3);
+    let device = volume.dir.path().metadata().unwrap().dev();
+    let control = Connections::new();
+    let server = volume.start(1, |_, _| Ok(()));
+    until("the mounts", || {
+        volume.roots.iter().all(|root| mounted(root, device))
+    });
+    let second = &volume.roots[1];
+    let (parent, moved) = (second.parent().unwrap(), volume.dir.path().join("moved"));
+    fs::rename(parent, &moved).unwrap();
+    // It goes on there.
+    check(2, &moved.join("root"));
+    fs::write(moved.join("root/kept"), b"kept").unwrap();
+    control.abort(&moved.join("root"));
+    until("the end of group 2", || waiting(&volume, |all| all[1] == 0));
+    unmount(&volume.roots[0]);
+    unmount(&volume.roots[2]);
+    let error = finish(server).unwrap_err().to_string();
+    let at = moved.join("root");
+    assert_eq!(
+        error,
+        format!(
+            "group 2: the FUSE connection ended without an unmount. Every completed change is \
+             durable. A dead mount of group 2 is left. Remove it with `fusermount3 -u {}`.",
+            at.display()
+        )
+    );
+    // The advice is right.
+    unmount(&at);
+    assert_eq!(mounts(volume.dir.path()), 0);
+    fs::rename(&moved, parent).unwrap();
+    sound_with(&volume, "kept");
+}
+
+/// Nobody can read the table of mounts at the end of a session. The library reports a normal
+/// end, and the mount says that it does not know. With the table the same end is quiet.
+#[test]
+#[ignore = "requires FUSE"]
+fn an_end_that_nobody_can_check_is_said() {
+    let _one = one_mount_at_a_time();
+    let volume = Volume::new(3);
+    let device = volume.dir.path().metadata().unwrap().dev();
+    for (blind, cancelled) in [(false, false), (true, false), (true, true), (false, true)] {
+        fs::write(&volume.image, &volume.killed).unwrap();
+        let hidden = Arc::new(Mutex::new(None));
+        let (hides, second) = (Arc::clone(&hidden), volume.roots[1].clone());
+        let shared: Shared = Arc::new(move |_, role, id| {
+            if blind && (role, id) == ("ended", 2) {
+                *hides.lock().unwrap() = Some(Blind::new(&second));
+            }
+            Ok(())
+        });
+        let sources = Arc::new(Mutex::new(Vec::new()));
+        let (notes, dir) = (Arc::clone(&sources), volume.dir.path().to_path_buf());
+        let hook = move |role: &str, _| {
+            if role == "admit" {
+                *notes.lock().unwrap() = names(&dir);
+                if cancelled {
+                    return Err(no_thread());
+                }
+            }
+            Ok(())
+        };
+        let server = volume.start_with(1, hook, shared);
+        if !cancelled {
+            until("the mounts", || {
+                volume.roots.iter().all(|root| mounted(root, device))
+            });
+            volume.roots.iter().for_each(|root| unmount(root));
+        }
+        let end = finish(server);
+        drop(hidden.lock().unwrap().take());
+        assert_eq!(mounts(volume.dir.path()), 0);
+        let sources = sources.lock().unwrap();
+        // One for each group, and a new one each time.
+        assert_eq!(sources.iter().collect::<BTreeSet<_>>().len(), 3);
+        let unknown = format!(
+            " Nobody can tell whether a dead mount of group 2 is left. If there is one, `findmnt -S \
+             {}` shows where.",
+            sources[1]
+        );
+        assert!(sources[1].starts_with("astrafs-") && sources[1].ends_with("-2"));
+        let wanted = match (blind, cancelled) {
+            (false, false) => None,
+            (true, false) => Some(format!(
+                "group 2: the FUSE session ended. Every completed change is durable.{unknown}"
+            )),
+            (true, true) => Some(format!(
+                "{}. All groups have recovered, and none is served.{unknown}",
+                no_thread()
+            )),
+            (false, true) => Some(format!(
+                "{}. All groups have recovered, and none is mounted",
+                no_thread()
+            )),
+        };
+        assert_eq!(end.err().map(|e| e.to_string()), wanted);
+        sound(&volume, 1);
+    }
+}
+
+/// The sources of the mounts below `dir` in the order of the groups.
+fn names(dir: &Path) -> Vec<String> {
+    let table = fs::read_to_string("/proc/self/mountinfo").unwrap();
+    let mut all: Vec<_> = table
+        .lines()
+        .filter(|line| Path::new(line.split(' ').nth(4).unwrap()).starts_with(dir))
+        .map(|line| line.split_once(" - ").unwrap().1.split(' ').nth(1).unwrap())
+        .map(str::to_owned)
+        .collect();
+    all.sort();
+    all
+}
+
+/// A second mount of the same session, made by the superuser, at any moment. The first one
+/// goes, and the other stays without a server and has a name in the message.
+#[test]
+#[ignore = "requires FUSE"]
+fn a_copy_of_a_mount_is_left_and_said() {
+    let _one = one_mount_at_a_time();
+    if !superuser() {
+        return println!("ONLY AS ROOT");
+    }
+    let volume = Volume::new(3);
+    let copy = volume.dir.path().join("copy-of-1");
+    fs::create_dir(&copy).unwrap();
+    // Whether the first one has moved when the mount looks for it. Then none is certain.
+    for moved in [false, true] {
+        fs::write(&volume.image, &volume.killed).unwrap();
+        let (first, at) = (volume.roots[0].clone(), copy.clone());
+        let away = volume.dir.path().join("moved");
+        let to = away.clone();
+        let server = volume.start(1, move |role, id| {
+            if (role, id) == ("look", 1) {
+                let mut bind = Command::new("mount");
+                bind.arg("--bind").args([&first, &at]);
+                assert!(bind.status().unwrap().success());
+                if moved {
+                    fs::rename(first.parent().unwrap(), &to).unwrap();
+                }
+            }
+            match role {
+                "admit" => Err(no_thread()),
+                _ => Ok(()),
+            }
+        });
+        let error = finish(server).unwrap_err().to_string();
+        println!("COPY,{moved},{error}");
+        let left = mountpoints(volume.dir.path());
+        if moved {
+            assert!(error.starts_with(
+                "group 1: there are several mounts of its session, and none is certain to be the \
+                 first. All groups have recovered, and none is served. A dead mount of group 1 is \
+                 left. Remove it with `fusermount3 -u "
+            ));
+            // Nobody could tell which to unmount, so only the connection has ended.
+            assert_eq!(left.len(), 2);
+        } else {
+            assert_eq!(
+                error,
+                format!(
+                    "{}. All groups have recovered, and none is served. A dead mount of group 1 is \
+                     left. Remove it with `fusermount3 -u {}`.",
+                    no_thread(),
+                    copy.display()
+                )
+            );
+            assert_eq!(left, [copy.clone()]);
+        }
+        left.iter().for_each(|at| unmount(at));
+        if moved {
+            fs::rename(&away, volume.roots[0].parent().unwrap()).unwrap();
+        }
+        sound(&volume, 1);
+    }
+}
+
+/// All groups work after a new mount, and group 2 has kept this file.
+fn sound_with(volume: &Volume, kept: &str) {
+    let device = volume.dir.path().metadata().unwrap().dev();
+    let server = volume.start(1, |_, _| Ok(()));
+    until("the mounts", || {
+        volume.roots.iter().all(|root| mounted(root, device))
+    });
+    let kept = volume.roots[1].join(kept);
+    assert_eq!(fs::read(&kept).unwrap(), b"kept");
+    fs::remove_file(kept).unwrap();
+    volume.check_all();
+    volume.roots.iter().for_each(|root| unmount(root));
+    finish(server).unwrap();
+}
+
+/// The children of this process: those that live, and those that have ended and still have
+/// their number.
+fn children() -> (usize, usize) {
+    let own = std::process::id().to_string();
+    let (mut live, mut ended) = (0, 0);
+    for entry in fs::read_dir("/proc").unwrap().flatten() {
+        let Ok(stat) = fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        // Behind the name, which can have spaces.
+        let mut fields = stat.rsplit(") ").next().unwrap().split(' ');
+        let (state, parent) = (fields.next().unwrap(), fields.next().unwrap());
+        match (parent == own, state) {
+            (false, _) => {}
+            (true, "Z" | "X") => ended += 1,
+            (true, _) => live += 1,
+        }
+    }
+    (live, ended)
+}
+
+/// If an application comes to each group before its session runs, every child waits behind
+/// such a request until the admission. So there are as many as groups, and never more. They
+/// end with the admission or with the cancellation.
+#[test]
+#[ignore = "requires FUSE"]
+fn each_group_has_one_child_at_most() {
+    let _one = one_mount_at_a_time();
+    for groups in [1, 2, 4, 8] {
+        let volume = Volume::new(groups);
+        for (early, fails) in [(false, false), (true, false), (true, true)] {
+            fs::write(&volume.image, &volume.killed).unwrap();
+            let most = Arc::new(Mutex::new((0, (0, 0))));
+            let note = Arc::clone(&most);
+            let seen = move || {
+                let now = children();
+                let mut most = note.lock().unwrap();
+                *most = (most.0.max(now.0 + now.1), now);
+            };
+            let ask = seen.clone();
+            let shared: Shared = Arc::new(move |_, role, _| {
+                if role == "ask" {
+                    ask();
+                }
+                Ok(())
+            });
+            let (send, asked) = mpsc::channel();
+            let (roots, control) = (volume.roots.clone(), Connections::new());
+            let server = volume.start_with(
+                1,
+                move |role, id| {
+                    if role == "look" && id as usize == groups && early {
+                        for root in roots.clone() {
+                            let send = send.clone();
+                            thread::spawn(move || send.send(nix::sys::statfs::statfs(&root)));
+                        }
+                        // No session runs yet, so these are the first requests.
+                        let waits = |root: &PathBuf| control.requests(root) == 1;
+                        until("the requests", || roots.iter().all(waits));
+                    }
+                    if role == "admit" {
+                        seen();
+                        if fails {
+                            return Err(no_thread());
+                        }
+                    }
+                    Ok(())
+                },
+                shared,
+            );
+            if early {
+                for _ in 0..groups {
+                    let answer = asked.recv_timeout(LIMIT).unwrap();
+                    assert_eq!(answer.is_err(), fails, "{answer:?}");
+                }
+            }
+            if fails {
+                let error = finish(server).unwrap_err().to_string();
+                assert!(error.ends_with("and none is mounted"), "{error}");
+                assert!(fs::read(&volume.image).unwrap() == volume.recovered);
+            } else {
+                let device = volume.dir.path().metadata().unwrap().dev();
+                until("the mounts", || {
+                    volume.roots.iter().all(|root| mounted(root, device))
+                });
+                until("the end of the children", || children() == (0, 0));
+                volume.check_all();
+                volume.roots.iter().for_each(|root| unmount(root));
+                finish(server).unwrap();
+            }
+            assert_eq!(children(), (0, 0));
+            assert_eq!(mounts(volume.dir.path()), 0);
+            let (most, last) = *most.lock().unwrap();
+            println!("CHILDREN,{groups},{early},{fails},{most},{last:?}");
+            assert!(most <= groups);
+            if early {
+                assert_eq!(last, (groups, 0));
+            }
+        }
+        sound(&volume, 1);
+    }
+}
+
 fn space_of(root: &Path) -> [u64; 8] {
     let s = nix::sys::statfs::statfs(root).unwrap();
     [
@@ -1740,14 +2050,25 @@ impl Connections {
         })
     }
 
-    /// The file that cuts off the mount at `root`.
-    fn open(&self, root: &Path) -> io::Result<fs::File> {
+    /// The control files of the mount at `root`.
+    fn of(&self, root: &Path) -> io::Result<PathBuf> {
         let info = fs::read_to_string("/proc/self/mountinfo")?;
         let mut lines = info.lines().map(|l| l.split(' ').collect::<Vec<_>>());
         let line = lines.find(|l| Path::new(l[4]) == root).unwrap();
         let id = line[2].split(':').nth(1).unwrap();
-        let path = self.dir.join(id).join("abort");
+        Ok(self.dir.join(id))
+    }
+
+    /// The file that cuts off the mount at `root`.
+    fn open(&self, root: &Path) -> io::Result<fs::File> {
+        let path = self.of(root)?.join("abort");
         fs::OpenOptions::new().write(true).open(path)
+    }
+
+    /// How many requests to the mount at `root` have no answer yet.
+    fn requests(&self, root: &Path) -> usize {
+        let text = fs::read_to_string(self.of(root).unwrap().join("waiting")).unwrap();
+        text.trim().parse().unwrap()
     }
 
     fn abort(&self, root: &Path) {
