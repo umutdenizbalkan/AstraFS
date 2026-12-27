@@ -1749,7 +1749,7 @@ fn a_copy_of_a_mount_is_left_and_said() {
                     copy.display()
                 )
             );
-            assert_eq!(left, [copy.clone()]);
+            assert_eq!(left, std::slice::from_ref(&copy));
         }
         left.iter().for_each(|at| unmount(at));
         if moved {
@@ -1828,7 +1828,7 @@ fn each_group_has_one_child_at_most() {
                     if role == "look" && id as usize == groups && early {
                         for root in roots.clone() {
                             let send = send.clone();
-                            thread::spawn(move || send.send(nix::sys::statfs::statfs(&root)));
+                            thread::spawn(move || send.send(nix::sys::statfs::statfs(&root).err()));
                         }
                         // No session runs yet, so these are the first requests.
                         let waits = |root: &PathBuf| control.requests(root) == 1;
@@ -1847,7 +1847,7 @@ fn each_group_has_one_child_at_most() {
             if early {
                 for _ in 0..groups {
                     let answer = asked.recv_timeout(LIMIT).unwrap();
-                    assert_eq!(answer.is_err(), fails, "{answer:?}");
+                    assert_eq!(answer.is_some(), fails, "{answer:?}");
                 }
             }
             if fails {
