@@ -242,8 +242,9 @@ the state of every other chosen group. For example:
 | `The I/O error stops the whole image until the next mount.` | In addition, after any failed read, write or flush |
 | `not enough memory for the mount: N bytes for …` | A reservation failed. With `Nothing was written.` it came before the first group. With `All groups have recovered` it came in the start |
 | `All groups have recovered, and none is mounted` | The [start](#start-of-the-groups) failed before the admission: a thread, a mount, memory or a FUSE session. No request had run, and the directories were looked at afterwards |
-| `All groups have recovered, and none is served. A dead mount of group N is left.` | The same, but a mount without a server is still there. The message gives the command that removes it |
+| `All groups have recovered, and none is served. A dead mount of group N is left.` | The same, but a mount without a server is still there. The message gives the command that removes it, and names another mount if one is in the way |
 | `group N: the FUSE session failed: … Every completed change is durable.` | **Not a failure of the start.** The session of one group ended with an error after the admission. The other groups went on. A dead mount is named here too |
+| `group N: the FUSE connection ended without an unmount. Every completed change is durable. A dead mount …` | The same, and the library reported no error. The mount was still there afterwards |
 
 Warnings about discards and damage in groups that did recover are printed before that line, and with
 `--stats` their counts too. The library returns the same facts as
@@ -256,24 +257,52 @@ runs before **every group has a FUSE session that works**. The code is
 [`start.rs`](../platform/linux/src/format2/start.rs) and
 [`mount.rs`](../platform/linux/src/format2/mount.rs).
 
-| State | How the mount knows it | What a failure does |
-| --- | --- | --- |
-| **Recovered** | All recoveries have returned. Before the first one, all large memory was reserved | |
-| **Prepared** | Every thread of every group has arrived and waits: one for the background work, one for each worker of `--threads`, one that only holds a place, one that serves the session. The mount waits for each before it creates the next | Cancels |
-| **Mounted** | The library has mounted each group and exchanged the first messages with the kernel. The kernel queues requests from then on, and nobody takes them | Cancels |
-| **Session works** | A callback has run in the session of the group. One session starts after the other | Cancels |
-| **Admitted** | All sessions work, checked for all in one step. Requests and reclamation of all groups may run | |
-| **Cancelled** | The end of a start that failed. Every thread ends without having worked, every mount goes, and requests that wait get an error. The image is as the recoveries left it | |
-| **Session failed** | After the admission: the session of one group returned an error | Ends this group only |
-| **Unmounted** | After the admission: the session returned without an error. fuser also reports a connection that somebody cut off in this way | Ends this group only. The command ends with the last group |
+Four facts about each group are kept apart. None of them stands for another:
 
-**How a session shows that it works.** The library has no call for it. But it takes requests only in
-a thread of its own, and only when this thread has its buffer, so any callback proves both. The
-mount does not wait for an application to cause one. The background thread, which has nothing else
-to do yet, starts `astrafs` once more as a child process, for one `statfs` of the new mount. The kernel
-always passes that on. The server knows the child by its number and answers without a look at the
-group. A request of an application proves the same. It then waits in the session until the
-admission, and the child waits behind it.
+| Fact | What proves it | What does not |
+| --- | --- | --- |
+| **The session works** | Any callback. The library takes requests only in a thread of its own, and only when this thread has its buffer | That the question was asked, or has ended |
+| **The path leads to the mount** | The numbers of the mount, [compared](#which-mount-is-ours) with those at the end of the path, for every group right before the admission | A callback. An application can come another way, for example through an open directory |
+| **The question** of the mount: coming, asked, answered, failed or over | Its own events only, in the table below | A callback of an application |
+| **The session has ended** | The library has returned, or its thread has panicked | |
+
+**The question.** The library has no call that says that a session works, and the mount does not
+wait for an application to show it. The background thread of the group, which has nothing else to
+do yet, starts `astrafs` once more as a child process, for one `statfs` of the new mount. The kernel always
+passes that on. The server knows the child by its number and answers with zeros at once.
+
+**Order.** All threads of all groups first, then all mounts, then one session after the other, then the
+admission of all in one step. This table has every event. The states only go forward:
+
+| Event | During the start | After the admission | After a cancellation |
+| --- | --- | --- | --- |
+| A thread, a mount or a reservation is refused | **Cancels** | | |
+| A callback of any request | The session works. The request then waits for the admission. It changes neither the question nor what is known of the path | The request runs | The request gets an error |
+| The number of the child is known | Coming → asked | No effect | No effect |
+| `statfs` while the question is coming | Waits for the number of the child. That comes without the help of any session | Cannot be: the question is over | An error |
+| `statfs` of the child that asks | Asked → answered, and the session works. **Its number means nothing from here on** | An ordinary request, whoever has the number now | An error |
+| Any other `statfs`, also of a second child | An ordinary request that waits | The real space | An error |
+| The child ends without an error, and the session has not seen it | Failed. A look at the mounts tells whether something else is in the way or the mount is gone. **Cancels** | No effect | No effect |
+| The child ends with `ENOTCONN` or `ECONNABORTED` | Failed, the same look. **Cancels** | No effect | No effect |
+| The child cannot be made, is killed, or ends with another error | Failed, with this error. **Cancels** | No effect | No effect |
+| The child ends after the answer | No effect. An answered question cannot fail | No effect | No effect |
+| The session of a group ends, with or without an error | **Cancels**, also if the group was ready long before | Ends this group only | No effect |
+| Every session works, every question is asked or answered, nothing has failed | The mount compares every path. If each leads to its mount, one step under the lock checks all of this again and **admits all groups** | | |
+| A path leads somewhere else, or cannot be followed | **Cancels** | Nobody looks | |
+
+- **A failure is final.** No later callback makes up for it, in whichever order the two come. A failed
+  start is over; the next try is a new mount.
+- **The one question without an answer.** If an application comes first, its request holds the loop of the
+  library until the admission, and the child waits behind it. The session has shown that it works, so the mount
+  does not wait for the answer. That could never come. After the admission the child gets the real space and ends.
+- **Nobody waits in a circle.** The admission waits for sessions, for children and for the end of
+  sessions, and none of these waits for the admission. Every wait of the start also ends with a
+  cancellation. There is no timeout.
+- **A cancelled start** ends every thread without work, every connection, and every request that waits. No request, no
+  reclamation and no checkpoint has run. The image is as the recoveries left it.
+- **After the admission** a failure belongs to its group, whether that ever had a request or not. Other
+  groups may have changed their files by then, so nothing is said about the image but that every completed
+  change is durable. The next mount can find transactions to replay.
 
 **It has to be another process.** Once a server has taken a request, not even a kill ends the thread
 that waits for the answer. If that is a thread of the server itself and a library ends the process
@@ -281,28 +310,75 @@ in this moment, the kernel waits for the thread, and the thread for the kernel. 
 this start asked from its own thread. **Two of 1,243 mounts with little address space hung in this way**, and only cutting the
 connection by hand ended them. A child gets an error as soon as the server is gone.
 
-**The admission is the boundary.** Before it, any failure means that nothing ran: no request, no
-reclamation and no checkpoint. After it, a failure belongs to its group, whether that group had ever
-had a request or not. Other groups may have changed their files by then, so nothing is said about
-the image but that every completed change is durable. The next mount can find transactions to replay.
+**What the child needs.**
+
+- `/proc`. The child is `/proc/self/exe`, and the table of mounts is there too.
+- One more task for a moment, for one group after the other. So a start needs one more than the running
+  mount, however many groups there are. The kernel can give the task of the last child back a little later than it reports its
+  end, so the next one can be refused at the exact limit.
+- Its end. A program that ignores `SIGCHLD`, or waits for children that are not its own, can lose it, and the
+  start then fails. The mount waits without giving up the number, so no other process can have
+  it before the question is over.
+- A program other than `astrafs` that calls [`mount`](../platform/linux/src/format2/mount.rs) has to answer the
+  call `look-at-mount DIRECTORY`. The documentation of the function says all of this.
+
+This belongs to the FUSE adapter for Linux alone. The core knows nothing of it. A kernel
+module, or the file system server of YARM, takes requests by itself and must not inherit it. An
+interface of the library that reports a session that is ready would replace it here.
+
+### Which mount is ours
+
+**The library unmounts by path**, on request and also by itself when a session ends, fails or is dropped. If the
+path has come to lead somewhere else, that takes a mount of somebody else. The reviewed version did this. So the mount never asks the
+library to unmount. It does that itself in [`place.rs`](../platform/linux/src/format2/place.rs), after a
+look at the mounts:
+
+- **Two numbers** identify a mount: its own, and that of its device. The mount reads both from `/proc/self/mountinfo`
+  right after the library has mounted, and takes the line that lies on the mount that had the directory before.
+  The kernel gives the numbers to later mounts, but not that of the device while the connection lives. So each use of
+  them first makes sure of the connection.
+- **An unmount** goes through an open directory of exactly this mount, wherever that is now. An
+  ordinary user needs `fusermount3`, which takes a path.
+- **Something on top of the mount or below it** would go with it, even through an open directory. So the
+  mount stays, and only its connection is ended. This needs the control files in
+  `/sys/fs/fuse/connections`. The message names both and gives the order in which to remove them.
+- **The library's own unmount.** The library calls `destroy` before it, and leaves everything alone when the
+  connection has ended. So `destroy` ends the connection in one of the two ways above. If neither works
+  and the path leads to something else or cannot be followed, it says why and **waits** until somebody has unmounted by hand.
+- **Before a message says that no group is mounted**, the mount looks for the numbers of each once more, only at a
+  path that it knew while the connection was alive. If it cannot tell, it says that.
+
+| Where the path leads | What goes | What the message says |
+| --- | --- | --- |
+| To the mount | The mount | Nothing is left |
+| Nowhere, or to another mount, because a directory above was moved | Exactly the mount, at its new place | The path does not lead to the mount. Nothing is left |
+| Something is mounted over it or in it, and the control files are there | Only the connection. A dead mount stays below | Both paths, and the order |
+| The same without the control files | Nothing. The command waits for an unmount by hand | The same, at once |
+| The mount or its path cannot be found | Nothing, unless the connection ends by itself | The error, and a command that lists the mounts |
+
+**What this guarantees, and what not.** A mount that was there when the server looked is not touched. The
+kernel has no call that unmounts only under a condition, so this remains:
+
+- Something that is mounted on top of the mount *between* the look and the unmount goes with it. Both are a few
+  system calls apart. Only a process that may mount there can do it.
+- For an ordinary user a path can change after the look and before `fusermount3` has followed it. This also takes a
+  change by somebody who may write to a directory above, in the time that the helper needs to start. The helper refuses
+  mounts of other users.
+- The mount lines of other mount namespaces are not seen.
+
+The mount of the older formats uses the same library and still unmounts by path. That is [open](TODO.md).
+
+### What a start can end with
 
 - The mount asks once, without a timeout. The question ends with an answer or with the connection.
   A session that never returns and never answers would hold the start, and with it all requests.
-- If the child cannot be started, or ends with another error, the start fails and says why. It is found
-  through `/proc/self/exe`, so the mount needs `/proc`, and a program other than `astrafs` that
-  mounts through the library has to answer the same call. It needs one more task for a moment.
-- If the question is answered but the session has not seen it, something else is at the directory: somebody
-  moved a directory above it or mounted a file system over it in this moment. The start fails and says so. The
-  library then unmounts the wrong one or none, and the command waits until the group is unmounted by hand.
-- Before a message says that no group is mounted, the mount looks at each directory. A mount whose
-  connection was cut off from outside can stay there without a server. Then the message names it.
-  A failed unmount of a session that still runs is written at once, because the command waits for it.
+- A failed unmount of a session that still runs is written at once, because the command waits for it.
 - After the admission each group can be unmounted without the others, as before.
-- **A connection that is cut off after the admission looks like an unmount** (`abort` in
-  `/sys/fs/fuse/connections`, or `umount -f`). fuser 0.20.0 returns no error for either, and a look at the
-  directory cannot tell them apart safely, because a forced unmount cuts first and unmounts then.
-  So the group ends in the normal way: its changes are durable, the others go on, and the command
-  reports no error. The directory can stay as a dead mount until `fusermount3 -u`.
+- **A connection that is cut off after the admission** (`abort` in `/sys/fs/fuse/connections`, or `umount -f`
+  that fails) looks like an unmount to the library: fuser 0.20.0 returns no error for either. The mount looks at the table afterwards.
+  If its mount is still there, this is an error of the group, and the message names it. If the mount is gone too, as after a
+  whole `umount -f`, it cannot tell that from an unmount and reports none. In both cases its
+  changes are durable and the others go on.
 
 No thread is left over for this: the one that held a place is the one that the library uses, and the
 one that asks is the background thread with its child. The mount gives up a place and 16 MiB right before the
@@ -881,8 +957,17 @@ Two series with different orders, 3,808 trials, added up:
 | **One arena**, 1 group, 30,000 to 120,000 KiB | Reviewed | 264 | 48 | 48 | 2 | 362 |
 | | Corrected | 264 | 48 | 48 | 2 | 362 |
 
-**None of the 3,808 panicked, started in part, had no end or ended in an unexpected way.** The causes, from
-the message of each end:
+**None of the 3,808 panicked, had no end in time or ended in an unexpected way**, and in none that did *not* abort did some
+groups list their directory and others not. **What this did not show**, corrected on 2026-12-27:
+
+- "Mounted" says that every group listed its directory once and that the command ended without an error. **No file was
+  read**, so it says nothing about the contents.
+- An abort was only counted as an abort. Whether some groups had answered before it was not recorded in the result, so the 348 aborts are
+  no evidence that no group was served in part of them. By the [order of a start](#start-of-the-groups) an answer comes only after the admission.
+- The numbers of the table stand as measured. The [next section](#identity-and-evidence) has a series of the same size that reads
+  every file and keeps both facts apart.
+
+The causes, from the message of each end:
 
 | End | Cause |
 | --- | --- |
@@ -1007,10 +1092,176 @@ happened in 3 of 3 runs, and with a repeated unmount in none of 124 mounts.
   its thread and its buffer. It is none for the library's thread for interrupts, which it may
   start later. If that is refused, the library goes on without it.
 - A session that neither answers nor ends would hold the whole start. No case is known.
-- After a failed unmount, or with something else mounted over a new mount, the command waits for an
+- With something else mounted over a mount and no control files of FUSE, or after a failed unmount, the command waits for an
   unmount by hand. It says so.
 - The measured sweeps are from one machine, 4 processors, glibc, as root. The tests of the start ran both
   as root and as an ordinary user. CI runs as an ordinary user, so it does not mount over a directory.
+
+### Identity and evidence
+
+The third review of AFS-META2c-FIX2, 2026-12-27, on `fc662cf`. The disk format, the journal, the recoveries,
+the workspace, the cache and all limits are unchanged. All four were established on that revision first.
+
+| Finding | What it was |
+| --- | --- |
+| F4g: an unmount takes another mount | **A bug, reproduced twice.** A `tmpfs` with a file was mounted over group 1. The cancellation of a start removed it and left the mount of AstraFS, which the message then called dead. The same happened when the library unmounted by itself as a session was dropped |
+| F4h: the number of the child stays valid | **A bug, reproduced.** After the admission a process with this number still got zeros for the space. The number is free then, and the kernel can give it to any program |
+| F4i: one state for four facts | **A bug, reproduced.** A child that could not be started, then a callback: "works". The callback first: a failure. An answer by something else was forgotten in both orders. A dead mount changed nothing at all |
+| T5: errors of reads were dropped | **A gap in the test, reproduced.** With *every* read made to fail, the test still counted 11 mounts and passed |
+
+The corrected [order](#start-of-the-groups) and the [identity of a mount](#which-mount-is-ours) are above.
+
+**Another mount at the path.** Group 1 of three, with a stranger that has a file and is served by another
+process, or is dead, or is a `tmpfs`. After each case the stranger has the same numbers and options in the table, and its
+file can be read and a new one written:
+
+| The path of group 1 leads to | When | Groups 2 and 3 | Group 1 | Image |
+| --- | --- | --- | --- | --- |
+| A new directory, another FUSE mount, or a dead one, after the directory above has moved | Before the last mount fails | Gone | Gone, at its new path | As recovered |
+| | Before its question, also with a callback of an application before the end of the child | Gone | The same | The same |
+| | When all sessions worked, right before the admission | Gone | The same | The same |
+| A file system that was mounted over it | The same three moments | Gone | Dead, below the other one. Removed as told | The same |
+| The same over the directory above, with another file system in it at the very same path | The same | Gone | The same. The message names the one that hides it | The same |
+| The first of these, without control files | Before the admission | Gone at once | Waits, until the test has unmounted the other one | The same |
+| Each of these, after the admission, and the loop of the library fails | In operation | Served as before | Gone or dead as above | Its changes are in the next mount |
+
+These are 18 failed starts as root, and 12 as an ordinary user, who cannot mount over a directory.
+
+**A cut connection without a made up error.** Three groups in operation, each with an acknowledged file. The kernel cuts off
+group 2 through its control file, and the library returns no error. Groups 1 and 3 go on, before and after. The command ends with an error that names
+the dead mount of group 2. All three files are in the next mount. An unmount of each group by itself still ends without an error.
+
+**Orders of a start.** The states are plain values, so a test can try every order. All sequences of up to
+5 events out of 12 for one group are **271,452**, 167 of them admitted. **181,440** orders of 8 events of two groups follow, 2,458 admitted. After every event the state is
+compared with rules that know only the history: what may be admitted, the reported failure, and which process is taken for the child.
+That covers the state, not the kernel. Both orders of each pair with a callback, the ends of real children and real mounts have tests of their own.
+
+| Requirement | Test |
+| --- | --- |
+| Another mount or directory at the path, 5 kinds at up to 4 moments | `something_else_at_a_mountpoint_cancels_the_start` in [Starts](../platform/linux/src/format2/starts.rs) |
+| A mount below another one without control files: waits, says so, goes on after an unmount by hand | `a_mount_below_another_one_waits_for_an_unmount` |
+| The library's own unmount after the loop has failed, also with something mounted in a directory of the mount | `the_library_never_unmounts_a_stranger` |
+| Thirteen ways in which a path and a mount can part, also with reused numbers | `a_mount_is_known_by_its_numbers` in [Place](../platform/linux/src/format2/place.rs) |
+| A mount that was never seen, a path that cannot be followed; the mount that hides another | `what_was_never_seen_is_not_unmounted`, `what_hides_a_mount_has_a_name` |
+| A refused unmount; independent cleanup of the others | `a_failed_cleanup_is_said` |
+| Each thread, mount, first look, session and unmount of a start refused in turn | `one_group_starts_or_leaves_nothing`, `several_groups_start_together_or_not_at_all` |
+| A real cut without an error of the library | `a_connection_that_is_cut_off_is_no_unmount`. The one with a made up error stays: `a_later_failure_is_one_of_its_group_only` |
+| The number of the child: before it is known, a second request, another process, after a cancellation and after the admission, also in a group that nobody has used | `a_question_waits_for_its_number_and_counts_once`, `the_number_of_the_child_means_nothing_later` |
+| An application that asks first gets the real fields | `an_application_that_asks_first_gets_the_real_space` |
+| Every order; pairs in both orders | `every_order_of_a_start_follows_the_rules`, `the_order_of_a_callback_and_a_failure_does_not_matter` |
+| Each end of a real child, before and after a callback | `each_end_of_a_child_is_its_own_failure` |
+| A read with an error, a short, empty or wrong one, a missing one, and aborts and dead mounts beside them | `a_read_that_fails_is_never_a_mount` in [Recovery](../platform/linux/tests/format2_mount/recovery.rs) |
+| Mounted means: every group listed, every file read with the right bytes, status 0, no mount left, a clean check | `an_address_space_limit_starts_all_or_nothing`, `each_end_of_a_trial_has_its_own_name` |
+
+**Do the tests notice a mistake?** Thirty were made on purpose, one at a time, in scratch copies: 25 in the mount and 5 in the test
+of the address space. Copies without one passed.
+
+| Mistake | Noticed by |
+| --- | --- |
+| The cleanup takes whatever is at the path, as the library does | `something_else_at_a_mountpoint_cancels_the_start`, `the_library_never_unmounts_a_stranger` |
+| No guard before the library's own unmount | The tests of the start end without a result |
+| A mount on top is ignored; the guard does not wait | `the_library_never_unmounts_a_stranger`; `a_mount_below_another_one_waits_for_an_unmount` |
+| The number is not compared right before the unmount; the wrong mount is named | Both tests with another mount. **At first nothing noticed the first one.** The case with a file system over the directory above was added for it |
+| Only one of the two numbers counts; what nobody can say is harmless; a mount that was never seen counts as gone | The tests in [Place](../platform/linux/src/format2/place.rs) |
+| Numbers that the kernel has given to a later mount are taken for the old one | `the_library_never_unmounts_a_stranger`, `the_number_of_the_child_means_nothing_later` |
+| The number of the child stays valid | `the_number_of_the_child_means_nothing_later` and most others |
+| It counts after the admission | `every_order_of_a_start_follows_the_rules`. Two checks prevent this, and only without both does it happen |
+| A `statfs` before the number is known does not wait | `a_question_waits_for_its_number_and_counts_once`, `an_application_that_asks_first_gets_the_real_space` |
+| A callback makes up for a failure; a dead mount waits for the end of its session | The orders and pairs; the tests of the start do not end, and are stopped |
+| No look at the paths before the admission; an unseen question always means a stranger | `something_else_at_a_mountpoint_cancels_the_start`; `a_late_session_holds_all_work_back` |
+| Admission although a session has ended; requests or reclamation before it; no cancellation; no unmount | `a_late_session_holds_all_work_back` and others |
+| A connection that is cut off counts as an unmount; nothing is said about what is left, at the start or later | `a_connection_that_is_cut_off_is_no_unmount`, `a_failed_cleanup_is_said` and others |
+| In the test: errors of reads do not count | `a_read_that_fails_is_never_a_mount` |
+| In the test: every read fails, one fails, one has a wrong byte, one is left out | `an_address_space_limit_starts_all_or_nothing` |
+
+The work on this also found, and fixed, three things in the new code and its tests:
+
+- The first version read the table of mounts while the memory of a session was free for the library. That took a piece out of it, and
+  with little address space a start could mount at one limit and refuse at the next higher one. The limits are as before now.
+- A session that ended by itself just before the question of the mount was reported as something else at the path, in 7 of 18 starts on a busy
+  machine. The mount now looks which of the two it was. 0 of 30 since.
+- One test expected an answer from a start that could be over already.
+
+**Address space, matched again.** `fc662cf` and the corrected program, the same limits as [before](#address-space-of-a-start), two random orders, four at a time.
+New images: 40 files of 0 to 150,000 bytes in each group, whose bytes are known, and 20 to 23 transactions to replay. **Mounted** now means that every file of every
+group was read with the right bytes, the command ended without an error, no mount was left and the check was clean:
+
+| Series | Program | Mounted, all files right | Refused before a write | Refused after the recoveries | Aborted | Trials |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 4 groups, 140,000 to 700,000 KiB | Reviewed | 53 | 6 | 305 | 86 | 450 |
+| | Corrected | 51 | 6 | 308 | 85 | 450 |
+| 1 group, 40,000 to 600,000 KiB | Reviewed | 339 | 2 | 32 | 77 | 450 |
+| | Corrected | 334 | 2 | 33 | 81 | 450 |
+| **One arena**, 4 groups, 140,000 to 300,000 KiB | Reviewed | 326 | 26 | 290 | 0 | 642 |
+| | Corrected | 326 | 26 | 288 | 2 | 642 |
+| **One arena**, 1 group, 30,000 to 120,000 KiB | Reviewed | 264 | 48 | 48 | 2 | 362 |
+| | Corrected | 264 | 48 | 50 | 0 | 362 |
+
+- In none of the 3,808 trials did a file have wrong bytes, or a read fail for another reason than an abort, and none had some groups that were read
+  whole and others not, no end in time, or another end than these.
+- All 333 aborts: the receive buffer of FUSE 324, the signal stack of a new thread 6, a small request of 41 or 56 bytes 3.
+  In 154 of them a reader had been waiting and got `ENOTCONN` or `ECONNABORTED`, and in none had any group been read whole. The image was sound after
+  each. **An abort is still an abort**, and no row says how likely one is for an ordinary mount.
+- All 1,354 refusals after the recoveries left a sound image, and all 164 before a write left the image unchanged.
+- The two programs differ by less than two series of one program did. This is no evidence for fewer aborts, nor for more.
+- With one arena, 2 of 642 mounts aborted here with the corrected program, and 2 of 642 with the reviewed one the time before. `MALLOC_ARENA_MAX=1`
+  stays a mitigation without a guarantee. The older observation of 30 and 43 aborts [stays on record](#start-and-dynamic-tables).
+
+**Costs**, `fc662cf` and the corrected program on the same images, release builds, measured one after the other:
+
+| | Reviewed | Corrected |
+| --- | --- | --- |
+| Reads, writes and flushes of a start and an unmount, 4 groups with pending changes | 16,396 or 16,397, 6,088, 16 | 16,397, 6,088, 16 |
+| The same after a clean unmount | 16,397, 8, 8 | The same |
+| Time to mount, 1, 4, 8 groups, two medians of 15 | 13.2 and 13.3, 63.6 and 65.0, 121 and 128 ms | 13.4 and 13.6, 65.5 and 66.8, 121 and 130 ms |
+| Time to unmount | 2.8 and 2.7, 9.7 and 9.4, 16.4 and 16.5 ms | 2.9 and 2.8, 9.5 and 9.6, 16.8 and 16.5 ms |
+| Peak memory, 1, 2, 4, 8 groups with pending changes, defaults | 10.7, 22.8, 25.3, 30.2 MiB | 10.8, 22.8, 25.3, 30.2 MiB |
+| Memory once mounted | 5.6, 22.8, 25.3, 30.2 MiB | The same |
+| Address space, the same mounts | 513,224, 1,004,836, 1,988,060, 2,316,108 KiB | 48 KiB more each, from the larger program |
+| Tasks once mounted, 1, 2, 4, 8 groups | 8, 15, 29, 57 | The same |
+| Tasks of a start of 4 groups | 31, all of 10 mounts. With 30 none | 31, 9 of 10. With 32 all, with 30 none |
+| Requests for memory by a whole mount and unmount, 1 and 4 groups | 285, 1,017 | 557, 2,141 |
+| Their bytes | 88,118,039, 346,122,776 | 54,513 and 219,833 more |
+| Requests for memory by a create, a block written, a block read, `statfs` and `unlink` together | 20.03, 4,690 bytes | The same |
+| Time of these five | 1,793, 1,184, 10.1, 65.6, 1,422 µs | 1,806, 1,197, 10.0, 65.7, 1,409 µs |
+| Tables of open references and removed inodes, bytes | 360,536 and 135,168 | The same |
+
+- The requests for memory that are new belong to the looks at the table of mounts, one small one for each line of it: this machine had 46.
+  All but a few bytes are given back at once. None comes with a request of an application.
+- **After the admission a request takes no new lock and no new memory.** Only a `statfs` reads the flag of its group once more, an atomic
+  one that every request has read before. The first one of an idle group also takes the lock of the start, as every first request does. Each
+  group keeps one more open file, the copy of its connection, until its end.
+- One child at a time by construction, one for each group, from the question to its answer. The kernel can show the last one
+  a moment longer, which is why the exact limit of 31 is not safe.
+- **Stacks.** The [memory test](../platform/linux/tests/format2_mount/recovery.rs) now measures what each thread has ever used, after recoveries, creates of
+  700,000 bytes, renames and removals: **at most 32 KiB of 2 MiB** on x86-64, 1,160 KiB for all 56 threads of 8 groups. On AArch64 in CI it is
+  at most 32 KiB too, and 1,312 KiB for the 56 threads.
+  These are whole pages of what ran, no bound. The reviewed revision has no such measurement. The limits for the core are [tests of
+  their own](format2-namespace.md) and unchanged.
+
+**Decisions of the owner, 2026-12-27**
+
+- **The child and `/proc` are accepted for this experimental adapter**, with the cost of the last review: 13.3, 61.3 and
+  113.4 ms before, and 13.2, 66.0 and 126.1 ms with it for 1, 4 and 8 groups. They stay inside the Linux adapter, their
+  [needs](#start-of-the-groups) are documented, and a failure of the child is reported as what it is. An interface of the library that
+  reports readiness is a possible improvement. The kernel implementation and the file system server of YARM must not inherit this.
+- **A connection that is cut off after the admission is provisionally accepted**, as long as completed changes are durable, the
+  other groups go on, a recovery from the bytes is right, a dead mount is reported where it can be seen, and an ordinary
+  unmount of one group works. The library treats `ENODEV` and `ECONNABORTED` as a normal end. No change of the library is forced for it.
+- **Aborts from outside**: the [decision above](#admission-and-outcomes) is unchanged. Format 2 stays experimental and opt-in,
+  `MALLOC_ARENA_MAX=1` is a mitigation and never forced, and this blocks production use.
+
+**Limitations**
+
+- The time between a look and an unmount, [above](#which-mount-is-ours). To close it needs a call of the kernel or a library that
+  leaves the unmount to the caller *and* a mount that nobody else can reach. `fsopen` and `move_mount` would give a mount as an open file, but not
+  an unmount under a condition, and an ordinary user may not call them. A private mount namespace would hide the mount from those who should use it.
+- A connection that ends together with its mount looks like an unmount.
+- The look at the table takes memory in the start, 1 to 2 reads of `/proc/self/mountinfo` for each group. A refused request there is an abort, like
+  the other [small ones](#what-a-start-allocates).
+- `statfs` shows a free count that [nothing has verified](TODO.md) yet. That is F9 of FIX3 and unchanged.
+- Tests over a covered directory need root, so CI runs the 12 other starts.
+
 
 ## fstests
 

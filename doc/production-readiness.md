@@ -139,6 +139,10 @@ system. A kernel module depends on `64BIT`.
   time. AstraFS reports an error for its own large requests. The owner accepts the rest
   [for the experimental mount only](format2-mount.md#admission-and-outcomes). To close
   this, change the library or receive requests in another way, and measure again.
+- [ ] **A server must never unmount what is not its own.** The format 2 mount [knows its mounts by their
+  numbers](format2-mount.md#which-mount-is-ours) and leaves others alone. Open: a mount that comes in the moment between
+  the look and the unmount, a path that changes while `fusermount3` follows it, and the mount of
+  the older formats, which still unmounts by path.
 
 ## Linux semantics and concurrency
 

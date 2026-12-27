@@ -692,6 +692,14 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
     by their end, also after a first commit. Verifies [each step, late sessions, failed cleanup and
     refused memory of a start](../platform/linux/src/format2/starts.rs) with real mounts, and
     recovery afterwards. Excludes aborts inside libraries.
+  - [x] Corrections of the third review ([record](format2-mount.md#identity-and-evidence)). F4g: the
+    mount [unmounts only its own mounts](../platform/linux/src/format2/place.rs), known by their numbers,
+    and never one of somebody else that has come to the same path. F4h: the number of the child counts
+    once and only during the start. F4i: a session that works, the path, the question and the end of a
+    session are [separate facts](../platform/linux/src/format2/start.rs), and a failure is final. T5: a mount counts as good [only
+    after every file was read](../platform/linux/tests/format2_mount/recovery.rs). Verifies all of it with
+    [real mounts](../platform/linux/src/format2/starts.rs) and every order of the start without them.
+    Excludes a mount that comes between the look and the unmount, and other mount namespaces.
 - [ ] Shortages of memory inside the FUSE library, deferred from AFS-META2c-FIX2
   ([limits](format2-mount.md#start-of-the-groups)). The owner has accepted the first one for now,
   and it [blocks production use](production-readiness.md#platform-boundaries).
@@ -699,6 +707,11 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
     of fuser, or another way to receive requests. Decide this before anyone runs the mount with
     tight memory limits.
   - [ ] The job of each request and what the library allocates for a reply cannot fail.
+- [ ] The mount of the [older formats](../platform/linux/src/mount/groups.rs) still lets the FUSE library unmount by path, so
+  a mount of somebody else at that path can go with it ([finding](format2-mount.md#which-mount-is-ours)). Move it
+  to the same code, or remove it with the older formats.
+- [ ] Replace the child process of a start if a FUSE library reports that its session is ready. The
+  owner [accepts the child](format2-mount.md#identity-and-evidence) for this adapter only.
 - [ ] **AFS-META2c-FIX3** — Reclamation, admission and `statfs`. Findings of the same
   review, **not yet reproduced**.
   - [ ] F5: the survey of a truncate may omit the bitmap regions of the last removals from

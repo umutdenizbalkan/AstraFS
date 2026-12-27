@@ -205,12 +205,18 @@ before the image closes. All threads exist, all groups are mounted and every ses
 shown that it works before
 the first thread [takes a job](format2-mount.md#start-of-the-groups). A request that comes
 earlier waits in the thread of its session and still owns its reply. If the start fails, the reply
-drops, and that is `EIO`. The one exception is the `statfs` of the mount's own child process, which
+drops, and that is `EIO`. The one exception is one `statfs` of the mount's own child process before the admission, which
 the session answers with zeros at once. No thread of the server waits for an answer of the server,
 because the kernel could then never end the process. The child gets the path of the mountpoint, runs
 the same program and reads nothing else. fuser 0.20.0 allocates its receive buffer in its own
 thread and cannot report a failure there. There is no new dependency, FFI, unsafe code, lint
-exception or pin. Its [tests](../platform/linux/tests/format2_mount/recorder.rs)
+exception or pin. The mount [unmounts by itself](format2-mount.md#which-mount-is-ours) and keeps the
+library from doing so. For this it holds an owned copy of the `/dev/fuse` descriptor of each session, made with
+`try_clone_to_owned`. It only polls that copy, never reads or writes it, and drops it in `destroy` or with the
+group, so no request can go to it. The `poll`, `mount`, `process`, `signal` and `user` features of nix 0.32.0, which fuser enables
+already, are now also named in the manifest for the safe wrappers of `poll`, `umount2` and
+`waitid`. An unmount without privileges runs `fusermount3` as the library does, with the path as one argument
+behind `--`. Its [tests](../platform/linux/tests/format2_mount/recorder.rs)
 serve the file below an image with fuser's safe interface.
 
 There is no registered DMA buffer or asynchronous storage operation in this
