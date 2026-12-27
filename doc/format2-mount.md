@@ -137,14 +137,29 @@ time shrinks. The choice is open and belongs to the owner.
 | --- | --- |
 | `EIO` | Damaged or unreadable metadata, a data block that fails its digest, a tree too high for a [chunk](format2-mappings.md#the-largest-first-step), and everything after a failed write or flush |
 | `ENOSPC` | No free space after a checkpoint and all reclamation that is due, or a full [hash bucket](format2-namespace.md) |
-| `ENFILE` | The limit of open files, `--open-files` |
-| `ENOMEM` | The allocator refused a page for metadata. Nothing of the operation was written, the group goes on, and the same call can succeed later |
+| `ENFILE` | The limit of open files, `--open-files`. Also a table whose [numbers are used up](#memory), for the rest of the mount |
+| `ENOMEM` | The allocator refused a page for metadata. The transaction that needed it wrote nothing, and the group goes on. [Below](#a-shortage-during-an-operation) for operations of several transactions |
 | `ESTALE` | A file that no longer exists, or a removed inode beyond `--inode-state` |
 | `EFBIG`, `ENAMETOOLONG`, `EMLINK` | The limits of the format |
 | `EXDEV` | A rename or link between groups, each of which is a mount of its own |
 | `EOPNOTSUPP` | `chmod`, `chown`, set times, `mknod`, exchange rename, extended attributes, `O_TMPFILE`, and every `fallocate` but punching a hole |
 
-**One FUSE request is answered whole or with an error.** If any block of a request fails, the answer
+### A shortage during an operation
+
+The page is refused **before its transaction issues anything**, so no transaction is ever half done.
+That is one promise. How much of an operation has happened is another:
+
+| Operation | After `ENOMEM` |
+| --- | --- |
+| Create, `mkdir`, `symlink`, `link`, `unlink`, `rmdir`, `rename`, resize | One transaction. Nothing has happened |
+| `write` | If a transaction before it is durable, the call returns the number of bytes up to there and no error. Otherwise `ENOMEM`, and nothing has happened |
+| Punching a hole | `fallocate` can report no number. It returns `ENOMEM`, and **the front of the range can be a hole already**, durable and in whole blocks. The same call again ends it |
+
+The mount first tries by itself: smaller parts, and a checkpoint, which frees the pages of older
+transactions. So many refusals change nothing for the application. One request of the kernel has at
+most 128 KiB, which is mostly one transaction. A single one never holds a part of a block.
+
+**One FUSE request for reading is answered whole or with an error.** If any block of a request fails, the answer
 is `EIO`, also when earlier blocks were good. Linux takes a short answer for the end of the file, so
 the server gives one only there.
 
@@ -212,7 +227,7 @@ error that is closed does not stop the mount. The code is
 
 ### When a mount fails
 
-A failure before the groups are served is one line: the group, the cause, what became of it, and
+A failure before the first request is one line: the group, the cause, what became of it, and
 the state of every other chosen group. For example:
 
 > `group 2: recovery refuses: no journal tail is valid (…). Nothing was written to this group.
@@ -225,9 +240,10 @@ the state of every other chosen group. For example:
 | `Nothing was written to this group.` | The same, but groups before it have recovered |
 | `This group may have changed, and its next recovery starts over.` | A write or a later flush of its recovery failed |
 | `The I/O error stops the whole image until the next mount.` | In addition, after any failed read, write or flush |
-| `not enough memory for the mount: N bytes for …` | A reservation failed. It comes before the first group, so nothing was written |
-| `All groups have recovered, and none is mounted` | A thread, a mount or the memory for a FUSE session was refused |
-| `the FUSE library did not start: … all are unmounted` | The library could not create its own thread. No request had run |
+| `not enough memory for the mount: N bytes for …` | A reservation failed. With `Nothing was written.` it came before the first group. With `All groups have recovered` it came in the start |
+| `All groups have recovered, and none is mounted` | The [start](#start-of-the-groups) failed before the admission: a thread, a mount, memory or a FUSE session. No request had run, and the directories were looked at afterwards |
+| `All groups have recovered, and none is served. A dead mount of group N is left.` | The same, but a mount without a server is still there. The message gives the command that removes it |
+| `group N: the FUSE session failed: … Every completed change is durable.` | **Not a failure of the start.** The session of one group ended with an error after the admission. The other groups went on. A dead mount is named here too |
 
 Warnings about discards and damage in groups that did recover are printed before that line, and with
 `--stats` their counts too. The library returns the same facts as
@@ -235,45 +251,82 @@ Warnings about discards and damage in groups that did recover are printed before
 
 ### Start of the groups
 
-The recoveries are over and durable at this point, whatever follows. The mount then goes on in this
-order, and the code is [`start.rs`](../platform/linux/src/format2/start.rs) and
-[`mount.rs`](../platform/linux/src/format2/mount.rs):
+The recoveries are over and durable at this point, whatever follows. No request and no reclamation
+runs before **every group has a FUSE session that works**. The code is
+[`start.rs`](../platform/linux/src/format2/start.rs) and
+[`mount.rs`](../platform/linux/src/format2/mount.rs).
 
-1. **All threads of all groups**: for each group one for the background work, one for each worker of
-   `--threads`, one that only holds a place, and one that serves the session. Each is created with a
-   call that can fail. It then waits at one gate and does nothing. The mount waits for each to arrive
-   before it creates the next.
-2. **All mounts**, with the exchange of FUSE with the kernel. The kernel queues requests from
-   then on, but nobody takes them.
-3. **The gate opens.** Requests and reclamation can begin.
-4. In each group the thread that held a place ends, and its room of 16 MiB is freed. The FUSE library
-   takes both for its own thread and buffer.
+| State | How the mount knows it | What a failure does |
+| --- | --- | --- |
+| **Recovered** | All recoveries have returned. Before the first one, all large memory was reserved | |
+| **Prepared** | Every thread of every group has arrived and waits: one for the background work, one for each worker of `--threads`, one that only holds a place, one that serves the session. The mount waits for each before it creates the next | Cancels |
+| **Mounted** | The library has mounted each group and exchanged the first messages with the kernel. The kernel queues requests from then on, and nobody takes them | Cancels |
+| **Session works** | A callback has run in the session of the group. One session starts after the other | Cancels |
+| **Admitted** | All sessions work, checked for all in one step. Requests and reclamation of all groups may run | |
+| **Cancelled** | The end of a start that failed. Every thread ends without having worked, every mount goes, and requests that wait get an error. The image is as the recoveries left it | |
+| **Session failed** | After the admission: the session of one group returned an error | Ends this group only |
+| **Unmounted** | After the admission: the session returned without an error. fuser also reports a connection that somebody cut off in this way | Ends this group only. The command ends with the last group |
 
-**A failure in step 1 or 2** cancels the gate. Every thread ends without having worked, and the
-mounts that were there go. The command ends with an error by itself. Nothing has to be unmounted from
-outside. **If the library cannot create its thread** in step 4, all groups are unmounted in the same
-way. Another group may already have answered requests then, because the library gives no sign that it
-is ready. After a start, each group can be unmounted without the others, as before.
+**How a session shows that it works.** The library has no call for it. But it takes requests only in
+a thread of its own, and only when this thread has its buffer, so any callback proves both. The
+mount does not wait for an application to cause one. The background thread, which has nothing else
+to do yet, starts `astrafs` once more as a child process, for one `statfs` of the new mount. The kernel
+always passes that on. The server knows the child by its number and answers without a look at the
+group. A request of an application proves the same. It then waits in the session until the
+admission, and the child waits behind it.
 
-No thread is left over for this: the one that held a place is the one that the library uses.
+**It has to be another process.** Once a server has taken a request, not even a kill ends the thread
+that waits for the answer. If that is a thread of the server itself and a library ends the process
+in this moment, the kernel waits for the thread, and the thread for the kernel. The first version of
+this start asked from its own thread. **Two of 1,243 mounts with little address space hung in this way**, and only cutting the
+connection by hand ended them. A child gets an error as soon as the server is gone.
 
-**What this cannot promise.** Three requests are outside its reach. They end the process, and the
-mounts stay in the table as `Transport endpoint is not connected` until `fusermount3 -u`:
+**The admission is the boundary.** Before it, any failure means that nothing ran: no request, no
+reclamation and no checkpoint. After it, a failure belongs to its group, whether that group had ever
+had a request or not. Other groups may have changed their files by then, so nothing is said about
+the image but that every completed change is durable. The next mount can find transactions to replay.
+
+- The mount asks once, without a timeout. The question ends with an answer or with the connection.
+  A session that never returns and never answers would hold the start, and with it all requests.
+- If the child cannot be started, or ends with another error, the start fails and says why. It is found
+  through `/proc/self/exe`, so the mount needs `/proc`, and a program other than `astrafs` that
+  mounts through the library has to answer the same call. It needs one more task for a moment.
+- If the question is answered but the session has not seen it, something else is at the directory, such
+  as a file system that somebody mounted over it in this moment. The start fails and says so. The
+  library then unmounts the wrong one, and the command waits until the group is unmounted by hand.
+- Before a message says that no group is mounted, the mount looks at each directory. A mount whose
+  connection was cut off from outside can stay there without a server. Then the message names it.
+  A failed unmount of a session that still runs is written at once, because the command waits for it.
+- After the admission each group can be unmounted without the others, as before.
+- **A connection that is cut off after the admission looks like an unmount** (`abort` in
+  `/sys/fs/fuse/connections`, or `umount -f`). fuser 0.20.0 returns no error for either, and a look at the
+  directory cannot tell them apart safely, because a forced unmount cuts first and unmounts then.
+  So the group ends in the normal way: its changes are durable, the others go on, and the command
+  reports no error. The directory can stay as a dead mount until `fusermount3 -u`.
+
+No thread is left over for this: the one that held a place is the one that the library uses, and the
+one that asks is the background thread with its child. The mount gives up a place and 16 MiB right before the
+library asks for them.
+
+**What this cannot promise.** Requests inside libraries can end the process, and the mounts stay in
+the table as `Transport endpoint is not connected` until `fusermount3 -u`:
 
 | Request | When | How it fails |
 | --- | --- | --- |
-| Buffer of 16 MiB + 4 KiB, fuser 0.20.0 | Once in step 2, and once in step 4 in the thread of the library | `memory allocation of … bytes failed`, abort |
-| Signal stack of a new thread, Rust's standard library | Step 1, and in the thread of the library in step 4 | `failed to allocate an alternative stack`, abort |
-| Small requests of fuser, the standard library and messages | At any time | Abort |
+| Buffer of 16 MiB + 4 KiB, fuser 0.20.0 | Once at each mount, and once in the thread of each session | `memory allocation of 16781312 bytes failed`, abort |
+| Signal stack of a new thread, Rust's standard library | Each thread | `failed to allocate an alternative stack`, abort |
+| Small requests, [below](#what-a-start-allocates) | At any time | Abort |
 
-The recovered groups are complete in each case, and the next mount finds nothing to replay. To let
-the buffer fail in an orderly way needs a change of fuser.
+All of the first two are before the admission. The recovered groups are complete then, and nothing
+has run since. An abort later can leave transactions to replay like any crash. To let the buffer fail
+in an orderly way needs a change of fuser. This is a [blocker for
+production](production-readiness.md#platform-boundaries).
 
 **With a limit on the address space, set `MALLOC_ARENA_MAX=1`.** The GNU C library otherwise takes
 64 MiB of address space for each thread as long as it finds them, tries again at each request and
 frees them. If that happens while the library asks for its buffer, the request fails although
-there is enough. A limit on resident memory does not have this effect. The
-[measurements](#start-and-dynamic-tables) show both.
+there is enough. A limit on resident memory does not have this effect. This makes aborts rarer. It is
+**no guarantee**, and the mount never sets it. The [measurements](#admission-and-outcomes) show both.
 
 ## Memory
 
@@ -299,16 +352,17 @@ What the mount holds has a fixed size for each group:
 | Buffers of each thread | a reply of up to 128 KiB and a few blocks | `--threads` |
 
 **All of it is reserved before the first group recovers**, and so is the memory of recovery. A
-request that the allocator refuses ends the mount with a message, and nothing is written. Only the
-pages of waiting metadata and of an open transaction come later. If one of those is refused, the
-operation returns `ENOMEM` before it writes anything.
+request that the allocator refuses ends the mount with a message, and nothing is written. Two things
+come later. The start asks for a few short lists and once more for the 16 MiB of each FUSE session.
+And the pages of waiting metadata and of an open transaction come when an operation needs them. If
+one of those is refused, [its transaction](#a-shortage-during-an-operation) writes nothing.
 
 Three promises are different, and only the first is complete:
 
 | What | Promise |
 | --- | --- |
 | Memory of the recovery and of each group | Reserved before the first write. A shortage is an error, and no image is changed |
-| [Start of the groups](#start-of-the-groups) | Each thread and mount of this project can fail and cancels all. Requests inside libraries can end the process |
+| [Start of the groups](#start-of-the-groups) | Each thread, mount, session and large reservation of this project can fail and cancels all. Requests inside libraries can end the process |
 | Normal operation | The tables have their full size. Pages can be refused, with `ENOMEM`. Small requests of FUSE and its replies can end the process |
 
 **The two tables that follow the kernel** have their full size from the start and never grow:
@@ -317,6 +371,12 @@ Three promises are different, and only the first is complete:
 | --- | --- | ---: | ---: |
 | Open files and directories, `--open-files` | `ENFILE`, before the name is looked up or created. One more place is for a truncate by name | 360,536 bytes | 92,274,776 bytes |
 | Removed inodes, `--inode-state` | The oldest is forgotten, and asking for it gives `ESTALE` | 135,168 bytes | 138,412,032 bytes |
+
+**Each open reference has a number that the kernel never sees twice** in one mount. A place in the
+table counts up by the size of the table at each use. A place whose next number would not fit in 64
+bits is not used again and counts as taken. When too few are left, opens return `ENFILE` until the next
+mount, and a create is refused before it changes anything. The place for a truncate by name is
+kept to the end. With the default table one place lasts 4.5 × 10^15 opens.
 
 So a close, a forget and the entry of an unlinked file need no memory and cannot fail for lack of
 it. The pages of a table are resident only once they are used.
@@ -339,8 +399,8 @@ reservation](format2-journal.md#fixed-reservation):
 - With the default options a group reserves 1.8 MiB for tables and 16.1 MiB for its cache, which
   fills as it is used. Until its FUSE session starts, it also holds the 16 MiB that the library will
   ask for.
-- The cache takes no block of the journal ring. A recovery reads each of them once, and the mount
-  never again.
+- **The blocks of the journal ring go past the cache.** A recovery reads each of them once, and the
+  mount never again. Other blocks that a recovery reads, such as summaries, still use it.
 
 The kernel keeps its own inode and page caches and drops them under pressure. With a very small
 `--inode-state`, `fstat` of an open but removed directory can return `ESTALE`.
@@ -362,8 +422,8 @@ crash.
 | [Chunk](../platform/linux/tests/format2_chunk.rs) | A write that a mapping tree of 8 levels cannot take, in one of two groups, with every write and flush of the server counted |
 | [Recovery](../platform/linux/tests/format2_mount/recovery.rs) | Mounts of 1 to 8 groups: the reads of each, refusals and failures at every write and flush, no early mount, exact messages, memory |
 | [Shortages](../platform/linux/src/format2/shortages.rs) | Each request for memory refused in turn, with the traffic and the bytes of each group, and the real capacities. Needs no FUSE |
-| [Starts](../platform/linux/src/format2/starts.rs) | A start that fails at each thread and each mount, and an early request |
-| [Running](../platform/linux/src/format2/running.rs) | Full tables and refused pages in a mounted group. Needs no FUSE |
+| [Starts](../platform/linux/src/format2/starts.rs) | A start that fails at each thread, mount, session, reservation and unmount, early requests, and a session that ends later |
+| [Running](../platform/linux/src/format2/running.rs) | Full tables, used up numbers and refused pages in a mounted group, also after a first commit. Needs no FUSE |
 | [Limits](../platform/linux/tests/format2_mount/limits.rs) | A full group, 6,000 inodes in one directory, a file above 4 GiB, several groups, the limit of open files, memory |
 | [Refusals](../platform/linux/tests/format2_mount/refusals.rs) | Missing and wrong options, a refused recovery byte for byte, the image lock, unsupported calls |
 
@@ -587,11 +647,12 @@ workspace, all limits and the disk format are unchanged.
 | Tasks allowed | Before | After |
 | ---: | --- | --- |
 | 1 to 4, 6 | Panic | Error, nothing mounted |
-| 20, 24 to 28 | **Some groups served, the others not, and the command waits** | The same |
-| Other values below 29 | Error | The same |
+| 20, 24 to 28 | **Some groups served, the others not, and the command waits** | Error, nothing mounted |
+| Other values below 29 | Error | Error, nothing mounted |
 | 29 and more | Mounted | Mounted |
 
-All groups now [start together](#start-of-the-groups).
+All groups now [start together](#start-of-the-groups). Since the [second
+review](#admission-and-outcomes) a start needs one more task for a moment.
 
 **2. Address space.** Each row is one mount for each limit. The columns add up to the number of
 mounts.
@@ -605,6 +666,12 @@ mounts.
 | **One arena**, 4 groups, 140,000 to 300,000 KiB, 321 mounts | After | 163 | 13 | 145 | 0 | 0 |
 | **One arena**, 1 group, 30,000 to 120,000 KiB, 181 mounts | Before | 133 | 23 | 25 | 0 | 0 |
 | | After | 132 | 24 | 24 | 1 | 0 |
+
+These were single runs. The tool put the signal stack of a new thread, which the standard library words
+as a panic, into the last column or did not name it. The [next
+section](#admission-and-outcomes) has matched runs with every end by its name. **The rise from 30 to 43
+aborts with one group stays on record.** No row is a probability for an ordinary mount: nearly all
+limits here are chosen to be too small.
 
 - **Without `MALLOC_ARENA_MAX=1` aborts remain**, and with one group they are not rarer than before.
   They come and go up to the highest limits tried, because the C library takes and returns
@@ -627,7 +694,8 @@ found them there.
 Every such request was refused once, for create, mkdir, symlink, unlink, rename and resize. All
 returned `ENOMEM`, with no write, no commit, and names and bytes as before, and no place in the table
 was lost. A `write` goes on in smaller parts, or returns what is durable already. The background
-thread waits a second and tries again.
+thread waits a second and tries again. The [next section](#admission-and-outcomes) has writes and
+punches of several transactions.
 
 **4. Resident memory**, before and after, in MiB. `J = 4,096` with 1,518 images to replay in each
 group. "Peak" is the highest value and "then" the value once mounted:
@@ -652,8 +720,10 @@ row differs: 5.1, 21.4 and 5.5 at the peak. Fewer groups with larger journals, a
 | 1 group, 4,096, `--inode-state 1048576` | 26.6, 21.4 | 14.6, 9.6 |
 
 The cache was the difference, not the recovery: Q8 was kept throughout. The ring now goes past the
-cache. A recovery reads as many blocks from the image as before, 4,104 with an empty journal
-and 4,105 with these.
+cache. A recovery reads as many blocks from the image as before. Two counts must not be mixed: with
+`J = 4,096` one group takes **4,092 reads of the ring and 4 of the tails**. **4,104** with an empty journal
+and **4,105** with these are *all* reads of the image by a mount of one group, with the headers,
+summaries and trees.
 
 **What one group consists of**, `J = 4,096`, defaults:
 
@@ -673,10 +743,10 @@ defaults. Most of it are arenas. The largest tables add 151 MiB for open files, 
 | Requirement | Test |
 | --- | --- |
 | A refusal of each thread and each mount in turn, for 1 group with 1 thread and 3 groups with 2: the exact error, only the steps up to it, no mount, no request answered, no byte changed after the recoveries, and a new mount of everything after each | `one_group_starts_or_leaves_nothing`, `several_groups_start_together_or_not_at_all` in [Starts](../platform/linux/src/format2/starts.rs) |
-| The library has no thread: all groups are unmounted | The steps `run` there |
+| The library has no thread: no group is served | The steps `run` there |
 | An unmount of one group leaves the others | After each step there |
 | A request during the start waits, and reclamation begins only afterwards | `an_early_request_waits_for_the_start` |
-| The gate frees every thread, also after a panic | `a_gate_never_keeps_a_thread` |
+| The start frees every thread, also after a panic | `a_start_never_keeps_a_thread` |
 | The real allocator: refused, not started, mounted, never a part and never without an end | `an_address_space_limit_starts_all_or_nothing` in [Recovery](../platform/linux/tests/format2_mount/recovery.rs) |
 | Each table is reserved at the mount | `every_request_for_memory_can_be_refused` |
 | A full table refuses before the change; the exact places of open references | `a_full_table_refuses_before_the_change` in [Running](../platform/linux/src/format2/running.rs), `references_have_unique_numbers_and_a_fixed_store` in [Tables](../platform/linux/src/format2/tables.rs) |
@@ -711,15 +781,232 @@ of the start now end their process after 5 minutes.
 
 **Limitations**
 
-- The [three requests outside this project](#start-of-the-groups) can end the process. Only a change
+- The [requests outside this project](#start-of-the-groups) can end the process. Only a change
   of the FUSE library makes its buffer safe.
 - Each request puts a job of a few hundred bytes on the heap, and the library allocates for a reply.
   Neither can fail, and it was so before. The copies of names and written data can. This is
   [open](TODO.md).
 - An unmount through the library is lazy. A process outside that still works in a directory
-  of the mount can delay the end of the command after a failed start.
+  of the mount can delay the end of the command after a failed start or an unmount.
 - The limits on tasks and the runs with default arenas were measured by hand on one machine with 4
   processors and glibc. The tests in CI cover one arena. All mounts ran as root.
+
+### Admission and outcomes
+
+The second review of AFS-META2c-FIX2, 2026-12-27, on `87e657d`. The disk format, the journal, the
+order of the recoveries, the one workspace, the cache and all limits are unchanged.
+
+| Finding | What it was |
+| --- | --- |
+| F4d: admission of requests | **A bug, reproduced.** Requests ran before the library had made its threads |
+| F4d: failure of an idle group | **A bug, reproduced.** An error of a group without a request ended all others |
+| F4e: lists that cannot fail | **A gap, by reading the code.** They were short, 72 bytes for each group or less. Now they are reserved with an error |
+| F4f: numbers of open references | **A bug, reproduced with a table that was made old.** No mount can reach it in practice |
+| T3: the test for the address space left out aborts | **A gap in the test**, by reading the code |
+| T4: the last run was counted as a refusal | **A gap in the test, reproduced** |
+
+#### Requests before the admission
+
+Both cases were reproduced on the reviewed code with hooks in its tests:
+
+- Three groups. The session of group 3 was held, then failed. Before that, a `mkdir` in group 1 had
+  succeeded, and reclamation had run in all three groups. The journals held 2, 1 and 1 new
+  transactions. The message was `All groups have recovered, and all are unmounted`.
+- Three groups in operation. Groups 1 and 3 had completed requests, and group 2 had none. Its session
+  returned an error. Both other groups were unmounted, and the message was `the FUSE library did
+  not start`.
+
+Now the first is a start that nothing has seen, and the second ends one group. The
+[states](#start-of-the-groups) are above. With three groups, each case has requests of applications
+that wait, a deleted file of 100,000 bytes in each group that waits for reclamation, and a comparison
+of the whole image:
+
+| Case | Requests that waited | Reclamation | Mounts left | Image |
+| --- | --- | --- | --- | --- |
+| Session 3 is late, then works | All 9 completed | Began after the admission | 3, served | Changed as asked |
+| Session 3 fails | All 9 got an error | None | None | As recovered, byte for byte |
+| The kernel cuts off group 3 | All 9 got an error | None | 1 dead, named, removed as told | The same |
+| Group 1 works and fails before session 3 does | All 6 got an error | None | 1 dead, named, removed as told | The same |
+| Idle group 2 fails after the admission | None there. Groups 1 and 3 complete theirs before and after | As usual | Groups 1 and 3, served | All of it in the next mount |
+| Group 2 fails after a completed write | The same | As usual | Groups 1 and 3, served | The write is there in the next mount |
+| The kernel cuts off group 2 after a completed write, and its session fails | The same | As usual | Groups 1 and 3, served, and 1 dead, named | The same |
+| Each of the 21 steps fails, one after the other | None or an error | None | None | As recovered, byte for byte |
+
+A new mount of the same image worked after each, and its check was clean.
+
+#### What a start allocates
+
+A scratch copy with a counting
+allocator named the owner of every request to the Rust allocator, from the entry to the admission.
+Defaults, `J = 1,024`:
+
+| When | Owner | 1 group: requests, bytes | 4 groups | If it is refused |
+| --- | --- | ---: | ---: | --- |
+| Before the first recovery | AstraFS, large and lists | 74, 37,661,260 | 263, 144,304,768 | Error |
+| | AstraFS, small. The largest is 136 bytes | 8, 552 | 26, 1,656 | Abort |
+| | Standard library and options for FUSE | 4, 315 | 7, 483 | Abort |
+| During the recoveries | Everybody | **0** | **0** | |
+| After them | AstraFS: a session of 16,846,848, and lists | 3, 16,846,992 | 9, 67,387,968 | Error |
+| | AstraFS and the threads that it creates, small. The largest is 640 bytes | 81, 2,993 | 325, 14,124 | Abort |
+| | FUSE: **two buffers of 16,781,312 for each group** | 2, 33,562,624 | 8, 134,250,496 | **Abort** |
+| | FUSE, small. The largest is 280 bytes | 28, 2,070 | 112, 8,280 | Abort |
+
+Not in the table, because Rust does not allocate it: the stack of each thread, 2 MiB of address
+space, whose refusal is an error, and its signal stack, whose refusal is an abort. Messages of an error
+are strings, too. A page pool now also counts the growth of its own list.
+
+What is left without an error in AstraFS are shared counters, channels, names of threads and paths.
+Rust has no stable call that lets them fail.
+
+The test refuses the first request of each kind, those in the scans, and **all 7 after the
+recoveries**, with one, two and three mounts in place. Each gave the exact message, no mount, an image as recovered,
+and a good mount afterwards. The [test of the reservations](../platform/linux/src/format2/shortages.rs)
+still refuses all 183 places before.
+
+#### Address space of a start
+
+The reviewed and the corrected program, on the same images and limits, four
+threads and default options, in random order and four at a time. A trial counts as mounted if every group listed its
+directory and the command ended without an error. Every trial has one end, and each row adds up.
+Two series with different orders, 3,808 trials, added up:
+
+| Series | Program | Mounted, clean end | Refused before a write | Refused after the recoveries | Aborted | Trials |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 4 groups, 140,000 to 700,000 KiB | Reviewed | 39 | 6 | 307 | 98 | 450 |
+| | Corrected | 47 | 6 | 313 | 84 | 450 |
+| 1 group, 40,000 to 600,000 KiB | Reviewed | 335 | 2 | 33 | 80 | 450 |
+| | Corrected | 336 | 2 | 32 | 80 | 450 |
+| **One arena**, 4 groups, 140,000 to 300,000 KiB | Reviewed | 326 | 26 | 288 | 2 | 642 |
+| | Corrected | 326 | 26 | 290 | 0 | 642 |
+| **One arena**, 1 group, 30,000 to 120,000 KiB | Reviewed | 264 | 48 | 48 | 2 | 362 |
+| | Corrected | 264 | 48 | 48 | 2 | 362 |
+
+**None of the 3,808 panicked, started in part, had no end or ended in an unexpected way.** The causes, from
+the message of each end:
+
+| End | Cause |
+| --- | --- |
+| Refused before a write, 164 | A reservation of AstraFS, always |
+| Refused after the recoveries, 1,359 | No thread: 1,226. The room for a FUSE session: 132, only with one arena and 4 groups. No child process: 1 |
+| Aborted, 348 | The receive buffer of FUSE: 337. Signal stack of a new thread: 6. A small request of 41 or 56 bytes, whose owner the message does not tell: 5 |
+
+The difference of 98 and 84 is small beside the difference between two series of the same program, 48
+and 50 or 42 and 42. **The corrections do not claim fewer aborts.** The reviewed [test](../platform/linux/tests/format2_mount/recovery.rs)
+passed over an abort, so an interval of mounts could be reported with one inside. Now it ends there.
+
+#### Changes cut short
+
+Every request for a page in one operation, refused once, or together with all
+behind it. "None" had no write, no flush and no commit. For the others the test compares the returned
+bytes, the writes and flushes of the device with the counts of the group, the commits, contents,
+size and blocks of the file, a second file, and a recovery from the bytes alone. Then the rest of the same
+call worked.
+
+| Operation | Shortage | Runs with a refusal | None | Durable front | Whole all the same |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `write` of 9,000 bytes, 1 commit | One request | 106 | 104 | 0 | 2 |
+| | Lasting | 106 | 106 | 0 | 0 |
+| `write` of 600,000 bytes, 3 commits | One request | 76 | 6 | 0 | 70 |
+| | Lasting | 76 | 70 | **1**: 524,288 bytes after 2 commits | 5 |
+| Hole over 370 extents, 3 commits | One request | 16 | 6 | 0 | 10 |
+| | Lasting | 16 | 6 | **2**: 1,007,616 bytes after 1 commit | 8 |
+
+- Each row had one more run without a refusal. It is a control and no longer counted. The reviewed
+  test reported it as "whole": 101 and 3, where 103 refusals had left 101 and 2.
+- The two operations of several transactions start at the 99th request. Those before are pages that
+  every transaction takes in advance, and the first two rows cover each of them.
+- The refusals were 106, 110, 76, 876, 16 and 21 by number, because a lasting shortage refuses more than one.
+- **One refused request alone never cut an operation short here.** After a commit the mount runs a
+  checkpoint, uses the pages of the older transactions again and tries once more. Only a later
+  transaction that is larger than all before it needs a new page then.
+
+#### Numbers of open references
+
+A table for two files had a place 0 with the number 2^64 - 1. The
+next one was 2 and belonged to place 2, so the file could be neither found nor closed. With overflow checks this was a
+panic. Now the place [is retired](#memory).
+
+| Requirement | Test |
+| --- | --- |
+| Each thread, mount, session and unmount of a start | `one_group_starts_or_leaves_nothing`, `several_groups_start_together_or_not_at_all` in [Starts](../platform/linux/src/format2/starts.rs) |
+| A late session, its failure, a cut connection, a group that worked and failed: with waiting requests and reclamation | `a_late_session_holds_all_work_back` |
+| An error of an idle group, an acknowledged change, a cut connection, an unmount of each group | `a_later_failure_is_one_of_its_group_only` |
+| The process ends between a question and its answer; the alarm of the tests ends a request that waits | `an_abort_before_an_answer_ends_the_process` |
+| No child process; what the child says | `a_group_that_nobody_can_look_at_cancels_the_start`, `the_child_of_a_start_looks_once` |
+| Failed cleanup: an unmount that is refused, by a hook; a real dead mount, by the kernel | `a_failed_cleanup_is_said` |
+| Something else at the directory | `something_else_at_a_mountpoint_cancels_the_start` |
+| Every order of the start without FUSE, and a panic | `a_start_never_keeps_a_thread` |
+| Refused memory before, during and after the recoveries, with 0 to 3 mounts | `every_request_for_memory_of_a_start_can_be_refused` |
+| Growth of the list of a pool | `a_shortage_comes_before_the_change`, 2 of its refusals for each operation |
+| Numbers at the end of 64 bits, for tables of 2 to 17 places; one place and all places used up; old numbers | `a_number_never_wraps_into_another_place`, `a_table_without_numbers_is_full` in [Tables](../platform/linux/src/format2/tables.rs) |
+| A create without a number is refused before the change; a truncate by name still works | `without_numbers_a_create_is_refused_before_the_change` in [Running](../platform/linux/src/format2/running.rs) |
+| Refused pages, also after a commit | `a_shortage_never_hides_what_is_written`, `a_shortage_after_a_commit_ends_a_write_short`, `a_shortage_after_a_commit_leaves_part_of_a_hole` |
+| Each end of a trial by its own evidence; an abort between two mounts that worked | `each_end_of_a_trial_has_its_own_name`, `an_abort_ends_an_interval_of_mounts` in [Recovery](../platform/linux/tests/format2_mount/recovery.rs) |
+| The real allocator, one arena, every trial counted | `an_address_space_limit_starts_all_or_nothing` |
+
+**Do the tests notice a mistake?** Seventeen were made on purpose, one at a time, in a scratch copy. An
+eighteenth copy without one passed. Each was noticed:
+
+| Mistake | Noticed by |
+| --- | --- |
+| The mount asks from a thread of its own, as in the first version | `an_abort_before_an_answer_ends_the_process` and 2 others |
+| A child that cannot be started counts as an answer | Only `a_group_that_nobody_can_look_at_cancels_the_start` |
+| Requests, or reclamation, run before the admission | `a_late_session_holds_all_work_back` and others |
+| Admission although a session has ended | `a_start_never_keeps_a_thread` and 3 others |
+| No cancellation after a failure | The tests do not end, and their alarm stops them |
+| No unmount after a failure | `several_groups_start_together_or_not_at_all` and 4 others |
+| No look at the directory after a failed start | `a_failed_cleanup_is_said`, `a_late_session_holds_all_work_back` |
+| No look at the directory after a later failure | Only `a_later_failure_is_one_of_its_group_only`, since it cuts a connection |
+| The answer of something else counts as the session | `something_else_at_a_mountpoint_cancels_the_start`, `a_start_never_keeps_a_thread` |
+| A list of the start without a reservation | Only `every_request_for_memory_of_a_start_can_be_refused` |
+| The list of a pool without a reservation | Only `a_shortage_comes_before_the_change` |
+| Numbers of open references wrap; places without a number do not count, or are used again | The tests in [Tables](../platform/linux/src/format2/tables.rs) and `without_numbers_a_create_is_refused_before_the_change` |
+| A shortage after a commit is an error; it counts as the whole write | `a_shortage_after_a_commit_ends_a_write_short` and others |
+
+Three weak places of the new tests came to light in this way and are fixed: nothing cut a connection after the
+admission, a copy of an image in use was expected to be sound, and a failed test could leave a process that
+nothing ends.
+
+**Costs**, both programs on the same images, release builds:
+
+| | Reviewed | Corrected |
+| --- | --- | --- |
+| Reads, writes and flushes of a start and an unmount, 4 groups with pending changes | 16,396, 6,088, 16 | The same but one read |
+| The same after a clean unmount | 16,396, 8, 8 | The same but one read |
+| Peak memory, 1, 2, 4, 8 groups with pending changes, defaults | 10.6, 22.7, 25.1, 30.1 MiB | 10.7, 22.7, 25.2, 30.1 MiB |
+| The same without a cache, one thread | 10.3, 21.7, 23.4, 26.5 MiB | 10.3, 21.8, 23.4, 26.6 MiB |
+| Threads once mounted, 1, 2, 4, 8 groups, defaults | 8, 15, 29, 57 | The same |
+| Time to mount, 1, 4, 8 groups, median of 15 | 13.3, 61.3, 113.4 ms | 13.2, 66.0, 126.1 ms |
+| Time to unmount | 2.8, 9.5, 16.3 ms | 2.8, 9.6, 16.4 ms |
+| Requests for memory by an empty file, a block written, a block read, `statfs` and `unlink` together | 20.03, 4,690 bytes | The same |
+| Tables of open references and removed inodes, bytes | 360,536 and 135,168 | The same |
+
+- The one read more is after the admission. The first `statfs` of the measuring tool and the
+  reclamation want the same block and both miss the cache. The reads of the recoveries are the same.
+- The mount takes about 1.5 ms longer for each group beyond the first, because the sessions start one after the other.
+- Four groups need 29 tasks once mounted. The start needs a task for the child, and the kernel gives
+  back that of the one before a little later: with 30 allowed 0 of 30 starts worked, with 31 18
+  of 20, with 32 and 33 all 30. Every other one ended with an error and no mount.
+- Speeds of the five operations with one thread were equal within the noise, median of 10.
+
+**Decisions of the owner, 2026-12-27**, on what the FUSE library cannot promise:
+
+- Format 2 stays experimental and opt-in, and keeps this library and the reservation for now.
+- `MALLOC_ARENA_MAX=1` is a mitigation, no guarantee, and is never forced.
+- Large requests of AstraFS itself must end in an orderly error wherever Rust allows it.
+- Aborts from outside stay a [blocker for production](production-readiness.md#platform-boundaries). A
+  change of the library, or another way to receive requests, is a piece of work of its own.
+- The rise from 30 to 43 aborts stays in the record.
+
+**Limitations**
+
+- The library gives no direct sign that a session works. The answer to the mount's own question is one for
+  its thread and its buffer. It is none for the library's thread for interrupts, which it may
+  start later. If that is refused, the library goes on without it.
+- A session that neither answers nor ends would hold the whole start. No case is known.
+- After a failed unmount, or with something else mounted over a new mount, the command waits for an
+  unmount by hand. It says so.
+- The measured sweeps are from one machine, 4 processors, glibc, as root.
 
 ## fstests
 

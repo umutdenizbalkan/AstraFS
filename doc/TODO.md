@@ -683,8 +683,18 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
     start](../platform/linux/src/format2/starts.rs), [full tables and refused
     pages](../platform/linux/src/format2/running.rs), each group by itself at each shortage, and
     the memory with the default options.
+  - [x] Corrections of the second review ([record](format2-mount.md#admission-and-outcomes)).
+    F4d: requests and reclamation [wait](../platform/linux/src/format2/start.rs) until every FUSE
+    session has shown that it works, and a later failure ends only its own group. F4e: the lists of
+    the start are reserved with an error. F4f: an open reference without another number [is
+    retired](../platform/linux/src/format2/tables.rs). T3: every end of a mount with little address
+    space [is counted](../platform/linux/tests/format2_mount/recovery.rs). T4: refusals are counted
+    by their end, also after a first commit. Verifies [each step, late sessions, failed cleanup and
+    refused memory of a start](../platform/linux/src/format2/starts.rs) with real mounts, and
+    recovery afterwards. Excludes aborts inside libraries.
 - [ ] Shortages of memory inside the FUSE library, deferred from AFS-META2c-FIX2
-  ([limits](format2-mount.md#start-of-the-groups)). The owner has accepted the first one for now.
+  ([limits](format2-mount.md#start-of-the-groups)). The owner has accepted the first one for now,
+  and it [blocks production use](production-readiness.md#platform-boundaries).
   - [ ] The buffer of 16 MiB for each session ends the process if it is refused. It needs a change
     of fuser, or another way to receive requests. Decide this before anyone runs the mount with
     tight memory limits.

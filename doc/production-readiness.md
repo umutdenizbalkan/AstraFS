@@ -133,6 +133,12 @@ system. A kernel module depends on `64BIT`.
   and cancellation under forced shutdown. Audit any new unsafe boundary,
   registered buffer or kernel resource before use. The current evidence
   covers the synchronous Linux image adapter and private test mappings.
+- [ ] **A shortage of memory must not end the format 2 mount.** The FUSE library and
+  the standard library still abort if they are refused memory: two buffers of 16 MiB
+  for each group at the start, the signal stack of each thread, and small requests at any
+  time. AstraFS reports an error for its own large requests. The owner accepts the rest
+  [for the experimental mount only](format2-mount.md#admission-and-outcomes). To close
+  this, change the library or receive requests in another way, and measure again.
 
 ## Linux semantics and concurrency
 
