@@ -1772,7 +1772,9 @@ fn a_start_never_keeps_a_thread() {
                             // It works until the start is over, one way or the other.
                             Does::Work => {
                                 start.tell(|turn| turn.asked(at, 7));
-                                assert!(start.take(at, 7));
+                                // The end of an earlier group can come right before this.
+                                let is_over = || start.state().phase == Phase::Cancelled;
+                                assert!(start.take(at, 7) || is_over());
                                 start.admitted();
                             }
                             // Something else answers for it.
