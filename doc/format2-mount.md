@@ -291,9 +291,9 @@ the image but that every completed change is durable. The next mount can find tr
 - If the child cannot be started, or ends with another error, the start fails and says why. It is found
   through `/proc/self/exe`, so the mount needs `/proc`, and a program other than `astrafs` that
   mounts through the library has to answer the same call. It needs one more task for a moment.
-- If the question is answered but the session has not seen it, something else is at the directory, such
-  as a file system that somebody mounted over it in this moment. The start fails and says so. The
-  library then unmounts the wrong one, and the command waits until the group is unmounted by hand.
+- If the question is answered but the session has not seen it, something else is at the directory: somebody
+  moved a directory above it or mounted a file system over it in this moment. The start fails and says so. The
+  library then unmounts the wrong one or none, and the command waits until the group is unmounted by hand.
 - Before a message says that no group is mounted, the mount looks at each directory. A mount whose
   connection was cut off from outside can stay there without a server. Then the message names it.
   A failed unmount of a session that still runs is written at once, because the command waits for it.
@@ -934,7 +934,7 @@ panic. Now the place [is retired](#memory).
 | The process ends between a question and its answer; the alarm of the tests ends a request that waits | `an_abort_before_an_answer_ends_the_process` |
 | No child process; what the child says | `a_group_that_nobody_can_look_at_cancels_the_start`, `the_child_of_a_start_looks_once` |
 | Failed cleanup: an unmount that is refused, by a hook; a real dead mount, by the kernel | `a_failed_cleanup_is_said` |
-| Something else at the directory | `something_else_at_a_mountpoint_cancels_the_start` |
+| The directory leads somewhere else: its parent was moved, or, only as root, another file system was mounted over it | `something_else_at_a_mountpoint_cancels_the_start` |
 | Every order of the start without FUSE, and a panic | `a_start_never_keeps_a_thread` |
 | Refused memory before, during and after the recoveries, with 0 to 3 mounts | `every_request_for_memory_of_a_start_can_be_refused` |
 | Growth of the list of a pool | `a_shortage_comes_before_the_change`, 2 of its refusals for each operation |
@@ -963,8 +963,8 @@ eighteenth copy without one passed. Each was noticed:
 | Numbers of open references wrap; places without a number do not count, or are used again | The tests in [Tables](../platform/linux/src/format2/tables.rs) and `without_numbers_a_create_is_refused_before_the_change` |
 | A shortage after a commit is an error; it counts as the whole write | `a_shortage_after_a_commit_ends_a_write_short` and others |
 
-Three weak places of the new tests came to light in this way and are fixed: nothing cut a connection after the
-admission, a copy of an image in use was expected to be sound, and a failed test could leave a process that
+Weak places of the new tests came to light in this way and are fixed: nothing cut a connection
+after the admission, a copy of an image in use was expected to be sound, and a failed test could leave a process that
 nothing ends.
 
 **Costs**, both programs on the same images, release builds:
@@ -1006,7 +1006,8 @@ nothing ends.
 - A session that neither answers nor ends would hold the whole start. No case is known.
 - After a failed unmount, or with something else mounted over a new mount, the command waits for an
   unmount by hand. It says so.
-- The measured sweeps are from one machine, 4 processors, glibc, as root.
+- The measured sweeps are from one machine, 4 processors, glibc, as root. The tests of the start ran both
+  as root and as an ordinary user. CI runs as an ordinary user, so it does not mount over a directory.
 
 ## fstests
 
