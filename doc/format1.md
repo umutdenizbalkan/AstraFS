@@ -2414,7 +2414,8 @@ them. The rules:
   home. Each logged version is a separate retained image, and installation
   writes them in transaction order. A version that a later accepted image
   supersedes may be released only after the homes it precedes are durable.
-- Groups recover one at a time.
+- Groups recover one at a time. A mount of several groups [follows the same
+  rule](#groups-of-a-mount-recover-one-after-the-other).
 - Every resource is reserved fallibly before the fence ([step
   8](#commit-and-selection)). An insufficient budget returns a typed resource
   error. That group's recovery issues zero writes and zero flushes. Any
@@ -3393,6 +3394,25 @@ The owner decided on the same day that AstraFS supports 64-bit targets only. The
 core has a compile-time check. This replaces earlier requests to test on i686, and
 results from there stay in the records as history. The disk format did not change.
 Offsets above 4 GiB keep their tests, and conversions stay checked.
+
+#### Groups of a mount recover one after the other
+
+Also on 2026-12-26, for [META2c-FIX2](format2-mount.md#recovery-limits). The mount of META2c.7 had promised to
+examine all selected groups before its first write. That took a second scan of each ring, which the
+[recovery bounds](#recovery-bounds) do not allow. The owner decided:
+
+- What costs little and concerns the whole mount is checked before any recovery writes.
+- The selected groups recover one after the other, in a fixed order, each with one retained
+  classification. The images of the journal are never read again.
+- No request is served before all selected groups have recovered.
+- A failure ends the mount. Recoveries that were completed before stay valid and durable, there is no
+  rollback across groups, and the groups behind are not started.
+- A refusal or a shortage before the fence issues no write and no flush for its group. After the fence the
+  rules are as before.
+- The mount says which groups are complete, which one failed and which were not processed. It says
+  that nothing was written only if that is true for all of them.
+
+This replaces only the promise of the mount. Q8 and its limits are unchanged.
 
 ### Open review items
 

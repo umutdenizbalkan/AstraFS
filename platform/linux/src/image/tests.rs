@@ -13,8 +13,33 @@ use tempfile::tempdir;
 
 const ROOT: InodeId = InodeId::ROOT;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Call {
+std::thread_local! {
+    /// The transfers and syncs that this thread asks for, failed ones included, while a
+    /// test wants to know.
+    static CALLS: std::cell::RefCell<Option<Vec<(Call, u64)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Note every call of this thread from now on.
+pub(crate) fn watch() {
+    CALLS.set(Some(Vec::new()));
+}
+
+/// The calls since [`watch`], each with its block.
+pub(crate) fn calls() -> Vec<(Call, u64)> {
+    CALLS.take().unwrap_or_default()
+}
+
+pub(super) fn note(call: Call, offset: u64) {
+    CALLS.with_borrow_mut(|calls| {
+        if let Some(calls) = calls {
+            calls.push((call, offset / BLOCK_SIZE as u64));
+        }
+    });
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Call {
     Read,
     Write,
     EnterSync,

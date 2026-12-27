@@ -74,6 +74,7 @@ impl FileExt for Backing {
     fn read_at(&self, buf: &mut [u8], offset: u64) -> Result<usize> {
         #[cfg(test)]
         let buf = {
+            tests::note(tests::Call::Read, offset);
             let n = self.faults.limit(tests::Call::Read, buf.len())?;
             &mut buf[..n]
         };
@@ -87,7 +88,10 @@ impl FileExt for Backing {
 
     fn write_at(&self, buf: &[u8], offset: u64) -> Result<usize> {
         #[cfg(test)]
-        let buf = &buf[..self.faults.limit(tests::Call::Write, buf.len())?];
+        let buf = {
+            tests::note(tests::Call::Write, offset);
+            &buf[..self.faults.limit(tests::Call::Write, buf.len())?]
+        };
         self.healthy()?;
         self.file.write_at(buf, offset)
     }
@@ -259,7 +263,10 @@ impl Backing {
         // One sync_all at a time on this open file description. Publish a
         // delayed error before any queued barrier can run or report success.
         #[cfg(test)]
-        self.faults.limit(tests::Call::EnterSync, 0)?;
+        {
+            tests::note(tests::Call::EnterSync, 0);
+            self.faults.limit(tests::Call::EnterSync, 0)?;
+        }
         #[cfg(feature = "perf-counters")]
         let elapsed = perf::timer(&perf::LOCK_NS);
         let _barrier = self.barrier.lock().map_err(|_| self.stop())?;
@@ -445,4 +452,4 @@ mod groups;
 pub use groups::{GroupVolume, GroupWriter};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

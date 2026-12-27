@@ -217,6 +217,10 @@ impl Program {
         let is_help = |s: &OsString| s == "--help" || (self == Self::Astrafs && s == "-h");
         let topic = args.first().and_then(|s| s.to_str());
         match args {
+            [word, dir] if self == Self::Astrafs && word == crate::format2::LOOK_AT => {
+                // The start of a format 2 mount runs this. It is no command for people.
+                return Ok(ExitCode::from(crate::format2::look_at(Path::new(dir))));
+            }
             [flag] if is_help(flag) => self.help(io::stdout().lock(), None)?,
             [_, flag]
                 if self == Self::Astrafs

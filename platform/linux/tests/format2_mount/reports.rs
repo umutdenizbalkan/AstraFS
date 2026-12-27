@@ -131,7 +131,7 @@ impl Volume {
 }
 
 /// The lines beside the warning of the opt-in and the counts at the unmount.
-fn lines(log: &str) -> Vec<String> {
+pub fn lines(log: &str) -> Vec<String> {
     let own = log.lines().filter(|l| l.starts_with("astrafs: "));
     own.filter(|l| !l.contains("MountStats") && !l.contains("is experimental"))
         .map(Into::into)

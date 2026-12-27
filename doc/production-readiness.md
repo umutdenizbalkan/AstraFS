@@ -133,6 +133,19 @@ system. A kernel module depends on `64BIT`.
   and cancellation under forced shutdown. Audit any new unsafe boundary,
   registered buffer or kernel resource before use. The current evidence
   covers the synchronous Linux image adapter and private test mappings.
+- [ ] **A shortage of memory must not end the format 2 mount.** The FUSE library and
+  the standard library still abort if they are refused memory: two buffers of 16 MiB
+  for each group at the start, the signal stack of each thread, and small requests at any
+  time. AstraFS reports an error for its own large requests. The owner accepts the rest
+  [for the experimental mount only](format2-mount.md#admission-and-outcomes). To close
+  this, change the library or receive requests in another way, and measure again.
+- [ ] **A server must never unmount what is not its own.** The format 2 mount [knows its mounts by a source
+  of their own](format2-mount.md#which-mount-is-ours) and leaves others alone. Two things are open:
+  - The kernel has no unmount under a condition. A mount that comes in the moment between the last look and the
+    unmount goes too, and for an ordinary user a path can change while `fusermount3` follows it. The owner accepts this
+    [for the experimental mount only](format2-mount.md#source-and-children), with mountpoints that nobody else changes. Changes
+    of mounts during a start or an end stay unsupported.
+  - The mount of the older formats still unmounts by path.
 
 ## Linux semantics and concurrency
 

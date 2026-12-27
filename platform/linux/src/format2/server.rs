@@ -7,6 +7,8 @@
 use super::{
     engine::{Engine, Reader, Result, Space},
     memory::MAX_WRITE,
+    place::Place,
+    start::Start,
 };
 use astrafs_core::BLOCK_SIZE;
 use fuser::{
@@ -23,7 +25,7 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{Receiver, SyncSender},
     },
     time::{Duration, SystemTime},
@@ -52,11 +54,16 @@ pub(super) struct Server {
     send: SyncSender<Job>,
     /// See [`Engine::removed`].
     removed: Arc<AtomicUsize>,
+    start: Arc<Start>,
+    /// The place of its group in the start.
+    at: usize,
+    place: Arc<Place>,
+    /// Whether requests may run. Before that [`Start`] knows.
+    open: AtomicBool,
 }
 
 /// Run requests until the server is gone.
-pub(super) fn work(engine: &Engine<'_>, jobs: &Mutex<Receiver<Job>>) {
-    let mut reader = engine.reader();
+pub(super) fn work(engine: &Engine<'_>, mut reader: Reader, jobs: &Mutex<Receiver<Job>>) {
     loop {
         // One idle worker waits for the next request, the others for the lock.
         let job = jobs.lock().unwrap_or_else(PoisonError::into_inner).recv();
@@ -94,13 +101,40 @@ fn offset(offset: u64) -> Result<u64> {
 }
 
 impl Server {
-    pub fn new(send: SyncSender<Job>, removed: Arc<AtomicUsize>) -> Self {
-        Self { send, removed }
+    pub fn new(
+        send: SyncSender<Job>,
+        removed: Arc<AtomicUsize>,
+        start: Arc<Start>,
+        at: usize,
+        place: Arc<Place>,
+    ) -> Self {
+        Self {
+            send,
+            removed,
+            start,
+            at,
+            place,
+            open: AtomicBool::new(false),
+        }
+    }
+
+    /// Hold a request that comes before the whole mount works. False if it never will.
+    fn admitted(&self) -> bool {
+        if self.open.load(Ordering::Relaxed) {
+            return true;
+        }
+        // Being here is the proof that the others wait for.
+        self.start.works(self.at);
+        let open = self.start.admitted();
+        self.open.store(open, Ordering::Relaxed);
+        open
     }
 
     fn run(&self, job: impl FnOnce(&Engine<'_>, &mut Reader) + Send + 'static) {
-        // Without a worker the reply drops, and that is `EIO`.
-        let _ = self.send.send(Box::new(job));
+        // The reply drops after a cancelled start or without a worker, and that is `EIO`.
+        if self.admitted() {
+            let _ = self.send.send(Box::new(job));
+        }
     }
 
     fn sync(&self, reply: ReplyEmpty) {
@@ -126,6 +160,12 @@ impl Filesystem for Server {
         // longest read. An error means that the kernel offers less already.
         let _ = config.set_max_readahead(MAX_WRITE);
         Ok(())
+    }
+
+    /// The library calls this once, whatever has ended the session, and unmounts by path
+    /// only after it.
+    fn destroy(&self) {
+        self.place.guard();
     }
 
     fn lookup(&self, _: &Request, INodeNo(parent): INodeNo, child: &OsStr, reply: ReplyEntry) {
@@ -453,7 +493,17 @@ impl Filesystem for Server {
         self.close(fh, reply);
     }
 
-    fn statfs(&self, _: &Request, _: INodeNo, reply: ReplyStatfs) {
+    fn statfs(&self, request: &Request, _: INodeNo, reply: ReplyStatfs) {
+        #[cfg(not(test))]
+        let process = request.pid();
+        #[cfg(test)]
+        let process = super::starts::process(request.pid());
+        if !self.open.load(Ordering::Relaxed) && self.start.take(self.at, process) {
+            // Of the mount itself, which only wants to see that this runs.
+            return reply.statfs(0, 0, 0, 0, 0, BLOCK_SIZE as u32, 0, 0);
+        }
+        #[cfg(test)]
+        super::starts::space(&self.start, self.at);
         self.run(move |engine, reader| {
             let Space {
                 blocks,

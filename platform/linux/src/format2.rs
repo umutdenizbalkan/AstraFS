@@ -6,15 +6,28 @@
 
 mod disk;
 mod engine;
+mod failure;
 mod memory;
 mod mount;
+mod place;
 mod report;
+#[cfg(test)]
+mod running;
 mod server;
+#[cfg(test)]
+mod shortages;
+mod start;
+#[cfg(test)]
+mod starts;
+mod tables;
 #[cfg(test)]
 mod tests;
 pub use engine::MountStats;
-pub use memory::MountLimits;
+pub use failure::{RecoveryCause, RecoveryFailure};
+pub use memory::{MountLimits, Shortage};
 pub use mount::{Format2, WARNING, format, mount};
+#[doc(hidden)]
+pub use start::{LOOK_AT, look_at};
 
 use crate::{FsckError, Image, ReadOnlyImage, checked_image};
 use astrafs_core::{

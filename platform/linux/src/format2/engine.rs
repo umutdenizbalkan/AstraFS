@@ -11,7 +11,8 @@
 
 use super::{
     disk::Disk,
-    memory::{Desk, MountLimits, Pool},
+    memory::{DATA, Desk, MAX_WRITE, MountLimits, One, Pool, Shortage, reserve},
+    tables::{Handles, Open, Removed},
 };
 use astrafs_core::{
     BLOCK_SIZE, Block, ReadBlocks,
@@ -20,7 +21,10 @@ use astrafs_core::{
         alloc::{Allocator, Need, Plan, PlanError},
         files::{Files, Truncated},
         inode::{FileType as Kind, InodeRecord, Timestamp},
-        journal::writer::{Checkpoint, Clean, CommitOrder, GroupWriter},
+        journal::{
+            storage::Resource,
+            writer::{Checkpoint, Clean, CommitOrder, GroupWriter, WriteError},
+        },
         mutate::Workspace,
         names::{
             BadName, BadTarget, InodeId, NameError, NamedInode, inode, lookup_name, read_directory,
@@ -39,8 +43,7 @@ use nix::{
     unistd::{getegid, geteuid},
 };
 use std::{
-    collections::{HashMap, VecDeque},
-    io,
+    io, mem,
     sync::{
         Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
         atomic::{AtomicUsize, Ordering},
@@ -58,6 +61,11 @@ const CHECKPOINTS: usize = 4;
 /// The longest time that reclamation waits for other requests before its next
 /// step.
 const PATIENCE: Duration = Duration::from_millis(5);
+
+/// The pause of the background thread after a refused allocation.
+const SHORT: Duration = Duration::from_secs(1);
+/// An unused place in the list of file blocks.
+static NO_DATA: Block = [0; BLOCK_SIZE];
 
 /// Why an operation has not happened yet.
 enum Stop {
@@ -89,6 +97,12 @@ fn judge(error: &Failure) -> Verdict {
             PlanError::Budget { .. } => return Verdict::Again,
             PlanError::NoSpace { .. } | PlanError::Exhausted | PlanError::Fragmented { .. } => {
                 return Verdict::Stop(Stop::Space);
+            }
+            // The allocator refused a page. Nothing was issued, and the group goes on.
+            PlanError::Resource(e) | PlanError::Write(WriteError::Resource(e))
+                if e.resource == Resource::Pages =>
+            {
+                libc::ENOMEM
             }
             _ => libc::EIO,
         },
@@ -198,54 +212,31 @@ fn owned(permissions: u16) -> Attributes {
     }
 }
 
-/// Removed inodes that the kernel may still ask about, for example the working
-/// directory of a process. Bounded: the oldest goes first.
-struct Removed {
-    known: HashMap<u64, FileAttr>,
-    /// In order of removal. A forgotten one leaves its number here until its turn.
-    order: VecDeque<u64>,
-    limit: usize,
-    /// How many there are, for the callbacks.
-    count: Arc<AtomicUsize>,
-}
-
-impl Removed {
-    fn add(&mut self, mut attr: FileAttr) {
-        if self.limit == 0 {
-            return;
-        }
-        // Forgotten numbers must not add up.
-        while self.order.len() >= self.limit {
-            if let Some(oldest) = self.order.pop_front() {
-                self.known.remove(&oldest);
-            }
-        }
-        attr.nlink = 0;
-        attr.blocks = 0;
-        self.order.push_back(attr.ino.0);
-        self.known.insert(attr.ino.0, attr);
-        self.count.store(self.known.len(), Ordering::Release);
-    }
-
-    fn forget(&mut self, number: u64) {
-        self.known.remove(&number);
-        self.count.store(self.known.len(), Ordering::Release);
-    }
-}
-
-/// An open reference of the kernel.
-enum Open {
-    Inode(Handle),
-    /// A directory that was removed before the open.
-    Nothing,
-}
-
 /// The work space of one thread for requests that only read.
 pub(super) struct Reader {
     disk: Disk,
-    work: Box<Workspace>,
-    page: Box<Block>,
+    work: One<Workspace>,
+    page: One<Block>,
     pub out: Vec<u8>,
+}
+
+/// The memory of a [`Reader`].
+pub(super) struct ReaderMemory {
+    work: One<Workspace>,
+    page: One<Block>,
+    out: Vec<u8>,
+}
+
+impl ReaderMemory {
+    pub fn new() -> std::result::Result<Self, Shortage> {
+        let mut out = Vec::new();
+        reserve(&mut out, MAX_WRITE as usize, "the threads")?;
+        Ok(Self {
+            work: One::new("the threads", Workspace::new)?,
+            page: One::new("the threads", || [0; BLOCK_SIZE])?,
+            out,
+        })
+    }
 }
 
 /// Everything behind the lock.
@@ -258,9 +249,7 @@ struct State<'a> {
     desk: Desk,
     reclaimer: Reclaimer,
     order: CommitOrder,
-    handles: HashMap<u64, Open>,
-    next_handle: u64,
-    open_files: usize,
+    handles: Handles,
     removed: Removed,
 }
 
@@ -341,8 +330,8 @@ impl Drop for Busy<'_> {
     }
 }
 
-fn handle_of(handles: &HashMap<u64, Open>, fh: u64, ino: u64) -> Result<&Handle> {
-    match handles.get(&fh) {
+fn handle_of(handles: &Handles, fh: u64, ino: u64) -> Result<&Handle> {
+    match handles.get(fh) {
         Some(Open::Inode(handle)) if handle.id().number == ino => Ok(handle),
         _ => Err(libc::EBADF),
     }
@@ -448,14 +437,20 @@ impl<'a> State<'a> {
             if plan.images() == 0 {
                 return Ok(value);
             }
-            let blocks: Vec<_> = data.blocks().collect();
+            // As many as the table of the file data has places.
+            let mut blocks = [(0, &NO_DATA); DATA];
+            let mut count = 0;
+            for (slot, block) in blocks.iter_mut().zip(data.blocks()) {
+                *slot = block;
+                count += 1;
+            }
             let done = self
                 .ledger
                 .commit(
                     &mut self.disk,
                     &mut self.writer,
                     &mut plan,
-                    &blocks,
+                    &blocks[..count],
                     self.order,
                 )
                 .map_err(FileError::from)?;
@@ -513,7 +508,7 @@ impl<'a> State<'a> {
     fn show(&self, number: u64, found: Option<InodeRecord>) -> Result<FileAttr> {
         match found {
             Some(record) if record.links != 0 || self.opens.is_open(number) => attributes(&record),
-            _ => self.removed.known.get(&number).copied().ok_or(libc::ESTALE),
+            _ => self.removed.get(number).copied().ok_or(libc::ESTALE),
         }
     }
 
@@ -550,14 +545,18 @@ impl<'a> State<'a> {
         Ok(())
     }
 
-    fn add_handle(&mut self, open: Open) -> u64 {
-        self.next_handle += 1;
-        self.handles.insert(self.next_handle, open);
-        self.next_handle
+    /// Without [`Self::room`] before it, this can still fail. The reference then goes back.
+    fn add_handle(&mut self, open: Open, keeper: &Mutex<Keeper>) -> Result<u64> {
+        self.handles.add(open).map_err(|open| {
+            if let Open::Inode(handle) = open {
+                self.close(handle, keeper);
+            }
+            libc::ENFILE
+        })
     }
 
     fn room(&self) -> Result<()> {
-        if self.handles.len() >= self.open_files {
+        if self.handles.is_full() {
             return Err(libc::ENFILE);
         }
         Ok(())
@@ -605,10 +604,11 @@ impl<'a> State<'a> {
         ) -> std::result::Result<R, Failure>,
     ) -> std::result::Result<R, Stop> {
         handle_of(&self.handles, fh, number)?;
-        // Out of the map for this one call. Nobody else can look now.
-        let Some(open) = self.handles.remove(&fh) else {
+        // Out of its place for this one call. Nobody else can look now.
+        let Some(place) = self.handles.get_mut(fh) else {
             return Err(libc::EBADF.into());
         };
+        let open = mem::replace(place, Open::Nothing);
         let result = match &open {
             Open::Inode(handle) => self.transact(keeper, |step| {
                 let file = step.opens.file(handle);
@@ -617,12 +617,14 @@ impl<'a> State<'a> {
             }),
             Open::Nothing => Err(libc::EBADF.into()),
         };
-        self.handles.insert(fh, open);
+        if let Some(place) = self.handles.get_mut(fh) {
+            *place = open;
+        }
         result
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     // Counters and flags. No panic can leave them half done.
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -636,12 +638,16 @@ pub(super) struct Space {
 }
 
 impl<'a> Engine<'a> {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         context: Context,
         disk: Disk,
         writer: GroupWriter<'a, 'a, Pool>,
         ledger: Allocator<'a>,
         opens: Opens<'a>,
+        desk: Desk,
+        handles: Handles,
+        removed: Removed,
         limits: &MountLimits,
     ) -> Self {
         let order = if context.features.data_check() {
@@ -650,7 +656,7 @@ impl<'a> Engine<'a> {
             CommitOrder::TwoFlush
         };
         let reader = disk.share();
-        let removed = Arc::default();
+        let count = Arc::clone(&removed.count);
         Self {
             group: context.group.id(),
             state: RwLock::new(State {
@@ -659,18 +665,11 @@ impl<'a> Engine<'a> {
                 writer,
                 ledger,
                 opens,
-                desk: Desk::new(),
+                desk,
                 reclaimer: Reclaimer::new(),
                 order,
-                handles: HashMap::new(),
-                next_handle: 0,
-                open_files: limits.open_files,
-                removed: Removed {
-                    known: HashMap::new(),
-                    order: VecDeque::new(),
-                    limit: limits.inode_state,
-                    count: Arc::clone(&removed),
-                },
+                handles,
+                removed,
             }),
             gate: Mutex::new(()),
             keeper: Mutex::new(Keeper {
@@ -685,17 +684,24 @@ impl<'a> Engine<'a> {
             busy: AtomicUsize::new(0),
             disk: reader,
             idle: limits.idle_checkpoint,
-            removed,
+            removed: count,
         }
     }
 
-    pub fn reader(&self) -> Reader {
+    pub fn reader(&self, memory: ReaderMemory) -> Reader {
+        let ReaderMemory { work, page, out } = memory;
         Reader {
             disk: self.disk.share(),
-            work: Box::new(Workspace::new()),
-            page: Box::new([0; BLOCK_SIZE]),
-            out: Vec::new(),
+            work,
+            page,
+            out,
         }
+    }
+
+    /// See [`Handles::aged`]. Only while nothing is open.
+    #[cfg(test)]
+    pub fn age(&self, limit: usize, left: &[u64]) {
+        self.alone().unwrap().handles = Handles::aged(limit, left);
     }
 
     pub fn stats(&self) -> MountStats {
@@ -827,7 +833,7 @@ impl<'a> Engine<'a> {
     ) -> Result<()> {
         let _busy = self.enter();
         let state = self.shared()?;
-        match state.handles.get(&fh) {
+        match state.handles.get(fh) {
             Some(Open::Nothing) => return Ok(()),
             _ => handle_of(&state.handles, fh, number)?,
         };
@@ -892,32 +898,30 @@ impl<'a> Engine<'a> {
     // Changes.
 
     pub fn open(&self, number: u64) -> Result<u64> {
-        self.change(|state, _| {
+        self.change(|state, keeper| {
             state.room()?;
             let handle = state.open(number)?;
-            Ok(state.add_handle(Open::Inode(handle)))
+            Ok(state.add_handle(Open::Inode(handle), keeper)?)
         })
     }
 
     pub fn open_directory(&self, number: u64) -> Result<u64> {
-        self.change(|state, _| {
+        self.change(|state, keeper| {
             state.room()?;
-            let known = &state.removed.known;
-            let gone = known
-                .get(&number)
-                .is_some_and(|a| a.kind == FileType::Directory);
+            let known = state.removed.get(number);
+            let gone = known.is_some_and(|a| a.kind == FileType::Directory);
             let open = if gone {
                 Open::Nothing
             } else {
                 Open::Inode(state.open(number)?)
             };
-            Ok(state.add_handle(open))
+            Ok(state.add_handle(open, keeper)?)
         })
     }
 
     pub fn release(&self, fh: u64) -> Result<()> {
         self.change(|state, keeper| {
-            match state.handles.remove(&fh) {
+            match state.handles.remove(fh) {
                 Some(Open::Inode(handle)) => state.close(handle, keeper),
                 Some(Open::Nothing) => {}
                 None => return Err(libc::EBADF.into()),
@@ -927,7 +931,7 @@ impl<'a> Engine<'a> {
     }
 
     pub fn forget(&self, number: u64) {
-        let known = |state: &State<'_>| state.removed.known.contains_key(&number);
+        let known = |state: &State<'_>| state.removed.get(number).is_some();
         let any = self.shared().is_ok_and(|state| known(&state));
         if any {
             let _ = self.change(|state, _| {
@@ -958,7 +962,7 @@ impl<'a> Engine<'a> {
             let attr = state.attr(id.number)?;
             let handle = if open {
                 let handle = state.open(id.number)?;
-                state.add_handle(Open::Inode(handle))
+                state.add_handle(Open::Inode(handle), keeper)?
             } else {
                 0
             };
@@ -1050,7 +1054,7 @@ impl<'a> Engine<'a> {
             match part {
                 Ok(0) => return Err(libc::EIO),
                 Ok(part) => done += part,
-                Err(libc::ENOSPC | libc::EFBIG) if done != 0 => break,
+                Err(libc::ENOSPC | libc::EFBIG | libc::ENOMEM) if done != 0 => break,
                 Err(code) => return Err(code),
             }
         }
@@ -1082,14 +1086,14 @@ impl<'a> Engine<'a> {
                 Some(_) => None,
                 None => {
                     let handle = state.open(number)?;
-                    Some(state.add_handle(Open::Inode(handle)))
+                    Some(state.add_handle(Open::Inode(handle), keeper)?)
                 }
             };
             let fh = own.or(fh).unwrap_or(0);
             let done = state.on_file(number, fh, keeper, |files, plan, file| {
                 files.truncate(plan, file, size, now())
             });
-            if let Some(Open::Inode(handle)) = own.and_then(|fh| state.handles.remove(&fh)) {
+            if let Some(Open::Inode(handle)) = own.and_then(|fh| state.handles.remove(fh)) {
                 state.close(handle, keeper);
             }
             if done? == Truncated::Pending {
@@ -1140,6 +1144,12 @@ impl<'a> Engine<'a> {
                 keeper = lock(&self.keeper);
                 match step {
                     Ok(more) => keeper.reclaim |= more,
+                    // It says nothing about the group, and memory comes back.
+                    Err(Stop::Errno(libc::ENOMEM)) => {
+                        let waited = self.wake.wait_timeout(keeper, SHORT);
+                        keeper = waited.unwrap_or_else(PoisonError::into_inner).0;
+                        keeper.reclaim = true;
+                    }
                     Err(_) => return,
                 }
                 continue;

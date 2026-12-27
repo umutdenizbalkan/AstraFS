@@ -53,7 +53,7 @@ directory trees](format2-namespace.md). META2c.3, META2c.4 and META2c.5 add
 [files](format2-mappings.md), [orphans](format2-orphans.md) and an [offline
 checker](format2-fsck.md). META2c.6 [crashed them](format2-crash.md) in every
 mode, and META2c.7 adds an [opt-in Linux mount](format2-mount.md), with
-[corrections](format2-mount.md#corrections-after-the-merge) in FIX1. The owner
+[corrections](format2-mount.md#corrections-after-the-merge) in FIX1 and FIX2. The owner
 accepted the [checksum coverage correction](format1.md#checksum-coverage) and
 [amendment A1](format1.md#a1-review-follow-up) on 2026-12-21, with R2 and F1
 ([A1 decisions](format1.md#a1-decisions)). Q6 and Q7 were
@@ -660,21 +660,67 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   real mounts in all modes and in the simulator. No change to the layout, recovery
   decisions, writes, flushes or limits. Excludes real devices, a kernel with more than
   128 KiB of readahead, and the findings below.
-- [ ] **AFS-META2c-FIX2** — Recovery limits. Findings of the same review, **not yet
-  reproduced**. No relaxation of a limit is approved.
-  - [ ] F3: a mount of several groups seems to classify each group twice, first to
-    examine all of them and then to recover. That would double the ring reads: with two
-    groups and `J = 512`, 2,032 instead of 1,016. The first pass also seems to skip
-    `require_counters()`, so a later group could fail after an earlier one has changed,
-    while the message says that nothing was written. Measure the traffic at a mount, and
-    settle how "all groups are examined before the first write" fits the Q8 limits.
-    The owner prefers, for planning only: recover the selected groups one after the
-    other within Q8, and serve no request before all of them have recovered. If a later
-    group fails, finished recoveries may stay, and the message says so.
-  - [ ] F4: the page pool reserves its pointers with `try_reserve` but allocates each
-    page with `Box::new`, and other tables may allocate without a way to fail. Find
-    what is really reserved, how much stays across groups, and return typed errors
-    before the fence.
+- [x] **AFS-META2c-FIX2** — Recovery limits and memory of a mount
+  ([record](format2-mount.md#recovery-limits)). Both findings were reproduced on `69608bb`. No
+  limit was raised.
+  - [x] F3: a mount of several groups scanned each ring twice and did not check the
+    counters in its first pass. Groups now recover one after the other
+    ([decision](format1.md#groups-of-a-mount-recover-one-after-the-other),
+    [code](../platform/linux/src/format2/mount.rs)), and a failure [names the state of
+    each](../platform/linux/src/format2/failure.rs). Verifies the reads of each
+    group, every place of a failure and the messages through [real
+    mounts](../platform/linux/tests/format2_mount/recovery.rs) in all modes.
+  - [x] F4: a shortage of memory could end the process, also after recovery had written. The
+    mount now [reserves](../platform/linux/src/format2/memory.rs) everything before the
+    first group and can fail at each request. One workspace serves all groups. Verifies
+    [each request](../platform/linux/src/format2/shortages.rs), the real capacities and the
+    memory for 1 to 8 groups. Excludes allocations inside the FUSE library and a machine
+    that promises more memory than it has.
+  - [x] Corrections of the first review ([record](format2-mount.md#start-and-dynamic-tables)). All
+    groups [start](../platform/linux/src/format2/start.rs) together or not at all. The [tables that
+    follow the kernel](../platform/linux/src/format2/tables.rs) have their full size at the mount.
+    A refused page is `ENOMEM`. The cache leaves out the ring. Verifies [each step of a
+    start](../platform/linux/src/format2/starts.rs), [full tables and refused
+    pages](../platform/linux/src/format2/running.rs), each group by itself at each shortage, and
+    the memory with the default options.
+  - [x] Corrections of the second review ([record](format2-mount.md#admission-and-outcomes)).
+    F4d: requests and reclamation [wait](../platform/linux/src/format2/start.rs) until every FUSE
+    session has shown that it works, and a later failure ends only its own group. F4e: the lists of
+    the start are reserved with an error. F4f: an open reference without another number [is
+    retired](../platform/linux/src/format2/tables.rs). T3: every end of a mount with little address
+    space [is counted](../platform/linux/tests/format2_mount/recovery.rs). T4: refusals are counted
+    by their end, also after a first commit. Verifies [each step, late sessions, failed cleanup and
+    refused memory of a start](../platform/linux/src/format2/starts.rs) with real mounts, and
+    recovery afterwards. Excludes aborts inside libraries.
+  - [x] Corrections of the third review ([record](format2-mount.md#identity-and-evidence)). F4g: the
+    mount [unmounts only its own mounts](../platform/linux/src/format2/place.rs), then known by their numbers,
+    and never one of somebody else that has come to the same path. F4h: the number of the child counts
+    once and only during the start. F4i: a session that works, the path, the question and the end of a
+    session are [separate facts](../platform/linux/src/format2/start.rs), and a failure is final. T5: a mount counts as good [only
+    after every file was read](../platform/linux/tests/format2_mount/recovery.rs). Verifies all of it with
+    [real mounts](../platform/linux/src/format2/starts.rs) and every order of the start without them.
+    Excludes a mount that comes between the look and the unmount, and other mount namespaces.
+  - [x] Corrections of the fourth review ([record](format2-mount.md#source-and-children)). F4j: the first
+    look at a new mount could take another AstraFS session at the same path for its own and unmount it. Each session now has a [source of
+    its own](../platform/linux/src/format2/place.rs). F4k: a mount that had moved and then lost its
+    server was reported as unmounted. It is now found by its source, and a table that cannot be read is an error. D2: the documents
+    said one child at a time, and there can be [one for each group](format2-mount.md#start-of-the-groups). Verifies all of
+    it with [real mounts](../platform/linux/src/format2/starts.rs), tables made for it and limits on tasks. Same exclusions.
+- [ ] Shortages of memory inside the FUSE library, deferred from AFS-META2c-FIX2
+  ([limits](format2-mount.md#start-of-the-groups)). The owner has accepted the first one for now,
+  and it [blocks production use](production-readiness.md#platform-boundaries).
+  - [ ] The buffer of 16 MiB for each session ends the process if it is refused. It needs a change
+    of fuser, or another way to receive requests. Decide this before anyone runs the mount with
+    tight memory limits.
+  - [ ] The job of each request and what the library allocates for a reply cannot fail.
+- [ ] The mount of the [older formats](../platform/linux/src/mount/groups.rs) still lets the FUSE library unmount by path, so
+  a mount of somebody else at that path can go with it ([finding](format2-mount.md#which-mount-is-ours)). Move it
+  to the same code, or remove it with the older formats.
+- [ ] Close the time between the last look at a format 2 mount and its unmount ([limits](format2-mount.md#which-mount-is-ours)).
+  The owner [accepts it](format2-mount.md#source-and-children) for experimental use with mountpoints that nobody else changes. It
+  [blocks production use](production-readiness.md#platform-boundaries), and needs an unmount under a condition or another library.
+- [ ] Replace the child process of a start if a FUSE library reports that its session is ready. The
+  owner [accepts the child](format2-mount.md#identity-and-evidence) for this adapter only.
 - [ ] **AFS-META2c-FIX3** — Reclamation, admission and `statfs`. Findings of the same
   review, **not yet reproduced**.
   - [ ] F5: the survey of a truncate may omit the bitmap regions of the last removals from
@@ -861,6 +907,8 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
 - [ ] Report the image path as the mount's source, so `findmnt` and
   fstests find a mount by its image. [FSTESTS1](fstests1.md#harness-design)
   substitutes it with a test-only preload today.
+  Format 2 [knows its mounts by their source](format2-mount.md#which-mount-is-ours), so there it needs another
+  mark first, such as the number of the connection that recent kernels show for an open `/dev/fuse`.
 - [ ] Decide whether file handles must open after the kernel drops an
   inode or after a remount, and whether one image may be mounted twice.
   Both fail today: generic/467, 477 and 777 get `ESTALE`, and generic/732

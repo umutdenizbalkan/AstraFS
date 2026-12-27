@@ -43,8 +43,11 @@ seeks and use directory-relative rename and FIFO creation.
 The [FSTESTS1 harness](fstests1.md#harness-design) preloads a test-only C
 library, [mount-source.c](../platform/linux/fstests/mount-source.c), into
 the daemon it starts. The library wraps libc `mount()` and replaces the
-source string `astrafs` with the image path for FUSE mounts, so fstests can
-find its mounts. It reads no request or reply buffers, holds no state and
+source string `astrafs`, or the [one of a session](format2-mount.md#which-mount-is-ours) of
+format 2, with the image path for FUSE mounts, so fstests can
+find its mounts. It also wraps `open64()`: when the daemon opens
+`/proc/self/mountinfo`, it gets a copy in memory with the original source, which
+a format 2 mount needs to find itself. It keeps that one string, reads no request or reply buffers and
 passes every other call through unchanged. Cargo never builds it. The
 harness installs it only in disposable test environments, never with the
 image CLI. [Linux CI](../.github/workflows/linux.yml) checks its syntax and
@@ -201,8 +204,24 @@ thread before the next job. A request that the buffer cannot hold is refused, an
 a request with a failed block sends the error and no bytes. So no block of the cache or the image leaves the
 lock, and the older rule that a guard covers the reply attempt is not needed.
 Joining the threads drains accepted jobs before the last checkpoint and
-before the image closes. There is no new dependency, FFI, unsafe code, lint
-exception or pin. Its [tests](../platform/linux/tests/format2_mount/recorder.rs)
+before the image closes. All threads exist, all groups are mounted and every session has
+shown that it works before
+the first thread [takes a job](format2-mount.md#start-of-the-groups). A request that comes
+earlier waits in the thread of its session and still owns its reply. If the start fails, the reply
+drops, and that is `EIO`. The one exception is one `statfs` of the mount's own child process before the admission, which
+the session answers with zeros at once. No thread of the server waits for an answer of the server,
+because the kernel could then never end the process. The child gets the path of the mountpoint, runs
+the same program and reads nothing else. fuser 0.20.0 allocates its receive buffer in its own
+thread and cannot report a failure there. There is no new dependency, FFI, unsafe code, lint
+exception or pin. The mount [unmounts by itself](format2-mount.md#which-mount-is-ours) and keeps the
+library from doing so. For this it holds an owned copy of the `/dev/fuse` descriptor of each session, made with
+`try_clone_to_owned`. It only polls that copy, never reads or writes it, and drops it in `destroy` or with the
+group, so no request can go to it. It knows its mount by a source of its own with
+64 random bits from `/dev/urandom`, given to the library as `fsname`, and ends a connection through its control file only
+if that still belongs to this source or to the living descriptor. The `poll`, `mount`, `process`, `signal` and `user` features of nix 0.32.0, which fuser enables
+already, are now also named in the manifest for the safe wrappers of `poll`, `umount2` and
+`waitid`. An unmount without privileges runs `fusermount3` as the library does, with the path as one argument
+behind `--`. Its [tests](../platform/linux/tests/format2_mount/recorder.rs)
 serve the file below an image with fuser's safe interface.
 
 There is no registered DMA buffer or asynchronous storage operation in this

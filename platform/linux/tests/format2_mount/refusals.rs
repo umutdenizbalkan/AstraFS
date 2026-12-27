@@ -94,17 +94,40 @@ fn a_refused_recovery_writes_nothing() {
     }
     drop(file);
     let (a, b) = (roots[0].to_str().unwrap(), roots[1].to_str().unwrap());
-    let log = refused(&["mount"], &image, &["--groups", "1", a, "2", b, OPT_IN]);
-    for part in [
-        "group 2",
-        "no journal tail is valid",
-        "Nothing was written",
-        "astrafs check",
+    // Alone and as the first one, it is all that the mount has touched.
+    let first = ["--groups", "2", b, "1", a, OPT_IN];
+    for (rest, args) in [
+        (" Not examined: group 1.", &first[..]),
+        ("", &[b, "--group", "2", OPT_IN][..]),
     ] {
-        assert!(log.contains(part), "{part}: {log}");
+        let log = refused(&["mount"], &image, args);
+        for part in [
+            "group 2: recovery refuses: no journal tail is valid (",
+            &format!("). Nothing was written.{rest} No group is mounted. Run `astrafs check"),
+        ] {
+            assert!(log.contains(part), "{part}: {log}");
+        }
     }
-    let log = refused(&["mount"], &image, &[b, "--group", "2", OPT_IN]);
-    assert!(log.contains("group 2"), "{log}");
+    // Only group 1 is still sound enough to count.
+    assert_eq!(crate::report(&image).report.pending, 1);
+    // Behind another group it leaves that one recovered. See `recovery` for the rest.
+    let before = fs::read(&image).unwrap();
+    let out = Command::new(ASTRAFS)
+        .args(["mount".as_ref(), image.as_os_str()])
+        .args(["--groups", "1", a, "2", b, OPT_IN])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let log = String::from_utf8(out.stderr).unwrap();
+    assert!(!log.contains("Nothing was written."), "{log}");
+    assert!(
+        log.contains("Nothing was written to this group. Recovered before and complete: group 1.")
+    );
+    let after = fs::read(&image).unwrap();
+    let second = group.start() as usize * BLOCK_SIZE..group.end() as usize * BLOCK_SIZE;
+    assert!(before[second.clone()] == after[second]);
+    let checked = crate::report(&image);
+    assert_eq!(checked.report.pending, 0);
     // The other group is usable alone.
     let one = Mounted::groups(&image, &pairs[..1], &[]);
     assert_eq!(fs::read(roots[0].join("file")).unwrap(), b"x");

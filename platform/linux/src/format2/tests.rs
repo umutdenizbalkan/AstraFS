@@ -46,6 +46,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// For the other tests of this crate that mount.
+pub(super) fn one_mount_at_a_time() -> MutexGuard<'static, ()> {
+    lock(&ALONE)
+}
+
 /// The server calls this right before it replies.
 pub(super) fn note(offset: u64, size: u32, result: &Result<&[u8], i32>) {
     let answer = result.map(<[u8]>::len);
