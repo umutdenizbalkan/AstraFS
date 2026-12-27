@@ -1402,6 +1402,7 @@ test](../platform/linux/tests/format2_mount/recovery.rs) with its 36 limits runs
   Changes of mounts at the same time stay unsupported. This [blocks production use](production-readiness.md#platform-boundaries). It does not cover the first look of F4j.
 - No private version of fuser in this milestone. The child, its use of `/proc`, and connections that are cut and gone like an unmount stay as accepted before.
 - Several children at once are accepted if they are safe and bounded, as shown here.
+- **Approved: format 2 mounts may show `astrafs-RANDOM-GROUP` as their source** in `findmnt`, `mount` and `df`, instead of `astrafs`.
 
 ## fstests
 
