@@ -8,10 +8,10 @@ use super::{
     disk::Disk,
     engine::{Engine, ReaderMemory, lock},
     failure::{RecoveryCause, RecoveryFailure},
-    memory::{GroupMemory, MountLimits, Parts, RecoveryMemory, SESSION, reserve},
+    memory::{GroupMemory, MountLimits, Parts, RecoveryMemory, SESSION, Shortage, reserve},
     report,
     server::{Job, Server, work},
-    start::{Gate, Starter, gone, task},
+    start::{Ending, Mounted, Session, Start, Starter, gone, left_at, task},
 };
 use crate::{Image, mount::mountpoint};
 use astrafs_core::format2::{
@@ -32,8 +32,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
+        mpsc::{Receiver, SyncSender},
     },
     thread::{self, ScopedJoinHandle},
     time::{SystemTime, UNIX_EPOCH},
@@ -118,12 +117,19 @@ fn advice(path: &Path) -> String {
 /// header, the directories and the memory of the whole mount. Then the groups recover
 /// one after the other in the order of `roots`, each with one scan. The first failure
 /// ends the mount with a [`RecoveryFailure`] inside the error. Groups before it have
-/// recovered and stay so, and later ones are not read. No request and no reclamation runs
-/// before the last group has recovered and all of them can start.
+/// recovered and stay so, and later ones are not read.
+///
+/// No request and no reclamation runs before all groups are mounted and each FUSE session
+/// has shown that it works. A failure until then ends the mount, and the image stays as the
+/// recoveries have left it. After that moment the end of one group, with or without an
+/// error, leaves the others alone.
 pub fn mount(path: &Path, roots: &[(Option<u32>, &Path)], limits: &MountLimits) -> io::Result<()> {
     limits.check()?;
-    let mut dirs = Vec::with_capacity(roots.len());
-    let mut seen = Vec::with_capacity(roots.len());
+    let short = |e| io::Error::from(refusal(path, &[], 0, RecoveryCause::Memory(e)));
+    let (mut dirs, mut seen, mut contexts) = (Vec::new(), Vec::new(), Vec::new());
+    reserve(&mut dirs, roots.len(), "the directories").map_err(short)?;
+    reserve(&mut seen, roots.len(), "the directories").map_err(short)?;
+    reserve(&mut contexts, roots.len(), "the groups").map_err(short)?;
     for (_, dir) in roots {
         let dir = mountpoint(path, dir)?;
         let meta = dir.metadata()?;
@@ -156,7 +162,6 @@ pub fn mount(path: &Path, roots: &[(Option<u32>, &Path)], limits: &MountLimits) 
     }
     let decoded = choice.decoded();
     let count = decoded.layout.groups();
-    let mut contexts = Vec::with_capacity(roots.len());
     for (id, _) in roots {
         let id = match id {
             Some(id) => *id,
@@ -175,16 +180,37 @@ pub fn mount(path: &Path, roots: &[(Option<u32>, &Path)], limits: &MountLimits) 
     }
 
     let mut memory = Vec::new();
-    let engines = recover(path, &image, &contexts, limits, &mut memory)?;
-    serve(engines, &dirs, limits)
+    let launch = Launch::new(contexts.len());
+    let launch = launch.map_err(|e| refusal(path, &contexts, 0, RecoveryCause::Memory(e)))?;
+    let groups = recover(path, &image, &contexts, limits, &mut memory)?;
+    serve(&groups, &dirs, launch, limits)
 }
 
-/// A group that is ready to run.
+fn refusal(
+    path: &Path,
+    contexts: &[Context],
+    done: usize,
+    cause: RecoveryCause,
+) -> RecoveryFailure {
+    RecoveryFailure {
+        image: path.into(),
+        order: contexts.iter().map(|c| c.group.id()).collect(),
+        done,
+        cause,
+    }
+}
+
+/// A group from its recovery to its end. It stays in one place, and each thread takes what
+/// is its own.
 pub(super) struct Ready<'a> {
     pub engine: Engine<'a>,
-    readers: Vec<ReaderMemory>,
+    readers: Mutex<Vec<ReaderMemory>>,
     /// See [`SESSION`].
-    room: Vec<u8>,
+    room: Mutex<Vec<u8>>,
+    send: Mutex<Option<SyncSender<Job>>>,
+    jobs: Mutex<Receiver<Job>>,
+    /// Filled when it is mounted, and empty again when it runs.
+    session: Mutex<Option<fuser::Session<Server>>>,
 }
 
 /// Reserve the memory of the mount, then recover its groups. After the reservation this
@@ -196,12 +222,7 @@ pub(super) fn recover<'m>(
     limits: &MountLimits,
     memory: &'m mut Vec<GroupMemory>,
 ) -> io::Result<Vec<Ready<'m>>> {
-    let failure = |done, cause| RecoveryFailure {
-        image: path.into(),
-        order: contexts.iter().map(|c| c.group.id()).collect(),
-        done,
-        cause,
-    };
+    let failure = |done, cause| refusal(path, contexts, done, cause);
     let mut ready = Vec::new();
     let mut prepare = || {
         // The largest part first.
@@ -226,6 +247,7 @@ pub(super) fn recover<'m>(
             removed,
             readers,
             room,
+            jobs: (send, jobs),
         } = parts;
         let mut disk = Disk::new(image.share(), cache, *group);
         let storage = &mut scratch.storage(context);
@@ -248,147 +270,267 @@ pub(super) fn recover<'m>(
             engine: Engine::new(
                 *context, disk, writer, ledger, opens, desk, handles, removed, limits,
             ),
-            readers,
-            room,
+            readers: Mutex::new(readers),
+            room: Mutex::new(room),
+            send: Mutex::new(Some(send)),
+            jobs: Mutex::new(jobs),
+            session: Mutex::new(None),
         });
     }
     Ok(ready)
 }
 
-/// One group on its way from the recovery to its end.
-struct Group<'a> {
-    engine: Engine<'a>,
-    jobs: Mutex<mpsc::Receiver<Job>>,
-    /// Set by the first request.
-    asked: Arc<AtomicBool>,
-    /// Filled when it is mounted, and empty again when it runs.
-    place: Mutex<Option<Place>>,
+/// What the start needs for itself. The mount has it before the first recovery.
+struct Launch<'d> {
+    start: Arc<Start>,
+    mounts: Vec<Mounted<'d>>,
+    config: fuser::Config,
 }
 
-/// What a group starts with.
-struct Place {
-    session: fuser::Session<Server>,
-    /// See [`SESSION`].
-    room: Vec<u8>,
+impl Launch<'_> {
+    fn new(groups: usize) -> Result<Self, Shortage> {
+        let mut mounts = Vec::new();
+        reserve(&mut mounts, groups, "the start")?;
+        let mut config = fuser::Config::default();
+        config.n_threads = Some(1);
+        config.mount_options = vec![
+            MountOption::FSName("astrafs".into()),
+            MountOption::DefaultPermissions,
+            MountOption::NoDev,
+            MountOption::NoSuid,
+            MountOption::NoExec,
+            MountOption::NoAtime,
+            MountOption::RW,
+        ];
+        Ok(Self {
+            start: Arc::new(Start::new(groups)?),
+            mounts,
+            config,
+        })
+    }
+}
+
+fn no_memory(shortage: Shortage) -> io::Error {
+    let text = format!("not enough memory for the mount: {shortage}");
+    io::Error::new(io::ErrorKind::OutOfMemory, text)
+}
+
+/// How the thread that serves a group has ended.
+enum End {
+    /// The start was over before its turn.
+    NotRun,
+    /// The session ended before the mount was admitted. Nothing has run.
+    Early(io::Result<()>),
+    Served(io::Result<()>),
+}
+
+type Root<'scope> = ScopedJoinHandle<'scope, End>;
+
+/// Why the start has failed.
+enum Trouble {
+    Error(io::Error),
+    /// The session of this group.
+    Session(usize, Session),
+}
+
+impl From<io::Error> for Trouble {
+    fn from(error: io::Error) -> Self {
+        Self::Error(error)
+    }
 }
 
 /// Start all groups, or none, and serve them until all are unmounted.
 ///
-/// The order is: every thread of every group, each waiting at the gate; every mount; the
-/// gate. Nobody but the caller runs before the gate opens, and after a failure the
-/// threads end first and the mounts go last. The one step that comes later is a thread
-/// and a buffer that the FUSE library makes for itself in [`fuser::Session::run`], without
-/// a sign when it has them. The mount holds the same amount for it until then.
-fn serve(ready: Vec<Ready<'_>>, dirs: &[PathBuf], limits: &MountLimits) -> io::Result<()> {
-    let mut groups = Vec::with_capacity(ready.len());
-    let mut crews = Vec::with_capacity(ready.len());
-    let mut rooms = Vec::with_capacity(ready.len());
-    for ready in ready {
-        let (send, receive) = mpsc::sync_channel(0);
-        let asked = Arc::default();
-        let server = Server::new(send, ready.engine.removed.clone(), Arc::clone(&asked));
-        groups.push(Group {
-            engine: ready.engine,
-            jobs: Mutex::new(receive),
-            asked,
-            place: Mutex::new(None),
-        });
-        crews.push((server, ready.readers));
-        rooms.push(ready.room);
-    }
-    let gate = Gate::new();
-    let unmounters = Mutex::new(Vec::with_capacity(groups.len()));
-    let (groups, unmounters) = (&groups[..], &unmounters);
-    let failures = thread::scope(|scope| {
-        let mut starter = Starter::new(scope, &gate);
-        let mut servers = Vec::with_capacity(groups.len());
-        let mut roots = Vec::with_capacity(groups.len());
-        for (group, (server, readers)) in groups.iter().zip(crews) {
-            let (engine, id) = (&group.engine, group.engine.group);
-            let mut workers = Vec::with_capacity(1 + readers.len());
-            workers.push(starter.spawn("keep", id, || engine.keep())?);
-            for memory in readers {
-                let reader = engine.reader(memory);
-                workers.push(starter.spawn("work", id, || work(engine, reader, &group.jobs))?);
-            }
-            let holder = starter.spawn("hold", id, task)?;
-            let root = move || {
-                let served = run(group, workers, holder, unmounters, limits);
-                served.map_err(|e| format!("group {id}: {e}"))
-            };
-            roots.push(starter.spawn("root", id, root)?);
-            servers.push(server);
-        }
-        mount_all(groups, servers, dirs, rooms, unmounters)?;
-        starter.open();
+/// The order is: every thread of every group; every mount; the sessions, one after the
+/// other; the admission. See [`super::start`]. The mount holds the memory of a session and
+/// the place of its thread until right before the FUSE library asks for them.
+fn serve(
+    groups: &[Ready<'_>],
+    dirs: &[PathBuf],
+    launch: Launch<'_>,
+    limits: &MountLimits,
+) -> io::Result<()> {
+    let Launch {
+        start,
+        mounts,
+        config,
+    } = launch;
+    let start = &start;
+    let served = thread::scope(|scope| {
+        let mut starter = Starter::new(scope, start, mounts);
+        let mut roots = Vec::new();
+        reserve(&mut roots, groups.len(), "the start").map_err(no_memory)?;
+        let begun = begin(
+            groups,
+            dirs,
+            start,
+            config,
+            limits,
+            &mut starter,
+            &mut roots,
+        );
+        // After the admission this does nothing. Otherwise it is the end of every thread
+        // and of every mount.
+        drop(starter);
         // A group that is unmounted leaves the others usable.
         let ends = roots.into_iter().map(ScopedJoinHandle::join);
-        let failures = ends.filter_map(|end| match end {
-            Ok(end) => end.and_then(Result::err),
-            Err(_) => Some("a group's thread panicked".into()),
-        });
-        Ok(failures.collect::<Vec<_>>())
+        match begun {
+            Ok(()) => Ok(failures(groups, ends)),
+            Err(Trouble::Error(error)) => Err(error),
+            Err(Trouble::Session(at, state)) => {
+                let end = ends.map(Result::ok).nth(at).flatten();
+                Err(session_error(&groups[at], &dirs[at], state, end))
+            }
+        }
     });
-    let failures = failures.map_err(|e: io::Error| {
-        let text = format!("{e}. All groups have recovered, and none is mounted");
-        io::Error::new(e.kind(), text)
-    })?;
-    if failures.is_empty() {
-        Ok(())
-    } else {
-        Err(io::Error::other(failures.join("\n")))
+    match served {
+        Ok(failures) if failures.is_empty() => Ok(()),
+        Ok(failures) => Err(io::Error::other(failures.join("\n"))),
+        Err(error) => {
+            // The connections of the groups whose turn never came.
+            for group in groups {
+                drop(lock(&group.session).take());
+            }
+            let left: String = groups
+                .iter()
+                .zip(dirs)
+                .map(|(group, dir)| left_at(dir).advice(group.engine.group, dir))
+                .collect();
+            let mut text = format!("{error}. All groups have recovered, and none is mounted");
+            if !left.is_empty() {
+                text = format!("{error}. All groups have recovered, and none is served.{left}");
+            }
+            Err(io::Error::new(error.kind(), text))
+        }
     }
 }
 
+/// The errors of groups that have been served.
+fn failures(groups: &[Ready<'_>], ends: impl Iterator<Item = thread::Result<End>>) -> Vec<String> {
+    let each = groups.iter().zip(ends).filter_map(|(group, end)| {
+        let error = match end {
+            Ok(End::Served(result) | End::Early(result)) => result.err()?,
+            Ok(End::NotRun) => io::Error::other("the group was not served"),
+            Err(_) => io::Error::other("the thread of the group panicked"),
+        };
+        Some(format!("group {}: {error}", group.engine.group))
+    });
+    each.collect()
+}
+
+/// The error of a start that ended at the session of one group.
+fn session_error(group: &Ready<'_>, dir: &Path, state: Session, end: Option<End>) -> io::Error {
+    let id = group.engine.group;
+    match end {
+        Some(End::Early(Err(e))) => {
+            let text = format!("group {id}: the FUSE session ended during the start: {e}");
+            io::Error::new(e.kind(), text)
+        }
+        Some(_) if state == Session::Unseen => io::Error::other(format!(
+            "group {id}: {} does not lead to the new mount",
+            dir.display()
+        )),
+        Some(_) => io::Error::other(format!(
+            "group {id}: its FUSE connection ended during the start"
+        )),
+        None => io::Error::other(format!("group {id}: its thread panicked during the start")),
+    }
+}
+
+/// Everything up to the admission.
+fn begin<'scope, 'env, 'a: 'env>(
+    groups: &'env [Ready<'a>],
+    dirs: &'env [PathBuf],
+    start: &'env Arc<Start>,
+    config: fuser::Config,
+    limits: &'env MountLimits,
+    starter: &mut Starter<'scope, 'env>,
+    roots: &mut Vec<Root<'scope>>,
+) -> Result<(), Trouble> {
+    for (at, (group, dir)) in groups.iter().zip(dirs).enumerate() {
+        let (engine, id) = (&group.engine, group.engine.group);
+        let mut workers = Vec::new();
+        reserve(&mut workers, 1 + limits.threads, "the start").map_err(no_memory)?;
+        workers.push(starter.spawn("keep", id, move || {
+            if start.turn(at) {
+                start.ask(at, dir);
+            }
+            if start.admitted() {
+                engine.keep();
+            }
+        })?);
+        while let Some(memory) = lock(&group.readers).pop() {
+            let reader = engine.reader(memory);
+            workers.push(starter.spawn("work", id, move || {
+                if start.admitted() {
+                    work(engine, reader, &group.jobs);
+                }
+            })?);
+        }
+        let holder = starter.spawn("hold", id, move || {
+            start.turn(at);
+            task()
+        })?;
+        let root = move || {
+            if start.turn(at) {
+                run(group, at, dir, start, workers, holder, limits)
+            } else {
+                End::NotRun
+            }
+        };
+        roots.push(starter.spawn("root", id, root)?);
+    }
+    mount_all(groups, dirs, start, config, &mut starter.mounts)?;
+    for at in 0..groups.len() {
+        let state = start.run_next(at);
+        if state != Session::Works {
+            return Err(Trouble::Session(at, state));
+        }
+    }
+    starter
+        .admit()
+        .map_err(|at| Trouble::Session(at, Session::Ended))
+}
+
 /// Mount every group. No request is taken yet.
-fn mount_all(
-    groups: &[Group<'_>],
-    servers: Vec<Server>,
-    dirs: &[PathBuf],
-    mut rooms: Vec<Vec<u8>>,
-    unmounters: &Mutex<Vec<fuser::SessionUnmounter>>,
+fn mount_all<'env>(
+    groups: &[Ready<'_>],
+    dirs: &'env [PathBuf],
+    start: &Arc<Start>,
+    #[cfg_attr(not(test), expect(unused_mut, reason = "the tests change it"))]
+    mut config: fuser::Config,
+    mounts: &mut Vec<Mounted<'env>>,
 ) -> io::Result<()> {
-    let mut config = fuser::Config::default();
-    config.n_threads = Some(1);
-    config.mount_options = vec![
-        MountOption::FSName("astrafs".into()),
-        MountOption::DefaultPermissions,
-        MountOption::NoDev,
-        MountOption::NoSuid,
-        MountOption::NoExec,
-        MountOption::NoAtime,
-        MountOption::RW,
-    ];
     // The library also takes a buffer for the first exchange with the kernel, and gives it
     // back. The last room makes way for it each time and has to come back before the next
     // group, because the allocator may have split what was free.
-    let mut room = rooms.pop();
-    let mut sessions = Vec::with_capacity(groups.len());
-    for ((group, server), dir) in groups.iter().zip(servers).zip(dirs) {
+    let Some(last) = groups.last() else {
+        return Ok(());
+    };
+    for (at, (group, dir)) in groups.iter().zip(dirs).enumerate() {
         let id = group.engine.group;
+        let failed = |e: io::Error| io::Error::new(e.kind(), format!("group {id}: {e}"));
         #[cfg(test)]
         {
             // Without a thread the library refuses to run.
             let runs = super::starts::step("run", id).is_ok();
             config.n_threads = Some(usize::from(runs));
-            super::starts::step("mount", id)
-                .map_err(|e| io::Error::new(e.kind(), format!("group {id}: {e}")))?;
+            super::starts::step("mount", id).map_err(failed)?;
         }
-        drop(room.take());
-        let session = fuser::Session::new(server, dir, &config);
-        let session = session.map_err(|e| io::Error::new(e.kind(), format!("group {id}: {e}")))?;
-        sessions.push(session);
-        let mut again = Vec::new();
-        reserve(&mut again, SESSION, "a FUSE session").map_err(|e| {
-            let text = format!("not enough memory for the mount: {e}");
-            io::Error::new(io::ErrorKind::OutOfMemory, text)
-        })?;
-        room = Some(again);
-    }
-    rooms.extend(room);
-    for ((group, mut session), room) in groups.iter().zip(sessions).zip(rooms) {
-        lock(unmounters).push(session.unmount_callable());
-        *lock(&group.place) = Some(Place { session, room });
+        let Some(send) = lock(&group.send).take() else {
+            return Err(io::Error::other("a group is mounted twice"));
+        };
+        let removed = Arc::clone(&group.engine.removed);
+        let server = Server::new(send, removed, Arc::clone(start), at);
+        drop(std::mem::take(&mut *lock(&last.room)));
+        let mut session = fuser::Session::new(server, dir, &config).map_err(failed)?;
+        mounts.push(Mounted {
+            group: id,
+            dir,
+            unmounter: session.unmount_callable(),
+        });
+        *lock(&group.session) = Some(session);
+        reserve(&mut lock(&last.room), SESSION, "a FUSE session").map_err(no_memory)?;
     }
     Ok(())
 }
@@ -404,40 +546,36 @@ impl Drop for Stop<'_, '_> {
 
 /// Serve one group until it is unmounted, then bring everything home.
 fn run(
-    group: &Group<'_>,
-    workers: Vec<ScopedJoinHandle<'_, Option<()>>>,
-    holder: ScopedJoinHandle<'_, Option<Option<PathBuf>>>,
-    unmounters: &Mutex<Vec<fuser::SessionUnmounter>>,
+    group: &Ready<'_>,
+    at: usize,
+    dir: &Path,
+    start: &Start,
+    workers: Vec<ScopedJoinHandle<'_, ()>>,
+    holder: ScopedJoinHandle<'_, Option<PathBuf>>,
     limits: &MountLimits,
-) -> io::Result<()> {
+) -> End {
     let engine = &group.engine;
+    let ending = Ending(start, at);
     let stop = Stop(engine);
-    let Some(Place { session, room }) = lock(&group.place).take() else {
-        return Err(io::Error::other("the group is not mounted"));
+    let Some(session) = lock(&group.session).take() else {
+        return End::Early(Err(io::Error::other("the group is not mounted")));
     };
     // The library takes their place at once.
-    gone(holder.join().ok().flatten().flatten());
-    drop(room);
-    let mut served = session.run();
-    if let Err(error) = &served
-        && !group.asked.load(Ordering::Relaxed)
-    {
-        // It never ran. The mount starts with all groups or not at all.
-        let text = format!(
-            "the FUSE library did not start: {error}. All groups have recovered, and all are \
-             unmounted"
-        );
-        served = Err(io::Error::new(error.kind(), text));
-        for unmounter in &mut *lock(unmounters) {
-            if let Err(error) = unmounter.unmount() {
-                eprintln!("astrafs: a mount stays until it is unmounted by hand: {error}");
-            }
-        }
-    }
+    gone(holder.join().ok().flatten());
+    drop(std::mem::take(&mut *lock(&group.room)));
+    #[cfg(test)]
+    let served = super::starts::session(start, engine.group, session);
+    #[cfg(not(test))]
+    let served = session.run();
+    let admitted = ending.now();
     drop(stop);
     let mut panicked = false;
     for worker in workers {
         panicked |= worker.join().is_err();
+    }
+    if !admitted {
+        // Nothing has run, so there is nothing to bring home.
+        return End::Early(served);
     }
     // Also after an error of the session: the kernel has no more requests.
     let done = engine.checkpoint();
@@ -446,9 +584,17 @@ fn run(
     }
     let stopped = "backing I/O failed or metadata is damaged, and later changes were refused. \
                    Inspect a copy with `astrafs check` before the next mount";
-    if panicked {
-        return Err(io::Error::other("a worker thread panicked"));
-    }
-    done.map_err(|_| io::Error::other(stopped))?;
-    served
+    End::Served(if panicked {
+        Err(io::Error::other("a worker thread panicked"))
+    } else if done.is_err() {
+        Err(io::Error::other(stopped))
+    } else {
+        served.map_err(|e| {
+            // The library has unmounted it, or has tried.
+            let left = left_at(dir).advice(engine.group, dir);
+            let text =
+                format!("the FUSE session failed: {e}. Every completed change is durable.{left}");
+            io::Error::new(e.kind(), text)
+        })
+    })
 }

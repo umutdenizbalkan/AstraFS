@@ -6,12 +6,16 @@
 //! them, and look around at that moment. Every wait has an end.
 
 use super::{
-    MountLimits, mount,
+    MountLimits,
+    memory::GROWTH,
+    mount,
+    server::Server,
     shortages::{self, LIMITS, live, pending},
-    start::{Gate, Starter},
+    start::{Ending, Left, Session, Start, Starter, left},
     tests::one_mount_at_a_time,
 };
 use astrafs_core::format2::mkfs::Integrity;
+use nix::errno::Errno;
 use std::{
     cell::RefCell,
     collections::BTreeSet,
@@ -37,8 +41,35 @@ std::thread_local! {
     static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
 }
 
+/// The same for the threads of the mount, by the role: `session` right before the FUSE
+/// library takes over, and `ended` after it, where an error takes the place of the result.
+pub(super) type Shared = Arc<dyn Fn(&Start, &str, u32) -> io::Result<()> + Send + Sync>;
+
+std::thread_local! {
+    static SHARED: RefCell<Option<Shared>> = const { RefCell::new(None) };
+}
+
+pub(super) fn shared() -> Option<Shared> {
+    SHARED.take()
+}
+
+/// Run a session with the hooks around it.
+pub(super) fn session(start: &Start, id: u32, session: fuser::Session<Server>) -> io::Result<()> {
+    let hook = |role| {
+        start
+            .hook
+            .as_ref()
+            .map_or(Ok(()), |hook| hook(start, role, id))
+    };
+    hook("session")?;
+    let served = session.run();
+    hook("ended")?;
+    served
+}
+
 /// Called before each step of a start: `keep`, `work`, `hold` and `root` for the threads of
-/// a group, `mount` for its mount, and `run` for the thread that the FUSE library makes.
+/// a group, `mount` for its mount, `run` for the thread that the FUSE library makes, and
+/// `unmount` after a failure.
 pub(super) fn step(role: &str, group: u32) -> io::Result<()> {
     HOOK.with_borrow_mut(|hook| match hook {
         Some(hook) => hook(role, group),
@@ -154,12 +185,45 @@ impl Volume {
         threads: usize,
         hook: impl FnMut(&str, u32) -> io::Result<()> + Send + 'static,
     ) -> JoinHandle<io::Result<()>> {
+        self.start_with(threads, hook, Arc::new(|_, _, _| Ok(())))
+    }
+
+    fn start_with(
+        &self,
+        threads: usize,
+        hook: impl FnMut(&str, u32) -> io::Result<()> + Send + 'static,
+        shared: Shared,
+    ) -> JoinHandle<io::Result<()>> {
         let (image, roots) = (self.image.clone(), self.roots.clone());
         let limits = MountLimits { threads, ..LIMITS };
         thread::spawn(move || {
             HOOK.set(Some(Box::new(hook)));
+            SHARED.set(Some(shared));
             let pairs: Vec<_> = (1..).map(Some).zip(roots.iter().map(|r| &**r)).collect();
             mount(&image, &pairs, &limits)
+        })
+    }
+
+    /// Refuse the request for memory after `refused` others, if any, and give all of them
+    /// to `then` when the mount is over.
+    fn start_asking(
+        &self,
+        threads: usize,
+        refused: Option<usize>,
+        then: impl FnOnce(Vec<(&'static str, u64)>) + Send + 'static,
+    ) -> JoinHandle<io::Result<()>> {
+        let (image, roots) = (self.image.clone(), self.roots.clone());
+        let limits = MountLimits { threads, ..LIMITS };
+        thread::spawn(move || {
+            let pairs: Vec<_> = (1..).map(Some).zip(roots.iter().map(|r| &**r)).collect();
+            shortages::asked();
+            if let Some(skip) = refused {
+                shortages::refuse(skip);
+            }
+            let result = mount(&image, &pairs, &limits);
+            assert!(!shortages::still_waiting(), "the request never came");
+            then(shortages::asked());
+            result
         })
     }
 
@@ -283,35 +347,33 @@ fn every_step(groups: u32, threads: usize) {
         assert_eq!(mounts(volume.dir.path()), 0, "{step}");
         let after = fs::read(&volume.image).unwrap();
         assert_eq!(live(&volume.image), vec![0; groups as usize], "{step}");
-        if *role == "run" {
-            // The library fails after the start. The others had begun, and are gone too.
-            let start = format!("group {id}: the FUSE library did not start: ");
-            assert!(error.starts_with(&start), "{error}");
-            assert!(
-                error.ends_with("All groups have recovered, and all are unmounted"),
-                "{error}"
-            );
-        } else {
-            let what = if *role == "mount" {
-                String::new()
-            } else {
-                "no thread for the mount: ".into()
-            };
-            assert_eq!(
-                error,
-                format!(
-                    "group {id}: {what}{}. All groups have recovered, and none is mounted",
-                    no_thread()
-                )
-            );
-            // No reclamation and no checkpoint: exactly what the recovery left.
-            assert!(after == volume.recovered, "{step}");
-            let taken = taken.lock().unwrap();
-            let expected = all[..=at]
-                .iter()
-                .map(|(role, id)| ((*role).to_owned(), *id));
-            assert!(taken.iter().cloned().eq(expected), "{taken:?}");
-        }
+        let what = match *role {
+            // The library fails, and that is after every mount.
+            "run" => "the FUSE session ended during the start: n_threads".into(),
+            "mount" => no_thread().to_string(),
+            _ => format!("no thread for the mount: {}", no_thread()),
+        };
+        assert_eq!(
+            error,
+            format!("group {id}: {what}. All groups have recovered, and none is mounted")
+        );
+        // No reclamation and no checkpoint: exactly what the recovery left.
+        assert!(after == volume.recovered, "{step}");
+        let taken = taken.lock().unwrap();
+        // After a failure of the library the other mounts still come.
+        let count = if *role == "run" { all.len() } else { at + 1 };
+        let expected = all[..count]
+            .iter()
+            .map(|(role, id)| ((*role).to_owned(), *id));
+        let unmounts = taken.iter().skip(count).map(|(role, _)| role.as_str());
+        assert!(taken.iter().take(count).cloned().eq(expected), "{taken:?}");
+        let mounted = match *role {
+            "run" => groups,
+            "mount" => id - 1,
+            _ => 0,
+        };
+        assert!(unmounts.eq(vec!["unmount"; mounted as usize]), "{taken:?}");
+        drop(taken);
         if *role == "mount" && *id > 1 {
             // The kernel ends the request with the mount.
             let answer = asked.recv_timeout(LIMIT).unwrap();
@@ -374,47 +436,525 @@ fn an_early_request_waits_for_the_start() {
     finish(server).unwrap();
 }
 
-/// The gate alone, without a mount: also a panic between two threads ends the wait.
+/// How a session of the library fails, and when.
+#[derive(Debug, Clone, Copy)]
+enum Fault {
+    /// That of group 3 ends with an error before it takes a request.
+    Library,
+    /// The kernel ends the connection of group 3 before that.
+    Aborted,
+    /// That of group 1 worked, and ends with an error before the last one works.
+    Late,
+}
+
+/// The image as it is now. The mount keeps its lock, so this looks at a copy.
+fn look<R>(volume: &Volume, then: impl FnOnce(&Path) -> R) -> R {
+    let copy = volume.dir.path().join("copy");
+    fs::copy(&volume.image, &copy).unwrap();
+    let found = then(&copy);
+    fs::remove_file(&copy).unwrap();
+    found
+}
+
+/// The first groups work and have requests and orphans that wait, and the last one is late.
+/// Nothing runs until it works too. If it fails instead, the requests end with an error,
+/// nothing has run at all, and the next mount has everything.
 #[test]
-fn a_gate_never_keeps_a_thread() {
+#[ignore = "requires FUSE"]
+fn a_late_session_holds_all_work_back() {
+    let _alone = one_mount_at_a_time();
+    let _alarm = Alarm::new();
+    let volume = Volume::new(3);
+    let control = Arc::new(Connections::new());
+    let cases = [
+        None,
+        Some(Fault::Library),
+        Some(Fault::Aborted),
+        Some(Fault::Late),
+    ];
+    for fault in cases {
+        fs::write(&volume.image, &volume.killed).unwrap();
+        // The session of the last group stops here until the test has looked around.
+        let (held, is_held) = mpsc::channel();
+        let (go, wait) = mpsc::channel::<()>();
+        let wait = Mutex::new(wait);
+        let (roots, control) = (volume.roots.clone(), Arc::clone(&control));
+        let shared: Shared = Arc::new(move |start, role, id| {
+            match (role, id, fault) {
+                ("session", 3, _) => {
+                    held.send(()).unwrap();
+                    wait.lock().unwrap().recv_timeout(LIMIT).unwrap();
+                    match fault {
+                        Some(Fault::Library) => return Err(no_thread()),
+                        Some(Fault::Aborted) => control.abort(&roots[2]),
+                        Some(Fault::Late) => {
+                            control.abort(&roots[0]);
+                            until("group 1", || start.state(0) == Session::Ended);
+                        }
+                        None => {}
+                    }
+                }
+                ("ended", 1, Some(Fault::Late)) => return Err(no_thread()),
+                _ => {}
+            }
+            Ok(())
+        });
+        let server = volume.start_with(2, |_, _| Ok(()), shared);
+        is_held.recv_timeout(LIMIT).unwrap();
+        // The other groups have a session that works. An application comes now: it reads, it
+        // makes a directory, and it wants to know the space, like the mount itself. A group
+        // whose connection is to end has no request, because one that waits holds its loop.
+        let (send, answers) = mpsc::channel();
+        let ask = |what: fn(&Path) -> io::Result<()>, root: &Path| {
+            let (send, root) = (send.clone(), root.to_path_buf());
+            thread::spawn(move || send.send(what(&root)).unwrap());
+        };
+        let asked = match fault {
+            Some(Fault::Late) => &volume.roots[1..],
+            _ => &volume.roots[..],
+        };
+        for root in asked {
+            ask(|root| fs::create_dir(root.join("early")), root);
+            ask(|root| fs::read_dir(root).map(drop), root);
+            ask(|root| Ok(nix::sys::statfs::statfs(root).map(drop)?), root);
+        }
+        // Long enough for all of it and for reclamation, if anything let them.
+        let early = answers.recv_timeout(Duration::from_millis(300));
+        assert!(early.is_err(), "{fault:?}: {early:?}");
+        assert!(fs::read(&volume.image).unwrap() == volume.recovered);
+        go.send(()).unwrap();
+        let answers: Vec<_> = (0..3 * asked.len())
+            .map(|_| answers.recv_timeout(LIMIT).unwrap())
+            .collect();
+        if let Some(fault) = fault {
+            let error = format!("the FUSE session ended during the start: {}", no_thread());
+            let gone = "its FUSE connection ended during the start";
+            let (id, what, dead) = match fault {
+                Fault::Library => (3, &error[..], false),
+                Fault::Aborted => (3, gone, true),
+                Fault::Late => (1, &error[..], true),
+            };
+            let root = &volume.roots[id - 1];
+            let end = if dead {
+                format!(
+                    "none is served. A dead mount of group {id} is left. Remove it with \
+                     `fusermount3 -u {}`.",
+                    root.display()
+                )
+            } else {
+                "none is mounted".into()
+            };
+            assert_eq!(
+                finish(server).unwrap_err().to_string(),
+                format!("group {id}: {what}. All groups have recovered, and {end}")
+            );
+            // Every request that had come to a mount has failed.
+            assert!(answers.iter().all(Result::is_err), "{answers:?}");
+            println!("HELD,{fault:?},{} early requests failed", answers.len());
+            assert_eq!(mounts(volume.dir.path()), usize::from(dead));
+            if dead {
+                unmount(root);
+            }
+            assert!(fs::read(&volume.image).unwrap() == volume.recovered);
+            sound(&volume, 2);
+        } else {
+            assert!(answers.iter().all(Result::is_ok), "{answers:?}");
+            // Reclamation runs in every group, without another request.
+            until("the reclamation", || {
+                look(&volume, |copy| live(copy).iter().all(|n| *n >= 2))
+            });
+            for root in &volume.roots {
+                assert!(root.join("early").is_dir());
+                fs::remove_dir(root.join("early")).unwrap();
+                unmount(root);
+            }
+            finish(server).unwrap();
+            assert_eq!(live(&volume.image), [0; 3]);
+        }
+    }
+}
+
+/// After the admission a session that fails ends only its own group, whether or not an
+/// application has ever used it. What the group has acknowledged is there after that and
+/// after the next recovery.
+#[test]
+#[ignore = "requires FUSE"]
+fn a_later_failure_is_one_of_its_group_only() {
+    let _alone = one_mount_at_a_time();
+    let _alarm = Alarm::new();
+    let volume = Volume::new(3);
+    let device = volume.dir.path().metadata().unwrap().dev();
+    for used in [false, true] {
+        fs::write(&volume.image, &volume.killed).unwrap();
+        let shared: Shared = Arc::new(|_, role, id| match (role, id) {
+            ("ended", 2) => Err(io::Error::from_raw_os_error(nix::libc::EIO)),
+            _ => Ok(()),
+        });
+        let server = volume.start_with(2, |_, _| Ok(()), shared);
+        until("the mounts", || mounts(volume.dir.path()) == 3);
+        // Group 2 gets no request at all unless it is its turn.
+        let [first, second, third] = &volume.roots[..] else {
+            panic!("three groups")
+        };
+        until("the others", || {
+            mounted(first, device) && mounted(third, device)
+        });
+        fs::write(first.join("one"), b"one").unwrap();
+        if used {
+            fs::write(second.join("kept"), b"kept").unwrap();
+        }
+        // The kernel lets the session go, and the hook makes an error of it.
+        unmount(second);
+        until("the end of group 2", || {
+            look(&volume, |copy| live(copy)[1] == 0)
+        });
+        for (id, root) in [(1, first), (3, third)] {
+            fs::write(root.join("more"), b"more").unwrap();
+            assert_eq!(fs::read(root.join("more")).unwrap(), b"more");
+            fs::remove_file(root.join("more")).unwrap();
+            assert_eq!(fs::read(root.join("f0")).unwrap(), [id; 100]);
+        }
+        assert_eq!(mounts(volume.dir.path()), 2);
+        assert!(!server.is_finished());
+        fs::remove_file(first.join("one")).unwrap();
+        unmount(first);
+        unmount(third);
+        assert_eq!(
+            finish(server).unwrap_err().to_string(),
+            format!(
+                "group 2: the FUSE session failed: {}. Every completed change is durable.",
+                io::Error::from_raw_os_error(nix::libc::EIO)
+            )
+        );
+        assert_eq!(live(&volume.image), [0; 3]);
+        // From the bytes alone, on a mount of its own.
+        let server = volume.start(2, |_, _| Ok(()));
+        until("the mounts", || {
+            volume.roots.iter().all(|root| mounted(root, device))
+        });
+        if used {
+            assert_eq!(fs::read(second.join("kept")).unwrap(), b"kept");
+            fs::remove_file(second.join("kept")).unwrap();
+        }
+        volume.check_all();
+        volume.roots.iter().for_each(|root| unmount(root));
+        finish(server).unwrap();
+    }
+}
+
+/// Requests of a start for memory, from the options to the last session. Each refusal ends
+/// the mount with the state of the groups in its error, and the same mount works after it.
+#[test]
+#[ignore = "requires FUSE"]
+fn every_request_for_memory_of_a_start_can_be_refused() {
+    let _alone = one_mount_at_a_time();
+    let _alarm = Alarm::new();
+    let volume = Volume::new(3);
+    fs::write(&volume.image, &volume.killed).unwrap();
+    let begin = |refused: Option<usize>| {
+        let (send, asked) = mpsc::channel();
+        let server = volume.start_asking(2, refused, move |all| {
+            let _ = send.send(all);
+        });
+        (server, asked)
+    };
+    let (server, asked) = begin(None);
+    let device = volume.dir.path().metadata().unwrap().dev();
+    until("the mounts", || {
+        volume.roots.iter().all(|root| mounted(root, device))
+    });
+    volume.roots.iter().for_each(|root| unmount(root));
+    finish(server).unwrap();
+    let asked = asked.recv_timeout(LIMIT).unwrap();
+    let growth = asked.iter().filter(|(w, _)| *w == GROWTH).count();
+    let last = asked.iter().rposition(|(w, _)| *w == GROWTH).unwrap();
+    let after: Vec<_> = asked[last + 1..].iter().map(|(what, _)| *what).collect();
+    // One list of the serving threads, one of the threads of each group, and the place of a
+    // session again after each mount.
+    let mut expected = vec!["the start"; 1 + 3];
+    expected.extend(["a FUSE session"; 3]);
+    assert_eq!(after, expected);
+    let first = asked.iter().position(|(w, _)| *w == GROWTH).unwrap();
+    println!(
+        "ASKED,{} before the first recovery,{growth} steps of scans,{} after the last one: {:?}",
+        first,
+        after.len(),
+        &asked[last + 1..]
+    );
+
+    // The middle part has its own test without FUSE. Here come both ends of the list: what
+    // `mount` itself asks for, one request of each kind, and all after the recoveries.
+    let mut kinds = BTreeSet::new();
+    let picked = (0..asked.len()).filter(|at| *at > last || kinds.insert(asked[*at].0));
+    let mut ends = [0; 3];
+    for at in picked.collect::<Vec<_>>() {
+        fs::write(&volume.image, &volume.killed).unwrap();
+        let (server, _) = begin(Some(at));
+        let error = finish(server).unwrap_err();
+        let (what, bytes) = asked[at];
+        let text = error.to_string();
+        assert_eq!(error.kind(), io::ErrorKind::OutOfMemory, "{text}");
+        assert_eq!(mounts(volume.dir.path()), 0, "{what}");
+        let image = fs::read(&volume.image).unwrap();
+        if at < first {
+            let start = format!(
+                "not enough memory for the mount: {bytes} bytes for {what}. Nothing was written."
+            );
+            assert!(text.starts_with(&start), "{text}");
+            assert!(image == volume.killed, "{what}");
+            ends[0] += 1;
+        } else if at <= last {
+            assert!(text.starts_with("group 1: not enough memory"), "{text}");
+            assert!(image == volume.killed, "{what}");
+            ends[1] += 1;
+        } else {
+            assert_eq!(
+                text,
+                format!(
+                    "not enough memory for the mount: {bytes} bytes for {what}. All groups have \
+                     recovered, and none is mounted"
+                )
+            );
+            assert!(image == volume.recovered, "{what}");
+            ends[2] += 1;
+        }
+        fs::write(&volume.image, &volume.killed).unwrap();
+        sound(&volume, 2);
+    }
+    println!("REFUSED IN A START,before, during and after the recoveries: {ends:?}");
+    assert_eq!(ends[2], after.len());
+}
+
+/// An unmount that fails after a failed start is reported, and so is a mount that stays.
+#[test]
+#[ignore = "requires FUSE"]
+fn a_failed_cleanup_is_said() {
+    let _alone = one_mount_at_a_time();
+    let _alarm = Alarm::new();
+    let volume = Volume::new(3);
+    // The unmount of group 2 fails once. Then the end of its session removes it, so the
+    // message has to say that nothing is mounted.
+    let server = volume.start(1, |role, id| match (role, id) {
+        ("mount", 3) | ("unmount", 2) => Err(no_thread()),
+        _ => Ok(()),
+    });
+    let error = finish(server).unwrap_err().to_string();
+    assert!(error.ends_with("All groups have recovered, and none is mounted"));
+    assert_eq!(mounts(volume.dir.path()), 0);
+
+    // Each answer of the kernel to a look at the directory.
+    let dir = Path::new("/a dir");
+    let said = |seen| left(seen).advice(7, dir);
+    assert_eq!(left(Ok(())), Left::Nothing);
+    assert_eq!(said(Ok(())), "");
+    for errno in [Errno::ENOTCONN, Errno::ECONNABORTED] {
+        assert_eq!(left(Err(errno)), Left::Dead);
+        assert_eq!(
+            said(Err(errno)),
+            " A dead mount of group 7 is left. Remove it with `fusermount3 -u /a dir`."
+        );
+    }
+    for errno in [Errno::EACCES, Errno::ENOENT, Errno::EIO] {
+        assert_eq!(left(Err(errno)), Left::Unknown);
+        assert!(said(Err(errno)).starts_with(" Group 7 may still have a dead mount."));
+    }
+
+    // A real one: the kernel ends the connection of group 1 while group 3 starts. Its
+    // directory still belongs to a mount then, and the library leaves it there.
+    let control = Connections::new();
+    let (root, control) = (volume.roots[0].clone(), Arc::new(control));
+    let abort = Arc::clone(&control);
+    let shared: Shared = Arc::new(move |start, role, id| {
+        if (role, id) == ("session", 3) {
+            abort.abort(&root);
+            until("group 1", || start.state(0) == Session::Ended);
+        }
+        Ok(())
+    });
+    fs::write(&volume.image, &volume.killed).unwrap();
+    let server = volume.start_with(1, |_, _| Ok(()), shared);
+    let error = finish(server).unwrap_err().to_string();
+    let first = volume.roots[0].display();
+    assert_eq!(
+        error,
+        format!(
+            "group 1: its FUSE connection ended during the start. All groups have recovered, and \
+             none is served. A dead mount of group 1 is left. Remove it with `fusermount3 -u \
+             {first}`."
+        )
+    );
+    assert_eq!(mounts(volume.dir.path()), 1);
+    assert!(fs::read(&volume.image).unwrap() == volume.recovered);
+    // The advice is right.
+    unmount(&volume.roots[0]);
+    sound(&volume, 1);
+}
+
+/// Somebody mounts another file system over the new mount of group 1 before its session
+/// runs. The question of the mount ends there, and the session never sees it. No group is
+/// admitted, and the command says what to do.
+#[test]
+#[ignore = "requires FUSE"]
+fn something_else_at_a_mountpoint_cancels_the_start() {
+    let _one = one_mount_at_a_time();
+    let volume = Volume::new(3);
+    let root = volume.roots[0].clone();
+    let (last, is_last) = mpsc::channel();
+    fs::write(&volume.image, &volume.killed).unwrap();
+    let server = volume.start(1, move |role, id| {
+        if (role, id) == ("unmount", 3) {
+            last.send(()).unwrap();
+        }
+        if (role, id) == ("mount", 3) {
+            let mut cover = Command::new("mount");
+            let cover = cover.args(["-t", "tmpfs", "none"]).arg(&root).status();
+            assert!(cover.unwrap().success());
+        }
+        Ok(())
+    });
+    // The cover went first, and the mount below is still served: it refuses everything.
+    is_last.recv_timeout(LIMIT).unwrap();
+    until("the cover to go", || mounts(volume.dir.path()) == 1);
+    assert!(!server.is_finished());
+    let seen = fs::create_dir(volume.roots[0].join("early")).unwrap_err();
+    assert_eq!(seen.raw_os_error(), Some(nix::libc::EIO));
+    unmount(&volume.roots[0]);
+    assert_eq!(
+        finish(server).unwrap_err().to_string(),
+        format!(
+            "group 1: {} does not lead to the new mount. All groups have recovered, and none is \
+             mounted",
+            volume.roots[0].display()
+        )
+    );
+    assert_eq!(mounts(volume.dir.path()), 0);
+    assert!(fs::read(&volume.image).unwrap() == volume.recovered);
+    sound(&volume, 1);
+}
+
+/// Where the kernel ends a FUSE connection on request.
+struct Connections {
+    dir: PathBuf,
+    own: Option<TempDir>,
+}
+
+impl Connections {
+    fn new() -> Self {
+        let dir = PathBuf::from("/sys/fs/fuse/connections");
+        let table = fs::read_to_string("/proc/self/mountinfo").unwrap();
+        if table.contains(" - fusectl ") {
+            return Self { dir, own: None };
+        }
+        // A container of the superuser can lack it.
+        let own = tempdir().unwrap();
+        let status = Command::new("mount")
+            .args(["-t", "fusectl", "none"])
+            .arg(own.path())
+            .status();
+        assert!(status.unwrap().success(), "no control of FUSE connections");
+        Self {
+            dir: own.path().into(),
+            own: Some(own),
+        }
+    }
+
+    fn abort(&self, root: &Path) {
+        let info = fs::read_to_string("/proc/self/mountinfo").unwrap();
+        let mut lines = info.lines().map(|l| l.split(' ').collect::<Vec<_>>());
+        let line = lines.find(|l| Path::new(l[4]) == root).unwrap();
+        let id = line[2].split(':').nth(1).unwrap();
+        fs::write(self.dir.join(id).join("abort"), b"1").unwrap();
+    }
+}
+
+impl Drop for Connections {
+    fn drop(&mut self) {
+        if let Some(own) = &self.own {
+            let _ = Command::new("umount").arg(own.path()).status();
+        }
+    }
+}
+
+/// The start alone, without a mount: every order of what the threads can do. Also a panic
+/// between two threads ends the wait.
+#[test]
+fn a_start_never_keeps_a_thread() {
     let (send, done) = mpsc::channel();
     thread::spawn(move || {
-        let gate = Gate::new();
-        let ran = Mutex::new(Vec::new());
-        let begin = |count: u32, open: bool, fail: bool| {
-            thread::scope(|scope| {
-                let mut starter = Starter::new(scope, &gate);
-                let ran = &ran;
-                let threads: Vec<_> = (0..count)
-                    .map(|i| {
-                        let run = move || ran.lock().unwrap().push(i);
-                        starter.spawn("test", i, run).unwrap()
-                    })
-                    .collect();
+        let run = |sessions: [Option<Session>; 3], fail: bool| {
+            let start = Start::new(3).unwrap();
+            let ran = Mutex::new(Vec::new());
+            let result = thread::scope(|scope| {
+                let mut starter = Starter::new(scope, &start, Vec::new());
+                let (start, ran) = (&start, &ran);
+                for (at, end) in sessions.into_iter().enumerate() {
+                    let work = move || {
+                        if start.admitted() {
+                            ran.lock().unwrap().push(at);
+                        }
+                    };
+                    starter.spawn("test", at as u32, work).unwrap();
+                    let session = move || {
+                        if !start.turn(at) {
+                            return;
+                        }
+                        let ending = Ending(start, at);
+                        match end {
+                            // It works until the start is over, one way or the other.
+                            Some(Session::Works) => {
+                                start.works(at);
+                                start.admitted();
+                            }
+                            // Something else answers for it.
+                            Some(Session::Unseen) => {
+                                start.ask(at, Path::new("/"));
+                                start.admitted();
+                            }
+                            // It works, and ends before the last one does.
+                            Some(Session::Ended) => start.works(at),
+                            _ => {}
+                        }
+                        ending.now();
+                    };
+                    starter.spawn("test", at as u32, session).unwrap();
+                }
                 assert!(ran.lock().unwrap().is_empty());
                 assert!(!fail, "between two threads");
-                if open {
-                    starter.open();
-                } else {
-                    drop(starter);
+                for (at, end) in sessions.iter().enumerate() {
+                    let state = start.run_next(at);
+                    if state != Session::Works {
+                        return Err((at, state));
+                    }
+                    if *end == Some(Session::Ended) {
+                        // Its end comes before the admission.
+                        until("an end", || start.state(at) == Session::Ended);
+                    }
                 }
-                let ends = threads.into_iter().map(|t| t.join().unwrap());
-                ends.filter(Option::is_some).count()
-            })
+                starter.admit().map_err(|at| (at, Session::Ended))
+            });
+            let mut ran = ran.into_inner().unwrap();
+            ran.sort_unstable();
+            (result, ran)
         };
-        let panicked = catch_unwind(AssertUnwindSafe(|| begin(3, true, true)));
+        let (works, unseen, ended) = (
+            Some(Session::Works),
+            Some(Session::Unseen),
+            Some(Session::Ended),
+        );
+        assert_eq!(run([works; 3], false), (Ok(()), vec![0, 1, 2]));
+        for at in 0..3 {
+            let mut all = [works; 3];
+            all[at] = unseen;
+            assert_eq!(run(all, false), (Err((at, Session::Unseen)), vec![]));
+            all[at] = None;
+            assert_eq!(run(all, false), (Err((at, Session::Ended)), vec![]));
+            all[at] = ended;
+            // The mount sees the end at once, or at the admission.
+            let (result, ran) = run(all, false);
+            assert_eq!((result, ran), (Err((at, Session::Ended)), vec![]));
+        }
+        let panicked = catch_unwind(AssertUnwindSafe(|| run([works; 3], true)));
         assert!(panicked.is_err());
-        assert_eq!(ran.lock().unwrap().len(), 0);
-        // This gate is cancelled for good, and a new one opens.
-        assert_eq!(begin(2, true, false), 0);
-        let gate = Gate::new();
-        let count = thread::scope(|scope| {
-            let mut starter = Starter::new(scope, &gate);
-            let threads = [1, 2].map(|i| starter.spawn("test", i, move || i).unwrap());
-            starter.open();
-            threads.map(|t| t.join().unwrap())
-        });
-        assert_eq!(count, [Some(1), Some(2)]);
         send.send(()).unwrap();
     });
     done.recv_timeout(LIMIT).unwrap();

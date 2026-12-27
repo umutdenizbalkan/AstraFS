@@ -7,6 +7,7 @@
 use super::{
     engine::{Engine, Reader, Result, Space},
     memory::MAX_WRITE,
+    start::Start,
 };
 use astrafs_core::BLOCK_SIZE;
 use fuser::{
@@ -52,8 +53,11 @@ pub(super) struct Server {
     send: SyncSender<Job>,
     /// See [`Engine::removed`].
     removed: Arc<AtomicUsize>,
-    /// Whether a request has come.
-    asked: Arc<AtomicBool>,
+    start: Arc<Start>,
+    /// The place of its group in the start.
+    at: usize,
+    /// Whether requests may run. Before that [`Start`] knows.
+    open: AtomicBool,
 }
 
 /// Run requests until the server is gone.
@@ -95,18 +99,38 @@ fn offset(offset: u64) -> Result<u64> {
 }
 
 impl Server {
-    pub fn new(send: SyncSender<Job>, removed: Arc<AtomicUsize>, asked: Arc<AtomicBool>) -> Self {
+    pub fn new(
+        send: SyncSender<Job>,
+        removed: Arc<AtomicUsize>,
+        start: Arc<Start>,
+        at: usize,
+    ) -> Self {
         Self {
             send,
             removed,
-            asked,
+            start,
+            at,
+            open: AtomicBool::new(false),
         }
     }
 
+    /// Hold a request that comes before the whole mount works. False if it never will.
+    fn admitted(&self) -> bool {
+        if self.open.load(Ordering::Relaxed) {
+            return true;
+        }
+        // Being here is the proof that the others wait for.
+        self.start.works(self.at);
+        let open = self.start.admitted();
+        self.open.store(open, Ordering::Relaxed);
+        open
+    }
+
     fn run(&self, job: impl FnOnce(&Engine<'_>, &mut Reader) + Send + 'static) {
-        self.asked.store(true, Ordering::Relaxed);
-        // Without a worker the reply drops, and that is `EIO`.
-        let _ = self.send.send(Box::new(job));
+        // The reply drops after a cancelled start or without a worker, and that is `EIO`.
+        if self.admitted() {
+            let _ = self.send.send(Box::new(job));
+        }
     }
 
     fn sync(&self, reply: ReplyEmpty) {
@@ -459,7 +483,12 @@ impl Filesystem for Server {
         self.close(fh, reply);
     }
 
-    fn statfs(&self, _: &Request, _: INodeNo, reply: ReplyStatfs) {
+    fn statfs(&self, request: &Request, _: INodeNo, reply: ReplyStatfs) {
+        if !self.open.load(Ordering::Relaxed) && self.start.is_asker(self.at, request.pid()) {
+            // Of the mount itself, which only wants to see that this runs.
+            self.start.works(self.at);
+            return reply.statfs(0, 0, 0, 0, 0, BLOCK_SIZE as u32, 0, 0);
+        }
         self.run(move |engine, reader| {
             let Space {
                 blocks,

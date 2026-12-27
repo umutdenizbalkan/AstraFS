@@ -10,6 +10,7 @@
 use super::{
     disk::Cache,
     engine::ReaderMemory,
+    server::Job,
     tables::{Handles, Removed},
 };
 use astrafs_core::{
@@ -29,7 +30,10 @@ use astrafs_core::{
 use std::{
     fmt, io,
     ops::{Deref, DerefMut},
-    sync::Arc,
+    sync::{
+        Arc,
+        mpsc::{Receiver, SyncSender, sync_channel},
+    },
     time::Duration,
 };
 
@@ -177,7 +181,11 @@ pub(super) struct Pool(Vec<One<Block>>);
 impl Pages for Pool {
     fn reserve(&mut self, count: usize) -> Result<(), Exhausted> {
         let more = count.saturating_sub(self.0.len());
-        self.0.try_reserve(more).map_err(|_| Exhausted)?;
+        if more > self.0.capacity() - self.0.len() {
+            // At least twice as many, so that the list is seldom copied.
+            let grown = more.max(self.0.len()).max(4);
+            reserve(&mut self.0, grown, "a list of pages").map_err(|_| Exhausted)?;
+        }
         for _ in 0..more {
             let page = One::new("a metadata page", || [0; BLOCK_SIZE]);
             self.0.push(page.map_err(|_| Exhausted)?);
@@ -344,6 +352,8 @@ pub(super) struct Parts {
     pub readers: Vec<ReaderMemory>,
     /// See [`SESSION`].
     pub room: Vec<u8>,
+    /// From the FUSE callbacks to the threads.
+    pub jobs: (SyncSender<Job>, Receiver<Job>),
 }
 
 /// The FUSE library allocates a buffer of this size for each session, and ends the process
@@ -372,6 +382,8 @@ impl GroupMemory {
                 removed: Removed::new(limits.inode_state)?,
                 readers,
                 room,
+                // A few hundred bytes that the standard library takes without a way to fail.
+                jobs: sync_channel(0),
             }),
         })
     }

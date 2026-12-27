@@ -41,6 +41,9 @@ use tempfile::tempdir;
 std::thread_local! {
     /// The request that is refused, counted from now, and every request so far.
     static REFUSE: Cell<Option<usize>> = const { Cell::new(None) };
+    /// Whether every request after that one is refused too, and how many were.
+    static STAYS: Cell<bool> = const { Cell::new(false) };
+    static COUNT: Cell<usize> = const { Cell::new(0) };
     static ASKED: RefCell<Vec<(&'static str, u64)>> = const { RefCell::new(Vec::new()) };
     static OBSERVED: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
 }
@@ -50,7 +53,10 @@ pub(super) fn refuses(what: &'static str, bytes: u64) -> bool {
     ASKED.with_borrow_mut(|all| all.push((what, bytes)));
     match REFUSE.get() {
         Some(0) => {
-            REFUSE.set(None);
+            if !STAYS.get() {
+                REFUSE.set(None);
+            }
+            COUNT.set(COUNT.get() + 1);
             true
         }
         more => {
@@ -63,6 +69,20 @@ pub(super) fn refuses(what: &'static str, bytes: u64) -> bool {
 /// Refuse the request after `skip` others.
 pub(super) fn refuse(skip: usize) {
     REFUSE.set(Some(skip));
+}
+
+/// Refuse that request and all behind it, until [`refusals`].
+pub(super) fn refuse_from(skip: usize) {
+    COUNT.set(0);
+    STAYS.set(true);
+    REFUSE.set(Some(skip));
+}
+
+/// End of the shortage of [`refuse_from`]: how many requests were refused.
+pub(super) fn refusals() -> usize {
+    STAYS.set(false);
+    REFUSE.set(None);
+    COUNT.take()
 }
 
 /// Whether a refusal still waits for its request. None waits afterwards.
@@ -114,8 +134,19 @@ pub(super) fn mounted<R>(
 /// Make a volume whose groups all have live transactions, as after a kill: from so many
 /// new files each.
 pub(super) fn pending(path: &Path, journal: u32, files: &[usize], integrity: Integrity) {
+    pending_in(path, journal, 200, files, integrity);
+}
+
+/// The same with so many blocks for each group beside its journal.
+pub(super) fn pending_in(
+    path: &Path,
+    journal: u32,
+    more: u64,
+    files: &[usize],
+    integrity: Integrity,
+) {
     let groups = files.len() as u32;
-    let blocks = 2 + u64::from(groups) * (u64::from(journal) + 200);
+    let blocks = 2 + u64::from(groups) * (u64::from(journal) + more);
     let options = Format2 {
         groups,
         journal,
