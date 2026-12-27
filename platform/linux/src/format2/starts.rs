@@ -221,6 +221,11 @@ fn mounts(dir: &Path) -> usize {
     mountpoints(dir).len()
 }
 
+/// Each in a directory of its own, so that a test can move that.
+fn root_of(dir: &Path, id: u32) -> PathBuf {
+    dir.join(format!("{id}/root"))
+}
+
 /// Unmount what a failed test has left, so that its threads can end.
 struct Volume {
     dir: TempDir,
@@ -274,12 +279,9 @@ impl Volume {
         shortages::mounted(&image, &ids, |_| ()).unwrap();
         let recovered = fs::read(&image).unwrap();
         assert!(recovered != killed);
-        let roots: Vec<_> = ids
-            .iter()
-            .map(|id| dir.path().join(format!("root{id}")))
-            .collect();
+        let roots: Vec<_> = ids.iter().map(|id| root_of(dir.path(), *id)).collect();
         for root in &roots {
-            fs::create_dir(root).unwrap();
+            fs::create_dir_all(root).unwrap();
         }
         let cuts = Cuts::new(dir.path());
         let alarm = Alarm::new(cuts.clone(), Duration::from_secs(300));
@@ -925,46 +927,72 @@ fn a_failed_cleanup_is_said() {
     sound(&volume, 1);
 }
 
-/// Somebody mounts another file system over the new mount of group 1 before its session
-/// runs. The question of the mount ends there, and the session never sees it. No group is
-/// admitted, and the command says what to do.
+/// The path of group 1 leads to something else before its session runs: its parent is
+/// moved and made again, or another file system is mounted over it. The question of the
+/// mount ends there, and the session never sees it. No group is admitted, and the command
+/// says what to do. Only the superuser can do the second.
 #[test]
 #[ignore = "requires FUSE"]
 fn something_else_at_a_mountpoint_cancels_the_start() {
     let _one = one_mount_at_a_time();
     let volume = Volume::new(3);
-    let root = volume.roots[0].clone();
-    let (last, is_last) = mpsc::channel();
-    fs::write(&volume.image, &volume.killed).unwrap();
-    let server = volume.start(1, move |role, id| {
-        if (role, id) == ("unmount", 3) {
-            last.send(()).unwrap();
+    let first = volume.roots[0].clone();
+    let parent = first.parent().unwrap().to_path_buf();
+    let moved = volume.dir.path().join("moved");
+    let superuser = nix::unistd::geteuid().is_root();
+    println!("COVERED,{superuser}");
+    for cover in [false, true] {
+        if cover && !superuser {
+            continue;
         }
-        if (role, id) == ("mount", 3) {
-            let mut cover = Command::new("mount");
-            let cover = cover.args(["-t", "tmpfs", "none"]).arg(&root).status();
-            assert!(cover.unwrap().success());
+        let (last, is_last) = mpsc::channel();
+        fs::write(&volume.image, &volume.killed).unwrap();
+        let (root, from, to) = (first.clone(), parent.clone(), moved.clone());
+        let server = volume.start(1, move |role, id| {
+            if (role, id) == ("unmount", 3) {
+                last.send(()).unwrap();
+            }
+            if (role, id) == ("mount", 3) {
+                if cover {
+                    let mut cover = Command::new("mount");
+                    let cover = cover.args(["-t", "tmpfs", "none"]).arg(&root).status();
+                    assert!(cover.unwrap().success());
+                } else {
+                    fs::rename(&from, &to).unwrap();
+                    fs::create_dir_all(&root).unwrap();
+                }
+            }
+            Ok(())
+        });
+        // The mount of group 1 is still served somewhere: it refuses everything.
+        is_last.recv_timeout(LIMIT).unwrap();
+        until("the end of the others", || mounts(volume.dir.path()) == 1);
+        assert!(!server.is_finished());
+        let now = if cover {
+            first.clone()
+        } else {
+            moved.join("root")
+        };
+        assert_eq!(mountpoints(volume.dir.path()), [now.clone()]);
+        let seen = fs::create_dir(now.join("early")).unwrap_err();
+        assert_eq!(seen.raw_os_error(), Some(nix::libc::EIO));
+        unmount(&now);
+        assert_eq!(
+            finish(server).unwrap_err().to_string(),
+            format!(
+                "group 1: {} does not lead to the new mount. All groups have recovered, and none \
+                 is mounted",
+                first.display()
+            )
+        );
+        assert_eq!(mounts(volume.dir.path()), 0);
+        assert!(fs::read(&volume.image).unwrap() == volume.recovered);
+        if !cover {
+            fs::remove_dir_all(&parent).unwrap();
+            fs::rename(&moved, &parent).unwrap();
         }
-        Ok(())
-    });
-    // The cover went first, and the mount below is still served: it refuses everything.
-    is_last.recv_timeout(LIMIT).unwrap();
-    until("the cover to go", || mounts(volume.dir.path()) == 1);
-    assert!(!server.is_finished());
-    let seen = fs::create_dir(volume.roots[0].join("early")).unwrap_err();
-    assert_eq!(seen.raw_os_error(), Some(nix::libc::EIO));
-    unmount(&volume.roots[0]);
-    assert_eq!(
-        finish(server).unwrap_err().to_string(),
-        format!(
-            "group 1: {} does not lead to the new mount. All groups have recovered, and none is \
-             mounted",
-            volume.roots[0].display()
-        )
-    );
-    assert_eq!(mounts(volume.dir.path()), 0);
-    assert!(fs::read(&volume.image).unwrap() == volume.recovered);
-    sound(&volume, 1);
+        sound(&volume, 1);
+    }
 }
 
 /// The mount cannot make the process that looks at group 2.
@@ -998,7 +1026,7 @@ const WAITS: &str = "ASTRAFS_TEST_WAITS";
 
 /// The server of the next test. It never returns.
 fn abort_with_a_request(dir: &Path, waits: bool) {
-    let roots = [1, 2, 3].map(|i| dir.join(format!("root{i}")));
+    let roots = [1, 2, 3].map(|id| root_of(dir, id));
     let pairs: Vec<_> = (1..).map(Some).zip(roots.iter().map(|r| &**r)).collect();
     let _alarm = waits.then(|| Alarm::new(Cuts::new(dir), Duration::from_secs(1)));
     let first = roots[0].clone();
