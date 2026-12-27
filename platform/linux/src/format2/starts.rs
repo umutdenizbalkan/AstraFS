@@ -201,10 +201,15 @@ impl Cuts {
 
     fn cut(&self) {
         self.remember();
-        let all = std::mem::take(&mut *self.open.lock().unwrap_or_else(|e| e.into_inner()));
-        for mut file in &all.0 {
+        for mut file in &self.forget().0 {
             let _ = file.write_all(b"1");
         }
+    }
+
+    /// The end of the result closes the files and gives up the control. The alarm has a
+    /// copy of this, and its thread may never come to that.
+    fn forget(&self) -> (Vec<fs::File>, Option<Connections>) {
+        std::mem::take(&mut *self.open.lock().unwrap_or_else(|e| e.into_inner()))
     }
 }
 
@@ -247,6 +252,7 @@ impl Drop for Volume {
             // A request that nobody will answer must not keep this process.
             self.cuts.cut();
         }
+        drop(self.cuts.forget());
         for root in &self.roots {
             let mut command = Command::new("fusermount3");
             let _ = command.args(["-u", "-z", "-q"]).arg(root).status();
@@ -973,7 +979,7 @@ fn something_else_at_a_mountpoint_cancels_the_start() {
         } else {
             moved.join("root")
         };
-        assert_eq!(mountpoints(volume.dir.path()), [now.clone()]);
+        assert!(mountpoints(volume.dir.path()).iter().eq([&now]));
         let seen = fs::create_dir(now.join("early")).unwrap_err();
         assert_eq!(seen.raw_os_error(), Some(nix::libc::EIO));
         unmount(&now);
