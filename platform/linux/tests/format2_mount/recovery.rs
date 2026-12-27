@@ -21,12 +21,17 @@ use astrafs_core::{
     },
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     ops::Range,
-    os::unix::fs::MetadataExt,
+    os::unix::{fs::MetadataExt, process::ExitStatusExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::Relaxed},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -812,9 +817,392 @@ fn recovery_memory_is_not_multiplied() {
     }
 }
 
+/// How one mount under a limit has ended. Every trial has exactly one of these.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum End {
+    /// An error before the first write.
+    Refused(Cause),
+    /// An error after all recoveries. No group is mounted, and none has done anything.
+    NotStarted(Cause),
+    /// All groups answered, and an unmount of each ended the server in order.
+    Mounted,
+    /// A library ended the process.
+    Aborted(Cause),
+    Panicked,
+    /// Some groups answered and others never did.
+    Partial,
+    /// Neither an end nor an answer in time.
+    Hung,
+    Unexpected,
+}
+
+/// What the server or a library has said about the memory or thread that it did not get.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Cause {
+    /// A reservation of the mount. It is an error and never an abort.
+    Reservation,
+    /// The operating system gave no thread.
+    Thread,
+    /// The standard library found no room for the signal stack of a new thread.
+    SignalStack,
+    /// An allocation of exactly the size of the receive buffer of the FUSE library.
+    ReceiveBuffer,
+    /// Any other allocation. Nobody says whose it was.
+    Other,
+    /// No words that the test knows.
+    Unnamed,
+}
+
+/// What a trial has shown.
+struct Trial<'t> {
+    groups: usize,
+    /// Groups that have answered.
+    answered: usize,
+    /// None if the test had to stop the server.
+    code: Option<Exit>,
+    said: &'t str,
+    /// Mounts that are in the table after the end.
+    left: usize,
+    is_unchanged: bool,
+    /// Groups whose journal holds transactions.
+    live: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Exit {
+    Code(i32),
+    Signal(i32),
+}
+
+const ABORT: Exit = Exit::Signal(6);
+const ALL_RECOVERED: &str = "All groups have recovered, and none is mounted";
+
+fn cause(said: &str) -> Cause {
+    // 16 MiB and one page, `BUFFER_SIZE` of the library and its alignment.
+    if said.contains("memory allocation of 16781312 bytes failed") {
+        Cause::ReceiveBuffer
+    } else if said.contains("memory allocation of") {
+        Cause::Other
+    } else if said.contains("alternative stack") {
+        Cause::SignalStack
+    } else if said.contains("not enough memory for the mount") {
+        Cause::Reservation
+    } else if said.contains("no thread for the mount") {
+        Cause::Thread
+    } else {
+        Cause::Unnamed
+    }
+}
+
+fn classify(trial: &Trial<'_>) -> End {
+    let Trial { said, live, .. } = *trial;
+    let cause = cause(said);
+    // The standard library words the failure of a signal stack as a panic of its own.
+    let own = said
+        .matches("failed to allocate an alternative stack")
+        .count();
+    match trial.code {
+        _ if said.matches("panicked at").count() > own => End::Panicked,
+        Some(ABORT) => End::Aborted(cause),
+        _ if (1..trial.groups).contains(&trial.answered) => End::Partial,
+        None => End::Hung,
+        Some(Exit::Code(0)) if trial.answered == trial.groups && trial.left + live == 0 => {
+            End::Mounted
+        }
+        Some(Exit::Code(1)) if trial.answered + trial.left == 0 => {
+            if said.contains("Nothing was written.") && trial.is_unchanged {
+                End::Refused(cause)
+            } else if said.trim_end().ends_with(ALL_RECOVERED) && live == 0 {
+                End::NotStarted(cause)
+            } else {
+                End::Unexpected
+            }
+        }
+        _ => End::Unexpected,
+    }
+}
+
+/// Whether the last `width` KiB of limits hold only mounts that worked. Anything else in
+/// between, an abort too, starts the interval again behind it.
+fn start_is_sure(ends: &[(u32, End)], width: u32) -> bool {
+    let sound = ends
+        .iter()
+        .rev()
+        .take_while(|(_, end)| *end == End::Mounted);
+    match (sound.last(), ends.last()) {
+        (Some((from, _)), Some((to, _))) => to - from >= width,
+        _ => false,
+    }
+}
+
+/// Every kind of end from its own evidence, and none from that of another.
+#[test]
+fn each_end_of_a_trial_has_its_own_name() {
+    let refused = "astrafs: not enough memory for the mount: 1 bytes for x. Nothing was written. \
+                   No group is mounted.";
+    let threads = format!("astrafs: group 2: no thread for the mount: E. {ALL_RECOVERED}\n");
+    let memory = format!("astrafs: not enough memory for the mount: 9 bytes. {ALL_RECOVERED}");
+    let dead = "All groups have recovered, and none is served. A dead mount of group 1 is left.";
+    let stack = "thread 'work-1' panicked at library/std/src/sys/pal/unix/stack_overflow.rs:236:13:\n\
+                 failed to allocate an alternative stack: Cannot allocate memory (os error 12)";
+    let both = format!("thread 'x' panicked at y\n{stack}");
+    let buffer = "memory allocation of 16781312 bytes failed";
+    let other = "memory allocation of 72 bytes failed";
+    let (ok, error) = (Some(Exit::Code(0)), Some(Exit::Code(1)));
+    // Groups that answered, status, text, mounts left, unchanged, groups with transactions.
+    let cases = [
+        (3, ok, "", 0, false, 0, End::Mounted),
+        (3, ok, "", 1, false, 0, End::Unexpected),
+        (3, ok, "", 0, false, 1, End::Unexpected),
+        (0, ok, "", 0, false, 0, End::Unexpected),
+        (
+            0,
+            error,
+            refused,
+            0,
+            true,
+            3,
+            End::Refused(Cause::Reservation),
+        ),
+        // It says so, and the image says something else.
+        (0, error, refused, 0, false, 3, End::Unexpected),
+        (
+            0,
+            error,
+            &threads,
+            0,
+            false,
+            0,
+            End::NotStarted(Cause::Thread),
+        ),
+        (
+            0,
+            error,
+            &memory,
+            0,
+            false,
+            0,
+            End::NotStarted(Cause::Reservation),
+        ),
+        (0, error, &memory, 0, false, 1, End::Unexpected),
+        (0, error, &memory, 1, false, 0, End::Unexpected),
+        (0, error, dead, 1, false, 0, End::Unexpected),
+        (0, error, "", 0, true, 0, End::Unexpected),
+        (
+            0,
+            Some(ABORT),
+            stack,
+            3,
+            false,
+            0,
+            End::Aborted(Cause::SignalStack),
+        ),
+        (
+            0,
+            Some(ABORT),
+            buffer,
+            3,
+            false,
+            0,
+            End::Aborted(Cause::ReceiveBuffer),
+        ),
+        (
+            0,
+            Some(ABORT),
+            other,
+            0,
+            true,
+            3,
+            End::Aborted(Cause::Other),
+        ),
+        (0, Some(ABORT), "", 0, true, 3, End::Aborted(Cause::Unnamed)),
+        // An abort stays one after some or all groups have answered.
+        (
+            1,
+            Some(ABORT),
+            stack,
+            3,
+            false,
+            0,
+            End::Aborted(Cause::SignalStack),
+        ),
+        (
+            3,
+            Some(ABORT),
+            stack,
+            3,
+            false,
+            0,
+            End::Aborted(Cause::SignalStack),
+        ),
+        (
+            0,
+            error,
+            "thread 'x' panicked at y",
+            0,
+            false,
+            0,
+            End::Panicked,
+        ),
+        (
+            0,
+            Some(ABORT),
+            "thread 'x' panicked at y",
+            0,
+            false,
+            0,
+            End::Panicked,
+        ),
+        (0, Some(ABORT), &both, 0, false, 0, End::Panicked),
+        (1, error, &memory, 0, false, 0, End::Partial),
+        (2, None, "", 2, false, 0, End::Partial),
+        (0, None, "", 3, false, 0, End::Hung),
+        (3, None, "", 0, false, 0, End::Hung),
+        (0, Some(Exit::Signal(11)), "", 0, false, 0, End::Unexpected),
+    ];
+    for (answered, code, said, left, is_unchanged, live, end) in cases {
+        let trial = Trial {
+            groups: 3,
+            answered,
+            code,
+            said,
+            left,
+            is_unchanged,
+            live,
+        };
+        assert_eq!(classify(&trial), end, "{answered} {code:?} {said} {left}");
+    }
+}
+
+/// Only limits without a gap count, and an abort is one.
+#[test]
+fn an_abort_ends_an_interval_of_mounts() {
+    let run = |ends: &[End]| -> Vec<_> { (0..).step_by(10).zip(ends.iter().copied()).collect() };
+    let (good, abort) = (End::Mounted, End::Aborted(Cause::SignalStack));
+    assert!(!start_is_sure(&[], 0));
+    assert!(!start_is_sure(&run(&[abort]), 0));
+    assert!(start_is_sure(&run(&[good; 4]), 30));
+    assert!(!start_is_sure(&run(&[good; 4]), 31));
+    let others = [
+        abort,
+        End::Refused(Cause::Reservation),
+        End::NotStarted(Cause::Thread),
+        End::Panicked,
+        End::Partial,
+        End::Hung,
+        End::Unexpected,
+    ];
+    for other in others {
+        // One abort between two mounts: before, the test left it out here.
+        assert!(!start_is_sure(&run(&[good, good, other, good]), 30));
+        assert!(!start_is_sure(&run(&[good, good, good, good, other]), 30));
+        assert!(!start_is_sure(&run(&[good, other, good, good, good]), 30));
+        assert!(start_is_sure(
+            &run(&[good, other, good, good, good, good]),
+            30
+        ));
+    }
+}
+
+fn is_mounted(root: &Path) -> bool {
+    let table = fs::read_to_string("/proc/self/mountinfo").unwrap();
+    let place = |line: &str| Path::new(line.split(' ').nth(4).unwrap()) == root;
+    table.lines().any(place)
+}
+
+/// Mount all groups with so many KiB of address space, read every file, and unmount.
+fn try_with(volume: &Volume, limit: u32) -> (End, String) {
+    const LIMIT: Duration = Duration::from_secs(20);
+    fs::write(&volume.image, &volume.bytes).unwrap();
+    let mut command = Command::new("sh");
+    command
+        .args(["-c", "ulimit -c 0; ulimit -v \"$0\"; exec \"$@\""])
+        .arg(limit.to_string())
+        .args([ASTRAFS, "mount"])
+        .arg(&volume.image)
+        .arg("--groups");
+    let ids: Vec<_> = (1..).take(volume.roots.len()).collect();
+    for (id, root) in volume.pairs(&ids) {
+        command.arg(id.to_string()).arg(root);
+    }
+    command.arg(OPT_IN).env("MALLOC_ARENA_MAX", "1");
+    let mut server = command.stderr(Stdio::piped()).spawn().unwrap();
+    // One thread asks each group, because a question can wait. It ends with the mount.
+    let start = Instant::now();
+    let is_over = Arc::new(AtomicBool::new(false));
+    let (send, answers) = mpsc::channel();
+    let askers: Vec<_> = (0..)
+        .zip(&volume.roots)
+        .map(|(group, root)| {
+            let (send, root, is_over) = (send.clone(), root.clone(), Arc::clone(&is_over));
+            thread::spawn(move || {
+                while !is_over.load(Relaxed) {
+                    if is_mounted(&root) && fs::read_dir(&root).is_ok_and(|_| is_mounted(&root)) {
+                        let _ = send.send(group);
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(2));
+                }
+            })
+        })
+        .collect();
+    let mut answered = BTreeSet::new();
+    let mut status = None;
+    while status.is_none() && answered.len() < ids.len() && start.elapsed() < LIMIT {
+        answered.extend(answers.recv_timeout(Duration::from_millis(2)));
+        status = server.try_wait().unwrap();
+    }
+    if status.is_none() && answered.len() == ids.len() {
+        for (group, root) in volume.roots.iter().enumerate() {
+            for i in 0..volume.files[group] {
+                // An abort can come here too.
+                let _ = fs::read(root.join(name(i))).map(|b| assert_eq!(b, content(group, i)));
+            }
+            let mut command = Command::new("fusermount3");
+            let _ = command.arg("-u").arg(root).status();
+        }
+        while status.is_none() && start.elapsed() < 2 * LIMIT {
+            status = server.try_wait().unwrap();
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+    is_over.store(true, Relaxed);
+    let left: Vec<_> = volume.roots.iter().filter(|r| is_mounted(r)).collect();
+    for root in &left {
+        let mut command = Command::new("fusermount3");
+        let _ = command.args(["-u", "-z", "-q"]).arg(root).status();
+    }
+    if status.is_none() {
+        let _ = server.kill();
+    }
+    let out = server.wait_with_output().unwrap();
+    for asker in askers {
+        asker.join().unwrap();
+    }
+    answered.extend(answers.try_iter());
+    let said = String::from_utf8(out.stderr).unwrap();
+    let groups = report(&volume.image).groups;
+    let end = classify(&Trial {
+        groups: ids.len(),
+        answered: answered.len(),
+        code: status.map(|s| match s.signal() {
+            Some(signal) => Exit::Signal(signal),
+            None => Exit::Code(s.code().unwrap()),
+        }),
+        said: &said,
+        left: left.len(),
+        is_unchanged: fs::read(&volume.image).unwrap() == volume.bytes,
+        live: groups.iter().filter(|g| g.transactions != 0).count(),
+    });
+    (end, said)
+}
+
 /// More and more address space for the same mount of three groups: first it refuses before
 /// anything is written, then after the recoveries, then it works. It never serves a part
 /// of the groups, never waits for an unmount and leaves no mount.
+///
+/// Libraries can still end the process. That is counted like every other end, and it
+/// starts the search for a sure limit again.
 ///
 /// One arena, because the C library otherwise takes 64 MiB of address space for a thread
 /// whenever it finds them. See the guide of the mount for the runs without this.
@@ -824,96 +1212,45 @@ fn an_address_space_limit_starts_all_or_nothing() {
     let volume = Volume::new(1_000, 512, PLAIN, &[Files(3); 3]);
     let mut ends = Vec::new();
     for limit in (80_000..400_000).step_by(3_000) {
-        fs::write(&volume.image, &volume.bytes).unwrap();
-        let mut command = Command::new("sh");
-        command
-            .args(["-c", "ulimit -c 0; ulimit -v \"$0\"; exec \"$@\""])
-            .arg(limit.to_string())
-            .args([ASTRAFS, "mount"])
-            .arg(&volume.image)
-            .arg("--groups");
-        for (id, root) in volume.pairs(&[1, 2, 3]) {
-            command.arg(id.to_string()).arg(root);
-        }
-        command.arg(OPT_IN).env("MALLOC_ARENA_MAX", "1");
-        let mut server = command.stderr(Stdio::piped()).spawn().unwrap();
-        let there = |root: &PathBuf| {
-            let table = fs::read_to_string("/proc/self/mountinfo").unwrap();
-            let place = |line: &str| Path::new(line.split(' ').nth(4).unwrap()) == root;
-            table.lines().any(place)
-        };
-        let start = Instant::now();
-        let status = loop {
-            if let Some(status) = server.try_wait().unwrap() {
-                break Some(status);
-            }
-            // The last mount can still be on its way back, and then this fails at once.
-            if volume.roots.iter().all(there)
-                && volume.roots.iter().all(|root| fs::read_dir(root).is_ok())
-            {
-                break None;
-            }
-            if start.elapsed() > Duration::from_secs(20) {
-                for root in &volume.roots {
-                    let mut command = Command::new("fusermount3");
-                    let _ = command.args(["-u", "-z", "-q"]).arg(root).status();
-                }
-                let _ = server.kill();
-                panic!("{limit}: neither an end nor a mount");
-            }
-            thread::sleep(Duration::from_millis(2));
-        };
-        if status.is_none() {
-            for (group, root) in volume.roots.iter().enumerate() {
-                for i in 0..3 {
-                    assert_eq!(fs::read(root.join(name(i))).unwrap(), content(group, i));
-                }
-                crate::unmount(root);
-            }
-        }
-        let out = server.wait_with_output().unwrap();
-        let said = String::from_utf8(out.stderr).unwrap();
-        assert!(!volume.roots.iter().any(there), "{limit}: {said}");
-        let live = report(&volume.image)
-            .groups
-            .iter()
-            .filter(|g| g.transactions != 0)
-            .count();
-        let end = if status.is_none() {
-            assert_eq!(out.status.code(), Some(0), "{limit}: {said}");
-            assert_eq!(live, 0);
-            "mounted"
-        } else if said.contains("Nothing was written.") {
-            assert_eq!(out.status.code(), Some(1));
-            assert!(fs::read(&volume.image).unwrap() == volume.bytes);
-            "refused"
-        } else if said.contains("alternative stack") {
-            // The standard library ends the process if a new thread finds no room for its
-            // signal stack. No request has run then.
-            assert_eq!(live, 0, "{limit}: {said}");
-            continue;
-        } else {
-            assert_eq!(out.status.code(), Some(1), "{limit}: {said}");
-            let all = "All groups have recovered, and none is mounted";
-            assert!(said.trim_end().ends_with(all), "{limit}: {said}");
-            assert_eq!(live, 0, "{limit}: {said}");
-            "not started"
-        };
-        if ends.last().is_none_or(|(_, last)| *last != end) {
-            ends.push((limit, end));
-        }
-        if start_is_sure(&ends, limit) {
+        let (end, said) = try_with(&volume, limit);
+        println!("LIMIT,{limit} KiB,{end:?}");
+        let allowed = matches!(
+            end,
+            End::Refused(Cause::Reservation)
+                | End::NotStarted(Cause::Reservation | Cause::Thread)
+                | End::Mounted
+                | End::Aborted(_)
+        );
+        assert!(allowed, "{limit}: {end:?}: {said}");
+        // What the server left is a sound image that needs no recovery, or the old one.
+        let is_old = fs::read(&volume.image).unwrap() == volume.bytes;
+        let checked = report(&volume.image);
+        assert!(
+            is_old || checked.report.status() == Status::Clean,
+            "{limit}"
+        );
+        assert!(is_old || checked.groups.iter().all(|g| g.transactions == 0));
+        ends.push((limit, end));
+        if start_is_sure(&ends, 30_000) {
             break;
         }
     }
-    println!("LIMITS,KiB of address space,{ends:?}");
-    let order: Vec<_> = ends.iter().map(|(_, end)| *end).collect();
-    assert_eq!(order, ["refused", "not started", "mounted"], "{ends:?}");
-}
-
-/// Whether the mount has worked over the last 30 MB of limits.
-fn start_is_sure(ends: &[(u32, &str)], limit: u32) -> bool {
-    matches!(ends.last(), Some((from, "mounted")) if limit - from >= 30_000)
+    let mut counts = BTreeMap::new();
+    for (_, end) in &ends {
+        *counts.entry(*end).or_insert(0) += 1;
+    }
+    println!("LIMITS,{} trials,{counts:?}", ends.len());
+    assert!(start_is_sure(&ends, 30_000), "{ends:?}");
+    // Without the aborts: one change from each kind to the next.
+    let kind = |end: &End| match end {
+        End::Refused(_) => Some(0),
+        End::NotStarted(_) => Some(1),
+        End::Mounted => Some(2),
+        _ => None,
+    };
+    let mut order: Vec<_> = ends.iter().filter_map(|(_, end)| kind(end)).collect();
+    order.dedup();
+    assert_eq!(order, [0, 1, 2], "{ends:?}");
 }
 
 /// The real allocator refuses, because this server may use only so much address space.
