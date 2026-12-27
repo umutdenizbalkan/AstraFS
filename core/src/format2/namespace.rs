@@ -648,6 +648,7 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
             plan,
             work: &mut *self.work,
             counts: &mut self.counts,
+            gone: None,
         })
     }
 

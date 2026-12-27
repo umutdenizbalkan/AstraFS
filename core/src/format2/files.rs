@@ -72,7 +72,7 @@ use super::{
         Binding, DIGEST, INLINE_ITEMS, INLINE_KEY, ITEM_HEADER, Item, ItemRef, MAX_DIGEST_BLOCKS,
         MAX_ITEM_BLOCKS, MAX_LOGICAL, State,
     },
-    mutate::{Add, Editor, Pool, Workspace},
+    mutate::{Add, Editor, Gone, Pool, Workspace},
     names::{Judged, NameError, agrees, record_error, recount},
     namespace::{check_time, slots_for},
     opens::Opens,
@@ -84,7 +84,7 @@ use super::{
     reclaim::{Reclaimed, Reclaimer, Search},
     tree::{
         Cursor, Evidence, ExtentClaim, Extents, FileMap, MAX_HEIGHT, Path, Root, Tree, descend,
-        extent_root, inline_of, item_before, owner_of,
+        extent_root, inline_of, inode_root, item_before, orphan_root, owner_of,
     },
     view::{Counts, View, ViewError},
 };
@@ -114,8 +114,10 @@ struct Parts {
     count: usize,
     /// The digests of the new part.
     digests: [u8; DIGEST * MAX_DIGEST_BLOCKS as usize],
-    /// The bitmap blocks that a truncate changes.
+    /// The bitmap blocks that a truncate changes. The first `ends` are those of the
+    /// tree blocks that go with the orphan and the inode record at the end.
     bitmaps: [u64; TRUNCATE_BITMAPS],
+    ends: usize,
 }
 
 const NONE: Item = Item {
@@ -145,6 +147,7 @@ impl FileWork {
                 count: 0,
                 digests: [0; DIGEST * MAX_DIGEST_BLOCKS as usize],
                 bitmaps: [0; TRUNCATE_BITMAPS],
+                ends: 0,
             },
         }
     }
@@ -647,14 +650,19 @@ where
     /// Bitmap blocks that a bounded part can still change for data with one more
     /// leaf, whose path has `depth` blocks. The step merges nothing. It changes the
     /// path. It frees blocks of the path, a root with a chain of only children and
-    /// the last leaf, each with a bitmap block of its own.
+    /// the last leaf, each with a bitmap block of its own. The end of the part may
+    /// add those from [`Self::count_end`].
     fn bitmap_room(&mut self, depth: usize) -> usize {
         let (images, leaves, bitmaps) = self.e.plan.touched();
         let end = self.bounded.map_or(0, |b| b.0);
         let frees = 2 * depth - 1;
         // The last leaf that stays can move into the inode.
         let leaves = leaves + 1 + usize::from(depth > 1);
-        let needs = (images + depth + frees + end, leaves, bitmaps + frees);
+        let own = self.parts.bitmaps[..self.parts.ends].iter();
+        let ends = own
+            .filter(|k| !self.e.plan.has_touched_bitmap(**k, &self.context))
+            .count();
+        let needs = (images + depth + frees + end, leaves, bitmaps + frees + ends);
         self.needs = (needs.0 + 1, needs.1, needs.2 + 1);
         if needs.1 > self.limits.leaves {
             return 0;
@@ -662,6 +670,41 @@ where
         let most = usize::from(self.limits.operation.images());
         let left = most.saturating_sub(needs.0);
         left.min(self.limits.bitmaps.saturating_sub(needs.2))
+    }
+
+    /// Find the bitmap blocks that the end of the operation changes, before it changes
+    /// anything: it may take the orphan record out of its tree and, for the `last` part
+    /// of an inode, the inode record too. A group with no more bitmap blocks than an
+    /// operation may change needs no answer, and reads nothing for it.
+    fn count_end(&mut self, last: bool) -> Outcome<(), D> {
+        self.parts.ends = 0;
+        if self.context.group.bitmap_blocks() <= TRUNCATE_BITMAPS as u64 {
+            return Ok(());
+        }
+        let number = self.record.number;
+        let anchor = *self.e.plan.anchor();
+        // A file without a name keeps its record until the last part.
+        let removes = self.orphan.is_some() && (last || self.settled().is_none());
+        if let Some(root) = orphan_root(&anchor).filter(|_| removes) {
+            let gone = self.e.foresee(0, &root, number)?;
+            self.add_end(&gone);
+        }
+        if last {
+            let gone = self.e.foresee(0, &inode_root(&anchor), number)?;
+            self.add_end(&gone);
+        }
+        Ok(())
+    }
+
+    fn add_end(&mut self, gone: &Gone) {
+        let Parts { bitmaps, ends, .. } = &mut *self.parts;
+        for block in gone.blocks() {
+            let k = (block - self.context.group.start()) / BITS;
+            if !bitmaps[..*ends].contains(&k) {
+                bitmaps[*ends] = k;
+                *ends += 1;
+            }
+        }
     }
 
     /// Release slots for the removal of the orphan record.
@@ -1681,12 +1724,13 @@ where
             plan,
             work,
             counts,
+            ..
         } = &mut self.e;
         let (ledger, plan) = (&**ledger, &**plan);
         let is_backed = |start, blocks| ledger.check_data(plan, start, blocks);
         let mut count = Survey {
             bitmaps: &mut self.parts.bitmaps,
-            used: 0,
+            used: self.parts.ends,
             leaves: 0,
             path: [Node::default(); MAX_HEIGHT],
             depth: 0,
@@ -1866,6 +1910,9 @@ where
             end = (REMOVAL_END, end.1 + slots_for(level, false));
         }
         self.check_slots(end.1, 0)?;
+        if holds {
+            self.count_end(last)?;
+        }
         self.begin(if holds { TRUNCATE } else { REMOVE })?;
         self.bounded = Some(end);
         let mut start = orphan.cursor;
@@ -1977,16 +2024,19 @@ struct Survey<'b> {
 impl Survey<'_> {
     fn bits(&mut self, block: u64, blocks: u32) -> bool {
         let start = block - self.group.start();
-        for k in start / BITS..=(start + u64::from(blocks) - 1) / BITS {
-            if self.bitmaps[..self.used].contains(&k) {
-                continue;
-            }
-            if self.used == TRUNCATE_BITMAPS {
-                return false;
-            }
-            self.bitmaps[self.used] = k;
-            self.used += 1;
+        (start / BITS..=(start + u64::from(blocks) - 1) / BITS).all(|k| self.bit(k))
+    }
+
+    /// Bitmap block `k` changes.
+    fn bit(&mut self, k: u64) -> bool {
+        if self.bitmaps[..self.used].contains(&k) {
+            return true;
         }
+        if self.used == TRUNCATE_BITMAPS {
+            return false;
+        }
+        self.bitmaps[self.used] = k;
+        self.used += 1;
         true
     }
 
@@ -2291,6 +2341,7 @@ where
             plan,
             work: tree,
             counts: &mut self.counts,
+            gone: None,
         };
         let (record, orphan) = find(&mut e)?;
         Ok(Job {
@@ -2503,6 +2554,7 @@ where
             return Ok(Truncated::Done);
         }
         let cut = size.div_ceil(BLOCK);
+        job.count_end(false)?;
         let work = job.survey(cut)?;
         if work == Work::Long {
             job.begin(TRUNCATE)?;

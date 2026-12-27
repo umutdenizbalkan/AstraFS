@@ -49,6 +49,8 @@ mod crash;
 mod damage;
 #[path = "format2_orphans/full.rs"]
 mod full;
+#[path = "format2_orphans/homes.rs"]
+mod homes;
 #[path = "format2_orphans/huge.rs"]
 mod huge;
 #[path = "format2_orphans/lab.rs"]

@@ -839,6 +839,12 @@ impl<P: Pages + ?Sized> Plan<'_, P> {
         }
     }
 
+    /// Whether the operation changes bitmap block `k` already.
+    pub(crate) fn has_touched_bitmap(&self, k: u64, context: &Context) -> bool {
+        let slot = self.slot(context.group.bitmap_start() + k);
+        slot.is_some_and(|i| self.touched.has(i))
+    }
+
     /// Keep what the operation changes until [`Self::settle`] or
     /// [`Allocator::restore`].
     pub(crate) const fn save(&mut self) {
