@@ -11,7 +11,7 @@ use super::{
     mount,
     server::Server,
     shortages::{self, LIMITS, live, pending},
-    start::{Ending, Left, Session, Start, Starter, left},
+    start::{Ending, Left, Session, Start, Starter, left, look_at},
     tests::one_mount_at_a_time,
 };
 use astrafs_core::format2::mkfs::Integrity;
@@ -21,7 +21,7 @@ use std::{
     collections::BTreeSet,
     fs,
     io::{self, Write as _},
-    os::unix::fs::MetadataExt,
+    os::unix::{fs::MetadataExt, process::ExitStatusExt},
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     process::{Command, abort},
@@ -43,6 +43,8 @@ std::thread_local! {
 
 /// The same for the threads of the mount, by the role: `session` right before the FUSE
 /// library takes over, and `ended` after it, where an error takes the place of the result.
+/// Also `ask` before the child process of a group, and `answer` when the session has its
+/// question and nobody has the answer.
 pub(super) type Shared = Arc<dyn Fn(&Start, &str, u32) -> io::Result<()> + Send + Sync>;
 
 std::thread_local! {
@@ -65,6 +67,59 @@ pub(super) fn session(start: &Start, id: u32, session: fuser::Session<Server>) -
     let served = session.run();
     hook("ended")?;
     served
+}
+
+fn shared_step(start: &Start, role: &str, at: usize) -> io::Result<()> {
+    let hook = start.hook.as_ref();
+    hook.map_or(Ok(()), |hook| hook(start, role, at as u32 + 1))
+}
+
+pub(super) fn asks(start: &Start, at: usize) -> io::Result<()> {
+    shared_step(start, "ask", at)
+}
+
+pub(super) fn answer(start: &Start, at: usize) {
+    shared_step(start, "answer", at).unwrap();
+}
+
+/// The directory for [`the_child_of_a_start_looks_once`].
+const LOOK: &str = "ASTRAFS_TEST_LOOK";
+
+/// The child process of a start. These tests are no `astrafs`, so one of them does its work.
+pub(super) fn question(dir: &Path) -> Command {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args([
+            "--exact",
+            "format2::starts::the_child_of_a_start_looks_once",
+        ])
+        .env(LOOK, dir);
+    command
+}
+
+/// The process of a thread. The harness runs a test in a second thread, and the kernel
+/// tells the server the number of the thread. In `astrafs` they are the same.
+pub(super) fn process(thread: u32) -> u32 {
+    let status = fs::read_to_string(format!("/proc/{thread}/status")).unwrap_or_default();
+    let line = status.lines().find_map(|line| line.strip_prefix("Tgid:"));
+    line.and_then(|n| n.trim().parse().ok()).unwrap_or(thread)
+}
+
+/// Its result is an error of the system, or 0. With [`LOOK`] this is the child itself.
+#[test]
+fn the_child_of_a_start_looks_once() {
+    if let Some(dir) = std::env::var_os(LOOK) {
+        std::process::exit(look_at(Path::new(&dir)).into());
+    }
+    let dir = tempdir().unwrap();
+    for (path, code) in [
+        (dir.path().to_path_buf(), 0),
+        (dir.path().join("none"), nix::libc::ENOENT),
+    ] {
+        assert_eq!(i32::from(look_at(&path)), code);
+        let out = question(&path).output().unwrap();
+        assert_eq!(out.status.code(), Some(code));
+    }
 }
 
 /// Called before each step of a start: `keep`, `work`, `hold` and `root` for the threads of
@@ -828,6 +883,94 @@ fn something_else_at_a_mountpoint_cancels_the_start() {
         )
     );
     assert_eq!(mounts(volume.dir.path()), 0);
+    assert!(fs::read(&volume.image).unwrap() == volume.recovered);
+    sound(&volume, 1);
+}
+
+/// The mount cannot make the process that looks at group 2.
+#[test]
+#[ignore = "requires FUSE"]
+fn a_group_that_nobody_can_look_at_cancels_the_start() {
+    let _one = one_mount_at_a_time();
+    let volume = Volume::new(3);
+    fs::write(&volume.image, &volume.killed).unwrap();
+    let shared: Shared = Arc::new(|_, role, id| match (role, id) {
+        ("ask", 2) => Err(no_thread()),
+        _ => Ok(()),
+    });
+    let server = volume.start_with(1, |_, _| Ok(()), shared);
+    assert_eq!(
+        finish(server).unwrap_err().to_string(),
+        format!(
+            "group 2: the new mount cannot be looked at: {}. All groups have recovered, and none \
+             is mounted",
+            no_thread()
+        )
+    );
+    assert_eq!(mounts(volume.dir.path()), 0);
+    assert!(fs::read(&volume.image).unwrap() == volume.recovered);
+    sound(&volume, 1);
+}
+
+/// The image and the directories for the server in the next test.
+const ABORT: &str = "ASTRAFS_TEST_ABORT";
+
+/// A library ends the process while a session has the question of the mount and has not
+/// answered. A thread of the same process that waited for that answer could never end, and
+/// neither could the process: not even a kill helps.
+#[test]
+#[ignore = "requires FUSE"]
+fn an_abort_before_an_answer_ends_the_process() {
+    if let Some(dir) = std::env::var_os(ABORT) {
+        let dir = Path::new(&dir);
+        let roots = [1, 2, 3].map(|i| dir.join(format!("root{i}")));
+        let pairs: Vec<_> = (1..).map(Some).zip(roots.iter().map(|r| &**r)).collect();
+        SHARED.set(Some(Arc::new(|_, role, id| {
+            if (role, id) == ("answer", 2) {
+                abort();
+            }
+            Ok(())
+        })));
+        let limits = MountLimits {
+            threads: 1,
+            ..LIMITS
+        };
+        mount(&dir.join("image"), &pairs, &limits).unwrap();
+        return;
+    }
+    let _one = one_mount_at_a_time();
+    let volume = Volume::new(3);
+    let control = Connections::new();
+    fs::write(&volume.image, &volume.killed).unwrap();
+    let mut server = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact"])
+        .arg("format2::starts::an_abort_before_an_answer_ends_the_process")
+        .env(ABORT, volume.dir.path())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    let status = loop {
+        let status = server.try_wait().unwrap();
+        if status.is_some() || start.elapsed() > LIMIT {
+            break status;
+        }
+        sleep(Duration::from_millis(2));
+    };
+    if status.is_none() {
+        // Only this frees it.
+        volume.roots.iter().for_each(|root| control.abort(root));
+        server.wait().unwrap();
+    }
+    let status = status.expect("the process waits for its own answer");
+    assert_eq!(status.signal(), Some(nix::libc::SIGABRT));
+    // Three mounts without a server, and nothing has run.
+    assert_eq!(mounts(volume.dir.path()), 3);
+    for root in &volume.roots {
+        assert_eq!(left(nix::sys::statfs::statfs(root).map(drop)), Left::Dead);
+        unmount(root);
+    }
     assert!(fs::read(&volume.image).unwrap() == volume.recovered);
     sound(&volume, 1);
 }

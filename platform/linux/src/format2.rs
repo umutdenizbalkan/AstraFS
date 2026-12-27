@@ -25,6 +25,8 @@ pub use engine::MountStats;
 pub use failure::{RecoveryCause, RecoveryFailure};
 pub use memory::{MountLimits, Shortage};
 pub use mount::{Format2, WARNING, format, mount};
+#[doc(hidden)]
+pub use start::{LOOK_AT, look_at};
 
 use crate::{FsckError, Image, ReadOnlyImage, checked_image};
 use astrafs_core::{

@@ -12,14 +12,19 @@
 //! The FUSE library does not say when a session works. But it takes requests only in a
 //! thread of its own, and only after that thread has its buffer. So one callback proves
 //! both. The mount does not wait for an application to cause it: the background thread of
-//! each group, which has nothing else to do yet, asks for the space of the new mount. The
-//! kernel never answers that from a cache.
+//! each group, which has nothing else to do yet, has a child process ask for the space of
+//! the new mount. The kernel never answers that from a cache.
+//!
+//! It must be another process. A thread that waits for an answer of its own process cannot
+//! be killed once the server has taken its request. If a library ends the process right
+//! then, the thread waits for a server that waits for the end of the thread, for ever.
 
 use super::memory::{Shortage, table};
-use nix::sys::statfs::statfs;
+use nix::{errno::Errno, sys::statfs::statfs};
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    process::Stdio,
     sync::{Condvar, Mutex, MutexGuard, PoisonError},
     thread::{self, Scope, ScopedJoinHandle},
     time::Duration,
@@ -45,13 +50,15 @@ pub(super) enum Session {
     /// The question of the mount had an end, and the session has not seen it. Something
     /// else is at the directory.
     Unseen,
+    /// The question could not be asked, for this reason of the system.
+    Unasked(i32),
     Ended,
 }
 
 #[derive(Default)]
 struct Group {
     session: Session,
-    /// The thread that asks for the space of the mount.
+    /// The process that asks for the space of the mount, once it is known.
     asker: Option<u32>,
 }
 
@@ -129,30 +136,48 @@ impl Start {
 
     /// The session is over, for whatever reason. True if that is not part of the start.
     fn ended(&self, at: usize) -> bool {
-        let all = [Session::Waiting, Session::Unseen, Session::Works];
-        self.set(at, &all, Session::Ended);
+        self.change(|turn| {
+            if let Some(group) = turn.groups.get_mut(at) {
+                group.session = Session::Ended;
+            }
+        });
         self.lock().phase == Phase::Admitted
     }
 
-    /// Whether this thread is the one that asks for the mount and not for an application.
-    pub fn is_asker(&self, at: usize, thread: u32) -> bool {
-        thread != 0 && self.lock().groups.get(at).and_then(|g| g.asker) == Some(thread)
+    /// Whether this process is the one that asks for the mount and not an application.
+    pub fn is_asker(&self, at: usize, process: u32) -> bool {
+        // Its request can be here before its number is.
+        let asker = |turn: &Turn| turn.groups.get(at).and_then(|g| g.asker);
+        let more = |turn: &Turn| matches!(turn.phase, Phase::Prepare(_)) && asker(turn).is_none();
+        asker(&self.wait(more)) == Some(process)
     }
 
     /// Cause a request to the session at `dir`, and wait for its end. It has one: the
     /// answer, or the end of the connection.
     pub fn ask(&self, at: usize, dir: &Path) {
-        // Without `/proc` this is a request like others. It waits for the admission.
-        let thread = task().and_then(|t| t.file_name()?.to_str()?.parse().ok());
-        self.change(|turn| {
-            if let Some(group) = turn.groups.get_mut(at) {
-                group.asker = thread;
-            }
+        let mut asked = question(dir);
+        asked.stdin(Stdio::null());
+        asked.stdout(Stdio::null()).stderr(Stdio::null());
+        #[cfg(test)]
+        let may = super::starts::asks(self, at);
+        #[cfg(not(test))]
+        let may = Ok(());
+        let end = may.and_then(|()| asked.spawn()).and_then(|mut child| {
+            self.change(|turn| {
+                if let Some(group) = turn.groups.get_mut(at) {
+                    group.asker = Some(child.id());
+                }
+            });
+            child.wait()
         });
-        // After the end of the connection the session ends as well, and says more.
-        if left(statfs(dir).map(drop)) != Left::Dead {
-            self.set(at, &[Session::Waiting], Session::Unseen);
-        }
+        let state = match end.map(|status| status.code()) {
+            Ok(Some(0)) => Session::Unseen,
+            // Then the session ends as well, and says more.
+            Ok(Some(code)) if is_dead(Errno::from_raw(code)) => return,
+            Ok(code) => Session::Unasked(code.unwrap_or(nix::libc::EINTR)),
+            Err(error) => Session::Unasked(error.raw_os_error().unwrap_or(nix::libc::EIO)),
+        };
+        self.set(at, &[Session::Waiting], state);
     }
 
     /// Let the next session run, and wait until it works or never will.
@@ -325,13 +350,37 @@ pub(super) fn left_at(dir: &Path) -> Left {
     left(statfs(dir).map(drop))
 }
 
+fn is_dead(error: Errno) -> bool {
+    matches!(error, Errno::ENOTCONN | Errno::ECONNABORTED)
+}
+
 pub(super) fn left(seen: nix::Result<()>) -> Left {
     match seen {
         Ok(()) => Left::Nothing,
-        Err(nix::errno::Errno::ENOTCONN | nix::errno::Errno::ECONNABORTED) => Left::Dead,
+        Err(error) if is_dead(error) => Left::Dead,
         Err(_) => Left::Unknown,
     }
 }
+
+/// What the child process of a start does: ask for the space of the file system at `dir`,
+/// and end with the number of the error, or 0.
+pub fn look_at(dir: &Path) -> u8 {
+    statfs(dir).map_or_else(|error| error as i32 as u8, |_| 0)
+}
+
+/// The word that makes `astrafs` this child.
+pub const LOOK_AT: &str = "look-at-mount";
+
+/// This program again, for one [`look_at`].
+#[cfg(not(test))]
+fn question(dir: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new("/proc/self/exe");
+    command.arg(LOOK_AT).arg(dir);
+    command
+}
+
+#[cfg(test)]
+use super::starts::question;
 
 impl Left {
     /// The sentence for an error message. Nothing if nothing is left.

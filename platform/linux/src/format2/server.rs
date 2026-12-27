@@ -484,8 +484,14 @@ impl Filesystem for Server {
     }
 
     fn statfs(&self, request: &Request, _: INodeNo, reply: ReplyStatfs) {
-        if !self.open.load(Ordering::Relaxed) && self.start.is_asker(self.at, request.pid()) {
+        #[cfg(not(test))]
+        let process = request.pid();
+        #[cfg(test)]
+        let process = super::starts::process(request.pid());
+        if !self.open.load(Ordering::Relaxed) && self.start.is_asker(self.at, process) {
             // Of the mount itself, which only wants to see that this runs.
+            #[cfg(test)]
+            super::starts::answer(&self.start, self.at);
             self.start.works(self.at);
             return reply.statfs(0, 0, 0, 0, 0, BLOCK_SIZE as u32, 0, 0);
         }

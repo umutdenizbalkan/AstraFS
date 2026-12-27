@@ -421,19 +421,24 @@ fn failures(groups: &[Ready<'_>], ends: impl Iterator<Item = thread::Result<End>
 /// The error of a start that ended at the session of one group.
 fn session_error(group: &Ready<'_>, dir: &Path, state: Session, end: Option<End>) -> io::Error {
     let id = group.engine.group;
-    match end {
-        Some(End::Early(Err(e))) => {
+    match (end, state) {
+        (Some(End::Early(Err(e))), _) => {
             let text = format!("group {id}: the FUSE session ended during the start: {e}");
             io::Error::new(e.kind(), text)
         }
-        Some(_) if state == Session::Unseen => io::Error::other(format!(
+        (Some(_), Session::Unasked(code)) => {
+            let error = io::Error::from_raw_os_error(code);
+            let text = format!("group {id}: the new mount cannot be looked at: {error}");
+            io::Error::new(error.kind(), text)
+        }
+        (Some(_), Session::Unseen) => io::Error::other(format!(
             "group {id}: {} does not lead to the new mount",
             dir.display()
         )),
-        Some(_) => io::Error::other(format!(
+        (Some(_), _) => io::Error::other(format!(
             "group {id}: its FUSE connection ended during the start"
         )),
-        None => io::Error::other(format!("group {id}: its thread panicked during the start")),
+        (None, _) => io::Error::other(format!("group {id}: its thread panicked during the start")),
     }
 }
 
