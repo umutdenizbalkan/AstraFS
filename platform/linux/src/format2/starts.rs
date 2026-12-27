@@ -984,8 +984,9 @@ struct Connections {
 impl Connections {
     fn new() -> Self {
         let dir = PathBuf::from("/sys/fs/fuse/connections");
-        let table = fs::read_to_string("/proc/self/mountinfo").unwrap();
-        if table.contains(" - fusectl ") {
+        let table = fs::read_to_string("/proc/self/mounts").unwrap();
+        // Another test can have its own somewhere else.
+        if table.contains(" /sys/fs/fuse/connections fusectl ") {
             return Self { dir, own: None };
         }
         // A container of the superuser can lack it.

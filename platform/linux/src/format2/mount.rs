@@ -123,6 +123,10 @@ fn advice(path: &Path) -> String {
 /// has shown that it works. A failure until then ends the mount, and the image stays as the
 /// recoveries have left it. After that moment the end of one group, with or without an
 /// error, leaves the others alone.
+///
+/// To see that a session works, this runs `/proc/self/exe look-at-mount DIRECTORY` as a
+/// child and waits for its end. A program other than `astrafs` that calls this has to
+/// end such a run with the result of [`look_at`](super::look_at). Otherwise the start may fail.
 pub fn mount(path: &Path, roots: &[(Option<u32>, &Path)], limits: &MountLimits) -> io::Result<()> {
     limits.check()?;
     let short = |e| io::Error::from(refusal(path, &[], 0, RecoveryCause::Memory(e)));
