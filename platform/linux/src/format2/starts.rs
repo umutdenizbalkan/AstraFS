@@ -14,7 +14,10 @@ use super::{
     start::{Ending, Left, Session, Start, Starter, left, look_at},
     tests::one_mount_at_a_time,
 };
-use astrafs_core::format2::mkfs::Integrity;
+use astrafs_core::format2::{
+    fsck::{Options, Status},
+    mkfs::Integrity,
+};
 use nix::errno::Errno;
 use std::{
     cell::RefCell,
@@ -146,18 +149,22 @@ fn until(what: &str, mut done: impl FnMut() -> bool) {
 
 /// Ends this process after 5 minutes, unless it is dropped before. After a mistake in the
 /// start a file call can wait in the kernel for a mount that nobody serves. No other wait
-/// here can end that. The end of the process closes the connection, so the call fails. The
-/// disconnected mountpoint stays, and has to be unmounted by hand.
+/// here can end that, and neither can the end of the process, as long as this process
+/// has the request. So the alarm cuts off the mounts below its directory first. The
+/// disconnected mountpoints stay, and have to be unmounted by hand.
 struct Alarm(#[expect(dead_code, reason = "only its end matters")] mpsc::Sender<()>);
 
 impl Alarm {
-    fn new() -> Self {
+    fn new(dir: PathBuf, time: Duration) -> Self {
         let (send, ended) = mpsc::channel();
         thread::spawn(move || {
-            let end = ended.recv_timeout(Duration::from_secs(300));
+            let end = ended.recv_timeout(time);
             if end == Err(mpsc::RecvTimeoutError::Timeout) {
                 // Not through the macro, whose text the test harness keeps until the end.
                 let _ = writeln!(io::stderr(), "no end: a call waits for a dead mount");
+                let control = Connections::new();
+                mountpoints(&dir).iter().for_each(|at| control.abort(at));
+                drop(control);
                 abort();
             }
         });
@@ -166,10 +173,16 @@ impl Alarm {
 }
 
 /// Mountpoints below `dir`, from the kernel.
-fn mounts(dir: &Path) -> usize {
+fn mountpoints(dir: &Path) -> Vec<PathBuf> {
     let table = fs::read_to_string("/proc/self/mountinfo").unwrap();
-    let below = |line: &&str| Path::new(line.split(' ').nth(4).unwrap()).starts_with(dir);
-    table.lines().filter(below).count()
+    let all = table.lines().map(|line| line.split(' ').nth(4).unwrap());
+    all.map(PathBuf::from)
+        .filter(|at| at.starts_with(dir))
+        .collect()
+}
+
+fn mounts(dir: &Path) -> usize {
+    mountpoints(dir).len()
 }
 
 /// Unmount what a failed test has left, so that its threads can end.
@@ -182,6 +195,8 @@ struct Volume {
     killed: Vec<u8>,
     recovered: Vec<u8>,
     waiting: Vec<u64>,
+    /// The last one, so that it still watches the unmounts of the drop.
+    _alarm: Alarm,
 }
 
 impl Drop for Volume {
@@ -225,6 +240,7 @@ impl Volume {
         for root in &roots {
             fs::create_dir(root).unwrap();
         }
+        let alarm = Alarm::new(dir.path().into(), Duration::from_secs(300));
         Self {
             dir,
             image,
@@ -232,6 +248,7 @@ impl Volume {
             killed,
             recovered,
             waiting,
+            _alarm: alarm,
         }
     }
 
@@ -364,7 +381,6 @@ fn steps(groups: u32, threads: usize) -> Vec<(&'static str, u32)> {
 /// Refuse each step in turn. Each time nothing stays, nothing ran, and the next mount works.
 fn every_step(groups: u32, threads: usize) {
     let _alone = one_mount_at_a_time();
-    let _alarm = Alarm::new();
     let volume = Volume::new(groups as usize);
     let all = steps(groups, threads);
     for (at, (role, id)) in all.iter().enumerate() {
@@ -460,7 +476,6 @@ fn several_groups_start_together_or_not_at_all() {
 #[ignore = "requires FUSE"]
 fn an_early_request_waits_for_the_start() {
     let _alone = one_mount_at_a_time();
-    let _alarm = Alarm::new();
     let volume = Volume::new(3);
     fs::write(&volume.image, &volume.killed).unwrap();
     let (first, image) = (volume.roots[0].clone(), volume.image.clone());
@@ -502,13 +517,21 @@ enum Fault {
     Late,
 }
 
-/// The image as it is now. The mount keeps its lock, so this looks at a copy.
-fn look<R>(volume: &Volume, then: impl FnOnce(&Path) -> R) -> R {
+/// Whether the transactions that wait in each group are as wanted. The mount keeps its
+/// lock, so this looks at a copy. The mount can write while that is made, so an unsound
+/// copy only means to look again.
+fn waiting(volume: &Volume, wanted: impl FnOnce(&[u64]) -> bool) -> bool {
     let copy = volume.dir.path().join("copy");
     fs::copy(&volume.image, &copy).unwrap();
-    let found = then(&copy);
-    fs::remove_file(&copy).unwrap();
-    found
+    let Ok(Some(checked)) = super::check(&copy, Options::default()) else {
+        return false;
+    };
+    let sound = matches!(
+        checked.report.status(),
+        Status::Clean | Status::ReplayRequired
+    );
+    let all: Vec<_> = checked.groups.iter().map(|g| g.transactions).collect();
+    sound && wanted(&all)
 }
 
 /// The first groups work and have requests and orphans that wait, and the last one is late.
@@ -518,7 +541,6 @@ fn look<R>(volume: &Volume, then: impl FnOnce(&Path) -> R) -> R {
 #[ignore = "requires FUSE"]
 fn a_late_session_holds_all_work_back() {
     let _alone = one_mount_at_a_time();
-    let _alarm = Alarm::new();
     let volume = Volume::new(3);
     let control = Arc::new(Connections::new());
     let cases = [
@@ -616,7 +638,7 @@ fn a_late_session_holds_all_work_back() {
             assert!(answers.iter().all(Result::is_ok), "{answers:?}");
             // Reclamation runs in every group, without another request.
             until("the reclamation", || {
-                look(&volume, |copy| live(copy).iter().all(|n| *n >= 2))
+                waiting(&volume, |all| all.iter().all(|n| *n >= 2))
             });
             for root in &volume.roots {
                 assert!(root.join("early").is_dir());
@@ -636,10 +658,11 @@ fn a_late_session_holds_all_work_back() {
 #[ignore = "requires FUSE"]
 fn a_later_failure_is_one_of_its_group_only() {
     let _alone = one_mount_at_a_time();
-    let _alarm = Alarm::new();
     let volume = Volume::new(3);
     let device = volume.dir.path().metadata().unwrap().dev();
-    for used in [false, true] {
+    let control = Connections::new();
+    // The last one is cut off by the kernel, so its mount stays without a server.
+    for (used, cut) in [(false, false), (true, false), (true, true)] {
         fs::write(&volume.image, &volume.killed).unwrap();
         let shared: Shared = Arc::new(|_, role, id| match (role, id) {
             ("ended", 2) => Err(io::Error::from_raw_os_error(nix::libc::EIO)),
@@ -659,28 +682,37 @@ fn a_later_failure_is_one_of_its_group_only() {
             fs::write(second.join("kept"), b"kept").unwrap();
         }
         // The kernel lets the session go, and the hook makes an error of it.
-        unmount(second);
-        until("the end of group 2", || {
-            look(&volume, |copy| live(copy)[1] == 0)
-        });
+        if cut {
+            control.abort(second);
+        } else {
+            unmount(second);
+        }
+        until("the end of group 2", || waiting(&volume, |all| all[1] == 0));
         for (id, root) in [(1, first), (3, third)] {
             fs::write(root.join("more"), b"more").unwrap();
             assert_eq!(fs::read(root.join("more")).unwrap(), b"more");
             fs::remove_file(root.join("more")).unwrap();
             assert_eq!(fs::read(root.join("f0")).unwrap(), [id; 100]);
         }
-        assert_eq!(mounts(volume.dir.path()), 2);
+        assert_eq!(mounts(volume.dir.path()), 2 + usize::from(cut));
         assert!(!server.is_finished());
         fs::remove_file(first.join("one")).unwrap();
         unmount(first);
         unmount(third);
-        assert_eq!(
-            finish(server).unwrap_err().to_string(),
-            format!(
-                "group 2: the FUSE session failed: {}. Every completed change is durable.",
-                io::Error::from_raw_os_error(nix::libc::EIO)
-            )
+        let mut text = format!(
+            "group 2: the FUSE session failed: {}. Every completed change is durable.",
+            io::Error::from_raw_os_error(nix::libc::EIO)
         );
+        if cut {
+            text += &format!(
+                " A dead mount of group 2 is left. Remove it with `fusermount3 -u {}`.",
+                second.display()
+            );
+        }
+        assert_eq!(finish(server).unwrap_err().to_string(), text);
+        if cut {
+            unmount(second);
+        }
         assert_eq!(live(&volume.image), [0; 3]);
         // From the bytes alone, on a mount of its own.
         let server = volume.start(2, |_, _| Ok(()));
@@ -703,7 +735,6 @@ fn a_later_failure_is_one_of_its_group_only() {
 #[ignore = "requires FUSE"]
 fn every_request_for_memory_of_a_start_can_be_refused() {
     let _alone = one_mount_at_a_time();
-    let _alarm = Alarm::new();
     let volume = Volume::new(3);
     fs::write(&volume.image, &volume.killed).unwrap();
     let begin = |refused: Option<usize>| {
@@ -785,7 +816,6 @@ fn every_request_for_memory_of_a_start_can_be_refused() {
 #[ignore = "requires FUSE"]
 fn a_failed_cleanup_is_said() {
     let _alone = one_mount_at_a_time();
-    let _alarm = Alarm::new();
     let volume = Volume::new(3);
     // The unmount of group 2 fails once. Then the end of its session removes it, so the
     // message has to say that nothing is mounted.
@@ -912,67 +942,87 @@ fn a_group_that_nobody_can_look_at_cancels_the_start() {
     sound(&volume, 1);
 }
 
-/// The image and the directories for the server in the next test.
+/// The image and the directories for the server in the next test, and which one it is.
 const ABORT: &str = "ASTRAFS_TEST_ABORT";
+const WAITS: &str = "ASTRAFS_TEST_WAITS";
+
+/// The server of the next test. It never returns.
+fn abort_with_a_request(dir: &Path, waits: bool) {
+    let roots = [1, 2, 3].map(|i| dir.join(format!("root{i}")));
+    let pairs: Vec<_> = (1..).map(Some).zip(roots.iter().map(|r| &**r)).collect();
+    let _alarm = waits.then(|| Alarm::new(dir.into(), Duration::from_secs(1)));
+    let first = roots[0].clone();
+    SHARED.set(Some(Arc::new(move |_, role, id| {
+        match (role, id) {
+            ("answer", 2) if !waits => abort(),
+            // The session of group 1 works, and takes a request of this process.
+            ("session", 2) if waits => {
+                let _ = fs::create_dir(first.join("early"));
+                sleep(LIMIT * 2);
+            }
+            _ => (),
+        }
+        Ok(())
+    })));
+    let limits = MountLimits {
+        threads: 1,
+        ..LIMITS
+    };
+    mount(&dir.join("image"), &pairs, &limits).unwrap();
+}
 
 /// A library ends the process while a session has the question of the mount and has not
 /// answered. A thread of the same process that waited for that answer could never end, and
-/// neither could the process: not even a kill helps.
+/// neither could the process: not even a kill helps. The tests do have such threads, for
+/// the requests of applications, so the second case is about their own [`Alarm`].
 #[test]
 #[ignore = "requires FUSE"]
 fn an_abort_before_an_answer_ends_the_process() {
     if let Some(dir) = std::env::var_os(ABORT) {
-        let dir = Path::new(&dir);
-        let roots = [1, 2, 3].map(|i| dir.join(format!("root{i}")));
-        let pairs: Vec<_> = (1..).map(Some).zip(roots.iter().map(|r| &**r)).collect();
-        SHARED.set(Some(Arc::new(|_, role, id| {
-            if (role, id) == ("answer", 2) {
-                abort();
-            }
-            Ok(())
-        })));
-        let limits = MountLimits {
-            threads: 1,
-            ..LIMITS
-        };
-        mount(&dir.join("image"), &pairs, &limits).unwrap();
-        return;
+        return abort_with_a_request(Path::new(&dir), std::env::var_os(WAITS).is_some());
     }
     let _one = one_mount_at_a_time();
     let volume = Volume::new(3);
     let control = Connections::new();
-    fs::write(&volume.image, &volume.killed).unwrap();
-    let mut server = Command::new(std::env::current_exe().unwrap())
-        .args(["--ignored", "--exact"])
-        .arg("format2::starts::an_abort_before_an_answer_ends_the_process")
-        .env(ABORT, volume.dir.path())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    let start = Instant::now();
-    let status = loop {
-        let status = server.try_wait().unwrap();
-        if status.is_some() || start.elapsed() > LIMIT {
-            break status;
+    for waits in [false, true] {
+        fs::write(&volume.image, &volume.killed).unwrap();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--ignored", "--exact"])
+            .arg("format2::starts::an_abort_before_an_answer_ends_the_process")
+            .env(ABORT, volume.dir.path())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        if waits {
+            command.env(WAITS, "1");
         }
-        sleep(Duration::from_millis(2));
-    };
-    if status.is_none() {
-        // Only this frees it.
-        volume.roots.iter().for_each(|root| control.abort(root));
-        server.wait().unwrap();
+        let mut server = command.spawn().unwrap();
+        let start = Instant::now();
+        let status = loop {
+            let status = server.try_wait().unwrap();
+            if status.is_some() || start.elapsed() > LIMIT {
+                break status;
+            }
+            sleep(Duration::from_millis(2));
+        };
+        if status.is_none() {
+            // Only this frees it.
+            mountpoints(volume.dir.path())
+                .iter()
+                .for_each(|root| control.abort(root));
+            server.wait().unwrap();
+        }
+        let status = status.expect("the process waits for its own answer");
+        assert_eq!(status.signal(), Some(nix::libc::SIGABRT));
+        // Three mounts without a server, and nothing has run.
+        assert_eq!(mounts(volume.dir.path()), 3);
+        for root in &volume.roots {
+            assert_eq!(left(nix::sys::statfs::statfs(root).map(drop)), Left::Dead);
+            unmount(root);
+        }
+        assert!(fs::read(&volume.image).unwrap() == volume.recovered);
+        sound(&volume, 1);
     }
-    let status = status.expect("the process waits for its own answer");
-    assert_eq!(status.signal(), Some(nix::libc::SIGABRT));
-    // Three mounts without a server, and nothing has run.
-    assert_eq!(mounts(volume.dir.path()), 3);
-    for root in &volume.roots {
-        assert_eq!(left(nix::sys::statfs::statfs(root).map(drop)), Left::Dead);
-        unmount(root);
-    }
-    assert!(fs::read(&volume.image).unwrap() == volume.recovered);
-    sound(&volume, 1);
 }
 
 /// Where the kernel ends a FUSE connection on request.
