@@ -502,6 +502,13 @@ impl Filesystem for Server {
             // Of the mount itself, which only wants to see that this runs.
             return reply.statfs(0, 0, 0, 0, 0, BLOCK_SIZE as u32, 0, 0);
         }
+        // The same behind a request of an application, which kept it back until the
+        // admission. Nobody wants the space, so nothing counts it.
+        if self.start.is_own(self.at, process) && self.admitted() {
+            #[cfg(test)]
+            super::starts::late(&self.start, self.at);
+            return reply.statfs(0, 0, 0, 0, 0, BLOCK_SIZE as u32, 0, 0);
+        }
         #[cfg(test)]
         super::starts::space(&self.start, self.at);
         self.run(move |engine, reader| {

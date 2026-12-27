@@ -307,6 +307,9 @@ struct Keeper {
     stop: bool,
 }
 
+/// Between two portions of a count. A woken thread needs less to take the lock.
+const PAUSE: std::time::Duration = std::time::Duration::from_micros(200);
+
 pub(super) struct Engine<'a> {
     state: RwLock<State<'a>>,
     /// Everyone passes here first, so that readers and writers get their turns.
@@ -496,6 +499,19 @@ impl<'a> State<'a> {
     fn view(&mut self) -> (View<'_, Disk>, &mut Workspace, &mut Block) {
         let view = View::new(&mut self.disk, &self.writer);
         (view, self.desk.work.names(), &mut self.desk.page)
+    }
+
+    /// What the mount shows with `free` blocks in this state.
+    fn space(&self, reader: &mut Reader, free: u64) -> Result<Space> {
+        let mut view = View::new(&mut reader.disk, &self.writer);
+        let anchor = view.anchor(&mut reader.page).map_err(|_| libc::EIO)?;
+        let group = &self.context.group;
+        Ok(Space {
+            blocks: group.end() - group.data_start(),
+            free,
+            available: free.saturating_sub(anchor.reserve_blocks),
+            inodes: anchor.inodes,
+        })
     }
 
     /// An inode that this mount can still show.
@@ -857,35 +873,49 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// The space of one committed state: the clear bits of its bitmap, and the reserve
+    /// and the inodes of its anchor. The first call after a mount counts the bitmap.
+    /// Commits keep the count from then on, and a checkpoint does not change it.
     pub fn statfs(&self, reader: &mut Reader) -> Result<Space> {
         let _busy = self.enter();
-        let mut state = self.shared()?;
-        if state.ledger.known_free(&state.writer).is_none() {
-            // Only once after a mount or a checkpoint.
-            drop(state);
-            let mut alone = self.alone()?;
+        let state = self.shared()?;
+        if let Some(free) = state.ledger.known_free(&state.writer) {
+            return state.space(reader, free);
+        }
+        drop(state);
+        loop {
+            // Nobody has the lock here.
+            #[cfg(test)]
+            super::tests::space::between();
+            let mut state = self.alone()?;
             let State {
                 disk,
                 writer,
                 ledger,
+                context,
                 ..
-            } = &mut *alone;
-            ledger.free_blocks(disk, writer).map_err(|_| libc::EIO)?;
-            drop(alone);
-            state = self.shared()?;
+            } = &mut *state;
+            #[cfg(test)]
+            super::tests::space::portion(ledger);
+            let stopped = writer.is_stopped();
+            match ledger.free_blocks(disk, writer) {
+                // Under the same lock, so nothing can have come in between.
+                Ok(free) => return state.space(reader, free),
+                // A large bitmap. What is counted stays. The lock is not fair, so the
+                // pause lets those in that wait for it.
+                Err(PlanError::Budget { .. }) => {
+                    drop(state);
+                    std::thread::sleep(PAUSE);
+                }
+                Err(error) => {
+                    if writer.is_stopped() && !stopped {
+                        let group = context.group.id();
+                        eprintln!("astrafs: group {group}: no more writes: {error:?}");
+                    }
+                    return Err(libc::EIO);
+                }
+            }
         }
-        let mut view = View::new(&mut reader.disk, &state.writer);
-        let anchor = view.anchor(&mut reader.page).map_err(|_| libc::EIO)?;
-        // A change can have come in between. Its count is the anchor's, or better.
-        let free = state.ledger.known_free(&state.writer);
-        let free = free.unwrap_or(anchor.free_blocks);
-        let group = &state.context.group;
-        Ok(Space {
-            blocks: group.end() - group.data_start(),
-            free,
-            available: free.saturating_sub(anchor.reserve_blocks),
-            inodes: anchor.inodes,
-        })
     }
 
     /// For `fsync` and its like. Every change was durable before its reply, so all

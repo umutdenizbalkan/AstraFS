@@ -41,7 +41,10 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU32, Ordering},
+    },
     thread::{self, Scope, ScopedJoinHandle},
     time::Duration,
 };
@@ -245,6 +248,9 @@ impl Turn {
 pub(super) struct Start {
     turn: Mutex<Turn>,
     changed: Condvar,
+    /// The child of each group that has not had its answer, or 0. Its number is still taken,
+    /// so no other process can have it. It decides nothing about the start.
+    askers: Vec<AtomicU32>,
     #[cfg(test)]
     pub hook: Option<super::starts::Shared>,
 }
@@ -255,6 +261,7 @@ impl Start {
         Ok(Self {
             turn: Mutex::new(Turn::new(table(groups, "the start", Group::default)?)),
             changed: Condvar::new(),
+            askers: table(groups, "the start", AtomicU32::default)?,
             #[cfg(test)]
             hook: super::starts::shared(),
         })
@@ -312,7 +319,23 @@ impl Start {
         if self.state().groups[at].question == Question::Asked(process) {
             super::starts::answer(self, at);
         }
-        self.change(|turn| turn.take(at, process))
+        let taken = self.change(|turn| turn.take(at, process));
+        if taken {
+            // One question has one answer.
+            self.is_own(at, process);
+        }
+        taken
+    }
+
+    /// Whether this is the request of the child, which can also come after the admission if
+    /// an application came first. True once at most. It needs no lock.
+    pub fn is_own(&self, at: usize, process: u32) -> bool {
+        let asker = &self.askers[at];
+        process != 0
+            && asker.load(Ordering::Relaxed) == process
+            && asker
+                .compare_exchange(process, 0, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
     }
 
     /// Cause a request to the session at `dir`, and wait for its end. It has one: the
@@ -332,9 +355,12 @@ impl Start {
                 return self.change(|turn| turn.failed(at, Failure::Unasked(code)));
             }
         };
+        // The admission needs the next change, so whoever has seen it sees this.
+        self.askers[at].store(child.id(), Ordering::Relaxed);
         self.change(|turn| turn.asked(at, child.id()));
         // Without giving up its number, which means something until the next change.
         let failure = failure(end_of(child.id()));
+        self.askers[at].store(0, Ordering::Relaxed);
         self.change(|turn| turn.failed(at, failure));
         let _ = child.wait();
     }
@@ -357,7 +383,7 @@ impl Start {
         self.lock().clone()
     }
 
-    fn admit(&self) -> Result<(), (usize, Failure)> {
+    pub(super) fn admit(&self) -> Result<(), (usize, Failure)> {
         self.change(Turn::admit)
     }
 

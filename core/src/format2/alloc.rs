@@ -1136,7 +1136,7 @@ pub struct Allocator<'a> {
     next_plan: u64,
     hints: Option<Hints>,
     /// Free blocks by the summaries, or exact once all blocks are counted.
-    /// Only the anchor's advisory count uses it.
+    /// Only the anchor's advisory count uses it. [`Self::known_free`] does not.
     free: Option<u64>,
     counted: Counted,
     /// Changes whenever a run is chosen or given up.
@@ -1189,24 +1189,27 @@ impl<'a> Allocator<'a> {
         self.report.take()
     }
 
-    /// Free blocks of the acknowledged state, if they are known without a read. The
-    /// count of the anchor is behind after an allocation, and this one is not.
+    /// Clear bits of the whole acknowledged bitmap, if all of it has been counted.
+    /// Commits of this ledger keep the count, and nothing else can change the bitmap.
+    /// Neither the count of the anchor nor the summaries decide it. What open plans
+    /// have taken or promised is still free here.
     pub fn known_free<P: Pages + ?Sized>(&self, writer: &GroupWriter<'_, '_, P>) -> Option<u64> {
-        self.free.filter(|_| Stamp::of(writer) == self.stamp)
+        let whole = self.counted.next == writer.context().group.bitmap_blocks();
+        (whole && Stamp::of(writer) == self.stamp).then_some(self.counted.blocks)
     }
 
-    /// The same, and add up the summaries if it is not known: one read for each
-    /// summary block at most, or none at all. A damaged one counts as nothing.
+    /// The same, and count what is not counted yet: pins first, then homes. One call
+    /// reads at most [`SEARCH_BUDGET`] bitmap blocks, and the summaries of those to
+    /// compare them. It ends with [`PlanError::Budget`] if there are more. Then, and
+    /// after a failed read, the next call goes on where this one ended, also after a
+    /// commit in between.
     pub fn free_blocks<D: ReadBlocks, P: Pages + ?Sized>(
         &mut self,
         device: &mut D,
         writer: &GroupWriter<'_, '_, P>,
     ) -> Result<u64, PlanError<D::Error>> {
         self.sync(writer)?;
-        if self.free.is_none() {
-            self.sum(device, writer)?;
-        }
-        Ok(self.free.unwrap_or_default())
+        self.count_to(device, writer, u64::MAX)
     }
 
     /// Blocks promised to open plans for `purpose`.

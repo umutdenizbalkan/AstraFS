@@ -64,6 +64,18 @@ pub(super) fn shared() -> Option<Shared> {
     SHARED.take()
 }
 
+/// Tell when the question of the next mount of this thread is about to have its answer.
+/// Requests of a test that come earlier would leave that question to the engine.
+pub(super) fn tell_of_the_answer(tell: std::sync::mpsc::Sender<()>) {
+    let tell = Mutex::new(tell);
+    SHARED.set(Some(Arc::new(move |_, role, _| {
+        if role == "answer" {
+            let _ = tell.lock().unwrap().send(());
+        }
+        Ok(())
+    })));
+}
+
 std::thread_local! {
     static UNCUT: Cell<bool> = const { Cell::new(false) };
 }
@@ -130,6 +142,11 @@ pub(super) fn answer(start: &Start, at: usize) {
 /// In the loop of the library, at a request for the space that is not the question.
 pub(super) fn space(start: &Start, at: usize) {
     shared_step(start, "space", at).unwrap();
+}
+
+/// At the question of the mount after the admission.
+pub(super) fn late(start: &Start, at: usize) {
+    shared_step(start, "late", at).unwrap();
 }
 
 /// The directory for [`the_child_of_a_start_looks_once`].
@@ -1964,6 +1981,82 @@ fn an_application_that_asks_first_gets_the_real_space() {
     volume.check_all();
     volume.roots.iter().for_each(|root| unmount(root));
     finish(server).unwrap();
+}
+
+/// An application comes first with another request, so the question of the mount waits
+/// until the admission. It is no request for the space even then: a start counts nothing,
+/// and the first application that asks gets the real numbers.
+#[test]
+#[ignore = "requires FUSE"]
+fn a_late_question_is_no_request_for_the_space() {
+    let _one = one_mount_at_a_time();
+    let volume = Volume::new(3);
+    let roots = volume.roots.clone();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let note = Arc::clone(&seen);
+    let shared: Shared = Arc::new(move |start, role, id| {
+        match role {
+            "ask" => {
+                let root = roots[id as usize - 1].clone();
+                thread::spawn(move || fs::metadata(root));
+                until("the request", || {
+                    start.state().groups[id as usize - 1].works
+                });
+            }
+            "late" | "space" => note.lock().unwrap().push((role.to_owned(), id)),
+            _ => {}
+        }
+        Ok(())
+    });
+    let server = volume.start_with(1, |_, _| Ok(()), shared);
+    let device = volume.dir.path().metadata().unwrap().dev();
+    until("the mounts", || {
+        volume.roots.iter().all(|root| mounted(root, device))
+    });
+    until("the questions", || seen.lock().unwrap().len() == 3);
+    until("the end of the children", || children() == (0, 0));
+    let mut all = std::mem::take(&mut *seen.lock().unwrap());
+    all.sort();
+    assert_eq!(all, [1, 2, 3].map(|id| ("late".to_owned(), id)));
+    for root in &volume.roots {
+        let space = space_of(root);
+        assert!(space.iter().all(|field| *field != 0), "{space:?}");
+    }
+    let all = std::mem::take(&mut *seen.lock().unwrap());
+    assert_eq!(all, [1, 2, 3].map(|id| ("space".to_owned(), id)));
+    volume.check_all();
+    volume.roots.iter().for_each(|root| unmount(root));
+    finish(server).unwrap();
+}
+
+/// The number of the child means it only once, and only until its end.
+#[test]
+fn the_number_of_a_late_child_ends_with_the_child() {
+    for asks in [true, false] {
+        let start = Arc::new(Start::new(1).unwrap());
+        start.tell(|turn| turn.allow(0));
+        start.works(0);
+        let dir = tempfile::tempdir().unwrap();
+        let go = dir.path().join("go");
+        let wait = format!("until test -e {}; do sleep 0.01; done", go.display());
+        let other = Arc::clone(&start);
+        let asked = thread::spawn(move || other.ask(0, &Path::new(SCRIPT).join(wait)));
+        start.run_next(0).unwrap();
+        let Question::Asked(number) = start.state().groups[0].question else {
+            panic!("no question");
+        };
+        start.admit().unwrap();
+        // For the start the number is over, as before.
+        assert!(!start.take(0, number));
+        assert!(!start.is_own(0, 0) && !start.is_own(0, number + 1));
+        if asks {
+            assert!(start.is_own(0, number));
+            assert!(!start.is_own(0, number));
+        }
+        fs::write(go, "").unwrap();
+        asked.join().unwrap();
+        assert!(!start.is_own(0, number) && !start.is_own(0, 0));
+    }
 }
 
 /// The mount cannot make the process that looks at group 2.
