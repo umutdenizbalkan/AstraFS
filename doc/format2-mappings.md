@@ -396,7 +396,7 @@ leaf to leaf and merges nothing, so a survey can follow it exactly:
 | Limit of a truncate | Documented | Bound of the survey |
 | --- | ---: | --- |
 | Mapping leaves | 32 | Counted, 32 pass and 33 give `Steps` |
-| Bitmap blocks | 128 | Counted, 128 pass and 129 give `Steps` |
+| Bitmap blocks | 128 | Counted, with those of [an orphan record that goes](format2-fix3.md#f5-the-bitmap-blocks-of-the-last-removals). 128 pass and 129 give `Steps` |
 | Images | 195 | 128 bitmap blocks, the path of at most 8 blocks that stays and one inode leaf: 137 |
 
 ### Sparse right edge
@@ -466,7 +466,7 @@ as far as 250 images and the data limit allow.
 
 | Memory | Bytes on a 64-bit target |
 | --- | --- |
-| `FileWork`, from the caller | 81,704, as before: the 77,824 of names, and 3,880 for up to four items with their digests and the survey of a truncate |
+| `FileWork`, from the caller | 81,712: the 77,824 of names, and 3,888 for up to four items with their digests and the survey of a truncate |
 | Copies for the undo | None of their own. They use the operation's promised images |
 | `FileData`, from the caller | One page and 16 bytes for each new block of the plan. Fewer give shorter chunks |
 | `OpenFile` | 32 |

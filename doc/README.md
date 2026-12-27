@@ -258,6 +258,10 @@ cargo test --workspace
 - [Format 2 Linux mount](format2-mount.md) records META2c.7: how to use the opt-in
   mount, its warnings, durability, memory limits, errors, recovery reports, tests,
   later corrections, fstests results and timings.
+- [Reclamation, adoption and exact free space](format2-fix3.md) records
+  AFS-META2c-FIX3: five findings, what the unchanged code did, the
+  corrections with their tests, and what the first `statfs` of a large
+  group costs.
 - [Format 2 restart model](format1-model.md) gives the assumptions,
   transitions, results and counterexamples of the small state model behind
   the replay rules of amendment A1, and its extension to the decided rules

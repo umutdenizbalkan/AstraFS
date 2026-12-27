@@ -184,7 +184,7 @@ counted enough clear bits in the acknowledged bitmap to cover the request,
 all open promises and the floor of each purpose. The count starts at the
 first bitmap block and stops as soon as it suffices. It is kept: later
 promises go on from there, a commit adjusts it, and a checkpoint leaves it
-alone. A call that reaches the work limit returns `Budget`, and the next call
+alone. `free_blocks` takes the same count [to the end](format2-fix3.md#f9-exact-free-space) for `statfs`. A call that reaches the work limit returns `Budget`, and the next call
 continues. A group whose first bitmap blocks are full pays for reading them
 once.
 

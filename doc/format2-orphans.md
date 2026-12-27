@@ -110,7 +110,7 @@ directory in the anchor until its removal. One that nobody uses goes at once.
 
 **`O_TMPFILE`.** `Namespace::create_unnamed` makes an inode with links 0 and its record in
 one transaction. After the commit `Opens::adopt` turns the returned token into the first
-reference. A dropped plan leaves neither. A crash before the adoption leaves an orphan
+reference. The token is good for that plan, group and admission [alone](format2-fix3.md#f8-a-token-and-its-plan). A dropped plan leaves neither. A crash before the adoption leaves an orphan
 for the worker. Giving such an inode a name later (`linkat`) is **not** included: it
 needs 23 + 15 + 3 = 41 images, more than the 28 of a link. The owner
 [granted 41](format1.md#decisions-of-2026-12-25) for the stage that adds the system call.
@@ -155,18 +155,20 @@ timer and no order between groups. A worker commits after each call:
 | Read error | Nothing was decided, and the record stands | Call again later. The next call goes on with the next record |
 | Structure error in the committed state | The group stops | Report |
 
-**One part.** Find the record and the inode and check them against each other. Promise
+**One part.** Find the record and the inode and check them against each other, also the
+[count of blocks](format2-fix3.md#f6-the-count-of-blocks-before-the-last-removal). Promise
 195 images, or 49 for an inode without blocks. Set aside what the end of the
 transaction can need: 25 images for a truncate, 31 for a removal, and the release slots
 for tree blocks. Then free from the cursor on, leaf by leaf, until the next step does not
-fit. Store inode, record and anchor. The last part removes the record, and for an
+fit. This includes the [bitmap blocks of the last removals](format2-fix3.md#f5-the-bitmap-blocks-of-the-last-removals). Store inode, record and anchor. The last part removes the record, and for an
 unlinked inode also the inode record.
 
 - **A single extent** of up to 2^21 blocks ends its part at a bitmap block.
 - **Nothing merges** on the way. The cost of a part does not depend on what is left.
 - **Turns.** The search goes on behind the last record that it found. So each file with
   work gets one part in a round, whatever the length of the others, and one that is in
-  use holds up none. A call reads at most 4 leaves of records.
+  use holds up none. A call reads at most 4 leaves of records, also [over the end of the
+  tree](format2-fix3.md#f7-four-leaves-for-a-call).
 - **A bad block** in one file does not hold up the others, because the next call goes on
   with the next record.
 
@@ -184,7 +186,7 @@ a plan ends that plan, and a failed read decides neither.
 | Cursor below `cut`, above the last block, or not 0 for `Unlinked` | `OrphanLeaf`, `Cursor` |
 | A mapping between `cut` and the cursor | `OrphanLeaf`, `Cursor` |
 | An unlinked directory with entries | `InodeRecord`, `DataForkFormat` |
-| Blocks left in the count after the last one, or too few | `InodeRecord`, `Blocks` |
+| Blocks left in the count after the last one, or too few, also of a file without a mapping | `InodeRecord`, `Blocks` |
 | A block to free that the bitmap calls free | `Bitmap`, `Bits` |
 
 **What this cannot see.** An inode with links 0 that no operation meets, a wrong count of
@@ -226,7 +228,8 @@ is with it.
 
 **No limit changes, and none has to.** The code does not trust the sum: before each step
 of a part it adds up what is touched, the worst step and what is set aside, and stops
-below 195. 32 leaves, 128 bitmap blocks, 256 data blocks of a data-check chunk, 250
+below 195. The bitmap blocks of the
+end were [missing in that sum](format2-fix3.md) until AFS-META2c-FIX3. 32 leaves, 128 bitmap blocks, 256 data blocks of a data-check chunk, 250
 images and the 1,024 steps of other chunks are as they were.
 
 **Release slots.** A plan notes freed extents in a table of the caller. A part takes
@@ -410,7 +413,7 @@ table of uses that the caller sizes:
 | Entry of `Opens`, for each inode in use | 64 |
 | `Handle`, for each reference | 64 |
 | `Reclaimer`, for each group | 24 |
-| `FileWork`, plan, plan's entry for each image, all as before | 81,704, 496, 4,104 |
+| `FileWork`, plan, plan's entry for each image | 81,712, 496, 4,104. `FileWork` had 81,704 before AFS-META2c-FIX3 |
 | Release table of 128 entries, with the table of conversions | 9,216 |
 | Stack of all orphan cases, release build | 14 KiB on x86-64, 12 KiB on i686 |
 | Stack of the namespace crash cases of META2c.2, release build | 15 KiB on x86-64, 13 KiB on i686. Before 13 and 12 |

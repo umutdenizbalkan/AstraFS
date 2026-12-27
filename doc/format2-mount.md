@@ -280,7 +280,7 @@ admission of all in one step. This table has every event. The states only go for
 | A callback of any request | The session works. The request then waits for the admission. It changes neither the question nor what is known of the path | The request runs | The request gets an error |
 | The number of the child is known | Coming → asked | No effect | No effect |
 | `statfs` while the question is coming | Waits for the number of the child. That comes without the help of any session | Cannot be: the question is over | An error |
-| `statfs` of the child that asks | Asked → answered, and the session works. **Its number means nothing from here on** | An ordinary request, whoever has the number now | An error |
+| `statfs` of the child that asks | Asked → answered, and the session works. **Its number means nothing from here on** | No effect on the start. The first one of the child [gets zeros](format2-fix3.md#f9-exact-free-space) as long as nobody else can have its number. Every other one is an ordinary request, whoever has the number | An error |
 | Any other `statfs`, also of a second child | An ordinary request that waits | The real space | An error |
 | The child ends without an error, and the session has not seen it | Failed. A look at the mounts tells whether something else is in the way or the mount is gone. **Cancels** | No effect | No effect |
 | The child ends with `ENOTCONN` or `ECONNABORTED` | Failed, the same look. **Cancels** | No effect | No effect |
@@ -294,7 +294,8 @@ admission of all in one step. This table has every event. The states only go for
   start is over; the next try is a new mount.
 - **The one question without an answer.** If an application comes first, its request holds the loop of the
   library until the admission, and the child waits behind it. The session has shown that it works, so the mount
-  does not wait for the answer. That could never come. After the admission the child gets the real space and ends.
+  does not wait for the answer. That could never come. After the admission the child gets its zeros and ends.
+  Until AFS-META2c-FIX3 it got the real space, which now would need a count.
 - **Nobody waits in a circle.** The admission waits for sessions, for children and for the end of
   sessions, and none of these waits for the admission. Every wait of the start also ends with a
   cancellation. There is no timeout.
@@ -546,7 +547,8 @@ a lost block is whole. Torn blocks are tested in the [simulator](format2-crash.m
 - **`ESTALE` for a removed directory that was still open.** The mount forgot it with its
   name. It now remembers removed directories as it does files.
 - **`statfs` reported too much free space.** It took the count of the group anchor, which is
-  advisory and lags behind plain data writes. It now takes the count of the allocator.
+  advisory and lags behind plain data writes. It then took the sum of the summaries, and since
+  AFS-META2c-FIX3 a [count of the bitmap](format2-fix3.md#f9-exact-free-space).
 
 Both were in the new mount and fixed before the first commit of it. The tests above cover them.
 
@@ -1289,7 +1291,7 @@ group was read with the right bytes, the command ended without an error, no moun
 - A connection that ends together with its mount looks like an unmount.
 - The look at the table takes memory in the start, 1 to 2 reads of `/proc/self/mountinfo` for each group. A refused request there is an abort, like
   the other [small ones](#what-a-start-allocates).
-- `statfs` shows a free count that [nothing has verified](TODO.md) yet. That is F9 of FIX3 and unchanged.
+- `statfs` showed a free count that nothing had verified. [Corrected](format2-fix3.md#f9-exact-free-space) in FIX3.
 - Tests over a covered directory need root, so CI runs the 12 other starts.
 
 ### Source and children
