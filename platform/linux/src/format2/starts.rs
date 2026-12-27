@@ -23,7 +23,10 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, Write as _},
-    os::unix::{fs::MetadataExt, process::ExitStatusExt},
+    os::unix::{
+        fs::{MetadataExt, OpenOptionsExt},
+        process::ExitStatusExt,
+    },
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     process::{Command, abort},
@@ -1631,6 +1634,45 @@ fn an_end_that_nobody_can_check_is_said() {
     }
 }
 
+/// A process keeps the root of group 1 open while the start is cancelled. The unmount leaves
+/// the connection alive then, and nothing in the table leads to it. It ends all the same.
+#[test]
+#[ignore = "requires FUSE"]
+fn a_mount_in_use_ends_with_its_start() {
+    let _one = one_mount_at_a_time();
+    let volume = Volume::new(3);
+    fs::write(&volume.image, &volume.killed).unwrap();
+    // The mount finds it, too.
+    let _control = Connections::new();
+    let (send, held) = mpsc::channel();
+    let first = volume.roots[0].clone();
+    let server = volume.start(1, move |role, _| {
+        if role != "admit" {
+            return Ok(());
+        }
+        // As a place only, so this is no request.
+        let mut open = fs::OpenOptions::new();
+        open.read(true).custom_flags(nix::libc::O_PATH);
+        send.send(open.open(&first).unwrap()).unwrap();
+        Err(no_thread())
+    });
+    let held = held.recv_timeout(LIMIT).unwrap();
+    let error = finish(server).unwrap_err().to_string();
+    assert_eq!(
+        error,
+        format!(
+            "{}. All groups have recovered, and none is mounted",
+            no_thread()
+        )
+    );
+    let seen = nix::sys::statfs::fstatfs(&held).unwrap_err();
+    assert!(is_dead(seen), "{seen}");
+    drop(held);
+    assert_eq!(mounts(volume.dir.path()), 0);
+    assert!(fs::read(&volume.image).unwrap() == volume.recovered);
+    sound(&volume, 1);
+}
+
 /// The sources of the mounts below `dir` in the order of the groups.
 fn names(dir: &Path) -> Vec<String> {
     let table = fs::read_to_string("/proc/self/mountinfo").unwrap();
@@ -1656,7 +1698,8 @@ fn a_copy_of_a_mount_is_left_and_said() {
     let volume = Volume::new(3);
     let copy = volume.dir.path().join("copy-of-1");
     fs::create_dir(&copy).unwrap();
-    // Whether the first one has moved when the mount looks for it. Then none is certain.
+    // Whether the first one has moved when the mount looks for it, and something else is at the
+    // path. Then none is certain, and the library must not unmount either.
     for moved in [false, true] {
         fs::write(&volume.image, &volume.killed).unwrap();
         let (first, at) = (volume.roots[0].clone(), copy.clone());
@@ -1669,6 +1712,10 @@ fn a_copy_of_a_mount_is_left_and_said() {
                 assert!(bind.status().unwrap().success());
                 if moved {
                     fs::rename(first.parent().unwrap(), &to).unwrap();
+                    fs::create_dir_all(&first).unwrap();
+                    let mut other = Command::new("mount");
+                    other.args(["-t", "tmpfs", "stranger"]).arg(&first);
+                    assert!(other.status().unwrap().success());
                 }
             }
             match role {
@@ -1678,6 +1725,11 @@ fn a_copy_of_a_mount_is_left_and_said() {
         });
         let error = finish(server).unwrap_err().to_string();
         println!("COPY,{moved},{error}");
+        if moved {
+            assert_eq!(table(volume.dir.path(), "stranger").len(), 1);
+            unmount(&volume.roots[0]);
+            fs::remove_dir_all(volume.roots[0].parent().unwrap()).unwrap();
+        }
         let left = mountpoints(volume.dir.path());
         if moved {
             assert!(error.starts_with(
