@@ -201,7 +201,11 @@ impl Mounted {
             let file = std::fs::File::open(proc.join("pagemap")).unwrap();
             file.read_exact_at(&mut map, from * 8).unwrap();
             // The highest bit says that the page is there.
-            let there = map.chunks_exact(8).filter(|entry| entry[7] & 0x80 != 0);
+            let there = map
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .filter(|entry| entry[7] & 0x80 != 0);
             there.count() as u64 * (page >> 10)
         };
         let tasks = std::fs::read_dir(proc.join("task")).unwrap();
