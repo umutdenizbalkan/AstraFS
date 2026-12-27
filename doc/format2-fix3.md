@@ -219,3 +219,23 @@ search, adoption by the right plan, and a stale anchor.
 - A part of a removal near the limit can end 3 bitmap blocks before it.
 - Two known faults are left for changes of their own, both in the [checklist](TODO.md): the mode argument of `open64` in the
   test-only shim `mount-source.c`, before the next fstests run, and the advice to run `fusermount3 -u` for a path with a space.
+
+## Checks run
+
+On the code of this change, on one x86-64 machine with FUSE:
+
+| Check | Result |
+| --- | --- |
+| `cargo test --workspace --locked`, without optimization | 937 passed, 0 failed, 149 ignored |
+| Format 2 in release: core and simulator suites with the crash matrix | 640 passed, 0 failed, 30 ignored |
+| Linux adapter with the settings of CI, ignored tests of format 2 included | 69 and 27 passed |
+| Mounted suites `format2_mount` and `format2_chunk` | 53 and 3 passed |
+| Clippy with `-D warnings` on 1.100.0 and 1.101.0, formatting, API docs | Pass |
+| Core without default features, three no-OS builds with AArch64 among them | Pass |
+| Golden images, 73 dumped blocks against the independent reader, vectors | Pass |
+| All 21 fuzz targets with 4,096 runs and seed 13. 14 more runs of four targets with the seeds 116 to 119 | Pass |
+
+**Not run here:** the ignored cases of the crash matrix, the AArch64 tests, the mounted tests of the older formats and the
+other ignored tests that need a job of their own. CI runs them. No fstests and no matched timings were repeated.
+
+**Time.** With the optimization of the core job in CI the suite of orphans takes 194 s here, 70 s of it for the new tests.
