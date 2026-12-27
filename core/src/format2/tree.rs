@@ -1305,6 +1305,11 @@ impl<'b, K: Tree> Cursor<'b, K> {
         self.leaf_limit = limit;
     }
 
+    /// Leaves visited so far.
+    pub(crate) const fn leaves(&self) -> u64 {
+        self.leaves
+    }
+
     /// Move a new cursor back to the last item whose key is at most its start,
     /// if there is one. The item can lie in an earlier leaf than the one where
     /// the start belongs, behind separators that lie below the first keys of

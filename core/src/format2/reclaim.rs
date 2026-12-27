@@ -42,8 +42,8 @@ use super::{
 };
 use crate::{Block, ReadBlocks};
 
-/// Leaves of the orphan tree that one search visits, with 125 records at most
-/// each.
+/// Leaves of the orphan tree that one call of the search visits, with 125 records at
+/// most each. A visit counts wherever the block comes from.
 pub const SEARCH_LEAVES: u64 = 4;
 
 /// An inode and its orphan record, as far as there are any.
@@ -291,9 +291,11 @@ impl Reclaimer {
             return Ok(Search::Idle);
         };
         let (start, mut wrapped) = self.pass.unwrap_or((self.next, false));
+        // For the whole call, on both sides of the end of the tree.
+        let mut left = SEARCH_LEAVES;
         loop {
             let mut cursor = Cursor::<Orphans>::seek(view, &root, self.next, &mut work.paths[0])?;
-            cursor.limit_leaves(SEARCH_LEAVES);
+            cursor.limit_leaves(left);
             if wrapped {
                 cursor.end_before(start);
             }
@@ -319,7 +321,12 @@ impl Reclaimer {
                 self.next = 0;
                 return Ok(Search::Idle);
             }
+            left -= cursor.leaves();
             (self.next, wrapped) = (0, true);
+            if left == 0 {
+                self.pass = Some((start, wrapped));
+                return Ok(Search::Passed);
+            }
         }
     }
 }
