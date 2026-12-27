@@ -9,9 +9,10 @@ use super::{
     engine::{Engine, ReaderMemory, lock},
     failure::{RecoveryCause, RecoveryFailure},
     memory::{GroupMemory, MountLimits, Parts, RecoveryMemory, SESSION, Shortage, reserve},
+    place::{Left, NAME, Place},
     report,
     server::{Job, Server, work},
-    start::{Ending, Mounted, Session, Start, Starter, gone, left_at, task},
+    start::{Ending, Failure, Start, Starter, gone, task},
 };
 use crate::{Image, mount::mountpoint};
 use astrafs_core::format2::{
@@ -28,10 +29,10 @@ use fuser::MountOption;
 use std::{
     fs::File,
     io::{self, Read},
-    os::unix::fs::MetadataExt,
+    os::{fd::AsFd, unix::fs::MetadataExt},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         mpsc::{Receiver, SyncSender},
     },
     thread::{self, ScopedJoinHandle},
@@ -124,9 +125,34 @@ fn advice(path: &Path) -> String {
 /// recoveries have left it. After that moment the end of one group, with or without an
 /// error, leaves the others alone.
 ///
-/// To see that a session works, this runs `/proc/self/exe look-at-mount DIRECTORY` as a
-/// child and waits for its end. A program other than `astrafs` that calls this has to
-/// end such a run with the result of [`look_at`](super::look_at). Otherwise the start may fail.
+/// # What the calling program has to provide
+///
+/// This is an adapter for Linux and the FUSE library, and an experimental one.
+///
+/// - **An answer to its own question.** To see that a session works, this runs
+///   `/proc/self/exe look-at-mount DIRECTORY` as a child, one at a time and once for each
+///   group, and waits for its end. A program other than `astrafs` has to end such a run
+///   with the result of [`look_at`](super::look_at), before it does anything else. Otherwise
+///   the start fails or runs that program again.
+/// - **Its children.** The program must not ignore `SIGCHLD`, and nothing in it may wait for
+///   children that are not its own. Otherwise the end of the child can be lost, and the start
+///   then fails with that error.
+/// - **`/proc`** of its own process, for the child and the table of mounts.
+/// - **Room** for one more task for a moment, and for two open files for each group.
+///
+/// # What is unmounted
+///
+/// Only the mounts that this has made, known by their numbers and not by their path. If a
+/// mount of somebody else is on top of one or below it, both stay. This then ends the
+/// connection of its own if the control files of FUSE are there, and names what is
+/// left. Without them it prints the reason and waits until somebody has unmounted it.
+///
+/// # Errors
+///
+/// An error before the first request says which group, why, and what is left of the mounts.
+/// Afterwards there is one line for each group that has failed. The end of a connection
+/// without an unmount is such a failure if its mount is still there. Completed changes are
+/// durable in any case.
 pub fn mount(path: &Path, roots: &[(Option<u32>, &Path)], limits: &MountLimits) -> io::Result<()> {
     limits.check()?;
     let short = |e| io::Error::from(refusal(path, &[], 0, RecoveryCause::Memory(e)));
@@ -215,6 +241,8 @@ pub(super) struct Ready<'a> {
     jobs: Mutex<Receiver<Job>>,
     /// Filled when it is mounted, and empty again when it runs.
     session: Mutex<Option<fuser::Session<Server>>>,
+    /// Filled when it is about to be mounted.
+    place: OnceLock<Arc<Place>>,
 }
 
 /// Reserve the memory of the mount, then recover its groups. After the reservation this
@@ -279,26 +307,27 @@ pub(super) fn recover<'m>(
             send: Mutex::new(Some(send)),
             jobs: Mutex::new(jobs),
             session: Mutex::new(None),
+            place: OnceLock::new(),
         });
     }
     Ok(ready)
 }
 
 /// What the start needs for itself. The mount has it before the first recovery.
-struct Launch<'d> {
+struct Launch {
     start: Arc<Start>,
-    mounts: Vec<Mounted<'d>>,
+    mounts: Vec<Arc<Place>>,
     config: fuser::Config,
 }
 
-impl Launch<'_> {
+impl Launch {
     fn new(groups: usize) -> Result<Self, Shortage> {
         let mut mounts = Vec::new();
         reserve(&mut mounts, groups, "the start")?;
         let mut config = fuser::Config::default();
         config.n_threads = Some(1);
         config.mount_options = vec![
-            MountOption::FSName("astrafs".into()),
+            MountOption::FSName(NAME.into()),
             MountOption::DefaultPermissions,
             MountOption::NoDev,
             MountOption::NoSuid,
@@ -333,8 +362,8 @@ type Root<'scope> = ScopedJoinHandle<'scope, End>;
 /// Why the start has failed.
 enum Trouble {
     Error(io::Error),
-    /// The session of this group.
-    Session(usize, Session),
+    /// The end of the start at this group.
+    Group(usize, Failure),
 }
 
 impl From<io::Error> for Trouble {
@@ -351,7 +380,7 @@ impl From<io::Error> for Trouble {
 fn serve(
     groups: &[Ready<'_>],
     dirs: &[PathBuf],
-    launch: Launch<'_>,
+    launch: Launch,
     limits: &MountLimits,
 ) -> io::Result<()> {
     let Launch {
@@ -381,9 +410,9 @@ fn serve(
         match begun {
             Ok(()) => Ok(failures(groups, ends)),
             Err(Trouble::Error(error)) => Err(error),
-            Err(Trouble::Session(at, state)) => {
+            Err(Trouble::Group(at, failure)) => {
                 let end = ends.map(Result::ok).nth(at).flatten();
-                Err(session_error(&groups[at], &dirs[at], state, end))
+                Err(group_error(&groups[at], &dirs[at], failure, end))
             }
         }
     });
@@ -397,8 +426,8 @@ fn serve(
             }
             let left: String = groups
                 .iter()
-                .zip(dirs)
-                .map(|(group, dir)| left_at(dir).advice(group.engine.group, dir))
+                .filter_map(|group| group.place.get())
+                .map(|place| place.left().advice(place))
                 .collect();
             let mut text = format!("{error}. All groups have recovered, and none is mounted");
             if !left.is_empty() {
@@ -422,27 +451,27 @@ fn failures(groups: &[Ready<'_>], ends: impl Iterator<Item = thread::Result<End>
     each.collect()
 }
 
-/// The error of a start that ended at the session of one group.
-fn session_error(group: &Ready<'_>, dir: &Path, state: Session, end: Option<End>) -> io::Error {
+/// The error of a start that ended at one group.
+fn group_error(group: &Ready<'_>, dir: &Path, failure: Failure, end: Option<End>) -> io::Error {
     let id = group.engine.group;
-    match (end, state) {
+    match (end, failure) {
+        (None, _) => io::Error::other(format!("group {id}: its thread panicked during the start")),
+        (_, Failure::Elsewhere) => io::Error::other(format!(
+            "group {id}: {} does not lead to the new mount",
+            dir.display()
+        )),
         (Some(End::Early(Err(e))), _) => {
             let text = format!("group {id}: the FUSE session ended during the start: {e}");
             io::Error::new(e.kind(), text)
         }
-        (Some(_), Session::Unasked(code)) => {
+        (_, Failure::Unasked(code)) => {
             let error = io::Error::from_raw_os_error(code);
             let text = format!("group {id}: the new mount cannot be looked at: {error}");
             io::Error::new(error.kind(), text)
         }
-        (Some(_), Session::Unseen) => io::Error::other(format!(
-            "group {id}: {} does not lead to the new mount",
-            dir.display()
-        )),
-        (Some(_), _) => io::Error::other(format!(
+        (_, Failure::Ended | Failure::Unseen | Failure::Disconnected) => io::Error::other(format!(
             "group {id}: its FUSE connection ended during the start"
         )),
-        (None, _) => io::Error::other(format!("group {id}: its thread panicked during the start")),
     }
 }
 
@@ -482,7 +511,7 @@ fn begin<'scope, 'env, 'a: 'env>(
         })?;
         let root = move || {
             if start.turn(at) {
-                run(group, at, dir, start, workers, holder, limits)
+                run(group, at, start, workers, holder, limits)
             } else {
                 End::NotRun
             }
@@ -490,25 +519,55 @@ fn begin<'scope, 'env, 'a: 'env>(
         roots.push(starter.spawn("root", id, root)?);
     }
     mount_all(groups, dirs, start, config, &mut starter.mounts)?;
+    let places = groups.iter().filter_map(|group| group.place.get());
+    let trouble = |(at, failure)| {
+        // The question ended without the session. That is a stranger at the path only if the
+        // mount of the group is still there. Otherwise its session has ended first.
+        let passed = || {
+            places
+                .clone()
+                .nth(at)
+                .is_some_and(|place| place.is_passed())
+        };
+        let failure = match failure {
+            Failure::Unseen | Failure::Disconnected if passed() => Failure::Elsewhere,
+            Failure::Unseen | Failure::Disconnected => Failure::Ended,
+            other => other,
+        };
+        Trouble::Group(at, failure)
+    };
     for at in 0..groups.len() {
-        let state = start.run_next(at);
-        if state != Session::Works {
-            return Err(Trouble::Session(at, state));
+        start.run_next(at).map_err(trouble)?;
+    }
+    #[cfg(test)]
+    super::starts::step("admit", 0)?;
+    // A session that works does not say that the path leads to it, and that of an earlier
+    // group can have changed since its question.
+    for (at, place) in places.clone().enumerate() {
+        let leads = place.leads().map_err(|e| {
+            let text = format!("group {}: the new mount cannot be found: {e}", place.group);
+            io::Error::new(e.kind(), text)
+        })?;
+        if !leads {
+            // Without a mount its session is about to end, and only says so later.
+            let failure = match place.is_passed() {
+                true => Failure::Elsewhere,
+                false => Failure::Ended,
+            };
+            return Err(Trouble::Group(at, failure));
         }
     }
-    starter
-        .admit()
-        .map_err(|at| Trouble::Session(at, Session::Ended))
+    starter.admit().map_err(trouble)
 }
 
 /// Mount every group. No request is taken yet.
-fn mount_all<'env>(
+fn mount_all(
     groups: &[Ready<'_>],
-    dirs: &'env [PathBuf],
+    dirs: &[PathBuf],
     start: &Arc<Start>,
     #[cfg_attr(not(test), expect(unused_mut, reason = "the tests change it"))]
     mut config: fuser::Config,
-    mounts: &mut Vec<Mounted<'env>>,
+    mounts: &mut Vec<Arc<Place>>,
 ) -> io::Result<()> {
     // The library also takes a buffer for the first exchange with the kernel, and gives it
     // back. The last room makes way for it each time and has to come back before the next
@@ -530,16 +589,18 @@ fn mount_all<'env>(
             return Err(io::Error::other("a group is mounted twice"));
         };
         let removed = Arc::clone(&group.engine.removed);
-        let server = Server::new(send, removed, Arc::clone(start), at);
+        let place = Arc::new(Place::new(id, dir).map_err(failed)?);
+        let _ = group.place.set(Arc::clone(&place));
+        let server = Server::new(send, removed, Arc::clone(start), at, Arc::clone(&place));
         drop(std::mem::take(&mut *lock(&last.room)));
-        let mut session = fuser::Session::new(server, dir, &config).map_err(failed)?;
-        mounts.push(Mounted {
-            group: id,
-            dir,
-            unmounter: session.unmount_callable(),
-        });
+        let session = fuser::Session::new(server, dir, &config).map_err(failed)?;
+        place.connect(session.as_fd().try_clone_to_owned().map_err(failed)?);
+        mounts.push(Arc::clone(&place));
         *lock(&group.session) = Some(session);
         reserve(&mut lock(&last.room), SESSION, "a FUSE session").map_err(no_memory)?;
+        #[cfg(test)]
+        super::starts::step("look", id).map_err(failed)?;
+        place.remember().map_err(failed)?;
     }
     Ok(())
 }
@@ -557,7 +618,6 @@ impl Drop for Stop<'_, '_> {
 fn run(
     group: &Ready<'_>,
     at: usize,
-    dir: &Path,
     start: &Start,
     workers: Vec<ScopedJoinHandle<'_, ()>>,
     holder: ScopedJoinHandle<'_, Option<PathBuf>>,
@@ -566,7 +626,7 @@ fn run(
     let engine = &group.engine;
     let ending = Ending(start, at);
     let stop = Stop(engine);
-    let Some(session) = lock(&group.session).take() else {
+    let (Some(session), Some(place)) = (lock(&group.session).take(), group.place.get()) else {
         return End::Early(Err(io::Error::other("the group is not mounted")));
     };
     // The library takes their place at once.
@@ -591,19 +651,25 @@ fn run(
     if limits.report {
         eprintln!("astrafs: group {}: {:?}", engine.group, engine.stats());
     }
+    let left = place.left();
+    let said = left.advice(place);
     let stopped = "backing I/O failed or metadata is damaged, and later changes were refused. \
                    Inspect a copy with `astrafs check` before the next mount";
     End::Served(if panicked {
         Err(io::Error::other("a worker thread panicked"))
     } else if done.is_err() {
         Err(io::Error::other(stopped))
+    } else if let Err(e) = served {
+        let text =
+            format!("the FUSE session failed: {e}. Every completed change is durable.{said}");
+        Err(io::Error::new(e.kind(), text))
+    } else if matches!(left, Left::Dead(_) | Left::Shared(..)) {
+        // An unmount leaves no mount. The library reports both ends in the same way.
+        let text = format!(
+            "the FUSE connection ended without an unmount. Every completed change is durable.{said}"
+        );
+        Err(io::Error::other(text))
     } else {
-        served.map_err(|e| {
-            // The library has unmounted it, or has tried.
-            let left = left_at(dir).advice(engine.group, dir);
-            let text =
-                format!("the FUSE session failed: {e}. Every completed change is durable.{left}");
-            io::Error::new(e.kind(), text)
-        })
+        Ok(())
     })
 }

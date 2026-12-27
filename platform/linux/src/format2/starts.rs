@@ -11,24 +11,27 @@ use super::{
     mount,
     server::Server,
     shortages::{self, LIMITS, live, pending},
-    start::{Ending, Left, Session, Start, Starter, left, look_at},
+    start::{Ending, Failure, Group, Phase, Question, Start, Starter, Turn, is_dead, look_at},
     tests::one_mount_at_a_time,
 };
 use astrafs_core::format2::{
     fsck::{Options, Status},
     mkfs::Integrity,
 };
-use nix::errno::Errno;
 use std::{
-    cell::RefCell,
-    collections::BTreeSet,
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, Write as _},
     os::unix::{fs::MetadataExt, process::ExitStatusExt},
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     process::{Command, abort},
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+        mpsc,
+    },
     thread::{self, JoinHandle, sleep},
     time::{Duration, Instant},
 };
@@ -58,6 +61,15 @@ pub(super) fn shared() -> Option<Shared> {
     SHARED.take()
 }
 
+std::thread_local! {
+    static UNCUT: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the mounts of this thread have no control of FUSE connections.
+pub(super) fn uncut() -> bool {
+    UNCUT.get()
+}
+
 /// Run a session with the hooks around it.
 pub(super) fn session(start: &Start, id: u32, session: fuser::Session<Server>) -> io::Result<()> {
     let hook = |role| {
@@ -85,11 +97,26 @@ pub(super) fn answer(start: &Start, at: usize) {
     shared_step(start, "answer", at).unwrap();
 }
 
+/// In the loop of the library, at a request for the space that is not the question.
+pub(super) fn space(start: &Start, at: usize) {
+    shared_step(start, "space", at).unwrap();
+}
+
 /// The directory for [`the_child_of_a_start_looks_once`].
 const LOOK: &str = "ASTRAFS_TEST_LOOK";
+/// Behind this comes a command that takes the place of the child.
+const SCRIPT: &str = "/script";
+
+/// The next requests seem to come from this process.
+static POSED: AtomicU32 = AtomicU32::new(0);
 
 /// The child process of a start. These tests are no `astrafs`, so one of them does its work.
 pub(super) fn question(dir: &Path) -> Command {
+    if let Ok(script) = dir.strip_prefix(SCRIPT) {
+        let mut command = Command::new("sh");
+        command.arg("-c").arg(script);
+        return command;
+    }
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
         .args([
@@ -103,6 +130,10 @@ pub(super) fn question(dir: &Path) -> Command {
 /// The process of a thread. The harness runs a test in a second thread, and the kernel
 /// tells the server the number of the thread. In `astrafs` they are the same.
 pub(super) fn process(thread: u32) -> u32 {
+    match POSED.load(Ordering::SeqCst) {
+        0 => {}
+        posed => return posed,
+    }
     let status = fs::read_to_string(format!("/proc/{thread}/status")).unwrap_or_default();
     let line = status.lines().find_map(|line| line.strip_prefix("Tgid:"));
     line.and_then(|n| n.trim().parse().ok()).unwrap_or(thread)
@@ -127,7 +158,7 @@ fn the_child_of_a_start_looks_once() {
 
 /// Called before each step of a start: `keep`, `work`, `hold` and `root` for the threads of
 /// a group, `mount` for its mount, `run` for the thread that the FUSE library makes, and
-/// `unmount` after a failure.
+/// `unmount` after a failure. `admit` comes right before the last look at the paths.
 pub(super) fn step(role: &str, group: u32) -> io::Result<()> {
     HOOK.with_borrow_mut(|hook| match hook {
         Some(hook) => hook(role, group),
@@ -334,6 +365,19 @@ impl Volume {
         })
     }
 
+    /// Without control of FUSE connections.
+    fn start_uncut(
+        &self,
+        threads: usize,
+        hook: impl FnMut(&str, u32) -> io::Result<()> + Send + 'static,
+    ) -> JoinHandle<io::Result<()>> {
+        let hook = Mutex::new(hook);
+        self.start(threads, move |role, id| {
+            UNCUT.set(true);
+            hook.lock().unwrap()(role, id)
+        })
+    }
+
     /// Refuse the request for memory after `refused` others, if any, and give all of them
     /// to `then` when the mount is over.
     fn start_asking(
@@ -431,7 +475,7 @@ fn steps(groups: u32, threads: usize) -> Vec<(&'static str, u32)> {
         all.extend([("hold", id), ("root", id)]);
     }
     for id in 1..=groups {
-        all.extend([("run", id), ("mount", id)]);
+        all.extend([("run", id), ("mount", id), ("look", id)]);
     }
     all
 }
@@ -479,7 +523,7 @@ fn every_step(groups: u32, threads: usize) {
         let what = match *role {
             // The library fails, and that is after every mount.
             "run" => "the FUSE session ended during the start: n_threads".into(),
-            "mount" => no_thread().to_string(),
+            "mount" | "look" => no_thread().to_string(),
             _ => format!("no thread for the mount: {}", no_thread()),
         };
         assert_eq!(
@@ -498,6 +542,7 @@ fn every_step(groups: u32, threads: usize) {
         assert!(taken.iter().take(count).cloned().eq(expected), "{taken:?}");
         let mounted = match *role {
             "run" => groups,
+            "look" => *id,
             "mount" => id - 1,
             _ => 0,
         };
@@ -624,7 +669,7 @@ fn a_late_session_holds_all_work_back() {
                         Some(Fault::Aborted) => control.abort(&roots[2]),
                         Some(Fault::Late) => {
                             control.abort(&roots[0]);
-                            until("group 1", || start.state(0) == Session::Ended);
+                            until("group 1", || start.state().groups[0].ended);
                         }
                         None => {}
                     }
@@ -885,23 +930,6 @@ fn a_failed_cleanup_is_said() {
     assert!(error.ends_with("All groups have recovered, and none is mounted"));
     assert_eq!(mounts(volume.dir.path()), 0);
 
-    // Each answer of the kernel to a look at the directory.
-    let dir = Path::new("/a dir");
-    let said = |seen| left(seen).advice(7, dir);
-    assert_eq!(left(Ok(())), Left::Nothing);
-    assert_eq!(said(Ok(())), "");
-    for errno in [Errno::ENOTCONN, Errno::ECONNABORTED] {
-        assert_eq!(left(Err(errno)), Left::Dead);
-        assert_eq!(
-            said(Err(errno)),
-            " A dead mount of group 7 is left. Remove it with `fusermount3 -u /a dir`."
-        );
-    }
-    for errno in [Errno::EACCES, Errno::ENOENT, Errno::EIO] {
-        assert_eq!(left(Err(errno)), Left::Unknown);
-        assert!(said(Err(errno)).starts_with(" Group 7 may still have a dead mount."));
-    }
-
     // A real one: the kernel ends the connection of group 1 while group 3 starts. Its
     // directory still belongs to a mount then, and the library leaves it there.
     let control = Connections::new();
@@ -910,7 +938,7 @@ fn a_failed_cleanup_is_said() {
     let shared: Shared = Arc::new(move |start, role, id| {
         if (role, id) == ("session", 3) {
             abort.abort(&root);
-            until("group 1", || start.state(0) == Session::Ended);
+            until("group 1", || start.state().groups[0].ended);
         }
         Ok(())
     });
@@ -933,72 +961,619 @@ fn a_failed_cleanup_is_said() {
     sound(&volume, 1);
 }
 
-/// The path of group 1 leads to something else before its session runs: its parent is
-/// moved and made again, or another file system is mounted over it. The question of the
-/// mount ends there, and the session never sees it. No group is admitted, and the command
-/// says what to do. Only the superuser can do the second.
+/// What the path of a group leads to instead of its mount.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Other {
+    /// An empty directory. The parent of the mount was moved, and made again.
+    Directory,
+    /// The mount of another program that works.
+    Alive,
+    /// One without a server.
+    Dead,
+    /// A file system that is mounted over it. Only the superuser can do that.
+    Over,
+    /// The same over the directory above, with another one in it at the very same path.
+    Above,
+}
+
+impl Other {
+    /// Whether the mount of the group has to stay, without a server.
+    fn covers(self) -> bool {
+        matches!(self, Self::Over | Self::Above)
+    }
+}
+
+/// Another image with its own mount, which comes to the path of the first one because
+/// the directories above both change their names.
+struct Stranger {
+    volume: Volume,
+    server: Mutex<Option<JoinHandle<io::Result<()>>>>,
+    other: Other,
+    /// The directory above the path, and where it goes.
+    parent: PathBuf,
+    moved: PathBuf,
+}
+
+/// Every line below `dir` with this source, without its path, which can change.
+fn table(dir: &Path, source: &str) -> Vec<String> {
+    let table = fs::read_to_string("/proc/self/mountinfo").unwrap();
+    let all = table.lines().filter(|line| {
+        let at = line.split(' ').nth(4).unwrap();
+        let (_, about) = line.split_once(" - ").unwrap();
+        Path::new(at).starts_with(dir) && about.split(' ').nth(1) == Some(source)
+    });
+    all.map(|line| line.split(' ').take(3).collect::<Vec<_>>().join(" "))
+        .collect()
+}
+
+impl Stranger {
+    fn new(own: &Volume, other: Other) -> Self {
+        let volume = Volume::new(1);
+        let server = matches!(other, Other::Alive | Other::Dead).then(|| {
+            let device = volume.dir.path().metadata().unwrap().dev();
+            let server = volume.start(1, |_, _| Ok(()));
+            until("the stranger", || mounted(&volume.roots[0], device));
+            server
+        });
+        if other == Other::Dead {
+            Connections::new().abort(&volume.roots[0]);
+        }
+        let parent = own.roots[0].parent().unwrap().to_path_buf();
+        Self {
+            volume,
+            server: Mutex::new(server),
+            other,
+            moved: own.dir.path().join("moved"),
+            parent,
+        }
+    }
+
+    fn root(&self) -> PathBuf {
+        self.parent.join("root")
+    }
+
+    /// Where the mount of group 1 is after [`Self::come`].
+    fn first(&self) -> PathBuf {
+        match self.other {
+            Other::Over | Other::Above => self.root(),
+            _ => self.moved.join("root"),
+        }
+    }
+
+    fn come(&self) {
+        if self.other.covers() {
+            let cover = |at: &Path| {
+                let mut cover = Command::new("mount");
+                let cover = cover.args(["-t", "tmpfs", "stranger"]).arg(at);
+                assert!(cover.status().unwrap().success());
+            };
+            if self.other == Other::Above {
+                cover(&self.parent);
+                fs::create_dir(self.root()).unwrap();
+            }
+            cover(&self.root());
+            fs::write(self.root().join("f0"), [1; 100]).unwrap();
+            fs::write(self.root().join("f1"), [1; 100]).unwrap();
+            return;
+        }
+        fs::rename(&self.parent, &self.moved).unwrap();
+        match self.other {
+            Other::Directory => fs::create_dir_all(self.root()).unwrap(),
+            _ => fs::rename(self.volume.roots[0].parent().unwrap(), &self.parent).unwrap(),
+        }
+    }
+
+    /// The numbers of its mount, which no later mount can have by itself.
+    fn numbers(&self) -> Vec<String> {
+        let source = match self.other {
+            Other::Over | Other::Above => "stranger",
+            _ => "astrafs",
+        };
+        table(&self.parent, source)
+    }
+
+    /// It is as it was: mounted, with its files, and in use.
+    fn is_well(&self) {
+        let root = self.root();
+        match self.other {
+            Other::Directory => assert_eq!(fs::read_dir(&root).unwrap().count(), 0),
+            Other::Dead => {
+                let error = nix::sys::statfs::statfs(&root).unwrap_err();
+                assert!(is_dead(error), "{error}");
+            }
+            Other::Alive | Other::Over | Other::Above => {
+                check(1, &root);
+                fs::write(root.join("more"), b"more").unwrap();
+                assert_eq!(fs::read(root.join("more")).unwrap(), b"more");
+                fs::remove_file(root.join("more")).unwrap();
+            }
+        }
+    }
+
+    /// Everything back to its place, and the end of the other mount.
+    fn go(&self) {
+        match self.other {
+            Other::Over => return unmount(&self.root()),
+            Other::Above => {
+                unmount(&self.root());
+                return unmount(&self.parent);
+            }
+            Other::Directory => fs::remove_dir_all(&self.parent).unwrap(),
+            _ => fs::rename(&self.parent, self.volume.roots[0].parent().unwrap()).unwrap(),
+        }
+        fs::rename(&self.moved, &self.parent).unwrap();
+        if let Some(server) = self.server.lock().unwrap().take() {
+            unmount(&self.volume.roots[0]);
+            let end = finish(server);
+            assert_eq!(end.is_ok(), self.other == Other::Alive, "{end:?}");
+        }
+    }
+}
+
+fn superuser() -> bool {
+    nix::unistd::geteuid().is_root()
+}
+
+/// When the stranger comes, and what ends the start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Moment {
+    /// Before the last mount, which fails.
+    Mount,
+    /// Before the last mount, and the question of the mount finds it.
+    Question,
+    /// The same, but an application has used the mount before the question could end.
+    Request,
+    /// When all sessions work, right before the admission.
+    Admission,
+}
+
+/// The path of group 1 leads to something else at any moment of a start: the start fails,
+/// its three mounts go, and the something is still mounted, still works and is unchanged. An
+/// unmount by path would take it instead.
 #[test]
 #[ignore = "requires FUSE"]
 fn something_else_at_a_mountpoint_cancels_the_start() {
     let _one = one_mount_at_a_time();
     let volume = Volume::new(3);
-    let first = volume.roots[0].clone();
-    let parent = first.parent().unwrap().to_path_buf();
-    let moved = volume.dir.path().join("moved");
-    let superuser = nix::unistd::geteuid().is_root();
-    println!("COVERED,{superuser}");
-    for cover in [false, true] {
-        if cover && !superuser {
+    println!("COVERED,{}", superuser());
+    let mut runs = 0;
+    for other in [
+        Other::Directory,
+        Other::Alive,
+        Other::Dead,
+        Other::Over,
+        Other::Above,
+    ] {
+        if other.covers() && !superuser() {
             continue;
         }
-        let (last, is_last) = mpsc::channel();
-        fs::write(&volume.image, &volume.killed).unwrap();
-        let (root, from, to) = (first.clone(), parent.clone(), moved.clone());
-        let server = volume.start(1, move |role, id| {
-            if (role, id) == ("unmount", 3) {
-                last.send(()).unwrap();
+        for moment in [
+            Moment::Mount,
+            Moment::Question,
+            Moment::Request,
+            Moment::Admission,
+        ] {
+            // Nobody comes to a mount below another one.
+            if other.covers() && moment == Moment::Request {
+                continue;
             }
-            if (role, id) == ("mount", 3) {
-                if cover {
-                    let mut cover = Command::new("mount");
-                    let cover = cover.args(["-t", "tmpfs", "none"]).arg(&root).status();
-                    assert!(cover.unwrap().success());
-                } else {
-                    fs::rename(&from, &to).unwrap();
-                    fs::create_dir_all(&root).unwrap();
+            fs::write(&volume.image, &volume.killed).unwrap();
+            let stranger = Arc::new(Stranger::new(&volume, other));
+            let numbers = Arc::new(Mutex::new(Vec::new()));
+            let (comes, notes) = (Arc::clone(&stranger), Arc::clone(&numbers));
+            let come = move || {
+                comes.come();
+                *notes.lock().unwrap() = comes.numbers();
+            };
+            let first = stranger.first();
+            let (send, asked) = mpsc::channel();
+            let shared: Shared = Arc::new(move |start, role, id| {
+                if (role, id, moment) == ("ask", 1, Moment::Request) {
+                    let (send, first) = (send.clone(), first.clone());
+                    thread::spawn(move || send.send(fs::create_dir(first.join("early"))));
+                    until("a callback", || start.state().groups[0].works);
                 }
+                Ok(())
+            });
+            let server = volume.start_with(
+                1,
+                move |role, id| {
+                    match (role, id, moment) {
+                        ("mount", 3, Moment::Mount) => {
+                            come();
+                            return Err(no_thread());
+                        }
+                        ("mount", 3, Moment::Question | Moment::Request) => come(),
+                        ("admit", _, Moment::Admission) => come(),
+                        _ => {}
+                    }
+                    Ok(())
+                },
+                shared,
+            );
+            let error = finish(server).unwrap_err().to_string();
+            let case = format!("{other:?} {moment:?}: {error}");
+            assert_eq!(*numbers.lock().unwrap(), stranger.numbers(), "{case}");
+            stranger.is_well();
+            let begin = match moment {
+                Moment::Mount => format!("group 3: {}", no_thread()),
+                _ => format!(
+                    "group 1: {} does not lead to the new mount",
+                    volume.roots[0].display()
+                ),
+            };
+            let end = if other.covers() {
+                let hider = match other {
+                    Other::Above => stranger.parent.display(),
+                    _ => volume.roots[0].display(),
+                };
+                // It cannot go without the one on it, so only its connection has ended.
+                format!(
+                    "none is served. A dead mount of group 1 is left at {at}, because {hider} belongs \
+                     to another mount, which was left alone. When nobody needs that, unmount it, \
+                     and then remove the dead one with `fusermount3 -u {at}`.",
+                    at = volume.roots[0].display()
+                )
+            } else {
+                "none is mounted".into()
+            };
+            assert_eq!(
+                error,
+                format!("{begin}. All groups have recovered, and {end}"),
+                "{case}"
+            );
+            if moment == Moment::Request {
+                assert!(asked.recv_timeout(LIMIT).unwrap().is_err());
+            }
+            assert!(
+                fs::read(&volume.image).unwrap() == volume.recovered,
+                "{case}"
+            );
+            stranger.go();
+            if other.covers() {
+                // The advice is right.
+                unmount(&volume.roots[0]);
+            }
+            assert_eq!(mounts(volume.dir.path()), 0, "{case}");
+            sound(&volume, 1);
+            runs += 1;
+        }
+    }
+    println!("STRANGERS,{runs} starts");
+}
+
+/// The same with a mount on top, and no control of FUSE connections. Then nothing safe can
+/// be done, so the mount stays and refuses everything until somebody unmounts both.
+#[test]
+#[ignore = "requires FUSE"]
+fn a_mount_below_another_one_waits_for_an_unmount() {
+    let _one = one_mount_at_a_time();
+    if !superuser() {
+        return println!("ONLY AS ROOT");
+    }
+    let volume = Volume::new(3);
+    // Whether the session of the covered mount runs already.
+    for runs in [false, true] {
+        fs::write(&volume.image, &volume.killed).unwrap();
+        let stranger = Arc::new(Stranger::new(&volume, Other::Over));
+        let comes = Arc::clone(&stranger);
+        let (last, is_last) = mpsc::channel();
+        let server = volume.start_uncut(1, move |role, id| {
+            match (role, id) {
+                ("mount", 3) if !runs => {
+                    comes.come();
+                    return Err(no_thread());
+                }
+                ("admit", _) => comes.come(),
+                ("unmount", 2) => last.send(()).unwrap(),
+                _ => {}
             }
             Ok(())
         });
-        // The mount of group 1 is still served somewhere: it refuses everything.
         is_last.recv_timeout(LIMIT).unwrap();
-        until("the end of the others", || mounts(volume.dir.path()) == 1);
+        // It and the one on top.
+        until("the end of the others", || mounts(volume.dir.path()) == 2);
+        sleep(Duration::from_millis(300));
         assert!(!server.is_finished());
-        let now = if cover {
-            first.clone()
-        } else {
-            moved.join("root")
-        };
-        assert!(mountpoints(volume.dir.path()).iter().eq([&now]));
-        let seen = fs::create_dir(now.join("early")).unwrap_err();
-        assert_eq!(seen.raw_os_error(), Some(nix::libc::EIO));
-        unmount(&now);
-        assert_eq!(
-            finish(server).unwrap_err().to_string(),
-            format!(
-                "group 1: {} does not lead to the new mount. All groups have recovered, and none \
-                 is mounted",
-                first.display()
-            )
+        stranger.is_well();
+        stranger.go();
+        let at = volume.roots[0].clone();
+        if runs {
+            // From here on the path leads to it again, and nothing is on it.
+            let seen = fs::create_dir(at.join("early")).unwrap_err();
+            assert_eq!(seen.raw_os_error(), Some(nix::libc::EIO));
+            unmount(&at);
+        }
+        // Without a loop only `destroy` waits, and it sees that the way is free.
+        let error = finish(server).unwrap_err().to_string();
+        assert!(
+            error.ends_with("All groups have recovered, and none is mounted"),
+            "{error}"
         );
         assert_eq!(mounts(volume.dir.path()), 0);
         assert!(fs::read(&volume.image).unwrap() == volume.recovered);
-        if !cover {
-            fs::remove_dir_all(&parent).unwrap();
-            fs::rename(&moved, &parent).unwrap();
-        }
         sound(&volume, 1);
     }
+}
+
+/// After the admission the loop of the library ends, and its connection is alive. The
+/// library now unmounts by itself, by path, and that leads to a stranger, or to the mount
+/// with a stranger below it.
+#[test]
+#[ignore = "requires FUSE"]
+fn the_library_never_unmounts_a_stranger() {
+    let _one = one_mount_at_a_time();
+    let volume = Volume::new(3);
+    let device = volume.dir.path().metadata().unwrap().dev();
+    // The mount finds it, too.
+    let _control = Connections::new();
+    // None for no stranger.
+    let cases = [
+        None,
+        Some(Other::Directory),
+        Some(Other::Alive),
+        Some(Other::Dead),
+        Some(Other::Over),
+        Some(Other::Above),
+    ];
+    for (other, below) in cases
+        .map(|other| (other, false))
+        .into_iter()
+        .chain([(None, true)])
+    {
+        if (other.is_some_and(Other::covers) || below) && !superuser() {
+            continue;
+        }
+        fs::write(&volume.image, &volume.killed).unwrap();
+        let stranger = other.map(|other| Stranger::new(&volume, other));
+        // The child of the start can come late, after a request of `mounted`.
+        let armed = Arc::new(AtomicBool::new(false));
+        let is_armed = Arc::clone(&armed);
+        let shared: Shared = Arc::new(move |_, role, id| {
+            if (role, id) == ("space", 1) && is_armed.load(Ordering::SeqCst) {
+                std::panic::resume_unwind(Box::new("the loop ends"));
+            }
+            Ok(())
+        });
+        let server = volume.start_with(1, |_, _| Ok(()), shared);
+        until("the mounts", || {
+            volume.roots.iter().all(|root| mounted(root, device))
+        });
+        let mut at = volume.roots[0].clone();
+        fs::write(at.join("kept"), b"kept").unwrap();
+        let held = fs::File::open(&at).unwrap();
+        let sub = at.join("sub");
+        if below {
+            fs::create_dir(&sub).unwrap();
+            let mut mount = Command::new("mount");
+            mount.args(["-t", "tmpfs", "stranger"]).arg(&sub);
+            assert!(mount.status().unwrap().success());
+        }
+        let mut numbers = table(volume.dir.path(), "stranger");
+        if let Some(stranger) = &stranger {
+            stranger.come();
+            at = stranger.first();
+            numbers = stranger.numbers();
+        }
+        // Through an open file, because the path of a covered mount leads to the other.
+        armed.store(true, Ordering::SeqCst);
+        let seen = nix::sys::statfs::fstatfs(&held);
+        assert!(seen.is_err(), "{other:?} {below} {seen:?}");
+        drop(held);
+        until("the end of group 1", || waiting(&volume, |all| all[0] == 0));
+        for (id, root) in [(2, &volume.roots[1]), (3, &volume.roots[2])] {
+            check(id, root);
+        }
+        let covered = other.is_some_and(Other::covers);
+        until("the end of its mount", || {
+            covered || below || !mountpoints(volume.dir.path()).contains(&at) || other.is_none()
+        });
+        unmount(&volume.roots[1]);
+        unmount(&volume.roots[2]);
+        let error = finish(server).unwrap_err().to_string();
+        let mut text = "group 1: the FUSE session failed: event loop thread panicked. Every \
+                        completed change is durable."
+            .to_owned();
+        if covered || below {
+            let on_it = match &stranger {
+                Some(stranger) if other == Some(Other::Above) => &stranger.parent,
+                _ if below => &sub,
+                _ => &at,
+            };
+            text += &format!(
+                " A dead mount of group 1 is left at {at}, because {} belongs to another mount, \
+                 which was left alone. When nobody needs that, unmount it, and then remove the \
+                 dead one with `fusermount3 -u {at}`.",
+                on_it.display(),
+                at = at.display()
+            );
+        }
+        assert_eq!(error, text, "{other:?}");
+        match stranger {
+            Some(stranger) => {
+                assert_eq!(numbers, stranger.numbers());
+                stranger.is_well();
+                stranger.go();
+            }
+            None => assert_eq!(numbers, table(volume.dir.path(), "stranger")),
+        }
+        if below {
+            // Its path is behind a dead mount. The superuser can take both at once.
+            assert_eq!(numbers.len(), 1);
+            let status = Command::new("umount").arg("-l").arg(&at).status();
+            assert!(status.unwrap().success());
+        } else if covered {
+            unmount(&at);
+        }
+        assert_eq!(mounts(volume.dir.path()), 0, "{other:?}");
+        // From the bytes alone.
+        let server = volume.start(1, |_, _| Ok(()));
+        until("the mounts", || {
+            volume.roots.iter().all(|root| mounted(root, device))
+        });
+        assert_eq!(fs::read(volume.roots[0].join("kept")).unwrap(), b"kept");
+        volume.roots.iter().for_each(|root| unmount(root));
+        finish(server).unwrap();
+        assert_eq!(live(&volume.image), [0; 3]);
+    }
+}
+
+/// The kernel cuts off a group in operation, and nothing else is wrong. The library
+/// reports that like an unmount. The mount that is left tells the difference.
+#[test]
+#[ignore = "requires FUSE"]
+fn a_connection_that_is_cut_off_is_no_unmount() {
+    let _one = one_mount_at_a_time();
+    let volume = Volume::new(3);
+    let device = volume.dir.path().metadata().unwrap().dev();
+    let control = Connections::new();
+    // Whether somebody removes the dead mount before the command looks for it. Then nothing
+    // tells the two ends apart, and the command cannot report it.
+    for removed in [false, true] {
+        fs::write(&volume.image, &volume.killed).unwrap();
+        let (seen, is_seen) = mpsc::channel();
+        let root = volume.roots[1].clone();
+        let shared: Shared = Arc::new(move |_, role, id| {
+            if (role, id) == ("ended", 2) {
+                if removed {
+                    unmount(&root);
+                }
+                seen.send(()).unwrap();
+            }
+            Ok(())
+        });
+        let server = volume.start_with(2, |_, _| Ok(()), shared);
+        until("the mounts", || {
+            volume.roots.iter().all(|root| mounted(root, device))
+        });
+        let [first, second, third] = &volume.roots[..] else {
+            panic!("three groups")
+        };
+        fs::write(second.join("kept"), b"kept").unwrap();
+        control.abort(second);
+        is_seen.recv_timeout(LIMIT).unwrap();
+        until("the end of group 2", || waiting(&volume, |all| all[1] == 0));
+        for (id, root) in [(1, first), (3, third)] {
+            fs::write(root.join("more"), b"more").unwrap();
+            fs::remove_file(root.join("more")).unwrap();
+            check(id, root);
+            unmount(root);
+        }
+        if removed {
+            finish(server).unwrap();
+        } else {
+            assert_eq!(
+                finish(server).unwrap_err().to_string(),
+                format!(
+                    "group 2: the FUSE connection ended without an unmount. Every completed change is \
+                 durable. A dead mount of group 2 is left. Remove it with `fusermount3 -u {}`.",
+                    second.display()
+                )
+            );
+            assert_eq!(mounts(volume.dir.path()), 1);
+            unmount(second);
+        }
+        assert_eq!(mounts(volume.dir.path()), 0);
+        assert_eq!(live(&volume.image), [0; 3]);
+        let server = volume.start(2, |_, _| Ok(()));
+        until("the mounts", || {
+            volume.roots.iter().all(|root| mounted(root, device))
+        });
+        assert_eq!(fs::read(second.join("kept")).unwrap(), b"kept");
+        fs::remove_file(second.join("kept")).unwrap();
+        volume.check_all();
+        volume.roots.iter().for_each(|root| unmount(root));
+        finish(server).unwrap();
+    }
+}
+
+fn space_of(root: &Path) -> [u64; 8] {
+    let s = nix::sys::statfs::statfs(root).unwrap();
+    [
+        s.blocks(),
+        s.blocks_free(),
+        s.blocks_available(),
+        s.files(),
+        s.files_free(),
+        s.block_size() as u64,
+        s.maximum_name_length() as u64,
+        s.optimal_transfer_size() as u64,
+    ]
+}
+
+/// The number of the process that asked belongs to the start only. Here a later one
+/// has the same number, and asks a group that has had no other request at all.
+#[test]
+#[ignore = "requires FUSE"]
+fn the_number_of_the_child_means_nothing_later() {
+    let _one = one_mount_at_a_time();
+    let volume = Volume::new(3);
+    // No reclamation is left that would change the free space.
+    sound(&volume, 1);
+    let known = Arc::new(Mutex::new(BTreeMap::new()));
+    let notes = Arc::clone(&known);
+    let shared: Shared = Arc::new(move |start, role, id| {
+        if role == "answer" {
+            let group = start.state().groups[id as usize - 1];
+            notes.lock().unwrap().insert(id, group.question);
+        }
+        Ok(())
+    });
+    let server = volume.start_with(1, |_, _| Ok(()), shared);
+    let device = volume.dir.path().metadata().unwrap().dev();
+    // Without a request of any application.
+    until("the questions", || known.lock().unwrap().len() == 3);
+    until("the admission", || mounted(&volume.roots[2], device));
+    let numbers: Vec<_> = known.lock().unwrap().values().copied().collect();
+    let all: Vec<_> = numbers
+        .iter()
+        .map(|question| match question {
+            Question::Asked(number) => *number,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(all.iter().collect::<BTreeSet<_>>().len(), 3);
+    for (number, root) in all.iter().zip(&volume.roots) {
+        POSED.store(*number, Ordering::SeqCst);
+        let posed = space_of(root);
+        POSED.store(0, Ordering::SeqCst);
+        assert_eq!(posed, space_of(root));
+        assert!(posed.iter().all(|field| *field != 0), "{posed:?}");
+        assert_eq!(posed[5..], [4096, 255, 4096]);
+    }
+    volume.check_all();
+    volume.roots.iter().for_each(|root| unmount(root));
+    finish(server).unwrap();
+}
+
+/// An application asks for the space before the mount knows the number of its child, and
+/// again before the admission. It waits, and gets the real numbers.
+#[test]
+#[ignore = "requires FUSE"]
+fn an_application_that_asks_first_gets_the_real_space() {
+    let _one = one_mount_at_a_time();
+    let volume = Volume::new(3);
+    let (send, asked) = mpsc::channel();
+    let roots = volume.roots.clone();
+    let shared: Shared = Arc::new(move |start, role, id| {
+        if role == "ask" {
+            let (send, root) = (send.clone(), roots[id as usize - 1].clone());
+            thread::spawn(move || send.send(space_of(&root)));
+            // Its request has come, and waits for the number of the child.
+            sleep(Duration::from_millis(60));
+            let group = start.state().groups[id as usize - 1];
+            assert_eq!(group, Group::default());
+        }
+        Ok(())
+    });
+    let server = volume.start_with(1, |_, _| Ok(()), shared);
+    for _ in 0..3 {
+        let space = asked.recv_timeout(LIMIT).unwrap();
+        assert!(space.iter().all(|field| *field != 0), "{space:?}");
+    }
+    volume.check_all();
+    volume.roots.iter().for_each(|root| unmount(root));
+    finish(server).unwrap();
 }
 
 /// The mount cannot make the process that looks at group 2.
@@ -1098,7 +1673,8 @@ fn an_abort_before_an_answer_ends_the_process() {
         // Three mounts without a server, and nothing has run.
         assert_eq!(mounts(volume.dir.path()), 3);
         for root in &volume.roots {
-            assert_eq!(left(nix::sys::statfs::statfs(root).map(drop)), Left::Dead);
+            let error = nix::sys::statfs::statfs(root).unwrap_err();
+            assert!(is_dead(error), "{error}");
             unmount(root);
         }
         assert!(fs::read(&volume.image).unwrap() == volume.recovered);
@@ -1159,13 +1735,22 @@ impl Drop for Connections {
     }
 }
 
+/// The session of a group in the next test.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Does {
+    Work,
+    Nothing,
+    WorkAndEnd,
+    End,
+}
+
 /// The start alone, without a mount: every order of what the threads can do. Also a panic
 /// between two threads ends the wait.
 #[test]
 fn a_start_never_keeps_a_thread() {
     let (send, done) = mpsc::channel();
     thread::spawn(move || {
-        let run = |sessions: [Option<Session>; 3], fail: bool| {
+        let run = |sessions: [Does; 3], fail: bool| {
             let start = Start::new(3).unwrap();
             let ran = Mutex::new(Vec::new());
             let result = thread::scope(|scope| {
@@ -1185,18 +1770,22 @@ fn a_start_never_keeps_a_thread() {
                         let ending = Ending(start, at);
                         match end {
                             // It works until the start is over, one way or the other.
-                            Some(Session::Works) => {
-                                start.works(at);
+                            Does::Work => {
+                                start.tell(|turn| turn.asked(at, 7));
+                                assert!(start.take(at, 7));
                                 start.admitted();
                             }
                             // Something else answers for it.
-                            Some(Session::Unseen) => {
+                            Does::Nothing => {
                                 start.ask(at, Path::new("/"));
                                 start.admitted();
                             }
                             // It works, and ends before the last one does.
-                            Some(Session::Ended) => start.works(at),
-                            _ => {}
+                            Does::WorkAndEnd => {
+                                start.tell(|turn| turn.asked(at, 7));
+                                start.works(at);
+                            }
+                            Does::End => {}
                         }
                         ending.now();
                     };
@@ -1205,41 +1794,386 @@ fn a_start_never_keeps_a_thread() {
                 assert!(ran.lock().unwrap().is_empty());
                 assert!(!fail, "between two threads");
                 for (at, end) in sessions.iter().enumerate() {
-                    let state = start.run_next(at);
-                    if state != Session::Works {
-                        return Err((at, state));
-                    }
-                    if *end == Some(Session::Ended) {
+                    start.run_next(at)?;
+                    if *end == Does::WorkAndEnd {
                         // Its end comes before the admission.
-                        until("an end", || start.state(at) == Session::Ended);
+                        until("an end", || start.state().groups[at].ended);
                     }
                 }
-                starter.admit().map_err(|at| (at, Session::Ended))
+                starter.admit()
             });
             let mut ran = ran.into_inner().unwrap();
             ran.sort_unstable();
             (result, ran)
         };
-        let (works, unseen, ended) = (
-            Some(Session::Works),
-            Some(Session::Unseen),
-            Some(Session::Ended),
-        );
-        assert_eq!(run([works; 3], false), (Ok(()), vec![0, 1, 2]));
+        assert_eq!(run([Does::Work; 3], false), (Ok(()), vec![0, 1, 2]));
         for at in 0..3 {
-            let mut all = [works; 3];
-            all[at] = unseen;
-            assert_eq!(run(all, false), (Err((at, Session::Unseen)), vec![]));
-            all[at] = None;
-            assert_eq!(run(all, false), (Err((at, Session::Ended)), vec![]));
-            all[at] = ended;
-            // The mount sees the end at once, or at the admission.
-            let (result, ran) = run(all, false);
-            assert_eq!((result, ran), (Err((at, Session::Ended)), vec![]));
+            for (does, failure) in [
+                (Does::Nothing, Failure::Unseen),
+                (Does::End, Failure::Ended),
+                // The mount sees the end at once, or at the admission.
+                (Does::WorkAndEnd, Failure::Ended),
+            ] {
+                let mut all = [Does::Work; 3];
+                all[at] = does;
+                assert_eq!(run(all, false), (Err((at, failure)), vec![]));
+            }
         }
-        let panicked = catch_unwind(AssertUnwindSafe(|| run([works; 3], true)));
+        let panicked = catch_unwind(AssertUnwindSafe(|| run([Does::Work; 3], true)));
         assert!(panicked.is_err());
         send.send(()).unwrap();
     });
     done.recv_timeout(LIMIT).unwrap();
+}
+
+/// What can happen to a start. The number is that of a group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Event {
+    /// The session of the next group may run.
+    Next,
+    /// The mount knows the number of the child.
+    Asked(usize),
+    /// There is no child.
+    NoChild(usize),
+    /// A request of an application.
+    Request(usize),
+    /// A request for the space from the child, and from another process.
+    Child(usize),
+    Stranger(usize),
+    /// The child has ended: with an answer, at a dead mount, or in any other way.
+    Zero(usize),
+    Dead(usize),
+    Killed(usize),
+    /// The session has ended.
+    End(usize),
+    Admit,
+    Cancel,
+}
+use Event::*;
+
+/// What must be true after a history. It looks at the history alone and has no state, so
+/// it repeats nothing of the code. `None` stands for a start that is still going on.
+struct Rules<'h> {
+    groups: usize,
+    history: &'h [Event],
+}
+
+impl Rules<'_> {
+    fn before(&self, at: usize) -> Rules<'_> {
+        Rules {
+            groups: self.groups,
+            history: &self.history[..at],
+        }
+    }
+
+    /// Whether `event` happened when `is` was true.
+    fn once(&self, event: Event, is: impl Fn(&Rules<'_>) -> bool) -> bool {
+        let mut all = self.history.iter().enumerate();
+        all.any(|(at, e)| *e == event && is(&self.before(at)))
+    }
+
+    fn has(&self, event: Event) -> bool {
+        self.history.contains(&event)
+    }
+
+    fn over(&self) -> Option<bool> {
+        self.history
+            .iter()
+            .enumerate()
+            .find_map(|(at, event)| match event {
+                Admit if self.before(at).is_complete() => Some(true),
+                Cancel => Some(false),
+                _ => None,
+            })
+    }
+
+    /// The session may run, and the start goes on.
+    fn runs(&self, group: usize) -> bool {
+        let allowed = self.history.iter().filter(|e| **e == Next).count();
+        allowed > group && self.over().is_none()
+    }
+
+    /// The child is known and may still ask.
+    fn is_asking(&self, group: usize) -> bool {
+        self.once(Asked(group), |then| {
+            then.runs(group) && !then.has_failed(group)
+        }) && !self.is_answered(group)
+            && !self.has_failed(group)
+    }
+
+    fn is_answered(&self, group: usize) -> bool {
+        self.once(Child(group), |then| {
+            then.runs(group) && then.is_asking(group)
+        })
+    }
+
+    /// Why the question failed. The first reason is the only one.
+    fn why(&self, group: usize) -> Option<Failure> {
+        self.history.iter().enumerate().find_map(|(at, event)| {
+            let then = self.before(at);
+            let failure = match event {
+                NoChild(g) if *g == group && !then.once(Asked(group), |t| t.runs(group)) => {
+                    Failure::Unasked(11)
+                }
+                Zero(g) if *g == group && then.is_asking(group) => Failure::Unseen,
+                Dead(g) if *g == group && then.is_asking(group) => Failure::Disconnected,
+                Killed(g) if *g == group && then.is_asking(group) => Failure::Unasked(4),
+                _ => return None,
+            };
+            then.runs(group).then_some(failure)
+        })
+    }
+
+    fn has_failed(&self, group: usize) -> bool {
+        self.why(group).is_some()
+    }
+
+    /// Every group has a session that works and has not ended, and a question without a
+    /// failure.
+    fn is_complete(&self) -> bool {
+        (0..self.groups).all(|group| {
+            let works = self.has(Request(group)) || self.is_answered(group);
+            let asked = self.is_asking(group) || self.is_answered(group);
+            self.runs(group) && works && asked && !self.has(End(group))
+        })
+    }
+
+    fn failure(&self) -> Option<(usize, Failure)> {
+        (0..self.groups).find_map(|group| {
+            let why = self.why(group);
+            let ended = self.has(End(group)).then_some(Failure::Ended);
+            let first = why.filter(|why| *why == Failure::Unseen);
+            Some((group, first.or(ended).or(why)?))
+        })
+    }
+}
+
+/// The number of the child of a group, and of another process.
+fn number(group: usize) -> u32 {
+    100 + group as u32
+}
+
+/// Run a history and compare each step.
+fn compare(groups: usize, history: &[Event]) -> Turn {
+    let mut turn = Turn::new(vec![Group::default(); groups]);
+    let mut next = 0;
+    for (at, event) in history.iter().enumerate() {
+        let rules = Rules {
+            groups,
+            history: &history[..=at],
+        };
+        let then = rules.before(at);
+        match *event {
+            Next => {
+                turn.allow(next);
+                next += 1;
+            }
+            Asked(g) => turn.asked(g, number(g)),
+            // There is one child or none.
+            NoChild(g) if then.once(Asked(g), |t| t.runs(g)) => {}
+            NoChild(g) => turn.failed(g, Failure::Unasked(11)),
+            Request(g) => turn.works(g),
+            Child(g) => {
+                let taken = turn.take(g, number(g));
+                let should = then.runs(g) && then.is_asking(g);
+                assert_eq!(taken, should, "{history:?} at {at}");
+            }
+            Stranger(g) => assert!(!turn.take(g, 7), "{history:?} at {at}"),
+            // A child that the mount does not know cannot end for it.
+            Zero(g) if then.once(Asked(g), |t| t.runs(g)) => turn.failed(g, Failure::Unseen),
+            Dead(g) if then.once(Asked(g), |t| t.runs(g)) => turn.failed(g, Failure::Disconnected),
+            Killed(g) if then.once(Asked(g), |t| t.runs(g)) => turn.failed(g, Failure::Unasked(4)),
+            Zero(_) | Dead(_) | Killed(_) => {}
+            End(g) => turn.ended(g),
+            Admit => {
+                let admitted = turn.admit().is_ok();
+                let should = then.over().is_none() && then.is_complete();
+                assert_eq!(admitted, should, "{history:?} at {at}");
+            }
+            Cancel => turn.cancel(),
+        }
+        let over = match turn.phase {
+            Phase::Admitted => Some(true),
+            Phase::Cancelled => Some(false),
+            Phase::Prepare(_) => None,
+        };
+        assert_eq!(over, rules.over(), "{history:?} at {at}");
+        assert_eq!(turn.failure(), rules.failure(), "{history:?} at {at}");
+        // Before the end of the start a number means something only while its process asks.
+        for (g, group) in turn.groups.iter().enumerate() {
+            let asks = matches!(group.question, Question::Asked(_));
+            assert_eq!(asks, rules.runs(g) && rules.is_asking(g), "{history:?}");
+        }
+    }
+    turn
+}
+
+/// All orders of up to six events of one group, and all orders of a sound start of two
+/// groups with one more event, against rules that know only the history.
+#[test]
+fn every_order_of_a_start_follows_the_rules() {
+    let one = [
+        Next,
+        Asked(0),
+        NoChild(0),
+        Request(0),
+        Child(0),
+        Stranger(0),
+        Zero(0),
+        Dead(0),
+        Killed(0),
+        End(0),
+        Admit,
+        Cancel,
+    ];
+    let mut counts = [0_u64; 2];
+    let mut admitted = [0_u64; 2];
+    let mut lists: Vec<Vec<Event>> = vec![vec![]];
+    for _ in 0..5 {
+        lists = lists
+            .iter()
+            .flat_map(|list| one.iter().map(move |e| [&list[..], &[*e]].concat()))
+            .collect();
+        for list in &lists {
+            counts[0] += 1;
+            admitted[0] += u64::from(compare(1, list).phase == Phase::Admitted);
+        }
+    }
+    fn orders(rest: &mut Vec<Event>, list: &mut Vec<Event>, then: &mut dyn FnMut(&[Event])) {
+        if rest.is_empty() {
+            return then(list);
+        }
+        for at in 0..rest.len() {
+            // Two equal events have one order.
+            if rest[..at].contains(&rest[at]) {
+                continue;
+            }
+            let event = rest.remove(at);
+            list.push(event);
+            orders(rest, list, then);
+            list.pop();
+            rest.insert(at, event);
+        }
+    }
+    let more = [
+        NoChild(1),
+        Request(0),
+        Stranger(0),
+        Child(0),
+        Zero(0),
+        Dead(1),
+        Killed(0),
+        End(0),
+        Cancel,
+        Admit,
+    ];
+    for event in more {
+        let mut all = vec![
+            Next,
+            Next,
+            Asked(0),
+            Asked(1),
+            Child(0),
+            Request(1),
+            Admit,
+            event,
+        ];
+        orders(&mut all, &mut Vec::new(), &mut |list| {
+            counts[1] += 1;
+            admitted[1] += u64::from(compare(2, list).phase == Phase::Admitted);
+        });
+    }
+    println!("ORDERS,one group {counts:?} histories, {admitted:?} of them admitted");
+    assert!(admitted.iter().all(|n| *n != 0));
+}
+
+/// Two events that belong together have the same end in both orders, and a callback never
+/// makes up for a failure.
+#[test]
+fn the_order_of_a_callback_and_a_failure_does_not_matter() {
+    for (failure, expected) in [
+        (Zero(0), Failure::Unseen),
+        (Dead(0), Failure::Disconnected),
+        (Killed(0), Failure::Unasked(4)),
+        (End(0), Failure::Ended),
+    ] {
+        for pair in [[Request(0), failure], [failure, Request(0)]] {
+            let list = [&[Next, Asked(0)], &pair[..], &[Admit]].concat();
+            let turn = compare(1, &list);
+            assert_eq!(turn.failure(), Some((0, expected)), "{list:?}");
+            assert_eq!(turn.phase, Phase::Prepare(1));
+        }
+    }
+    for pair in [[Request(0), NoChild(0)], [NoChild(0), Request(0)]] {
+        let list = [&[Next], &pair[..], &[Admit]].concat();
+        let turn = compare(1, &list);
+        assert_eq!(turn.failure(), Some((0, Failure::Unasked(11))), "{list:?}");
+    }
+}
+
+/// Real children that end in every way, with a session that has worked before or does so
+/// after it.
+#[test]
+fn each_end_of_a_child_is_its_own_failure() {
+    let script = |text: &str| Path::new(SCRIPT).join(text);
+    for (dir, expected) in [
+        (PathBuf::from("/"), Failure::Unseen),
+        (PathBuf::from("/none"), Failure::Unasked(2)),
+        (script("exit 107"), Failure::Disconnected),
+        (script("exit 103"), Failure::Disconnected),
+        (script("exit 13"), Failure::Unasked(13)),
+        (script("kill -9 $$"), Failure::Unasked(nix::libc::EINTR)),
+    ] {
+        for first in [false, true] {
+            let start = Start::new(1).unwrap();
+            start.tell(|turn| turn.allow(0));
+            if first {
+                start.works(0);
+            }
+            start.ask(0, &dir);
+            start.works(0);
+            assert_eq!(start.run_next(0), Err((0, expected)), "{dir:?}");
+        }
+    }
+    // The program is not there.
+    let refused: Shared = Arc::new(|_, _, _| Err(no_thread()));
+    SHARED.set(Some(refused));
+    let start = Start::new(1).unwrap();
+    start.tell(|turn| turn.allow(0));
+    start.ask(0, Path::new("/"));
+    let code = nix::libc::EAGAIN;
+    assert_eq!(start.run_next(0), Err((0, Failure::Unasked(code))));
+}
+
+/// The request of the child is here before its number. It waits for that, and a second one
+/// and one of another process are no question. A cancelled start frees all of them.
+#[test]
+fn a_question_waits_for_its_number_and_counts_once() {
+    let start = Arc::new(Start::new(1).unwrap());
+    let ask = |process| {
+        let (start, (send, taken)) = (Arc::clone(&start), mpsc::channel());
+        thread::spawn(move || send.send(start.take(0, process)));
+        taken
+    };
+    start.tell(|turn| turn.allow(0));
+    let early = ask(5);
+    let stranger = ask(6);
+    assert!(early.recv_timeout(Duration::from_millis(50)).is_err());
+    assert!(stranger.recv_timeout(Duration::from_millis(1)).is_err());
+    start.tell(|turn| turn.asked(0, 5));
+    assert!(early.recv_timeout(LIMIT).unwrap());
+    assert!(!stranger.recv_timeout(LIMIT).unwrap());
+    assert!(!ask(5).recv_timeout(LIMIT).unwrap());
+    assert_eq!(start.run_next(0), Ok(()));
+
+    let start = Arc::new(Start::new(1).unwrap());
+    start.tell(|turn| turn.allow(0));
+    let (other, (send, taken)) = (Arc::clone(&start), mpsc::channel());
+    thread::spawn(move || send.send(other.take(0, 5)));
+    assert!(taken.recv_timeout(Duration::from_millis(50)).is_err());
+    start.tell(Turn::cancel);
+    assert!(!taken.recv_timeout(LIMIT).unwrap());
+    // Also a number that comes too late.
+    start.tell(|turn| turn.asked(0, 5));
+    assert!(!start.take(0, 5));
 }

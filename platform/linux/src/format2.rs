@@ -9,6 +9,7 @@ mod engine;
 mod failure;
 mod memory;
 mod mount;
+mod place;
 mod report;
 #[cfg(test)]
 mod running;

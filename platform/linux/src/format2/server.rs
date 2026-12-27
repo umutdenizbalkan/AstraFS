@@ -7,6 +7,7 @@
 use super::{
     engine::{Engine, Reader, Result, Space},
     memory::MAX_WRITE,
+    place::Place,
     start::Start,
 };
 use astrafs_core::BLOCK_SIZE;
@@ -56,6 +57,7 @@ pub(super) struct Server {
     start: Arc<Start>,
     /// The place of its group in the start.
     at: usize,
+    place: Arc<Place>,
     /// Whether requests may run. Before that [`Start`] knows.
     open: AtomicBool,
 }
@@ -104,12 +106,14 @@ impl Server {
         removed: Arc<AtomicUsize>,
         start: Arc<Start>,
         at: usize,
+        place: Arc<Place>,
     ) -> Self {
         Self {
             send,
             removed,
             start,
             at,
+            place,
             open: AtomicBool::new(false),
         }
     }
@@ -156,6 +160,12 @@ impl Filesystem for Server {
         // longest read. An error means that the kernel offers less already.
         let _ = config.set_max_readahead(MAX_WRITE);
         Ok(())
+    }
+
+    /// The library calls this once, whatever has ended the session, and unmounts by path
+    /// only after it.
+    fn destroy(&self) {
+        self.place.guard();
     }
 
     fn lookup(&self, _: &Request, INodeNo(parent): INodeNo, child: &OsStr, reply: ReplyEntry) {
@@ -488,13 +498,12 @@ impl Filesystem for Server {
         let process = request.pid();
         #[cfg(test)]
         let process = super::starts::process(request.pid());
-        if !self.open.load(Ordering::Relaxed) && self.start.is_asker(self.at, process) {
+        if !self.open.load(Ordering::Relaxed) && self.start.take(self.at, process) {
             // Of the mount itself, which only wants to see that this runs.
-            #[cfg(test)]
-            super::starts::answer(&self.start, self.at);
-            self.start.works(self.at);
             return reply.statfs(0, 0, 0, 0, 0, BLOCK_SIZE as u32, 0, 0);
         }
+        #[cfg(test)]
+        super::starts::space(&self.start, self.at);
         self.run(move |engine, reader| {
             let Space {
                 blocks,

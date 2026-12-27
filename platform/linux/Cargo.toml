@@ -26,7 +26,7 @@ name = "read1"
 [dependencies]
 astrafs-core = { path = "../../core" }
 fuser = { version = "=0.20.0", default-features = false }
-nix = { version = "=0.32.0", features = ["fs", "signal", "user"] }
+nix = { version = "=0.32.0", features = ["fs", "mount", "poll", "process", "signal", "user"] }
 
 [dev-dependencies]
 astrafs-simulator = { path = "../simulator" }
