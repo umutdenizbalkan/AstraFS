@@ -26,7 +26,8 @@ pub(super) enum Open {
 
 struct Slot {
     /// Its number for the kernel: the index, and another multiple of the size of the table
-    /// at each use. Never 0, and never the same twice.
+    /// at each use. Never 0, and never the same twice. A place whose next number would not
+    /// fit in 64 bits is never used again.
     number: u64,
     open: Option<Open>,
     /// While it is free: the next free one plus one, or 0.
@@ -39,6 +40,8 @@ pub(super) struct Handles {
     /// The first free slot plus one, or 0.
     free: u32,
     used: usize,
+    /// Places without another number.
+    spent: usize,
     limit: usize,
 }
 
@@ -51,13 +54,15 @@ impl Handles {
             slots,
             free: 0,
             used: 0,
+            spent: 0,
             limit,
         })
     }
 
-    /// Whether the kernel has all that it can have.
+    /// Whether the kernel has all that it can have. While this is false, [`Self::add`] works
+    /// twice: for the kernel, and for a truncate by name.
     pub const fn is_full(&self) -> bool {
-        self.used >= self.limit
+        self.used + self.spent >= self.limit
     }
 
     fn size(&self) -> u64 {
@@ -105,11 +110,45 @@ impl Handles {
         self.get(number)?;
         let (at, size) = (self.at(number), self.size());
         let slot = &mut self.slots[at];
-        slot.number += size;
-        slot.next = self.free;
-        self.free = at as u32 + 1;
+        // Around the end of the numbers a place would get those of another one.
+        match slot.number.checked_add(size) {
+            Some(number) => {
+                slot.number = number;
+                slot.next = self.free;
+                self.free = at as u32 + 1;
+            }
+            None => self.spent += 1,
+        }
         self.used -= 1;
         slot.open.take()
+    }
+
+    /// An empty table whose places have only so many numbers left, as after a very long time.
+    /// Places without an entry in `left` have not been used.
+    #[cfg(test)]
+    pub fn aged(limit: usize, left: &[u64]) -> Self {
+        let mut handles = Self::new(limit).unwrap();
+        let size = handles.size();
+        for (at, left) in left.iter().enumerate() {
+            // The last number of this place, and so many steps before it.
+            let last = u64::MAX - (u64::MAX - at as u64) % size;
+            let Some(back) = left.checked_sub(1) else {
+                handles.spent += 1;
+                handles.slots.push(Slot {
+                    number: last,
+                    open: None,
+                    next: 0,
+                });
+                continue;
+            };
+            handles.slots.push(Slot {
+                number: last - back * size,
+                open: None,
+                next: handles.free,
+            });
+            handles.free = at as u32 + 1;
+        }
+        handles
     }
 }
 
@@ -310,6 +349,78 @@ mod tests {
             }
             assert!(handles.get(0).is_none() && handles.get(u64::MAX).is_none());
             assert_eq!(store(&handles.slots), before);
+        }
+    }
+
+    /// The case of the review: three places, and the last number of the first one.
+    #[test]
+    fn a_number_never_wraps_into_another_place() {
+        let mut handles = Handles::aged(2, &[1]);
+        assert_eq!(handles.size(), 3);
+        assert_eq!(handles.add(Open::Nothing).unwrap(), u64::MAX);
+        assert!(handles.get(u64::MAX).is_some());
+        assert!(handles.remove(u64::MAX).is_some());
+        assert_eq!((handles.spent, handles.used), (1, 0));
+        assert!(handles.get(u64::MAX).is_none() && handles.remove(u64::MAX).is_none());
+        // The others go on, and nobody gets 0 or a number of this place.
+        assert_eq!(handles.add(Open::Nothing).unwrap(), 4);
+        assert!(handles.is_full());
+        assert_eq!(handles.add(Open::Nothing).unwrap(), 5);
+        assert!(handles.add(Open::Nothing).is_err());
+    }
+
+    /// Use up tables of several sizes, with powers of two among them. Each number is given
+    /// out once and leads to its place, stale ones lead nowhere, and the count of the
+    /// references that are left is right at every step.
+    #[test]
+    fn a_table_without_numbers_is_full() {
+        for limit in [1, 2, 3, 4, 6, 7, 15, 16] {
+            let size = limit + 1;
+            for seed in 1..40 {
+                let mut state = seed * 7919;
+                let left: Vec<_> = (0..size).map(|_| random(&mut state) % 5).collect();
+                let mut handles = Handles::aged(limit, &left);
+                let mut total: u64 = left.iter().sum();
+                let mut places = left.clone();
+                let (mut live, mut stale) = (Vec::<u64>::new(), vec![0]);
+                let mut ever = BTreeSet::new();
+                let store = store(&handles.slots);
+                while total != 0 || !live.is_empty() {
+                    // Out of use and with a number left.
+                    let usable = (0..size).filter(|at| {
+                        let used = live.iter().any(|n| *n as usize % size == *at);
+                        // `places` counts the numbers that have not been given back.
+                        places[*at] != 0 && !used
+                    });
+                    let usable = usable.count();
+                    let mortal = places.iter().filter(|n| **n == 0).count();
+                    assert_eq!(handles.is_full(), live.len() + mortal >= limit);
+                    assert!(handles.is_full() || usable >= 2);
+                    if usable != 0 && !random(&mut state).is_multiple_of(3) {
+                        let number = handles.add(Open::Nothing).unwrap();
+                        assert!(number != 0 && ever.insert(number));
+                        live.push(number);
+                        total -= 1;
+                    } else if live.is_empty() {
+                        continue;
+                    } else {
+                        assert!(usable != 0 || handles.add(Open::Nothing).is_err());
+                        let number = live.swap_remove(random(&mut state) as usize % live.len());
+                        assert!(handles.remove(number).is_some());
+                        places[number as usize % size] -= 1;
+                        stale.push(number);
+                    }
+                    assert!(live.iter().all(|n| handles.get(*n).is_some()));
+                    for number in &stale {
+                        assert!(handles.get(*number).is_none());
+                        assert!(handles.get_mut(*number).is_none());
+                        assert!(handles.remove(*number).is_none());
+                    }
+                }
+                assert_eq!((handles.used, handles.spent), (0, size));
+                assert!(handles.is_full() && handles.add(Open::Nothing).is_err());
+                assert_eq!(self::store(&handles.slots), store);
+            }
         }
     }
 

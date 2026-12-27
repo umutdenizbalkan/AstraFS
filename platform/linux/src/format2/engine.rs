@@ -698,6 +698,12 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// See [`Handles::aged`]. Only while nothing is open.
+    #[cfg(test)]
+    pub fn age(&self, limit: usize, left: &[u64]) {
+        self.alone().unwrap().handles = Handles::aged(limit, left);
+    }
+
     pub fn stats(&self) -> MountStats {
         lock(&self.keeper).stats
     }
