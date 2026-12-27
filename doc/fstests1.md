@@ -265,10 +265,13 @@ signal, and allows core dumps.
 
 **Mount source.** fstests finds its mounts by source. `findmnt` must list
 `TEST_DEV` or `SCRATCH_DEV`, and `_test_unmount` unmounts by that path.
-The AstraFS mount always reports the source `astrafs`, and as root fuser
-calls mount(2) directly. The helper therefore preloads
+The AstraFS mount reports the source `astrafs`, or for format 2 a [source for
+each session](format2-mount.md#which-mount-is-ours), and as root fuser calls
+mount(2) directly. The helper therefore preloads
 [mount-source.c](../platform/linux/fstests/mount-source.c), which replaces
-that source with the image path for FUSE mounts only. No AstraFS code
+that source with the image path for FUSE mounts only. Since AFS-META2c-FIX2 a
+format 2 mount finds itself by its source, so the library also gives the
+daemon a table of mounts with the original one. No AstraFS code
 changes, and the [boundary audit](harden4.md#dependency-scope) records the
 preload. The product fix is for the mount to report the image path itself.
 It is [tracked](TODO.md#writeback-and-wider-linux-behavior).

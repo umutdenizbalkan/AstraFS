@@ -313,9 +313,18 @@ connection by hand ended them. A child gets an error as soon as the server is go
 **What the child needs.**
 
 - `/proc`. The child is `/proc/self/exe`, and the table of mounts is there too.
-- One more task for a moment, for one group after the other. So a start needs one more than the running
-  mount, however many groups there are. The kernel can give the task of the last child back a little later than it reports its
-  end, so the next one can be refused at the exact limit.
+- **One more task for each group** until the start is over. Mostly there is one child for a moment, or two. But if
+  applications come first in several groups, the child of each waits behind such a request until the admission. So there are
+  [up to as many as groups](#source-and-children), and never two for one group. They need nothing from each other, and nobody waits for them
+  before the admission, so this cannot hold the start up. With `T` threads for each group (`--threads`, 4 by default) and `G` groups:
+
+  | Tasks | Bound | 1, 2, 4, 8 groups, defaults |
+  | --- | --- | --- |
+  | Once mounted | 1 + G × (T + 3) | 8, 15, 29, 57 |
+  | During a start, at most | 1 + G × (T + 4) | 9, 17, 33, 65 |
+
+  A limit on tasks at or above the second row never refuses a start for its own tasks. Below it the start can be refused, and leaves nothing. An ordinary user needs one
+  more for `fusermount3`, which comes before the children in a start and beside them in a cancellation.
 - Its end. A program that ignores `SIGCHLD`, or waits for children that are not its own, can lose it, and the
   start then fails. The mount waits without giving up the number, so no other process can have
   it before the question is over.
@@ -333,10 +342,16 @@ path has come to lead somewhere else, that takes a mount of somebody else. The r
 library to unmount. It does that itself in [`place.rs`](../platform/linux/src/format2/place.rs), after a
 look at the mounts:
 
-- **Two numbers** identify a mount: its own, and that of its device. The mount reads both from `/proc/self/mountinfo`
-  right after the library has mounted, and takes the line that lies on the mount that had the directory before.
-  The kernel gives the numbers to later mounts, but not that of the device while the connection lives. So each use of
-  them first makes sure of the connection.
+- **A source of its own** identifies the mount of a session: `astrafs-9f86d081884c7d65-2` is group 2 of one run, with 64 random bits
+  that are new for each `mount`. It is the first field behind the type in `/proc/self/mountinfo`, and what `findmnt`, `mount` and `df` show. The
+  kernel keeps it with the mount until that is gone, also after a move and without a server. The option `fsname` of FUSE sets it, for the superuser and
+  through `fusermount3`.
+- **The first look**, right after the library has mounted, takes the mount with this source, wherever it is by then. If somebody has bound it to other
+  directories, or the kernel has copied it to another place because the mount below is shared, it takes the one at the expected place. If that is not one, no mount is
+  certain: nothing is unmounted, only the connection is ended, and the start fails.
+- **Two numbers of the kernel**, of the mount and its device, pick this one from its copies later. The kernel gives them to later mounts, so they
+  count only on a line with the source. Before an unmount the directory is opened, which keeps its number taken, and compared once more. The control file of a connection is opened first, and used
+  only if the connection is alive then, or a mount of the session still has the number.
 - **An unmount** goes through an open directory of exactly this mount, wherever that is now. An
   ordinary user needs `fusermount3`, which takes a path.
 - **Something on top of the mount or below it** would go with it, even through an open directory. So the
@@ -345,8 +360,8 @@ look at the mounts:
 - **The library's own unmount.** The library calls `destroy` before it, and leaves everything alone when the
   connection has ended. So `destroy` ends the connection in one of the two ways above. If neither works
   and the path leads to something else or cannot be followed, it says why and **waits** until somebody has unmounted by hand.
-- **Before a message says that no group is mounted**, the mount looks for the numbers of each once more, only at a
-  path that it knew while the connection was alive. If it cannot tell, it says that.
+- **After the end of a session**, in operation or in a failed start, the mount looks for the source of the group in the whole table. It asks only a mount
+  that has it, so never one of somebody else.
 
 | Where the path leads | What goes | What the message says |
 | --- | --- | --- |
@@ -354,7 +369,18 @@ look at the mounts:
 | Nowhere, or to another mount, because a directory above was moved | Exactly the mount, at its new place | The path does not lead to the mount. Nothing is left |
 | Something is mounted over it or in it, and the control files are there | Only the connection. A dead mount stays below | Both paths, and the order |
 | The same without the control files | Nothing. The command waits for an unmount by hand | The same, at once |
-| The mount or its path cannot be found | Nothing, unless the connection ends by itself | The error, and a command that lists the mounts |
+| The table cannot be read, or the mount is not in it | Nothing, unless the connection ends by itself | The error, and `findmnt -S SOURCE` |
+| Several mounts of the session, none at the expected place | Only the connection | The error, and one that is left |
+
+**What is known after the end of a session:**
+
+| In the table | What it means | Message |
+| --- | --- | --- |
+| No mount with the source | **Certain: it is gone**, in the mount namespace of the command. Whether by an unmount, or by a cut and an unmount after it, nobody can say | None if the library had no error |
+| One with the source, without a server, at the known path or any other | **Certain: it is ours and dead** | An error with its present path, which has just been opened and compared |
+| The same, with another mount on top, below or in the way | Certain | An error with both paths and the order |
+| Only later mounts, also with the same numbers or at the same path | Certain: ours is gone. They are left alone and not mentioned | As in the first row |
+| The table cannot be read, or the mount cannot be opened or gives another answer than a dead one | **Uncertain** | An error that says so, also after a normal end of the library. It names no path, but the source to look for |
 
 **What this guarantees, and what not.** A mount that was there when the server looked is not touched. The
 kernel has no call that unmounts only under a condition, so this remains:
@@ -364,7 +390,11 @@ kernel has no call that unmounts only under a condition, so this remains:
 - For an ordinary user a path can change after the look and before `fusermount3` has followed it. This also takes a
   change by somebody who may write to a directory above, in the time that the helper needs to start. The helper refuses
   mounts of other users.
-- The mount lines of other mount namespaces are not seen.
+- Mounts in other mount namespaces, or outside the root directory of the process, are not seen.
+- The source is no secret. A program with the right to mount can read it and give it to a mount of its own. This is against accidents, not against the
+  superuser. A program between the mount and the kernel that replaces the source, like the [one for fstests](fstests1.md#harness-design), has to undo that in the table.
+- **Mountpoints are for this mount alone, and nobody may move, cover or replace them or the directories above while it starts or stops.** Changes in this time are
+  not supported.
 
 The mount of the older formats uses the same library and still unmounts by path. That is [open](TODO.md).
 
@@ -376,8 +406,8 @@ The mount of the older formats uses the same library and still unmounts by path.
 - After the admission each group can be unmounted without the others, as before.
 - **A connection that is cut off after the admission** (`abort` in `/sys/fs/fuse/connections`, or `umount -f`
   that fails) looks like an unmount to the library: fuser 0.20.0 returns no error for either. The mount looks at the table afterwards.
-  If its mount is still there, this is an error of the group, and the message names it. If the mount is gone too, as after a
-  whole `umount -f`, it cannot tell that from an unmount and reports none. In both cases its
+  If its mount is still there, also at another path, this is an error of the group, and the message names it. If the mount is gone too, as after a
+  whole `umount -f`, it cannot tell that from an unmount and reports none. If it cannot look, it reports that. In both cases its
   changes are durable and the others go on.
 
 No thread is left over for this: the one that held a place is the one that the library uses, and the
@@ -1141,7 +1171,7 @@ That covers the state, not the kernel. Both orders of each pair with a callback,
 | Another mount or directory at the path, 5 kinds at up to 4 moments | `something_else_at_a_mountpoint_cancels_the_start` in [Starts](../platform/linux/src/format2/starts.rs) |
 | A mount below another one without control files: waits, says so, goes on after an unmount by hand | `a_mount_below_another_one_waits_for_an_unmount` |
 | The library's own unmount after the loop has failed, also with something mounted in a directory of the mount | `the_library_never_unmounts_a_stranger` |
-| Thirteen ways in which a path and a mount can part, also with reused numbers | `a_mount_is_known_by_its_numbers` in [Place](../platform/linux/src/format2/place.rs) |
+| Thirteen ways in which a path and a mount can part, also with reused numbers | `a_mount_is_known_by_its_source` in [Place](../platform/linux/src/format2/place.rs) |
 | A mount that was never seen, a path that cannot be followed; the mount that hides another | `what_was_never_seen_is_not_unmounted`, `what_hides_a_mount_has_a_name` |
 | A refused unmount; independent cleanup of the others | `a_failed_cleanup_is_said` |
 | Each thread, mount, first look, session and unmount of a start refused in turn | `one_group_starts_or_leaves_nothing`, `several_groups_start_together_or_not_at_all` |
@@ -1231,8 +1261,8 @@ group was read with the right bytes, the command ended without an error, no moun
 - **After the admission a request takes no new lock and no new memory.** Only a `statfs` reads the flag of its group once more, an atomic
   one that every request has read before. The first one of an idle group also takes the lock of the start, as every first request does. Each
   group keeps one more open file, the copy of its connection, until its end.
-- One child at a time by construction, one for each group, from the question to its answer. The kernel can show the last one
-  a moment longer, which is why the exact limit of 31 is not safe.
+- **Corrected by the [fourth review](#source-and-children):** this said that there is one child at a time. There can be one for each group. Without early
+  requests a second one is there while the kernel still ends the first, which is why the limit of 31 is not safe.
 - **Stacks.** The [memory test](../platform/linux/tests/format2_mount/recovery.rs) now measures what each thread has ever used, after recoveries, creates of
   700,000 bytes, renames and removals: **at most 32 KiB of 2 MiB** on x86-64, 1,160 KiB for all 56 threads of 8 groups. On AArch64 in CI it is
   at most 32 KiB too, and 1,312 KiB for the 56 threads.
@@ -1262,6 +1292,116 @@ group was read with the right bytes, the command ended without an error, no moun
 - `statfs` shows a free count that [nothing has verified](TODO.md) yet. That is F9 of FIX3 and unchanged.
 - Tests over a covered directory need root, so CI runs the 12 other starts.
 
+### Source and children
+
+The fourth review of AFS-META2c-FIX2, 2026-12-27, on `1e59f4d`. The disk format, the journal, the recoveries, the workspace, the
+cache, the states of a start and all limits are unchanged. All three were established on that revision first.
+
+| Finding | What it was |
+| --- | --- |
+| F4j: the first look takes another session | **A bug, reproduced twice with real mounts.** The numbers of a mount were compared well later, but the first look took any mount called `astrafs` at the path. Another AstraFS session that had come there between the mount and the look was unmounted while it worked, and the mount of the group stayed. If the start went on instead, its cancellation did the same and then did not end |
+| F4k: a moved, dead mount counts as unmounted | **A bug, reproduced.** After the admission the directory above group 2 was moved, then its connection was cut. The command ended without an error and left a dead mount at the new path. The same numbers at another path counted as "nothing is left" |
+| D2: how many children | **The documents were wrong.** One child at a time was claimed. With early requests there are as many as groups: 1, 2, 4 and 8 of 1, 2, 4 and 8 were seen at once. Even without them, 2 were seen in one start of 4 groups |
+
+**The choice.** A [source for each session](#which-mount-is-ours) needs one option that was already in use, no new dependency and no memory that grows.
+It stays with the mount to its end, so it settles F4k as well. Recent kernels also name the connection of an open `/dev/fuse` in `/proc/self/fdinfo`. That
+would be a direct proof, but older ones do not have it, and it says nothing once the connection is gone.
+
+- **For users:** `findmnt -t fuse`, `mount` and `df` show `astrafs-RANDOM-GROUP` instead of `astrafs`. A script that looks for the source `astrafs` does not find
+  a format 2 mount any more. The type is `fuse` as before, and the older formats keep their source.
+- **For fstests:** its [helper library](fstests1.md#harness-design) replaces the source, so it now gives the daemon a table with the original one. With the unchanged library a
+  format 2 mount fails to start, and leaves nothing. Checked are a mount, a file and an unmount through the helper, for both formats. The tests of fstests were not run again.
+- **A few milliseconds after a start** an unmount without `-z` can be refused as busy, if a child is still ending at the mount. That was so before: in 3 of 20 starts with an early
+  request with the reviewed program and 1 of 20 with the corrected one, for 7 ms at most. The next try works.
+
+**Another mount at the path.** The [table above](#identity-and-evidence) has two more moments now: right after the mount of group 1 and before the first look at it, where the start goes on, or fails at once.
+With the 5 kinds of other mounts these are **28 failed starts as root and 18 as an ordinary user**. The other mount kept its numbers, its files and its use in each, and the image was as recovered.
+
+**Tasks of a start**, the release program under a limit of the kernel on tasks (`pids`), 6 starts for each limit. "Early" means that an application asks each group before its session runs:
+
+| Groups | Tasks once mounted | [Bound](#start-of-the-groups) for a start | Most seen, early | Early requests: one below the bound; at it | No early requests: refused in all 6, in some, in none |
+| ---: | ---: | ---: | ---: | --- | --- |
+| 1 | 8 | 9 | 9 | 6 of 6 refused; 6 of 6 mounted | 8; –; 9 and more |
+| 2 | 15 | 17 | 17 | 6 refused; 6 mounted | 15 and 16; –; 17 and more |
+| 4 | 29 | 33 | 33 | 6 refused; 6 mounted | 29 and 30; 31; 32 and more |
+| 8 | 57 | 65 | 65 | 6 refused; 6 mounted | 58; 59 and 60; 64 and more |
+
+- The bound is calculated: each group makes one child in its life. The limits show that it is exact with early requests. Without them the kernel can still count a child that
+  has ended, so more than one is needed there too.
+- Every refusal named the group, mounted nothing and left a sound image, and the next start without a limit worked. The reviewed program gave the same results in the 12 cases tried with it: one
+  below the bound and at it for 1, 2 and 4 groups, except that with 4 groups and no early requests both worked in all 6.
+- [The test](../platform/linux/src/format2/starts.rs) holds an early request in each group, counts the children that live and those that have ended but still have a number right before the admission, and checks
+  that all are gone after it, or after a cancellation at this moment. All of them lived: 1, 2, 4 and 8, none waiting to be collected.
+
+| Requirement | Test |
+| --- | --- |
+| The first look, 13 tables in both orders: alone, moved, another session at the path, another group, copies, none, several without a certain one | `a_new_mount_is_found_by_its_source` in [Place](../platform/linux/src/format2/place.rs) |
+| The same with real mounts, in a cancellation and in a start that goes on | `something_else_at_a_mountpoint_cancels_the_start` in [Starts](../platform/linux/src/format2/starts.rs) |
+| Each call has other sources, and each group | `each_session_has_its_own_source` |
+| A mount of ours bound to another directory: the first goes, the copy is dead and named. With another file system at the path too, no mount is unmounted | `a_copy_of_a_mount_is_left_and_said` |
+| Somebody still uses the mount | `a_mount_in_use_ends_with_its_start` |
+| A: an ordinary unmount is quiet | `an_end_that_nobody_can_check_is_said`, and every test that mounts |
+| B: dead at its path | `a_connection_that_is_cut_off_is_no_unmount`, `a_failed_cleanup_is_said` |
+| C: the same numbers at another path, ours or not | `what_is_left_is_known_by_its_source`, `a_moved_mount_without_a_server_is_no_unmount` |
+| D: no table | `without_the_table_nothing_is_certain`, `an_end_that_nobody_can_check_is_said` |
+| E: later mounts with the same numbers or path | `what_is_left_is_known_by_its_source`, `the_library_never_unmounts_a_stranger` |
+| F: moved and alive | `something_else_at_a_mountpoint_cancels_the_start`, `the_library_never_unmounts_a_stranger` |
+| G: the message of a cancelled start and of a normal end | `an_end_that_nobody_can_check_is_said`, both |
+| Children: 1, 2, 4, 8 groups, with and without early requests, admitted and cancelled | `each_group_has_one_child_at_most` |
+
+**Do the tests notice a mistake?** Fifteen were made on purpose in scratch copies. An unchanged copy passed.
+
+| Mistake | Noticed by |
+| --- | --- |
+| **The first look of the reviewed version** | `a_new_mount_is_found_by_its_source`, `something_else_at_a_mountpoint_cancels_the_start` |
+| One source for all sessions; one without the random number; only its beginning is compared | The same, `each_session_has_its_own_source` and up to 8 others |
+| Of several mounts the first one counts | `a_new_mount_is_found_by_its_source`, `a_copy_of_a_mount_is_left_and_said` |
+| Numbers without the source, at the end or for the path | `what_is_left_is_known_by_its_source`, `a_mount_is_known_by_its_source` and others |
+| **Only the known path counts at the end, as in the reviewed version**; only the known number | `a_moved_mount_without_a_server_is_no_unmount`, `a_copy_of_a_mount_is_left_and_said` |
+| No table means nothing is left; a doubt after a normal end is not said; the message names a path | `an_end_that_nobody_can_check_is_said` and others |
+| The connection does not end when no mount is certain, or when the mount is gone and still in use | **At first nothing.** `a_copy_of_a_mount_is_left_and_said` was made stricter and `a_mount_in_use_ends_with_its_start` added |
+| After a panic of a worker the message does not say what is left | **Nothing.** No test makes a worker panic |
+
+Two checks have no mistake of their own, because only a change within microseconds would show it: the second look at a directory that is open, and at a control file that is open.
+
+**Costs**, `1e59f4d` and the corrected program on the same images, release builds, one after the other:
+
+| | Reviewed | Corrected |
+| --- | --- | --- |
+| Reads, writes and flushes of a start and an unmount, 4 groups with pending changes | 16,397, 6,088, 16 | The same |
+| The same after a clean unmount | 16,397, 8, 8 | The same |
+| Time to mount, 1, 4, 8 groups, median of 15 | 13.8, 68.7, 131.5 ms | 14.0, 66.6, 132.2 ms |
+| Time to unmount | 3.0, 9.9, 17.5 ms | 3.0, 10.1, 17.3 ms |
+| Peak memory, 1, 2, 4, 8 groups with pending changes, defaults | 10.7, 22.8, 25.3, 30.1 MiB | 10.6, 22.7, 25.3, 30.1 MiB |
+| Address space, the same mounts | 513,272, 1,004,884, 1,988,108, 2,316,156 KiB | 4 KiB more each |
+| Tasks once mounted | 8, 15, 29, 57 | The same |
+| Open files once mounted, 1, 4, 8 groups; most seen | 6, 12, 20; 9, 15, 23 | The same |
+| Requests for memory by a whole mount and unmount on this machine, 1 and 4 groups | 462 to 465, 1,767 to 1,771 | 466 to 467, 1,775 to 1,777 |
+| Their bytes, most | 88,146,163, 346,236,749 | 88,146,568, 346,237,254 |
+| Requests for memory by a create, a block written, a block read, `statfs` and `unlink` together | 20.03, 4,690 bytes | The same |
+| Time of these five, median of 10 | 1,882, 1,234, 10.4, 64.0, 1,451 µs | 1,806, 1,284, 10.1, 63.7, 1,478 µs |
+
+The counts of requests for memory depend on how many mounts the machine has, so they differ from those of the third review.
+
+**Address space.** The start asks for a few more bytes and nothing larger, and still never while the memory of a session is free for the library. So the full series was not repeated. A matched selection with the same
+rules, 174 limits spread over [the same four series](#identity-and-evidence), gave:
+
+| Series | Program | Mounted, all files right | Refused before a write | Refused after the recoveries | Aborted |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 4 groups | Reviewed; corrected | 6; 5 | 1; 1 | 27; 28 | 6; 6 |
+| 1 group | Reviewed; corrected | 29; 29 | 1; 1 | 2; 2 | 8; 8 |
+| **One arena**, 4 groups | Reviewed; corrected | 20; 20 | 2; 2 | 18; 18 | 0; 0 |
+| **One arena**, 1 group | Reviewed; corrected | 29; 29 | 6; 6 | 5; 5 | 0; 0 |
+
+26 of the 28 aborts were the receive buffer of FUSE, and 2 a request of 41 bytes. No wrong byte, no partial start and no hang. The [mounted
+test](../platform/linux/tests/format2_mount/recovery.rs) with its 36 limits runs in CI as before. The production blockers are unchanged.
+
+**Decisions of the owner, 2026-12-27**
+
+- **The time between the last look and the unmount is provisionally accepted for experimental use of format 2**, with mountpoints for this mount alone and directories that nobody changes during a start or an end.
+  Changes of mounts at the same time stay unsupported. This [blocks production use](production-readiness.md#platform-boundaries). It does not cover the first look of F4j.
+- No private version of fuser in this milestone. The child, its use of `/proc`, and connections that are cut and gone like an unmount stay as accepted before.
+- Several children at once are accepted if they are safe and bounded, as shown here.
 
 ## fstests
 

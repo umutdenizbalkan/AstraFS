@@ -693,13 +693,19 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
     refused memory of a start](../platform/linux/src/format2/starts.rs) with real mounts, and
     recovery afterwards. Excludes aborts inside libraries.
   - [x] Corrections of the third review ([record](format2-mount.md#identity-and-evidence)). F4g: the
-    mount [unmounts only its own mounts](../platform/linux/src/format2/place.rs), known by their numbers,
+    mount [unmounts only its own mounts](../platform/linux/src/format2/place.rs), then known by their numbers,
     and never one of somebody else that has come to the same path. F4h: the number of the child counts
     once and only during the start. F4i: a session that works, the path, the question and the end of a
     session are [separate facts](../platform/linux/src/format2/start.rs), and a failure is final. T5: a mount counts as good [only
     after every file was read](../platform/linux/tests/format2_mount/recovery.rs). Verifies all of it with
     [real mounts](../platform/linux/src/format2/starts.rs) and every order of the start without them.
     Excludes a mount that comes between the look and the unmount, and other mount namespaces.
+  - [x] Corrections of the fourth review ([record](format2-mount.md#source-and-children)). F4j: the first
+    look at a new mount could take another AstraFS session at the same path for its own and unmount it. Each session now has a [source of
+    its own](../platform/linux/src/format2/place.rs). F4k: a mount that had moved and then lost its
+    server was reported as unmounted. It is now found by its source, and a table that cannot be read is an error. D2: the documents
+    said one child at a time, and there can be [one for each group](format2-mount.md#start-of-the-groups). Verifies all of
+    it with [real mounts](../platform/linux/src/format2/starts.rs), tables made for it and limits on tasks. Same exclusions.
 - [ ] Shortages of memory inside the FUSE library, deferred from AFS-META2c-FIX2
   ([limits](format2-mount.md#start-of-the-groups)). The owner has accepted the first one for now,
   and it [blocks production use](production-readiness.md#platform-boundaries).
@@ -710,6 +716,9 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
 - [ ] The mount of the [older formats](../platform/linux/src/mount/groups.rs) still lets the FUSE library unmount by path, so
   a mount of somebody else at that path can go with it ([finding](format2-mount.md#which-mount-is-ours)). Move it
   to the same code, or remove it with the older formats.
+- [ ] Close the time between the last look at a format 2 mount and its unmount ([limits](format2-mount.md#which-mount-is-ours)).
+  The owner [accepts it](format2-mount.md#source-and-children) for experimental use with mountpoints that nobody else changes. It
+  [blocks production use](production-readiness.md#platform-boundaries), and needs an unmount under a condition or another library.
 - [ ] Replace the child process of a start if a FUSE library reports that its session is ready. The
   owner [accepts the child](format2-mount.md#identity-and-evidence) for this adapter only.
 - [ ] **AFS-META2c-FIX3** — Reclamation, admission and `statfs`. Findings of the same
@@ -898,6 +907,8 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
 - [ ] Report the image path as the mount's source, so `findmnt` and
   fstests find a mount by its image. [FSTESTS1](fstests1.md#harness-design)
   substitutes it with a test-only preload today.
+  Format 2 [knows its mounts by their source](format2-mount.md#which-mount-is-ours), so there it needs another
+  mark first, such as the number of the connection that recent kernels show for an open `/dev/fuse`.
 - [ ] Decide whether file handles must open after the kernel drops an
   inode or after a remount, and whether one image may be mounted twice.
   Both fail today: generic/467, 477 and 777 get `ESTALE`, and generic/732
