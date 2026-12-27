@@ -150,25 +150,61 @@ fn until(what: &str, mut done: impl FnMut() -> bool) {
 /// Ends this process after 5 minutes, unless it is dropped before. After a mistake in the
 /// start a file call can wait in the kernel for a mount that nobody serves. No other wait
 /// here can end that, and neither can the end of the process, as long as this process
-/// has the request. So the alarm cuts off the mounts below its directory first. The
+/// has the request. So the alarm cuts off the mounts first. The
 /// disconnected mountpoints stay, and have to be unmounted by hand.
 struct Alarm(#[expect(dead_code, reason = "only its end matters")] mpsc::Sender<()>);
 
 impl Alarm {
-    fn new(dir: PathBuf, time: Duration) -> Self {
+    fn new(cuts: Cuts, time: Duration) -> Self {
         let (send, ended) = mpsc::channel();
         thread::spawn(move || {
             let end = ended.recv_timeout(time);
             if end == Err(mpsc::RecvTimeoutError::Timeout) {
                 // Not through the macro, whose text the test harness keeps until the end.
                 let _ = writeln!(io::stderr(), "no end: a call waits for a dead mount");
-                let control = Connections::new();
-                mountpoints(&dir).iter().for_each(|at| control.abort(at));
-                drop(control);
+                cuts.cut();
                 abort();
             }
         });
         Self(send)
+    }
+}
+
+/// The FUSE connections of the mounts below a directory, to cut them off as far as that
+/// is possible. After an unmount a connection can live on, and nobody finds it any more.
+/// So they are remembered before it, as open files, which never lead to a later mount.
+#[derive(Clone)]
+struct Cuts {
+    dir: PathBuf,
+    /// In this order, because the files use the other.
+    open: Arc<Mutex<(Vec<fs::File>, Option<Connections>)>>,
+}
+
+impl Cuts {
+    fn new(dir: &Path) -> Self {
+        Self {
+            dir: dir.into(),
+            open: Arc::default(),
+        }
+    }
+
+    fn remember(&self) {
+        let (files, control) = &mut *self.open.lock().unwrap_or_else(|e| e.into_inner());
+        if control.is_none() {
+            *control = Connections::find();
+        }
+        if let Some(control) = control {
+            let mounts = mountpoints(&self.dir);
+            files.extend(mounts.iter().filter_map(|at| control.open(at).ok()));
+        }
+    }
+
+    fn cut(&self) {
+        self.remember();
+        let all = std::mem::take(&mut *self.open.lock().unwrap_or_else(|e| e.into_inner()));
+        for mut file in &all.0 {
+            let _ = file.write_all(b"1");
+        }
     }
 }
 
@@ -195,12 +231,17 @@ struct Volume {
     killed: Vec<u8>,
     recovered: Vec<u8>,
     waiting: Vec<u64>,
+    cuts: Cuts,
     /// The last one, so that it still watches the unmounts of the drop.
     _alarm: Alarm,
 }
 
 impl Drop for Volume {
     fn drop(&mut self) {
+        if thread::panicking() {
+            // A request that nobody will answer must not keep this process.
+            self.cuts.cut();
+        }
         for root in &self.roots {
             let mut command = Command::new("fusermount3");
             let _ = command.args(["-u", "-z", "-q"]).arg(root).status();
@@ -240,7 +281,8 @@ impl Volume {
         for root in &roots {
             fs::create_dir(root).unwrap();
         }
-        let alarm = Alarm::new(dir.path().into(), Duration::from_secs(300));
+        let cuts = Cuts::new(dir.path());
+        let alarm = Alarm::new(cuts.clone(), Duration::from_secs(300));
         Self {
             dir,
             image,
@@ -248,6 +290,7 @@ impl Volume {
             killed,
             recovered,
             waiting,
+            cuts,
             _alarm: alarm,
         }
     }
@@ -263,9 +306,16 @@ impl Volume {
     fn start_with(
         &self,
         threads: usize,
-        hook: impl FnMut(&str, u32) -> io::Result<()> + Send + 'static,
+        mut hook: impl FnMut(&str, u32) -> io::Result<()> + Send + 'static,
         shared: Shared,
     ) -> JoinHandle<io::Result<()>> {
+        let cuts = self.cuts.clone();
+        let hook = move |role: &str, id| {
+            if role == "unmount" {
+                cuts.remember();
+            }
+            hook(role, id)
+        };
         let (image, roots) = (self.image.clone(), self.roots.clone());
         let limits = MountLimits { threads, ..LIMITS };
         thread::spawn(move || {
@@ -950,7 +1000,7 @@ const WAITS: &str = "ASTRAFS_TEST_WAITS";
 fn abort_with_a_request(dir: &Path, waits: bool) {
     let roots = [1, 2, 3].map(|i| dir.join(format!("root{i}")));
     let pairs: Vec<_> = (1..).map(Some).zip(roots.iter().map(|r| &**r)).collect();
-    let _alarm = waits.then(|| Alarm::new(dir.into(), Duration::from_secs(1)));
+    let _alarm = waits.then(|| Alarm::new(Cuts::new(dir), Duration::from_secs(1)));
     let first = roots[0].clone();
     SHARED.set(Some(Arc::new(move |_, role, id| {
         match (role, id) {
@@ -983,7 +1033,6 @@ fn an_abort_before_an_answer_ends_the_process() {
     }
     let _one = one_mount_at_a_time();
     let volume = Volume::new(3);
-    let control = Connections::new();
     for waits in [false, true] {
         fs::write(&volume.image, &volume.killed).unwrap();
         let mut command = Command::new(std::env::current_exe().unwrap());
@@ -1007,9 +1056,7 @@ fn an_abort_before_an_answer_ends_the_process() {
         };
         if status.is_none() {
             // Only this frees it.
-            mountpoints(volume.dir.path())
-                .iter()
-                .for_each(|root| control.abort(root));
+            volume.cuts.cut();
             server.wait().unwrap();
         }
         let status = status.expect("the process waits for its own answer");
@@ -1033,31 +1080,40 @@ struct Connections {
 
 impl Connections {
     fn new() -> Self {
+        Self::find().expect("no control of FUSE connections")
+    }
+
+    fn find() -> Option<Self> {
         let dir = PathBuf::from("/sys/fs/fuse/connections");
-        let table = fs::read_to_string("/proc/self/mounts").unwrap();
+        let table = fs::read_to_string("/proc/self/mounts").ok()?;
         // Another test can have its own somewhere else.
         if table.contains(" /sys/fs/fuse/connections fusectl ") {
-            return Self { dir, own: None };
+            return Some(Self { dir, own: None });
         }
         // A container of the superuser can lack it.
-        let own = tempdir().unwrap();
+        let own = tempdir().ok()?;
         let status = Command::new("mount")
             .args(["-t", "fusectl", "none"])
             .arg(own.path())
             .status();
-        assert!(status.unwrap().success(), "no control of FUSE connections");
-        Self {
+        status.ok()?.success().then(|| Self {
             dir: own.path().into(),
             own: Some(own),
-        }
+        })
     }
 
-    fn abort(&self, root: &Path) {
-        let info = fs::read_to_string("/proc/self/mountinfo").unwrap();
+    /// The file that cuts off the mount at `root`.
+    fn open(&self, root: &Path) -> io::Result<fs::File> {
+        let info = fs::read_to_string("/proc/self/mountinfo")?;
         let mut lines = info.lines().map(|l| l.split(' ').collect::<Vec<_>>());
         let line = lines.find(|l| Path::new(l[4]) == root).unwrap();
         let id = line[2].split(':').nth(1).unwrap();
-        fs::write(self.dir.join(id).join("abort"), b"1").unwrap();
+        let path = self.dir.join(id).join("abort");
+        fs::OpenOptions::new().write(true).open(path)
+    }
+
+    fn abort(&self, root: &Path) {
+        self.open(root).unwrap().write_all(b"1").unwrap();
     }
 }
 
