@@ -65,6 +65,8 @@ mod limits;
 mod random;
 #[path = "format2_orphans/shorter.rs"]
 mod shorter;
+#[path = "format2_orphans/tokens.rs"]
+mod tokens;
 #[path = "format2_orphans/tree.rs"]
 mod tree;
 #[path = "format2_orphans/turns.rs"]

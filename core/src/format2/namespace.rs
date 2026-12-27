@@ -784,7 +784,7 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
                 number,
             },
             generation: record.generation,
-            plan: e.plan.id(),
+            plan: e.plan.key(),
         })
     }
 
