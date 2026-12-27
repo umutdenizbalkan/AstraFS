@@ -162,6 +162,22 @@ impl Mounted {
         line.split_whitespace().nth(1).unwrap().parse().unwrap()
     }
 
+    /// What each thread but the first has ever used of its stack, in KiB of whole pages. The
+    /// standard library asks for 2 MiB each, and the kernel gives back no page of them.
+    fn stacks(&self) -> Vec<u64> {
+        let text = std::fs::read_to_string(format!("/proc/{}/smaps", self.server.id())).unwrap();
+        let number = |line: &str| line.split_whitespace().nth(1).unwrap().parse().unwrap();
+        let (mut all, mut is_stack) = (Vec::new(), false);
+        for line in text.lines() {
+            if line.starts_with("Size:") {
+                is_stack = number(line) == 2048_u64;
+            } else if is_stack && line.starts_with("Rss:") {
+                all.push(number(line));
+            }
+        }
+        all
+    }
+
     /// All bytes that the server has read, also from the page cache of the host.
     fn bytes_read(&self) -> u64 {
         let text = std::fs::read_to_string(format!("/proc/{}/io", self.server.id())).unwrap();

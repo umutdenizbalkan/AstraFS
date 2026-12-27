@@ -21,8 +21,8 @@ use astrafs_core::{
     },
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
-    fs,
+    collections::BTreeMap,
+    fs, io,
     ops::Range,
     os::unix::{fs::MetadataExt, process::ExitStatusExt},
     path::{Path, PathBuf},
@@ -787,6 +787,20 @@ fn recovery_memory_is_not_multiplied() {
                     let read = mounted.bytes_read() - before;
                     println!("LOOKUPS,{settings},groups={count},bytes read={read}");
                     assert_eq!(read < 2 << 20, more.is_empty(), "{settings}: {read}");
+                    for root in &volume.roots[..ids.len()] {
+                        fs::write(root.join("new"), vec![1; 700_000]).unwrap();
+                        fs::rename(root.join("new"), root.join("other")).unwrap();
+                        fs::remove_file(root.join("other")).unwrap();
+                    }
+                    let stacks = mounted.stacks();
+                    let (most, sum) = (stacks.iter().max().unwrap(), stacks.iter().sum::<u64>());
+                    println!(
+                        "STACKS,{settings},groups={count},threads={},most={most} KiB,all={sum} KiB",
+                        stacks.len()
+                    );
+                    assert_eq!(stacks.len() as u64 + 1, mounted.memory("Threads"));
+                    // Far from the end of any.
+                    assert!(*most < 512, "{stacks:?}");
                 }
                 mounted.finish();
             }
@@ -824,8 +838,12 @@ enum End {
     Refused(Cause),
     /// An error after all recoveries. No group is mounted, and none has done anything.
     NotStarted(Cause),
-    /// All groups answered, and an unmount of each ended the server in order.
+    /// Every file of all groups was right, and an unmount of each ended the server in order.
     Mounted,
+    /// As far as the command says it was the same, but a file could not be read.
+    Unread,
+    /// A read that succeeded gave something else. Nothing excuses that.
+    Wrong,
     /// A library ended the process.
     Aborted(Cause),
     Panicked,
@@ -853,11 +871,41 @@ enum Cause {
     Unnamed,
 }
 
+/// What one group has done for an application. This says nothing about the end of the
+/// server, and the end nothing about this.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Service {
+    /// No answer. Then nobody can tell whether the mount had been admitted.
+    #[default]
+    Silent,
+    /// It has listed its directory, so the mount had been admitted. Not every read had an
+    /// end before the server did.
+    Listed,
+    /// The same, and a read had an error.
+    Failed,
+    /// The same, and a read gave something else than the file.
+    Wrong,
+    /// Every byte of every file was read and is right.
+    Verified,
+}
+
+/// Compare what was read, in the order of the files.
+fn service(read: &[io::Result<Vec<u8>>], expected: &[Vec<u8>]) -> Service {
+    let pairs = || read.iter().zip(expected);
+    if pairs().any(|(got, want)| got.as_ref().is_ok_and(|got| got != want)) {
+        Service::Wrong
+    } else if read.iter().any(Result::is_err) {
+        Service::Failed
+    } else if read.len() == expected.len() {
+        Service::Verified
+    } else {
+        Service::Listed
+    }
+}
+
 /// What a trial has shown.
 struct Trial<'t> {
-    groups: usize,
-    /// Groups that have answered.
-    answered: usize,
+    services: &'t [Service],
     /// None if the test had to stop the server.
     code: Option<Exit>,
     said: &'t str,
@@ -866,6 +914,8 @@ struct Trial<'t> {
     is_unchanged: bool,
     /// Groups whose journal holds transactions.
     live: usize,
+    /// The check of the image found nothing wrong.
+    is_sound: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -896,20 +946,28 @@ fn cause(said: &str) -> Cause {
 
 fn classify(trial: &Trial<'_>) -> End {
     let Trial { said, live, .. } = *trial;
+    let groups = trial.services.len();
+    let count = |wanted| trial.services.iter().filter(|s| **s == wanted).count();
+    let answered = groups - count(Service::Silent);
     let cause = cause(said);
     // The standard library words the failure of a signal stack as a panic of its own.
     let own = said
         .matches("failed to allocate an alternative stack")
         .count();
     match trial.code {
+        _ if count(Service::Wrong) != 0 => End::Wrong,
         _ if said.matches("panicked at").count() > own => End::Panicked,
         Some(ABORT) => End::Aborted(cause),
-        _ if (1..trial.groups).contains(&trial.answered) => End::Partial,
+        _ if (1..groups).contains(&answered) => End::Partial,
         None => End::Hung,
-        Some(Exit::Code(0)) if trial.answered == trial.groups && trial.left + live == 0 => {
-            End::Mounted
+        Some(Exit::Code(0)) if answered == groups && trial.left + live == 0 && trial.is_sound => {
+            if count(Service::Verified) == groups {
+                End::Mounted
+            } else {
+                End::Unread
+            }
         }
-        Some(Exit::Code(1)) if trial.answered + trial.left == 0 => {
+        Some(Exit::Code(1)) if answered + trial.left == 0 => {
             if said.contains("Nothing was written.") && trial.is_unchanged {
                 End::Refused(cause)
             } else if said.trim_end().ends_with(ALL_RECOVERED) && live == 0 {
@@ -949,7 +1007,7 @@ fn each_end_of_a_trial_has_its_own_name() {
     let buffer = "memory allocation of 16781312 bytes failed";
     let other = "memory allocation of 72 bytes failed";
     let (ok, error) = (Some(Exit::Code(0)), Some(Exit::Code(1)));
-    // Groups that answered, status, text, mounts left, unchanged, groups with transactions.
+    // Groups with all files, status, text, mounts left, unchanged, groups with transactions.
     let cases = [
         (3, ok, "", 0, false, 0, End::Mounted),
         (3, ok, "", 1, false, 0, End::Unexpected),
@@ -1061,16 +1119,94 @@ fn each_end_of_a_trial_has_its_own_name() {
         (0, Some(Exit::Signal(11)), "", 0, false, 0, End::Unexpected),
     ];
     for (answered, code, said, left, is_unchanged, live, end) in cases {
+        let mut services = [Service::Silent; 3];
+        services[..answered].fill(Service::Verified);
         let trial = Trial {
-            groups: 3,
-            answered,
+            services: &services,
             code,
             said,
             left,
             is_unchanged,
             live,
+            is_sound: true,
         };
         assert_eq!(classify(&trial), end, "{answered} {code:?} {said} {left}");
+    }
+}
+
+/// The reads of each group and the end of the server are two things. A mount only counts
+/// if every byte was right, an abort stays one whatever was read, and wrong bytes are never
+/// excused.
+#[test]
+fn a_read_that_fails_is_never_a_mount() {
+    use Service::*;
+    let files = [vec![1; 10], vec![2; 20]];
+    let good = || files.iter().cloned().map(Ok).collect::<Vec<_>>();
+    let error = || Err(io::Error::from_raw_os_error(107));
+    let with = |at: usize, result: io::Result<Vec<u8>>| {
+        let mut all = good();
+        all[at] = result;
+        service(&all, &files)
+    };
+    assert_eq!(service(&good(), &files), Verified);
+    assert_eq!(service(&good()[..1], &files), Listed);
+    assert_eq!(service(&[], &files), Listed);
+    assert_eq!(service(&[], &[]), Verified);
+    for (at, file) in files.iter().enumerate() {
+        assert_eq!(with(at, error()), Failed);
+        let short = file[1..].to_vec();
+        assert_eq!(with(at, Ok(short)), Wrong);
+        assert_eq!(with(at, Ok(Vec::new())), Wrong);
+        let mut other = file.clone();
+        other[3] ^= 1;
+        assert_eq!(with(at, Ok(other)), Wrong);
+    }
+    // Wrong bytes count more than an error beside them.
+    assert_eq!(service(&[Ok(vec![]), error()], &files), Wrong);
+
+    let (ok, abort) = (Some(Exit::Code(0)), Some(ABORT));
+    let stack = End::Aborted(Cause::Unnamed);
+    let all = [
+        // Services, status, mounts left, a sound image, the end.
+        ([Verified; 3], ok, 0, true, End::Mounted),
+        ([Verified, Failed, Verified], ok, 0, true, End::Unread),
+        ([Verified, Verified, Listed], ok, 0, true, End::Unread),
+        ([Verified, Wrong, Verified], ok, 0, true, End::Wrong),
+        ([Verified, Verified, Silent], ok, 0, true, End::Partial),
+        ([Verified; 3], ok, 0, false, End::Unexpected),
+        // A dead mount after a good end, or a server that says that there is one.
+        ([Verified; 3], ok, 1, true, End::Unexpected),
+        ([Verified, Failed, Verified], ok, 1, true, End::Unexpected),
+        (
+            [Verified, Failed, Verified],
+            Some(Exit::Code(1)),
+            1,
+            true,
+            End::Unexpected,
+        ),
+        // An abort during the reads, after some groups and after all of them.
+        ([Verified, Failed, Listed], abort, 3, true, stack),
+        ([Verified, Silent, Silent], abort, 3, true, stack),
+        ([Verified; 3], abort, 3, true, stack),
+        ([Silent; 3], abort, 3, true, stack),
+        ([Wrong, Failed, Silent], abort, 3, true, End::Wrong),
+        // No end in time.
+        ([Verified; 3], None, 3, true, End::Hung),
+        ([Failed, Listed, Verified], None, 3, true, End::Hung),
+        ([Verified, Silent, Verified], None, 3, true, End::Partial),
+        ([Silent; 3], None, 3, true, End::Hung),
+    ];
+    for (services, code, left, is_sound, end) in all {
+        let trial = Trial {
+            services: &services,
+            code,
+            said: "",
+            left,
+            is_unchanged: false,
+            live: 0,
+            is_sound,
+        };
+        assert_eq!(classify(&trial), end, "{services:?} {code:?} {left}");
     }
 }
 
@@ -1090,6 +1226,8 @@ fn an_abort_ends_an_interval_of_mounts() {
         End::Panicked,
         End::Partial,
         End::Hung,
+        End::Unread,
+        End::Wrong,
         End::Unexpected,
     ];
     for other in others {
@@ -1111,7 +1249,7 @@ fn is_mounted(root: &Path) -> bool {
 }
 
 /// Mount all groups with so many KiB of address space, read every file, and unmount.
-fn try_with(volume: &Volume, limit: u32) -> (End, String) {
+fn try_with(volume: &Volume, limit: u32) -> (End, Vec<Service>, String) {
     const LIMIT: Duration = Duration::from_secs(20);
     fs::write(&volume.image, &volume.bytes).unwrap();
     let mut command = Command::new("sh");
@@ -1127,18 +1265,22 @@ fn try_with(volume: &Volume, limit: u32) -> (End, String) {
     }
     command.arg(OPT_IN).env("MALLOC_ARENA_MAX", "1");
     let mut server = command.stderr(Stdio::piped()).spawn().unwrap();
-    // One thread asks each group, because a question can wait. It ends with the mount.
+    // One thread uses each group, because every request can wait. It ends with the mount.
     let start = Instant::now();
     let is_over = Arc::new(AtomicBool::new(false));
-    let (send, answers) = mpsc::channel();
-    let askers: Vec<_> = (0..)
+    let (send, results) = mpsc::channel();
+    let users: Vec<_> = (0..)
         .zip(&volume.roots)
         .map(|(group, root)| {
             let (send, root, is_over) = (send.clone(), root.clone(), Arc::clone(&is_over));
+            let files = volume.files[group];
             thread::spawn(move || {
                 while !is_over.load(Relaxed) {
                     if is_mounted(&root) && fs::read_dir(&root).is_ok_and(|_| is_mounted(&root)) {
-                        let _ = send.send(group);
+                        let _ = send.send((group, None));
+                        for i in 0..files {
+                            let _ = send.send((group, Some(fs::read(root.join(name(i))))));
+                        }
                         return;
                     }
                     thread::sleep(Duration::from_millis(2));
@@ -1146,29 +1288,30 @@ fn try_with(volume: &Volume, limit: u32) -> (End, String) {
             })
         })
         .collect();
-    let mut answered = BTreeSet::new();
+    drop(send);
+    let mut read: Vec<Option<Vec<_>>> = ids.iter().map(|_| None).collect();
+    let note = |read: &mut Vec<Option<Vec<_>>>, (group, result): (usize, Option<_>)| {
+        read[group].get_or_insert_default().extend(result);
+    };
+    let is_done = |read: &[Option<Vec<_>>]| {
+        let mut pairs = read.iter().zip(&volume.files);
+        pairs.all(|(read, files)| read.as_ref().is_some_and(|read| read.len() == *files))
+    };
     let mut status = None;
-    while status.is_none() && answered.len() < ids.len() && start.elapsed() < LIMIT {
-        answered.extend(answers.recv_timeout(Duration::from_millis(2)));
+    while status.is_none() && !is_done(&read) && start.elapsed() < LIMIT {
+        if let Ok(result) = results.recv_timeout(Duration::from_millis(2)) {
+            note(&mut read, result);
+        }
         status = server.try_wait().unwrap();
     }
-    if status.is_none() && answered.len() == ids.len() {
-        for (group, root) in volume.roots.iter().enumerate() {
-            for i in 0..volume.files[group] {
-                // An abort can come here too.
-                let _ = fs::read(root.join(name(i))).map(|b| assert_eq!(b, content(group, i)));
-            }
+    if status.is_none() && is_done(&read) {
+        for root in &volume.roots {
             // Another test that starts a process at this moment gives it a copy of the open
             // file for an instant, and the mount is busy.
             while is_mounted(root) && start.elapsed() < 2 * LIMIT {
                 let mut command = Command::new("fusermount3");
-                if command
-                    .args(["-u", "-q"])
-                    .arg(root)
-                    .status()
-                    .unwrap()
-                    .success()
-                {
+                let command = command.args(["-u", "-q"]).arg(root);
+                if command.status().unwrap().success() {
                     break;
                 }
                 thread::sleep(Duration::from_millis(2));
@@ -1189,25 +1332,42 @@ fn try_with(volume: &Volume, limit: u32) -> (End, String) {
         let _ = server.kill();
     }
     let out = server.wait_with_output().unwrap();
-    for asker in askers {
-        asker.join().unwrap();
+    for user in users {
+        user.join().unwrap();
     }
-    answered.extend(answers.try_iter());
+    results
+        .try_iter()
+        .for_each(|result| note(&mut read, result));
+    let services: Vec<_> = (0..)
+        .zip(&read)
+        .map(|(group, read)| {
+            let expected: Vec<_> = (0..volume.files[group])
+                .map(|i| content(group, i))
+                .collect();
+            let read = read.as_ref();
+            read.map_or(Service::Silent, |read| service(read, &expected))
+        })
+        .collect();
     let said = String::from_utf8(out.stderr).unwrap();
-    let groups = report(&volume.image).groups;
+    let checked = report(&volume.image);
+    let is_unchanged = fs::read(&volume.image).unwrap() == volume.bytes;
     let end = classify(&Trial {
-        groups: ids.len(),
-        answered: answered.len(),
+        services: &services,
         code: status.map(|s| match s.signal() {
             Some(signal) => Exit::Signal(signal),
             None => Exit::Code(s.code().unwrap()),
         }),
         said: &said,
         left: left.len(),
-        is_unchanged: fs::read(&volume.image).unwrap() == volume.bytes,
-        live: groups.iter().filter(|g| g.transactions != 0).count(),
+        is_unchanged,
+        live: checked
+            .groups
+            .iter()
+            .filter(|g| g.transactions != 0)
+            .count(),
+        is_sound: is_unchanged || checked.report.status() == Status::Clean,
     });
-    (end, said)
+    (end, services, said)
 }
 
 /// More and more address space for the same mount of three groups: first it refuses before
@@ -1224,9 +1384,10 @@ fn try_with(volume: &Volume, limit: u32) -> (End, String) {
 fn an_address_space_limit_starts_all_or_nothing() {
     let volume = Volume::new(1_000, 512, PLAIN, &[Files(3); 3]);
     let mut ends = Vec::new();
+    let mut cut_short = 0;
     for limit in (80_000..400_000).step_by(3_000) {
-        let (end, said) = try_with(&volume, limit);
-        println!("LIMIT,{limit} KiB,{end:?}");
+        let (end, services, said) = try_with(&volume, limit);
+        println!("LIMIT,{limit} KiB,{end:?},{services:?}");
         let allowed = matches!(
             end,
             End::Refused(Cause::Reservation)
@@ -1234,7 +1395,12 @@ fn an_address_space_limit_starts_all_or_nothing() {
                 | End::Mounted
                 | End::Aborted(_)
         );
-        assert!(allowed, "{limit}: {end:?}: {said}");
+        assert!(allowed, "{limit}: {end:?}: {services:?}: {said}");
+        if services.iter().any(|s| *s != Service::Silent) && matches!(end, End::Aborted(_)) {
+            // An abort after the admission can come between any two answers. So a group
+            // without one does not mean that only some had been admitted.
+            cut_short += 1;
+        }
         // What the server left is a sound image that needs no recovery, or the old one.
         let is_old = fs::read(&volume.image).unwrap() == volume.bytes;
         let checked = report(&volume.image);
@@ -1252,7 +1418,10 @@ fn an_address_space_limit_starts_all_or_nothing() {
     for (_, end) in &ends {
         *counts.entry(*end).or_insert(0) += 1;
     }
-    println!("LIMITS,{} trials,{counts:?}", ends.len());
+    println!(
+        "LIMITS,{} trials,{counts:?},{cut_short} aborts after an answer",
+        ends.len()
+    );
     assert!(start_is_sure(&ends, 30_000), "{ends:?}");
     // Without the aborts: one change from each kind to the next.
     let kind = |end: &End| match end {

@@ -687,7 +687,7 @@ jobs:
         run: |
           set -o pipefail
           cargo test --locked --release -p astrafs-linux --test format2_mount --test format2_chunk \
-            -- --ignored
+            -- --ignored --nocapture
           cargo test --locked --release -p astrafs-linux --lib \
             -- format2::tests:: format2::starts:: --ignored | tee reads.log
           for name in format2::tests:: format2::starts::; do grep -q "^test $name" reads.log; done
