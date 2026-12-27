@@ -1158,8 +1158,21 @@ fn try_with(volume: &Volume, limit: u32) -> (End, String) {
                 // An abort can come here too.
                 let _ = fs::read(root.join(name(i))).map(|b| assert_eq!(b, content(group, i)));
             }
-            let mut command = Command::new("fusermount3");
-            let _ = command.arg("-u").arg(root).status();
+            // Another test that starts a process at this moment gives it a copy of the open
+            // file for an instant, and the mount is busy.
+            while is_mounted(root) && start.elapsed() < 2 * LIMIT {
+                let mut command = Command::new("fusermount3");
+                if command
+                    .args(["-u", "-q"])
+                    .arg(root)
+                    .status()
+                    .unwrap()
+                    .success()
+                {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(2));
+            }
         }
         while status.is_none() && start.elapsed() < 2 * LIMIT {
             status = server.try_wait().unwrap();

@@ -965,7 +965,10 @@ eighteenth copy without one passed. Each was noticed:
 
 Weak places of the new tests came to light in this way and are fixed: nothing cut a connection
 after the admission, a copy of an image in use was expected to be sound, and a failed test could leave a process that
-nothing ends.
+nothing ends. In CI the test for the
+address space also reported a mount without an end once. It was the test: it unmounted only once, and a
+process that another test had just started kept the mount busy. With many such processes this
+happened in 3 of 3 runs, and with a repeated unmount in none of 124 mounts.
 
 **Costs**, both programs on the same images, release builds:
 
