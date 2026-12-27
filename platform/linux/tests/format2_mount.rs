@@ -29,7 +29,7 @@ use astrafs_core::format2::fsck::{Options, Status};
 use astrafs_linux::format2::{Checked, check};
 use std::{
     io::Read,
-    os::unix::fs::MetadataExt,
+    os::unix::fs::{FileExt, MetadataExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread::sleep,
@@ -162,20 +162,54 @@ impl Mounted {
         line.split_whitespace().nth(1).unwrap().parse().unwrap()
     }
 
-    /// What each thread but the first has ever used of its stack, in KiB of whole pages. The
-    /// standard library asks for 2 MiB each, and the kernel gives back no page of them.
+    /// What each thread but the first has ever used of its stack, in KiB of whole pages: the
+    /// resident pages from its first frame down. The kernel takes none back while there is
+    /// room. A thread that waits for the kernel shows where its stack is, and all of them do.
     fn stacks(&self) -> Vec<u64> {
-        let text = std::fs::read_to_string(format!("/proc/{}/smaps", self.server.id())).unwrap();
-        let number = |line: &str| line.split_whitespace().nth(1).unwrap().parse().unwrap();
-        let (mut all, mut is_stack) = (Vec::new(), false);
-        for line in text.lines() {
-            if line.starts_with("Size:") {
-                is_stack = number(line) == 2048_u64;
-            } else if is_stack && line.starts_with("Rss:") {
-                all.push(number(line));
+        /// What the standard library asks for.
+        const SIZE: u64 = 2 << 20;
+        /// More than a waiting thread has above it.
+        const ABOVE: u64 = 64 << 10;
+        let proc = std::path::PathBuf::from(format!("/proc/{}", self.server.id()));
+        let number = |text: &str| u64::from_str_radix(text.trim_start_matches("0x"), 16).unwrap();
+        let of_thread = |task: std::path::PathBuf| {
+            let mut tries = 0..1_000;
+            let pointer = loop {
+                assert!(tries.next().is_some(), "{task:?} never waits");
+                let text = std::fs::read_to_string(task.join("syscall")).unwrap();
+                if let Some(pointer) = text.split_whitespace().nth(7) {
+                    break number(pointer);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            };
+            let (mut range, mut page) = (0..0, 0);
+            let text = std::fs::read_to_string(proc.join("smaps")).unwrap();
+            for line in text.lines() {
+                let first = line.split(' ').next().unwrap();
+                if let Some((from, to)) = first.split_once('-') {
+                    range = number(from)..number(to);
+                } else if range.contains(&pointer) && first == "KernelPageSize:" {
+                    let size: u64 = line.split_whitespace().nth(1).unwrap().parse().unwrap();
+                    page = size << 10;
+                    break;
+                }
             }
-        }
-        all
+            assert_ne!(page, 0, "no memory at {pointer:#x}");
+            let from = range.start.max(pointer.saturating_sub(SIZE - ABOVE)) / page;
+            let to = range.end.min(pointer + ABOVE).div_ceil(page);
+            let mut map = vec![0; (to - from) as usize * 8];
+            let file = std::fs::File::open(proc.join("pagemap")).unwrap();
+            file.read_exact_at(&mut map, from * 8).unwrap();
+            // The highest bit says that the page is there.
+            let there = map.chunks_exact(8).filter(|entry| entry[7] & 0x80 != 0);
+            there.count() as u64 * (page >> 10)
+        };
+        let tasks = std::fs::read_dir(proc.join("task")).unwrap();
+        tasks
+            .map(|task| task.unwrap())
+            .filter(|task| *task.file_name() != *self.server.id().to_string())
+            .map(|task| of_thread(task.path()))
+            .collect()
     }
 
     /// All bytes that the server has read, also from the page cache of the host.
