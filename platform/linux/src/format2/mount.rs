@@ -9,7 +9,7 @@ use super::{
     engine::{Engine, ReaderMemory, lock},
     failure::{RecoveryCause, RecoveryFailure},
     memory::{GroupMemory, MountLimits, Parts, RecoveryMemory, SESSION, Shortage, reserve},
-    place::{Left, NAME, Place},
+    place::{Left, Place, mark},
     report,
     server::{Job, Server, work},
     start::{Ending, Failure, Start, Starter, gone, task},
@@ -130,20 +130,23 @@ fn advice(path: &Path) -> String {
 /// This is an adapter for Linux and the FUSE library, and an experimental one.
 ///
 /// - **An answer to its own question.** To see that a session works, this runs
-///   `/proc/self/exe look-at-mount DIRECTORY` as a child, one at a time and once for each
-///   group, and waits for its end. A program other than `astrafs` has to end such a run
+///   `/proc/self/exe look-at-mount DIRECTORY` as a child, once for each group, and waits for
+///   its end. If applications use the mounts early, the children of all groups can be there at
+///   once until the start is over. A program other than `astrafs` has to end such a run
 ///   with the result of [`look_at`](super::look_at), before it does anything else. Otherwise
 ///   the start fails or runs that program again.
 /// - **Its children.** The program must not ignore `SIGCHLD`, and nothing in it may wait for
 ///   children that are not its own. Otherwise the end of the child can be lost, and the start
 ///   then fails with that error.
 /// - **`/proc`** of its own process, for the child and the table of mounts.
-/// - **Room** for one more task for a moment, and for two open files for each group.
+/// - **Room** for one more task for each group during the start, and for two open files for each
+///   group.
 ///
 /// # What is unmounted
 ///
-/// Only the mounts that this has made, known by their numbers and not by their path. If a
-/// mount of somebody else is on top of one or below it, both stay. This then ends the
+/// Only the mounts that this has made, known by their source and not by their path. The source is
+/// `astrafs-RANDOM-GROUP`, with a new random number for each call, and nothing between this and
+/// the kernel may change it. If a mount of somebody else is on top of one or below it, both stay. This then ends the
 /// connection of its own if the control files of FUSE are there, and names what is
 /// left. Without them it prints the reason and waits until somebody has unmounted it.
 ///
@@ -151,8 +154,9 @@ fn advice(path: &Path) -> String {
 ///
 /// An error before the first request says which group, why, and what is left of the mounts.
 /// Afterwards there is one line for each group that has failed. The end of a connection
-/// without an unmount is such a failure if its mount is still there. Completed changes are
-/// durable in any case.
+/// without an unmount is such a failure if its mount is still there, wherever that is, or if the
+/// table of mounts cannot be read. If the mount is gone too, nobody can tell that from an
+/// unmount. Completed changes are durable in any case.
 pub fn mount(path: &Path, roots: &[(Option<u32>, &Path)], limits: &MountLimits) -> io::Result<()> {
     limits.check()?;
     let short = |e| io::Error::from(refusal(path, &[], 0, RecoveryCause::Memory(e)));
@@ -210,7 +214,11 @@ pub fn mount(path: &Path, roots: &[(Option<u32>, &Path)], limits: &MountLimits) 
     }
 
     let mut memory = Vec::new();
-    let launch = Launch::new(contexts.len());
+    let mark = mark().map_err(|e| {
+        let text = format!("no random number for the mounts: {e}");
+        io::Error::new(e.kind(), text)
+    })?;
+    let launch = Launch::new(contexts.len(), mark);
     let launch = launch.map_err(|e| refusal(path, &contexts, 0, RecoveryCause::Memory(e)))?;
     let groups = recover(path, &image, &contexts, limits, &mut memory)?;
     serve(&groups, &dirs, launch, limits)
@@ -318,16 +326,17 @@ struct Launch {
     start: Arc<Start>,
     mounts: Vec<Arc<Place>>,
     config: fuser::Config,
+    /// For the sources of the mounts.
+    mark: u64,
 }
 
 impl Launch {
-    fn new(groups: usize) -> Result<Self, Shortage> {
+    fn new(groups: usize, mark: u64) -> Result<Self, Shortage> {
         let mut mounts = Vec::new();
         reserve(&mut mounts, groups, "the start")?;
         let mut config = fuser::Config::default();
         config.n_threads = Some(1);
         config.mount_options = vec![
-            MountOption::FSName(NAME.into()),
             MountOption::DefaultPermissions,
             MountOption::NoDev,
             MountOption::NoSuid,
@@ -339,6 +348,7 @@ impl Launch {
             start: Arc::new(Start::new(groups)?),
             mounts,
             config,
+            mark,
         })
     }
 }
@@ -387,6 +397,7 @@ fn serve(
         start,
         mounts,
         config,
+        mark,
     } = launch;
     let start = &start;
     let served = thread::scope(|scope| {
@@ -397,7 +408,7 @@ fn serve(
             groups,
             dirs,
             start,
-            config,
+            (config, mark),
             limits,
             &mut starter,
             &mut roots,
@@ -480,7 +491,7 @@ fn begin<'scope, 'env, 'a: 'env>(
     groups: &'env [Ready<'a>],
     dirs: &'env [PathBuf],
     start: &'env Arc<Start>,
-    config: fuser::Config,
+    config: (fuser::Config, u64),
     limits: &'env MountLimits,
     starter: &mut Starter<'scope, 'env>,
     roots: &mut Vec<Root<'scope>>,
@@ -565,8 +576,7 @@ fn mount_all(
     groups: &[Ready<'_>],
     dirs: &[PathBuf],
     start: &Arc<Start>,
-    #[cfg_attr(not(test), expect(unused_mut, reason = "the tests change it"))]
-    mut config: fuser::Config,
+    (mut config, mark): (fuser::Config, u64),
     mounts: &mut Vec<Arc<Place>>,
 ) -> io::Result<()> {
     // The library also takes a buffer for the first exchange with the kernel, and gives it
@@ -589,8 +599,15 @@ fn mount_all(
             return Err(io::Error::other("a group is mounted twice"));
         };
         let removed = Arc::clone(&group.engine.removed);
-        let place = Arc::new(Place::new(id, dir).map_err(failed)?);
+        let place = Arc::new(Place::new(id, dir, mark).map_err(failed)?);
         let _ = group.place.set(Arc::clone(&place));
+        // The only one of its kind in the options, because the library takes the first.
+        config
+            .mount_options
+            .retain(|option| !matches!(option, MountOption::FSName(_)));
+        config
+            .mount_options
+            .push(MountOption::FSName(place.source.clone()));
         let server = Server::new(send, removed, Arc::clone(start), at, Arc::clone(&place));
         drop(std::mem::take(&mut *lock(&last.room)));
         let session = fuser::Session::new(server, dir, &config).map_err(failed)?;
@@ -656,9 +673,9 @@ fn run(
     let stopped = "backing I/O failed or metadata is damaged, and later changes were refused. \
                    Inspect a copy with `astrafs check` before the next mount";
     End::Served(if panicked {
-        Err(io::Error::other("a worker thread panicked"))
+        Err(io::Error::other(format!("a worker thread panicked.{said}")))
     } else if done.is_err() {
-        Err(io::Error::other(stopped))
+        Err(io::Error::other(format!("{stopped}.{said}")))
     } else if let Err(e) = served {
         let text =
             format!("the FUSE session failed: {e}. Every completed change is durable.{said}");
@@ -668,6 +685,9 @@ fn run(
         let text = format!(
             "the FUSE connection ended without an unmount. Every completed change is durable.{said}"
         );
+        Err(io::Error::other(text))
+    } else if left == Left::Unknown {
+        let text = format!("the FUSE session ended. Every completed change is durable.{said}");
         Err(io::Error::other(text))
     } else {
         Ok(())

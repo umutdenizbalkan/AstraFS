@@ -10,9 +10,11 @@
 //! library for no unmount at all. A [`Place`] does it, after a look at the table of mounts,
 //! and [`Place::guard`] in `destroy` leaves nothing to do for the library.
 //!
-//! The mount is known by two numbers of the kernel, its own and that of its device. The
-//! kernel gives both to later mounts, but not that of the device while the connection
-//! lives. So together with a living connection they are certain.
+//! **The mount is known by its source**, the name that the table shows in front of its options.
+//! Each session has one of its own with a random number. See [`source`]. The kernel keeps it
+//! as long as the mount is there, also without a server and at another path, and no later
+//! mount gets it. The numbers of the kernel for a mount and its device go to later mounts.
+//! So they only pick one of several mounts with the source, and count only together with it.
 //!
 //! An unmount takes what is mounted on top or below with it, even if it is asked for
 //! through an open file. So with anything there, only the connection is ended, and the mount
@@ -33,7 +35,8 @@ use nix::{
 use std::{
     env,
     ffi::{OsStr, OsString},
-    fmt, fs, io,
+    fmt, fs,
+    io::{self, Read, Write},
     os::{
         fd::{AsFd, AsRawFd, OwnedFd},
         unix::{ffi::OsStringExt, fs::OpenOptionsExt},
@@ -45,8 +48,18 @@ use std::{
     time::Duration,
 };
 
-/// The source of every mount in the table.
-pub(super) const NAME: &str = "astrafs";
+/// The source of the mount of a group: this program, a random number of the whole mount, and the
+/// group. No other session has the same one.
+fn source(mark: u64, group: u32) -> String {
+    format!("astrafs-{mark:016x}-{group}")
+}
+
+/// A random number for [`Place::new`].
+pub(super) fn mark() -> io::Result<u64> {
+    let mut mark = [0; 8];
+    fs::File::open("/dev/urandom")?.read_exact(&mut mark)?;
+    Ok(u64::from_ne_bytes(mark))
+}
 
 /// The end of a connection comes with the unmount, unless somebody still uses the mount.
 const SOON: Duration = Duration::from_millis(100);
@@ -143,11 +156,40 @@ fn end_of(at: &Path) -> io::Result<Option<(u64, PathBuf)>> {
     }
 }
 
-/// The numbers of a mount.
+/// The numbers of a mount. Later mounts can have them, too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Id {
     mount: u64,
     device: (u32, u32),
+}
+
+/// The mounts of one session. That is one, but somebody can bind it to another directory, and
+/// the kernel does so itself if the mount below it is shared with another one.
+fn own<'t>(table: &'t [u8], source: &str) -> impl Iterator<Item = Line<'t>> {
+    lines(table).filter(move |l| l.kind == b"fuse" && l.source == source.as_bytes())
+}
+
+/// The mount that the library has made at `at`, on the mount `below`. It can be somewhere else
+/// already. With several mounts of the session only one that is still there is the right one.
+fn made(table: &[u8], source: &str, below: u64, at: &Path) -> io::Result<Id> {
+    let id = |line: Line<'_>| Id {
+        mount: line.mount,
+        device: line.device,
+    };
+    let mut all = own(table, source);
+    match (all.next(), all.next()) {
+        (None, _) => Err(io::Error::other("the new mount is not in the table")),
+        (Some(one), None) => Ok(id(one)),
+        (Some(_), Some(_)) => {
+            let mut here = own(table, source).filter(|l| l.parent == below && l.at == at);
+            match (here.next(), here.next()) {
+                (Some(one), None) => Ok(id(one)),
+                _ => Err(io::Error::other(
+                    "there are several mounts of its session, and none is certain to be the first",
+                )),
+            }
+        }
+    }
 }
 
 /// What an unmount at the path of a group would hit.
@@ -175,9 +217,8 @@ struct Seen {
 
 /// `end` is what the path of the group leads to. See [`end_of`]. Without an `id` the mount was
 /// never seen.
-fn judge(table: &[u8], id: Option<&Id>, end: Option<&(u64, PathBuf)>) -> Seen {
-    let own =
-        lines(table).find(|l| id.is_some_and(|id| (l.mount, l.device) == (id.mount, id.device)));
+fn judge(table: &[u8], source: &str, id: Option<u64>, end: Option<&(u64, PathBuf)>) -> Seen {
+    let own = own(table, source).find(|l| Some(l.mount) == id);
     let number = own.as_ref().map(|line| line.mount);
     let now = own.map(|line| line.at);
     let leads = match end {
@@ -188,19 +229,27 @@ fn judge(table: &[u8], id: Option<&Id>, end: Option<&(u64, PathBuf)>) -> Seen {
         // The path can still lead somewhere, but not to the root of a mount.
         _ => Leads::Nowhere,
     };
-    let on_it = lines(table).find(|l| Some(l.parent) == number && Some(l.mount) != number);
     Seen {
         leads,
         now,
-        on_it: on_it.map(|line| line.at),
+        on_it: number.and_then(|number| on(table, number)),
     }
 }
 
-/// What hides `at`, a path to a mount that lies on the mount `below`: another mount there or
-/// at a directory above it.
-fn hider(table: &[u8], id: &Id, below: u64, at: &Path) -> Option<PathBuf> {
-    let mut on = lines(table).filter(|l| l.parent == below && l.mount != id.mount);
-    on.find(|l| at.starts_with(&l.at)).map(|line| line.at)
+/// What is mounted on top of a mount or below it.
+fn on(table: &[u8], mount: u64) -> Option<PathBuf> {
+    let mut on = lines(table).filter(|l| l.parent == mount && l.mount != mount);
+    on.next().map(|line| line.at)
+}
+
+/// What hides a mount from its path: another one there or at a directory above it, on the
+/// same mount below.
+fn hider(table: &[u8], mount: u64) -> Option<PathBuf> {
+    let own = lines(table).find(|l| l.mount == mount)?;
+    let mut beside = lines(table).filter(|l| l.parent == own.parent && l.mount != mount);
+    beside
+        .find(|l| own.at.starts_with(&l.at))
+        .map(|line| line.at)
 }
 
 /// Why a mount could not go. The text comes after its name.
@@ -212,8 +261,8 @@ pub(super) enum Held {
     Refused(PathBuf, io::Error),
     /// It is unmounted, and a process still uses it.
     Used,
-    /// Nobody knows where it is.
-    Unknown(io::Error),
+    /// Nobody knows where the mount with this source is.
+    Unknown(String, io::Error),
 }
 
 impl fmt::Display for Held {
@@ -240,10 +289,10 @@ impl fmt::Display for Held {
                 f,
                 "is unmounted, but a process still uses it. The command waits for that process"
             ),
-            Self::Unknown(error) => write!(
+            Self::Unknown(source, error) => write!(
                 f,
                 "cannot be found: {error}. Nothing was unmounted. If the command does not end, look \
-                 for it with `findmnt -t fuse -S {NAME}`"
+                 for it with `findmnt -S {source}`"
             ),
         }
     }
@@ -257,7 +306,7 @@ pub(super) enum Left {
     Dead(PathBuf),
     /// The same at the first path, and another mount at the second one, on it or in the way.
     Shared(PathBuf, PathBuf),
-    /// The kernel does not say.
+    /// The table of mounts cannot be read, or the mount is in it and says nothing about itself.
     Unknown,
 }
 
@@ -275,11 +324,11 @@ enum Connection {
 pub(super) struct Place {
     pub group: u32,
     pub dir: PathBuf,
+    /// The source of its mount. See [`source`].
+    pub source: String,
     /// The mount that has the directory.
     below: u64,
     id: OnceLock<Id>,
-    /// Where the mount was when that was last certain.
-    at: Mutex<PathBuf>,
     connection: Mutex<Connection>,
     /// The test does not let it end a connection.
     #[cfg(test)]
@@ -287,14 +336,14 @@ pub(super) struct Place {
 }
 
 impl Place {
-    /// Right before the mount at `dir`, a path without links.
-    pub fn new(group: u32, dir: &Path) -> io::Result<Self> {
+    /// Right before the mount at `dir`, a path without links. `mark` comes from [`mark`].
+    pub fn new(group: u32, dir: &Path, mark: u64) -> io::Result<Self> {
         Ok(Self {
             group,
             dir: dir.into(),
+            source: source(mark, group),
             below: mount_of(&open(dir)?)?,
             id: OnceLock::new(),
-            at: Mutex::new(dir.into()),
             connection: Mutex::new(Connection::New),
             #[cfg(test)]
             uncut: super::starts::uncut(),
@@ -307,17 +356,15 @@ impl Place {
         if self.id.get().is_some() {
             return Ok(());
         }
-        let table = table()?;
-        let new = lines(&table).find(|l| {
-            let is_own = l.kind == b"fuse" && l.source == NAME.as_bytes();
-            is_own && l.parent == self.below && l.at == self.dir
-        });
-        let new = new.ok_or_else(|| io::Error::other("the new mount is not in the table"))?;
-        let _ = self.id.set(Id {
-            mount: new.mount,
-            device: new.device,
-        });
+        let made = made(&self.table()?, &self.source, self.below, &self.dir)?;
+        let _ = self.id.set(made);
         Ok(())
+    }
+
+    fn table(&self) -> io::Result<Vec<u8>> {
+        #[cfg(test)]
+        super::starts::sees(&self.dir)?;
+        table()
     }
 
     /// Take a copy of the connection.
@@ -349,26 +396,40 @@ impl Place {
                 .is_some_and(|r| r.contains(PollFlags::POLLERR))
     }
 
+    /// Whether there is certainly a connection.
+    fn is_alive(&self) -> bool {
+        matches!(*self.lock(), Connection::Open(_)) && !self.is_over(Duration::ZERO)
+    }
+
     /// The mount in the way to this one at `at`. That is `at` itself if nothing better is known.
     fn hidden_by(&self, at: PathBuf) -> PathBuf {
-        let hider = match (self.id.get(), table()) {
-            (Some(id), Ok(table)) => hider(&table, id, self.below, &at),
+        let hider = match (self.id.get(), self.table()) {
+            (Some(id), Ok(table)) => hider(&table, id.mount),
             _ => None,
         };
         hider.unwrap_or(at)
     }
 
-    fn id(&self) -> io::Result<&Id> {
+    /// The number of its mount.
+    fn number(&self) -> io::Result<u64> {
         let unknown = || io::Error::other("its mount was never seen");
-        self.id.get().ok_or_else(unknown)
+        self.id.get().map(|id| id.mount).ok_or_else(unknown)
+    }
+
+    /// Whether an open file is on this mount of the session. The file keeps the number of its
+    /// mount taken, so this stays true.
+    fn has(&self, file: &fs::File, mount: u64) -> io::Result<bool> {
+        let table = self.table()?;
+        Ok(mount_of(file)? == mount && own(&table, &self.source).any(|l| l.mount == mount))
     }
 
     fn look(&self) -> io::Result<Seen> {
         // First the path, so that a mount that it leads to is in the table.
         let end = end_of(&self.dir);
         let seen = judge(
-            &table()?,
-            self.id.get(),
+            &self.table()?,
+            &self.source,
+            self.number().ok(),
             end.as_ref().ok().and_then(Option::as_ref),
         );
         Ok(match end {
@@ -383,7 +444,7 @@ impl Place {
 
     /// Whether the path of the group leads to its mount.
     pub fn leads(&self) -> io::Result<bool> {
-        self.id()?;
+        self.number()?;
         match self.look()?.leads {
             Leads::Unknown => Err(end_of(&self.dir)
                 .err()
@@ -407,15 +468,19 @@ impl Place {
         }
         // The start can fail between the mount and the first look at it.
         if let Err(error) = self.remember() {
-            return Err(Held::Unknown(error));
+            // Without a certain mount there is no unmount. The connection has only one device.
+            return match self.cut() {
+                true => Ok(()),
+                false => Err(Held::Unknown(self.source.clone(), error)),
+            };
         }
         let mut held = Held::Used;
-        // Again after a change in between. The connection is alive, so the numbers are right.
+        // Again after a change in between.
         for _ in 0..3 {
             let seen = match self.look() {
                 Ok(seen) => seen,
                 Err(error) => {
-                    held = Held::Unknown(error);
+                    held = Held::Unknown(self.source.clone(), error);
                     break;
                 }
             };
@@ -423,14 +488,9 @@ impl Place {
                 held = Held::Used;
                 break;
             };
-            // Unless the connection has ended since, and the numbers are of a later mount.
             if self.is_over(Duration::ZERO) {
                 return Ok(());
             }
-            self.at
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone_from(&at);
             if let Some(other) = seen.on_it {
                 held = Held::Shared(at, other);
                 break;
@@ -456,7 +516,7 @@ impl Place {
     /// Unmount at `at` if that leads to this mount. Otherwise false.
     fn unmount(&self, at: &Path) -> io::Result<bool> {
         let file = open(at)?;
-        if mount_of(&file)? != self.id()?.mount {
+        if !self.has(&file, self.number()?)? {
             return Ok(false);
         }
         // Through the open file, so a path that changes now does not matter.
@@ -477,16 +537,26 @@ impl Place {
         if self.uncut {
             return false;
         }
-        let (Some(id), Ok(table)) = (self.id.get(), table()) else {
+        let Ok(table) = self.table() else {
             return false;
         };
-        // A connection has the minor number of its device.
-        let name = id.device.1.to_string();
+        // All mounts of a session have its device, and a connection has the minor number of that.
+        // It can be without a mount while a process still uses it.
+        let device = own(&table, &self.source).map(|l| l.device).next();
+        let Some(device) = device.or(self.id.get().map(|id| id.device)) else {
+            return false;
+        };
+        let name = device.1.to_string();
         lines(&table).filter(|l| l.kind == b"fusectl").any(|line| {
             let file = line.at.join(&name).join("abort");
-            let written = fs::OpenOptions::new().write(true).open(file);
-            let written = written.and_then(|mut file| io::Write::write_all(&mut file, b"1"));
-            written.is_ok() && self.is_over(SOON)
+            let Ok(mut file) = fs::OpenOptions::new().write(true).open(file) else {
+                return false;
+            };
+            // The file belongs to the connection that had the number when it was opened. That
+            // was this one if it, or a mount of its session, still has the number.
+            let has = |table: Vec<u8>| own(&table, &self.source).any(|l| l.device == device);
+            let is_own = self.is_alive() || self.table().is_ok_and(has);
+            is_own && file.write_all(b"1").is_ok() && self.is_over(SOON)
         })
     }
 
@@ -520,45 +590,45 @@ impl Place {
         *self.lock() = Connection::Over;
     }
 
-    /// Look for the mount after the end of its session.
+    /// Look for the mount after the end of its session. A mount with its source is left of it,
+    /// wherever that is, and without one in the table nothing is left. No question goes to a
+    /// mount of somebody else.
     pub fn left(&self) -> Left {
-        let Ok(id) = self.id() else {
-            // Without a connection the library has not mounted, or unmounted right away.
-            return match *self.lock() {
-                Connection::New => Left::Nothing,
-                Connection::Open(_) | Connection::Over => Left::Unknown,
-            };
-        };
-        let Ok(table) = table() else {
+        let Ok(table) = self.table() else {
             return Left::Unknown;
         };
-        let seen = judge(&table, Some(id), None);
-        // After the end of the connection the numbers can be those of a later mount, also of
-        // another program, and a question to that could wait. So only a known path counts.
-        let known = self.at.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(at) = seen.now.filter(|at| *at == *known) else {
+        let Some((mount, at)) = rest(&table, &self.source, self.number().ok()) else {
             return Left::Nothing;
         };
-        if let Some(other) = seen.on_it {
+        if let Some(other) = on(&table, mount) {
             return Left::Shared(at, other);
         }
-        let Ok(file) = open(&at) else {
-            return Left::Unknown;
+        let file = open(&at).ok();
+        let is_here = file.as_ref().map(|file| self.has(file, mount));
+        let (Some(file), Some(Ok(true))) = (file, is_here) else {
+            // Its path does not lead there.
+            return match hider(&table, mount) {
+                Some(other) => Left::Shared(at, other),
+                None => Left::Unknown,
+            };
         };
-        match mount_of(&file) {
-            Ok(mount) if mount != id.mount => {
-                return Left::Shared(at.clone(), self.hidden_by(at));
-            }
-            Ok(_) => {}
-            Err(_) => return Left::Unknown,
+        // With a server that nobody runs any more a question would wait.
+        if self.is_alive() {
+            return Left::Unknown;
         }
-        // A later mount at the same path answers.
         match fstatfs(&file) {
-            Ok(_) => Left::Nothing,
             Err(error) if is_dead(error) => Left::Dead(at),
-            Err(_) => Left::Unknown,
+            Ok(_) | Err(_) => Left::Unknown,
         }
     }
+}
+
+/// What is left of a session in the table: the mount with this number if it is there, or else
+/// any other with the source.
+fn rest(table: &[u8], source: &str, id: Option<u64>) -> Option<(u64, PathBuf)> {
+    let one = own(table, source).find(|l| Some(l.mount) == id);
+    one.or_else(|| own(table, source).next())
+        .map(|line| (line.mount, line.at))
 }
 
 /// Unmount by path with the helper of FUSE, for a user who may not do it.
@@ -602,9 +672,9 @@ impl Left {
                 at = at.display()
             ),
             Self::Unknown => format!(
-                " Group {group} may still have a dead mount. Look at {dir}, and remove it with \
-                 `fusermount3 -u {dir}`.",
-                dir = place.dir.display()
+                " Nobody can tell whether a dead mount of group {group} is left. If there is one, \
+                 `findmnt -S {}` shows where.",
+                place.source
             ),
         }
     }
@@ -616,30 +686,27 @@ mod tests {
     use std::{os::unix::ffi::OsStrExt, thread};
 
     const DISK: &str = "28 1 254:0 / / rw - ext4 /dev/root rw\n";
-    const OWN: &str = "57 28 0:47 / /m/a rw,nosuid shared:9 master:2 - fuse astrafs rw,user_id=0\n";
+    const OWN: &str = "57 28 0:47 / /m/a rw,nosuid shared:9 master:2 - fuse astrafs-00000000000000a1-1 rw,user_id=0\n";
+    const SOURCE: &str = "astrafs-00000000000000a1-1";
 
     fn seen(more: &[&str], own: &str, end: Option<(u64, &str)>) -> Seen {
-        let id = Id {
-            mount: 57,
-            device: (0, 47),
-        };
         let table = [&[DISK, own], more].concat().concat();
         let end = end.map(|(mount, at)| (mount, at.into()));
-        judge(table.as_bytes(), Some(&id), end.as_ref())
+        judge(table.as_bytes(), SOURCE, Some(57), end.as_ref())
     }
 
     /// Every way in which the path `/m/a` of a group and its mount can part.
     #[test]
-    fn a_mount_is_known_by_its_numbers() {
+    fn a_mount_is_known_by_its_source() {
         let at = |path: &str| Some(PathBuf::from(path));
         let cover = "60 57 0:50 / /m/a rw - tmpfs none rw\n";
         let below = "61 57 0:51 / /m/a/sub rw - fuse sshfs rw\n";
         let disk = "62 57 254:0 /x /m/a rw - ext4 /dev/root rw\n";
         let above = "63 28 0:52 / /m rw - tmpfs none rw\n";
         let moved = OWN.replace("/m/a", "/moved/a");
-        let stranger = "64 28 0:53 / /m/a rw - fuse astrafs rw\n";
-        // A later mount with one of the two numbers.
-        let later = OWN.replace("0:47", "0:48");
+        let stranger = "64 28 0:53 / /m/a rw - fuse astrafs-00000000000000b2-1 rw\n";
+        // A later mount of another session with both numbers.
+        let later = OWN.replace("00a1", "00b2");
         let cases = [
             (
                 seen(&[], OWN, Some((57, "/m/a"))),
@@ -729,19 +796,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let place = |at: &Path| {
             let (reader, writer) = std::io::pipe().unwrap();
-            let place = Place::new(3, at).unwrap();
+            let place = Place::new(3, at, 1).unwrap();
             place.connect(writer.into());
             (reader, place)
         };
         // A plain directory. An unmount there fails and hits nothing.
         let (_reader, plain) = place(&dir.path().canonicalize().unwrap());
-        assert!(matches!(plain.release(), Err(Held::Unknown(_))));
+        assert!(matches!(plain.release(), Err(Held::Unknown(..))));
         assert!(plain.is_harmless() && plain.leads().is_err() && !plain.is_passed());
         plain.guard();
-        assert_eq!(plain.left(), Left::Unknown);
+        // Its source is nowhere, so nothing is left.
+        assert_eq!(plain.left(), Left::Nothing);
         // The root of a mount of somebody else.
         let (reader, other) = place(Path::new("/"));
-        assert!(matches!(other.release(), Err(Held::Unknown(_))));
+        assert!(matches!(other.release(), Err(Held::Unknown(..))));
         assert!(!other.is_harmless() && !other.is_over(Duration::ZERO));
         // A path that cannot be followed.
         let around = dir.path().join("around");
@@ -756,19 +824,12 @@ mod tests {
             waits.join().unwrap();
         });
         assert!(other.is_over(Duration::ZERO));
-        assert_eq!(other.left(), Left::Unknown);
+        assert_eq!(other.left(), Left::Nothing);
     }
 
     #[test]
     fn what_hides_a_mount_has_a_name() {
-        let id = Id {
-            mount: 57,
-            device: (0, 47),
-        };
-        let hides = |line: &str| {
-            let table = [DISK, OWN, line].concat();
-            hider(table.as_bytes(), &id, 28, Path::new("/m/a"))
-        };
+        let hides = |line: &str| hider([DISK, OWN, line].concat().as_bytes(), 57);
         assert_eq!(hides(""), None);
         assert_eq!(
             hides("63 28 0:52 / /m rw - tmpfs none rw\n"),
@@ -793,20 +854,20 @@ mod tests {
         ] {
             assert_eq!(path(text).as_os_str().as_bytes(), bytes);
         }
-        let mut all = lines(b"no line\n57 28 0:47 / /m\\040n rw - fuse astrafs rw\n1 2\n");
+        let mut all = lines(b"no line\n57 28 0:47 / /m\\040n rw - fuse astrafs-1 rw\n1 2\n");
         let line = all.next().unwrap();
         assert_eq!((line.mount, line.parent, line.device), (57, 28, (0, 47)));
         assert_eq!((line.at, line.kind), ("/m n".into(), &b"fuse"[..]));
-        assert_eq!(line.source, NAME.as_bytes());
+        assert_eq!(line.source, b"astrafs-1");
         assert!(all.next().is_none());
     }
 
     /// Each state that can be left has its own advice.
     #[test]
     fn what_is_left_is_said_exactly() {
-        let place = Place::new(7, Path::new("/")).unwrap();
+        let place = Place::new(7, Path::new("/"), 0xa1).unwrap();
         assert_eq!(place.left(), Left::Nothing);
-        assert!(matches!(place.release(), Err(Held::Unknown(_))));
+        assert!(matches!(place.release(), Err(Held::Unknown(..))));
         assert!(place.leads().is_err() && !place.is_passed());
         let said = |left: Left| left.advice(&place);
         assert_eq!(said(Left::Nothing), "");
@@ -819,6 +880,118 @@ mod tests {
                 " A dead mount of group 7 is left at /a, because /a/sub belongs to another mount"
             )
         );
-        assert!(said(Left::Unknown).starts_with(" Group 7 may still have a dead mount."));
+        // No path, because nobody knows what is there.
+        assert_eq!(
+            said(Left::Unknown),
+            " Nobody can tell whether a dead mount of group 7 is left. If there is one, `findmnt \
+             -S astrafs-00000000000000a1-7` shows where."
+        );
+    }
+
+    /// The first look at a new mount, when nothing is known but its source and where it was
+    /// made. The order of the table does not matter.
+    #[test]
+    fn a_new_mount_is_found_by_its_source() {
+        let moved = OWN.replace("/m/a", "/moved/a");
+        // The mount of another session at the path, on the same mount below.
+        let other = "64 28 0:53 / /m/a rw - fuse astrafs-00000000000000b2-1 rw\n";
+        // Another group of the same start.
+        let group = "65 28 0:54 / /m/a rw - fuse astrafs-00000000000000a1-11 rw\n";
+        let copy = OWN.replace("57 28", "66 28").replace("/m/a", "/copy");
+        let peer = OWN.replace("57 28", "67 30").replace("/m/a", "/peer/m/a");
+        let twin = OWN.replace("57 28", "68 28");
+        let disk = OWN.replace("- fuse ", "- tmpfs ");
+        let own = Some(57);
+        for (number, (lines, wanted)) in [
+            (vec![OWN], own),
+            (vec![&moved], own),
+            (vec![OWN, other], own),
+            // The reviewed version took 64 here.
+            (vec![&moved, other], own),
+            (vec![&moved, other, group], own),
+            // A copy by hand, and one that the kernel makes for a shared mount below.
+            (vec![OWN, &copy], own),
+            (vec![OWN, &peer, other], own),
+            // Nothing of the session.
+            (vec![], None),
+            (vec![other, group], None),
+            (vec![&disk], None),
+            // Several, and none is certain.
+            (vec![&moved, &copy], None),
+            (vec![&moved, &peer, other], None),
+            (vec![OWN, &twin], None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let around = |all: Vec<&str>| [vec![DISK], all].concat().concat();
+            for table in [
+                around(lines.clone()),
+                around(lines.into_iter().rev().collect()),
+            ] {
+                let made = made(table.as_bytes(), SOURCE, 28, Path::new("/m/a"));
+                assert_eq!(made.ok().map(|id| id.mount), wanted, "{number}");
+            }
+        }
+    }
+
+    /// What the table says after the end of a session.
+    #[test]
+    fn what_is_left_is_known_by_its_source() {
+        let moved = OWN.replace("/m/a", "/moved/a");
+        let copy = OWN.replace("57 28", "66 28").replace("/m/a", "/copy");
+        // Later mounts with the same numbers, at the known path and at another one.
+        let later = OWN.replace("00a1", "00b2");
+        let later_moved = moved.replace("00a1", "00b2");
+        let foreign = "57 28 0:47 / /m/a rw - fuse sshfs rw\n";
+        for (number, (lines, id, wanted)) in [
+            (vec![], Some(57), None),
+            (vec![OWN], Some(57), Some((57, "/m/a"))),
+            (vec![&*moved], Some(57), Some((57, "/moved/a"))),
+            (vec![&later], Some(57), None),
+            (vec![&later_moved], Some(57), None),
+            (vec![foreign], Some(57), None),
+            (vec![foreign, &copy], Some(57), Some((66, "/copy"))),
+            (vec![&copy, OWN], Some(57), Some((57, "/m/a"))),
+            // It was never seen.
+            (vec![], None, None),
+            (vec![&later], None, None),
+            (vec![&moved], None, Some((57, "/moved/a"))),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let table = [DISK, &lines.concat()].concat();
+            let wanted = wanted.map(|(mount, at)| (mount, at.into()));
+            assert_eq!(rest(table.as_bytes(), SOURCE, id), wanted, "{number}");
+        }
+    }
+
+    /// Without the table nobody knows anything, and nothing is unmounted.
+    #[test]
+    fn without_the_table_nothing_is_certain() {
+        let dir = tempfile::tempdir().unwrap();
+        let place = Place::new(7, &dir.path().canonicalize().unwrap(), 1).unwrap();
+        assert_eq!(place.left(), Left::Nothing);
+        let blind = super::super::starts::Blind::new(&place.dir);
+        assert_eq!(place.left(), Left::Unknown);
+        assert!(place.remember().is_err() && place.leads().is_err());
+        assert!(!place.is_passed() && !place.is_harmless() && !place.cut());
+        assert!(matches!(place.release(), Err(Held::Unknown(..))));
+        drop(blind);
+        assert_eq!(place.left(), Left::Nothing);
+    }
+
+    #[test]
+    fn each_session_has_its_own_source() {
+        let (one, two) = (mark().unwrap(), mark().unwrap());
+        assert_ne!(one, two);
+        assert_eq!(source(0xa1, 1), SOURCE);
+        let all = [(one, 1), (one, 2), (one, 12), (two, 1), (two, 2)];
+        let all: std::collections::BTreeSet<_> = all.map(|(m, g)| source(m, g)).into();
+        assert_eq!(all.len(), 5);
+        // No byte that the table or the helper would write in another way.
+        let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
+        assert!(all.iter().all(|s| s.bytes().all(plain)));
     }
 }

@@ -70,6 +70,33 @@ pub(super) fn uncut() -> bool {
     UNCUT.get()
 }
 
+/// The places below this directory cannot read the table of mounts.
+static BLIND: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+pub(super) struct Blind;
+
+impl Blind {
+    pub fn new(dir: &Path) -> Self {
+        *BLIND.lock().unwrap() = Some(dir.into());
+        Self
+    }
+}
+
+impl Drop for Blind {
+    fn drop(&mut self) {
+        *BLIND.lock().unwrap() = None;
+    }
+}
+
+/// Whether a place at `dir` can read the table.
+pub(super) fn sees(dir: &Path) -> io::Result<()> {
+    let blind = BLIND.lock().unwrap();
+    match blind.as_ref().is_some_and(|blind| dir.starts_with(blind)) {
+        true => Err(io::Error::from_raw_os_error(nix::libc::EACCES)),
+        false => Ok(()),
+    }
+}
+
 /// Run a session with the hooks around it.
 pub(super) fn session(start: &Start, id: u32, session: fuser::Session<Server>) -> io::Result<()> {
     let hook = |role| {
@@ -994,13 +1021,14 @@ struct Stranger {
     moved: PathBuf,
 }
 
-/// Every line below `dir` with this source, without its path, which can change.
+/// Every line below `dir` with a source that begins like this, without its path, which can
+/// change.
 fn table(dir: &Path, source: &str) -> Vec<String> {
     let table = fs::read_to_string("/proc/self/mountinfo").unwrap();
     let all = table.lines().filter(|line| {
         let at = line.split(' ').nth(4).unwrap();
         let (_, about) = line.split_once(" - ").unwrap();
-        Path::new(at).starts_with(dir) && about.split(' ').nth(1) == Some(source)
+        Path::new(at).starts_with(dir) && about.split(' ').nth(1).unwrap().starts_with(source)
     });
     all.map(|line| line.split(' ').take(3).collect::<Vec<_>>().join(" "))
         .collect()
