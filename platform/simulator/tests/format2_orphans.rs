@@ -43,6 +43,8 @@ mod world;
 mod accept;
 #[path = "format2_orphans/costs.rs"]
 mod costs;
+#[path = "format2_orphans/counts.rs"]
+mod counts;
 #[path = "format2_orphans/crash.rs"]
 mod crash;
 #[path = "format2_orphans/damage.rs"]

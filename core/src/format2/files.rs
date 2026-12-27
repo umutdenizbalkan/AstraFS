@@ -73,7 +73,7 @@ use super::{
         MAX_ITEM_BLOCKS, MAX_LOGICAL, State,
     },
     mutate::{Add, Editor, Gone, Pool, Workspace},
-    names::{Judged, NameError, agrees, record_error, recount},
+    names::{Judged, NameError, agrees, inode, record_error, recount, sound_directory},
     namespace::{check_time, slots_for},
     opens::Opens,
     orphan::{OrphanKind, OrphanRecord},
@@ -475,6 +475,18 @@ fn item_at<'x>(
             .ok()?
             .item(index, context),
     }
+}
+
+/// Whether the record of an inode with an orphan record agrees with itself. A directory
+/// has lost its two links, and nothing else.
+fn sound_orphan(record: &InodeRecord, horizon: u64, context: &Context) -> Judged<()> {
+    if record.file_type() == Some(FileType::Directory) {
+        return sound_directory(&InodeRecord {
+            links: 2,
+            ..*record
+        });
+    }
+    sound_file(record, horizon, context)
 }
 
 /// Hold the blocks of a file against its mapping, as far as a recount goes.
@@ -1006,6 +1018,21 @@ where
     fn check_count(&mut self) -> Outcome<(), D> {
         let sound = sound_file(&self.record, self.e.plan.sequence(), &self.context);
         sound.map_err(|error| self.miscounted(error))
+    }
+
+    /// The same before reclamation changes anything, for each kind of inode. What goes
+    /// without a step through its mapping would take the contradiction with it.
+    fn check_record(&mut self) -> Outcome<(), D> {
+        let number = self.record.number;
+        let sound = sound_orphan(&self.record, self.e.plan.sequence(), &self.context);
+        sound.map_err(|error| {
+            let ask = |view: &mut View<'_, D>, work: &mut Workspace| {
+                let record = inode(view, number, &mut work.near)?.ok_or(NameError::NotFound)?;
+                let (horizon, context) = (view.horizon(), *view.context());
+                Ok(sound_orphan(&record, horizon, &context))
+            };
+            self.e.damaged(error, ask).into()
+        })
     }
 
     fn miscounted(&mut self, error: Error) -> FileError<D::Error> {
@@ -1909,6 +1936,7 @@ where
             let level = self.e.plan.anchor().inode_root_level;
             end = (REMOVAL_END, end.1 + slots_for(level, false));
         }
+        self.check_record()?;
         self.check_slots(end.1, 0)?;
         if holds {
             self.count_end(last)?;
