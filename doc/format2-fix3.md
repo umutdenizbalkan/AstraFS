@@ -341,13 +341,13 @@ search, adoption by the right plan, and a stale anchor.
 
 ## Checks run
 
-On the code of this change, on one x86-64 machine with FUSE:
+On the code with F8a, T1 and D1, on one x86-64 machine with FUSE:
 
 | Check | Result |
 | --- | --- |
-| `cargo test --workspace --locked`, without optimization | 937 passed, 0 failed, 149 ignored |
-| Format 2 in release: core and simulator suites with the crash matrix | 640 passed, 0 failed, 30 ignored |
-| Linux adapter with the settings of CI, ignored tests of format 2 included | 69 and 27 passed |
+| `cargo test --workspace --locked`, without optimization | 943 passed, 0 failed, 151 ignored |
+| Format 2 in release: core and simulator suites with the crash matrix | 646 passed, 0 failed, 30 ignored |
+| Linux adapter with the settings of CI, ignored tests of format 2 included | 69 and 29 passed |
 | Mounted suites `format2_mount` and `format2_chunk` | 53 and 3 passed |
 | Clippy with `-D warnings` on 1.100.0 and 1.101.0, formatting, API docs | Pass |
 | Core without default features, three no-OS builds with AArch64 among them | Pass |
@@ -357,4 +357,5 @@ On the code of this change, on one x86-64 machine with FUSE:
 **Not run here:** the ignored cases of the crash matrix, the AArch64 tests, the mounted tests of the older formats and the
 other ignored tests that need a job of their own. CI runs them. No fstests and no matched timings were repeated.
 
-**Time.** With the optimization of the core job in CI the suite of orphans takes 194 s here, 70 s of it for the new tests.
+**Time.** With the optimization of the core job in CI the suite of orphans took 194 s here, 70 s of it for the tests of F5 to F9.
+Those of F8a, T1 and D1 take about 1 s in release, and the two mounted ones of D1 20 to 26 s. The jobs of CI have the workloads and limits that they had.
