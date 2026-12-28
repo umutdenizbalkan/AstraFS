@@ -11,6 +11,10 @@
 //! The rest is for doc/metaperf1.md. `matched overwrite DIR LAYOUT SYNC TRIAL` times
 //! 128 KiB overwrites that all begin with the same layout: `fragmented` has one extent for
 //! each block, `long` one for each earlier write. SYNC is `fsync` or `fdatasync`.
+//! For doc/integrity1.md `matched small DIR TRIAL` times 4 KiB overwrites with both sync
+//! calls: `inline` in a file of one block, and `tree` in one of 64 blocks that begins with
+//! one extent for each block. In format 2 the first has its mapping in the inode and the
+//! second in a block of its own.
 //! `matched remove DIR TRIAL` times the ways to give blocks back. With the process of the
 //! server in `MATCHED_PID` each row ends with its processor time in nanoseconds, of all
 //! and of user code alone, the second in steps of a clock tick. `MATCHED_WINDOWS` prints
@@ -48,11 +52,13 @@ fn main() -> io::Result<()> {
         ["overwrite", dir, layout, sync, trial] => {
             overwrite(dir.as_ref(), layout, sync, number(trial)?)
         }
+        ["small", dir, trial] => small(dir.as_ref(), number(trial)?),
         ["remove", dir, trial] => remove(dir.as_ref(), number(trial)?),
         ["many", dir, from, to] => many(dir.as_ref(), number(from)?, number(to)?),
         _ => Err(io::Error::other(
             "usage: matched prepare DIR | run DIR TRIAL | many DIR FROM TO | \
-             overwrite DIR fragmented|long fsync|fdatasync TRIAL | remove DIR TRIAL",
+             overwrite DIR fragmented|long fsync|fdatasync TRIAL | remove DIR TRIAL | \
+             small DIR TRIAL",
         )),
     }
 }
@@ -206,6 +212,50 @@ fn overwrite(dir: &Path, layout: &str, sync: &str, trial: u32) -> io::Result<()>
     }
     times.print(&format!("{sync}128k_{layout}"));
     fs::remove_file(path)
+}
+
+fn small(dir: &Path, trial: u32) -> io::Result<()> {
+    const TREE: usize = 64;
+    let mut cases = [
+        ("inline", 1, "fsync"),
+        ("tree", TREE, "fdatasync"),
+        ("inline", 1, "fdatasync"),
+        ("tree", TREE, "fsync"),
+    ];
+    let first = trial as usize % cases.len();
+    cases.rotate_left(first);
+    for (layout, blocks, sync) in cases {
+        let name = format!("{sync}4k_{layout}");
+        let path = dir.join(&name);
+        let mut options = File::options();
+        let file = options
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        let mut expected = plan::pattern(0, blocks * B);
+        let order = plan::shuffle(trial, blocks);
+        lay_out(&file, "fragmented", &order, &expected)?;
+        let source = plan::pattern(1, RANDOM * B);
+        timed(&name, RANDOM, |i| {
+            let at = order[i * 7 % blocks];
+            let new = &source[i * B..(i + 1) * B];
+            file.write_all_at(new, at as u64)?;
+            expected[at..at + B].copy_from_slice(new);
+            if sync == "fsync" {
+                file.sync_all()
+            } else {
+                file.sync_data()
+            }
+        })?;
+        let mut found = vec![0; expected.len()];
+        file.read_exact_at(&mut found, 0)?;
+        if found != expected {
+            return Err(io::Error::other("wrong contents"));
+        }
+        fs::remove_file(path)?;
+    }
+    Ok(())
 }
 
 fn remove(dir: &Path, trial: u32) -> io::Result<()> {

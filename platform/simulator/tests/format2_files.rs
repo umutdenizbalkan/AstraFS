@@ -67,6 +67,8 @@ mod prefixes;
 mod records;
 #[path = "format2_files/refusals.rs"]
 mod refusals;
+#[path = "format2_files/replay.rs"]
+mod replay;
 #[path = "format2_files/reuse.rs"]
 mod reuse;
 #[path = "format2_files/symlinks.rs"]

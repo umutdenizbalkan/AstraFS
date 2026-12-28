@@ -16,11 +16,15 @@
 # AstraFS path also runs with that build right before or after, as `path@base`, and the
 # rows end with the processor time of the server. MATCHED_MORE=1 adds the overwrites with
 # equal starting layouts and the removals, on an image of their own.
+#
+# For doc/integrity1.md: MATCHED_CPU=1 adds the processor time without another build, and
+# MATCHED_SMALL=1 the 4 KiB overwrites with a mapping in the inode and in a tree.
 
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 own=${ASTRAFS_TARGET:-$here/../../../../target}/release
 base=${ASTRAFS_BASE:+$ASTRAFS_BASE/release}
+cpu=$base${MATCHED_CPU-}
 matched=$own/examples/matched # The same for both builds.
 bin=$own
 work=$(cd "$1" && pwd)
@@ -28,7 +32,7 @@ trials=${2:-6}
 blocks=262144 # 1 GiB for all
 mkdir -p "$work/mnt"
 mnt=$work/mnt
-echo "path,trial,workload,n,elapsed_ns,ops_s,p50_ns,p99_ns${base:+,processor_ns,user_ns}" > "$work/matched.csv"
+echo "path,trial,workload,n,elapsed_ns,ops_s,p50_ns,p99_ns${cpu:+,processor_ns,user_ns}" > "$work/matched.csv"
 echo "path,trial,mount_ns,unmount_ns,written_bytes,peak_kib" > "$work/mounts.csv"
 
 # Leave no mount behind after an error.
@@ -120,7 +124,7 @@ trial() {
 	t0=$(now)
 	start "$path"
 	t1=$(now)
-	[ -z "$base" ] || [ -z "$pid" ] || export MATCHED_PID=$pid
+	[ -z "$cpu" ] || [ -z "$pid" ] || export MATCHED_PID=$pid
 	"$matched" run "$mnt" "$number" | rows "$1" "$number"
 	bytes=$(written)
 	[ -z "$pid" ] || peak=$(awk '/^VmHWM/ { print $2 }' "/proc/$pid/status")
@@ -129,15 +133,25 @@ trial() {
 	t3=$(now)
 	echo "$1,$number,$((t1 - t0)),$((t3 - t2)),$bytes,$peak" >> "$work/mounts.csv"
 	check "$path"
+	[ -z "${MATCHED_SMALL-}" ] || small "$@"
 	[ -z "${MATCHED_MORE-}" ] || more "$@"
 	unset MATCHED_PID
+}
+
+small() {
+	format "$3"
+	start "$3"
+	[ -z "$cpu" ] || [ -z "$pid" ] || export MATCHED_PID=$pid
+	"$matched" small "$mnt" "$2" | rows "$1" "$2"
+	stop
+	check "$3"
 }
 
 more() {
 	local path=$3 number=$2 i all
 	format "$path"
 	start "$path"
-	[ -z "$base" ] || [ -z "$pid" ] || export MATCHED_PID=$pid
+	[ -z "$cpu" ] || [ -z "$pid" ] || export MATCHED_PID=$pid
 	all=("fragmented fsync" "fragmented fdatasync" "long fsync" "long fdatasync" remove)
 	# The fixed catalog of v3 holds neither an extent for each block nor the small files.
 	[ "$path" != v3 ] || all=("long fsync" "long fdatasync")

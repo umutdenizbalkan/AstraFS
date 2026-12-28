@@ -7,7 +7,7 @@
 
 use crate::{
     ASTRAFS, MODES, Mounted, PLAIN, Rng, clean, format,
-    recorder::{Fault, Recorder},
+    recorder::{Fault, Op, Recorder},
     report,
     reports::lines,
 };
@@ -485,5 +485,102 @@ fn each_kind_of_failure_has_its_own_line() {
             "{leaves:?} {said:?}"
         );
         assert!(!said.iter().any(|l| l.contains("their digest")), "{said:?}");
+    }
+}
+
+/// Requests below the server for 200 random overwrites, for each phase apart. The commits
+/// are what an acknowledged sync waits for. `doc/integrity1.md` has the rows.
+#[test]
+#[ignore = "requires FUSE"]
+fn traffic_by_phase() {
+    const N: usize = 200;
+    for tree in [false, true] {
+        for data_only in [false, true] {
+            let mut rows = Vec::new();
+            for mode in MODES {
+                let dir = tempdir().unwrap();
+                let (image, root) = (dir.path().join("image"), dir.path().join("root"));
+                fs::create_dir(&root).unwrap();
+                format(&image, 4_500, mode);
+                let recorder = Recorder::start(&image);
+                let options = ["--idle-checkpoint", "0", "--stats"];
+                let mounted = Mounted::start(&recorder.image(), &root, &options);
+                let mut rng = Rng::new(3);
+                let file = File::create_new(root.join("file")).unwrap();
+                let blocks = if tree { 64 } else { 1 };
+                file.write_all_at(&rng.bytes(blocks * B), 0).unwrap();
+                if tree {
+                    for at in (0..64).step_by(4) {
+                        file.write_all_at(&rng.bytes(B), at * B as u64).unwrap();
+                    }
+                }
+                file.sync_all().unwrap();
+                drop(file);
+                mounted.finish();
+
+                let count = |range: std::ops::Range<usize>| {
+                    let trace = recorder.trace();
+                    let of =
+                        |f: fn(&Op) -> bool| trace[range.clone()].iter().filter(|o| f(o)).count();
+                    [
+                        of(|o| matches!(o, Op::Read(_))),
+                        of(|o| matches!(o, Op::Write(_))),
+                        of(|o| matches!(o, Op::Flush)),
+                    ]
+                };
+                let start = recorder.trace().len();
+                let mounted = Mounted::start(&recorder.image(), &root, &options);
+                let mut options = OpenOptions::new();
+                let options = options.read(true).write(true).custom_flags(O_DIRECT);
+                let file = options.open(root.join("file")).unwrap();
+                let ready = recorder.trace().len();
+                for _ in 0..N {
+                    // Another version of the whole file, or one block among many items.
+                    let at = rng.below(blocks);
+                    file.write_all_at(&rng.bytes(B), (at * B) as u64).unwrap();
+                    if data_only {
+                        file.sync_data().unwrap();
+                    } else {
+                        file.sync_all().unwrap();
+                    }
+                }
+                drop(file);
+                let used = recorder.trace().len();
+                let said = mounted.finish();
+                let end = recorder.trace().len();
+                // The server counts commits and checkpoints for itself.
+                let stats = said.lines().find(|l| l.contains("MountStats")).unwrap();
+                let number = |name: &str| {
+                    let from = stats.split(&format!(" {name}: ")).nth(1).unwrap();
+                    let end = from.find(|c: char| !c.is_ascii_digit()).unwrap();
+                    from[..end].parse::<usize>().unwrap()
+                };
+                let commits = [number("commit_writes"), number("commit_flushes")];
+                let (all, last) = (count(ready..used), count(used..end));
+                assert_eq!(number("commits"), N, "{stats}");
+                assert_eq!(commits[0] + number("checkpoint_writes"), all[1] + last[1]);
+                assert_eq!(commits[1] + number("checkpoint_flushes"), all[2] + last[2]);
+                let between = [all[1] - commits[0], all[2] - commits[1]];
+                println!(
+                    "TRAFFIC,{mode:?},{},data_only={data_only},N={N},reads={},commits={commits:?} \
+                     ,checkpoints={} {between:?},unmount={last:?},mount={:?}",
+                    if tree {
+                        "4 KiB in a tree"
+                    } else {
+                        "4 KiB in the inode"
+                    },
+                    all[0],
+                    number("checkpoints") - 1,
+                    count(start..ready),
+                );
+                rows.push(commits);
+                recorder.stop();
+                clean(&image);
+            }
+            // Digests add no write to a commit here, and the last mode saves one flush.
+            assert_eq!(rows[0], rows[1]);
+            assert_eq!(rows[1][0], rows[2][0]);
+            assert_eq!([rows[1][1], rows[2][1]], [2 * N, N]);
+        }
     }
 }
