@@ -21,7 +21,8 @@
 //!
 //! **Checks.** A record and its inode have to agree wherever an operation meets one
 //! of them: `stored_with_orphan` has the rules. A contradiction in the committed
-//! state stops the group. One that only a plan has ends that plan.
+//! state stops the group. One that only a plan has ends the call. These checks come
+//! before the first change, so the plan stays as it was and can go on.
 
 use super::{
     alloc::Purpose,
