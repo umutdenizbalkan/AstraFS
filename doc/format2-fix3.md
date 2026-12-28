@@ -278,7 +278,9 @@ The alternatives, none of them chosen:
 | Count in the background after the start | The first question is fast | A full scan at every mount, which this work had to avoid |
 | A durable exact count, with the [`CLEAN` rule](format1.md#the-clean-flag) of the format | Fast at once after a clean unmount | A change of the format rules in use and of the unmount. Not after a crash |
 | Show the sum until the count is there | Fast | A number that nothing has checked, which was the finding |
-| Faster decoding of bitmap blocks | Makes all of this cheaper | AFS-METAPERF1, after this |
+| Faster decoding of bitmap blocks | Makes all of this cheaper | AFS-METAPERF1, after this. [Done](metaperf1.md#p1-the-first-question-for-the-space) |
+
+The times above are those of FIX3. METAPERF1 has the ones since then.
 
 ### Decision and follow-up
 
@@ -288,7 +290,7 @@ application. The verified count stays over compatible commits and checkpoints. P
 speculative answer, no scan in the background that has to run, and no change of the durable format.
 
 **P1** of AFS-METAPERF1 in the [checklist](TODO.md#performance-and-storage-experiments) measures what is left: a count gives the lock back between portions, but
-it keeps its worker.
+it keeps its worker. It is [measured](metaperf1.md#p1-the-first-question-for-the-space), and the schedule did not change.
 
 ## Tests
 

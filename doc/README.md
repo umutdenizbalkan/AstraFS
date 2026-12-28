@@ -263,6 +263,9 @@ cargo test --workspace
   AFS-META2c-FIX3: five findings, what the unchanged code did, the
   corrections with their tests, and what the first `statfs` of a large
   group costs.
+- [Metadata CPU time and the first `statfs`](metaperf1.md) records
+  AFS-METAPERF1: a faster CRC32C and bitmap check in safe Rust, paired
+  timings of both builds, and the P1 study of requests beside a first count.
 - [Format 2 restart model](format1-model.md) gives the assumptions,
   transitions, results and counterexamples of the small state model behind
   the replay rules of amendment A1, and its extension to the decided rules

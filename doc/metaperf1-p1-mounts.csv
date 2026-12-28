@@ -1,0 +1,201 @@
+build,run,gib,threads,callers,counted,kind,n,p50,p95,max
+base,1,16,1,1,false,statfs,10,9.545,,9.925
+base,1,16,1,1,false,read,19,9.345,,10.590
+base,1,16,1,1,false,write,19,9.384,,11.104
+base,1,16,1,1,false,new file,10,14.491,,16.728
+base,1,16,4,1,false,statfs,10,10.435,,13.892
+base,1,16,4,1,false,read,18,9.932,,14.347
+base,1,16,4,1,false,write,18,9.901,,14.267
+base,1,16,4,1,false,new file,10,15.981,,17.925
+base,1,16,4,4,false,statfs,40,9.871,15.431,15.561
+base,1,16,4,4,false,read,20,9.635,,15.129
+base,1,16,4,4,false,write,19,7.009,,16.779
+base,1,16,4,4,false,new file,12,15.119,,21.763
+base,1,16,4,4,true,statfs,40,1.201,2.927,3.209
+base,1,16,4,4,true,read,12,2.026,,4.079
+base,1,16,4,4,true,write,14,1.822,,2.571
+base,1,16,4,4,true,new file,11,6.171,,9.598
+base,1,16,4,0,false,statfs,0,,,
+base,1,16,4,0,false,read,2005,1.648,2.869,5.586
+base,1,16,4,0,false,write,1857,1.839,2.853,5.585
+base,1,16,4,0,false,new file,486,8.002,9.747,13.660
+base,2,16,1,1,false,statfs,10,9.758,,10.774
+base,2,16,1,1,false,read,20,9.127,,10.831
+base,2,16,1,1,false,write,20,9.347,,10.906
+base,2,16,1,1,false,new file,10,15.230,,16.615
+base,2,16,4,1,false,statfs,10,9.129,,11.000
+base,2,16,4,1,false,read,18,9.665,,10.946
+base,2,16,4,1,false,write,19,9.346,,10.914
+base,2,16,4,1,false,new file,11,14.761,,17.436
+base,2,16,4,4,false,statfs,40,9.747,11.211,11.317
+base,2,16,4,4,false,read,21,2.161,,10.933
+base,2,16,4,4,false,write,18,9.748,,11.097
+base,2,16,4,4,false,new file,11,14.997,,16.150
+base,2,16,4,4,true,statfs,40,1.076,1.746,2.305
+base,2,16,4,4,true,read,12,1.809,,3.488
+base,2,16,4,4,true,write,13,1.852,,2.937
+base,2,16,4,4,true,new file,10,6.669,,8.734
+base,2,16,4,0,false,statfs,0,,,
+base,2,16,4,0,false,read,2111,1.567,2.538,4.726
+base,2,16,4,0,false,write,2019,1.694,2.532,4.490
+base,2,16,4,0,false,new file,530,7.333,8.721,14.404
+base,1,1024,1,1,false,statfs,10,546.300,,550.025
+base,1,1024,1,1,false,read,20,540.634,,551.557
+base,1,1024,1,1,false,write,20,540.566,,551.480
+base,1,1024,1,1,false,new file,11,551.156,,557.001
+base,1,1024,4,1,false,statfs,10,568.923,,606.480
+base,1,1024,4,1,false,read,91,68.763,136.790,139.765
+base,1,1024,4,1,false,write,93,68.800,135.423,176.760
+base,1,1024,4,1,false,new file,23,278.384,,488.979
+base,1,1024,4,4,false,statfs,40,553.136,600.026,600.130
+base,1,1024,4,4,false,read,19,545.006,,599.823
+base,1,1024,4,4,false,write,21,2.510,,610.760
+base,1,1024,4,4,false,new file,11,557.576,,615.250
+base,1,1024,4,4,true,statfs,40,0.818,2.468,2.591
+base,1,1024,4,4,true,read,14,1.611,,2.548
+base,1,1024,4,4,true,write,14,1.825,,2.498
+base,1,1024,4,4,true,new file,10,6.881,,7.616
+base,1,1024,4,0,false,statfs,0,,,
+base,1,1024,4,0,false,read,2161,1.547,2.503,4.625
+base,1,1024,4,0,false,write,2068,1.660,2.416,4.836
+base,1,1024,4,0,false,new file,546,7.131,8.359,10.957
+base,2,1024,1,1,false,statfs,10,548.157,,555.454
+base,2,1024,1,1,false,read,19,543.745,,557.139
+base,2,1024,1,1,false,write,19,543.953,,557.186
+base,2,1024,1,1,false,new file,10,553.562,,561.453
+base,2,1024,4,1,false,statfs,10,564.819,,595.685
+base,2,1024,4,1,false,read,92,68.565,136.409,171.776
+base,2,1024,4,1,false,write,90,68.630,137.901,173.794
+base,2,1024,4,1,false,new file,23,153.915,,518.602
+base,2,1024,4,4,false,statfs,40,558.605,575.647,577.851
+base,2,1024,4,4,false,read,20,550.904,,576.906
+base,2,1024,4,4,false,write,19,416.271,,576.836
+base,2,1024,4,4,false,new file,13,562.193,,580.645
+base,2,1024,4,4,true,statfs,40,0.846,2.669,3.796
+base,2,1024,4,4,true,read,13,1.677,,3.832
+base,2,1024,4,4,true,write,14,1.894,,3.688
+base,2,1024,4,4,true,new file,10,6.162,,8.699
+base,2,1024,4,0,false,statfs,0,,,
+base,2,1024,4,0,false,read,2154,1.496,2.543,6.219
+base,2,1024,4,0,false,write,2037,1.680,2.481,6.112
+base,2,1024,4,0,false,new file,537,7.250,8.682,13.065
+base,1,15360,1,1,false,statfs,1,8705.415,,8705.415
+base,1,15360,1,1,false,read,2,8706.870,,8706.870
+base,1,15360,1,1,false,write,2,8706.806,,8706.806
+base,1,15360,1,1,false,new file,1,8713.562,,8713.562
+base,1,15360,4,1,false,statfs,1,9675.691,,9675.691
+base,1,15360,4,1,false,read,113,73.535,149.095,215.119
+base,1,15360,4,1,false,write,108,73.933,152.558,225.866
+base,1,15360,4,1,false,new file,19,524.169,,674.045
+base,1,15360,4,4,false,statfs,4,8796.164,,8796.289
+base,1,15360,4,4,false,read,2,8787.289,,8787.289
+base,1,15360,4,4,false,write,2,8787.351,,8787.351
+base,1,15360,4,4,false,new file,2,8790.469,,8790.469
+base,1,15360,4,4,true,statfs,4,3.135,,3.204
+base,1,15360,4,4,true,read,2,1.469,,1.469
+base,1,15360,4,4,true,write,2,3.081,,3.081
+base,1,15360,4,4,true,new file,1,9.677,,9.677
+base,1,15360,4,0,false,statfs,0,,,
+base,1,15360,4,0,false,read,180,1.975,3.240,4.204
+base,1,15360,4,0,false,write,168,2.030,3.151,6.631
+base,1,15360,4,0,false,new file,43,8.870,11.041,14.049
+candidate,1,16,1,1,false,statfs,10,0.937,,1.917
+candidate,1,16,1,1,false,read,20,0.781,,1.625
+candidate,1,16,1,1,false,write,19,0.865,,1.656
+candidate,1,16,1,1,false,new file,10,3.465,,4.721
+candidate,1,16,4,1,false,statfs,10,1.006,,1.250
+candidate,1,16,4,1,false,read,18,0.826,,1.607
+candidate,1,16,4,1,false,write,19,0.886,,1.545
+candidate,1,16,4,1,false,new file,12,2.862,,4.495
+candidate,1,16,4,4,false,statfs,40,0.830,1.846,1.979
+candidate,1,16,4,4,false,read,20,0.902,,2.513
+candidate,1,16,4,4,false,write,17,1.160,,2.026
+candidate,1,16,4,4,false,new file,10,3.686,,4.844
+candidate,1,16,4,4,true,statfs,40,0.437,1.013,1.036
+candidate,1,16,4,4,true,read,13,0.650,,1.352
+candidate,1,16,4,4,true,write,11,0.774,,1.353
+candidate,1,16,4,4,true,new file,10,2.521,,3.036
+candidate,1,16,4,0,false,statfs,0,,,
+candidate,1,16,4,0,false,read,4856,0.522,1.081,4.545
+candidate,1,16,4,0,false,write,3976,0.665,1.197,4.680
+candidate,1,16,4,0,false,new file,1306,2.643,3.950,9.888
+candidate,2,16,1,1,false,statfs,10,1.004,,1.198
+candidate,2,16,1,1,false,read,18,0.885,,1.407
+candidate,2,16,1,1,false,write,18,0.898,,1.456
+candidate,2,16,1,1,false,new file,11,2.938,,4.750
+candidate,2,16,4,1,false,statfs,10,1.114,,1.681
+candidate,2,16,4,1,false,read,18,1.074,,1.936
+candidate,2,16,4,1,false,write,19,1.053,,2.049
+candidate,2,16,4,1,false,new file,10,3.553,,5.583
+candidate,2,16,4,4,false,statfs,40,1.000,1.891,1.944
+candidate,2,16,4,4,false,read,18,1.121,,2.315
+candidate,2,16,4,4,false,write,18,0.911,,2.122
+candidate,2,16,4,4,false,new file,11,3.567,,4.511
+candidate,2,16,4,4,true,statfs,40,0.333,0.613,0.637
+candidate,2,16,4,4,true,read,10,0.523,,1.011
+candidate,2,16,4,4,true,write,10,0.632,,0.986
+candidate,2,16,4,4,true,new file,11,2.320,,3.140
+candidate,2,16,4,0,false,statfs,0,,,
+candidate,2,16,4,0,false,read,5274,0.475,0.922,3.559
+candidate,2,16,4,0,false,write,4417,0.587,1.005,3.588
+candidate,2,16,4,0,false,new file,1456,2.381,3.384,7.201
+candidate,1,1024,1,1,false,statfs,10,35.282,,41.324
+candidate,1,1024,1,1,false,read,17,34.533,,41.111
+candidate,1,1024,1,1,false,write,17,34.689,,41.333
+candidate,1,1024,1,1,false,new file,11,37.614,,43.346
+candidate,1,1024,4,1,false,statfs,10,40.490,,44.872
+candidate,1,1024,4,1,false,read,100,4.484,5.459,9.971
+candidate,1,1024,4,1,false,write,97,4.544,5.440,9.307
+candidate,1,1024,4,1,false,new file,26,16.599,,31.463
+candidate,1,1024,4,4,false,statfs,40,33.204,35.333,35.442
+candidate,1,1024,4,4,false,read,17,25.127,,35.317
+candidate,1,1024,4,4,false,write,19,32.369,,33.796
+candidate,1,1024,4,4,false,new file,10,35.648,,37.959
+candidate,1,1024,4,4,true,statfs,40,0.342,0.598,0.726
+candidate,1,1024,4,4,true,read,13,0.589,,0.961
+candidate,1,1024,4,4,true,write,14,0.685,,0.984
+candidate,1,1024,4,4,true,new file,10,2.472,,4.254
+candidate,1,1024,4,0,false,statfs,0,,,
+candidate,1,1024,4,0,false,read,5338,0.472,0.917,3.407
+candidate,1,1024,4,0,false,write,4438,0.587,0.992,3.527
+candidate,1,1024,4,0,false,new file,1468,2.378,3.294,6.492
+candidate,2,1024,1,1,false,statfs,10,34.928,,41.918
+candidate,2,1024,1,1,false,read,19,33.877,,41.922
+candidate,2,1024,1,1,false,write,20,34.366,,41.861
+candidate,2,1024,1,1,false,new file,10,37.641,,45.063
+candidate,2,1024,4,1,false,statfs,10,40.301,,41.948
+candidate,2,1024,4,1,false,read,96,4.498,5.922,9.447
+candidate,2,1024,4,1,false,write,94,4.571,6.203,9.657
+candidate,2,1024,4,1,false,new file,26,15.394,,33.901
+candidate,2,1024,4,4,false,statfs,40,33.865,35.429,36.805
+candidate,2,1024,4,4,false,read,19,23.312,,34.839
+candidate,2,1024,4,4,false,write,19,26.273,,34.792
+candidate,2,1024,4,4,false,new file,11,35.907,,38.241
+candidate,2,1024,4,4,true,statfs,40,0.509,0.738,1.272
+candidate,2,1024,4,4,true,read,14,0.495,,1.305
+candidate,2,1024,4,4,true,write,11,0.653,,1.292
+candidate,2,1024,4,4,true,new file,10,2.267,,2.634
+candidate,2,1024,4,0,false,statfs,0,,,
+candidate,2,1024,4,0,false,read,5344,0.472,0.890,3.971
+candidate,2,1024,4,0,false,write,4490,0.581,0.971,4.016
+candidate,2,1024,4,0,false,new file,1482,2.337,3.243,7.934
+candidate,1,15360,1,1,false,statfs,3,536.312,,544.994
+candidate,1,15360,1,1,false,read,5,520.775,,545.045
+candidate,1,15360,1,1,false,write,3,537.256,,545.859
+candidate,1,15360,1,1,false,new file,3,539.728,,548.010
+candidate,1,15360,4,1,false,statfs,3,694.869,,727.529
+candidate,1,15360,4,1,false,read,360,5.450,9.019,13.280
+candidate,1,15360,4,1,false,write,352,5.532,9.217,13.457
+candidate,1,15360,4,1,false,new file,62,35.073,43.718,50.154
+candidate,1,15360,4,4,false,statfs,12,531.899,,560.307
+candidate,1,15360,4,4,false,read,7,19.680,,539.942
+candidate,1,15360,4,4,false,write,6,506.538,,559.341
+candidate,1,15360,4,4,false,new file,3,535.562,,565.254
+candidate,1,15360,4,4,true,statfs,12,0.498,,1.262
+candidate,1,15360,4,4,true,read,4,1.227,,1.585
+candidate,1,15360,4,4,true,write,6,0.922,,1.417
+candidate,1,15360,4,4,true,new file,3,3.554,,4.163
+candidate,1,15360,4,0,false,statfs,0,,,
+candidate,1,15360,4,0,false,read,1116,0.713,1.584,3.196
+candidate,1,15360,4,0,false,write,941,0.909,1.660,3.059
+candidate,1,15360,4,0,false,new file,285,3.878,5.545,6.910

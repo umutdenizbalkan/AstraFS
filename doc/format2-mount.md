@@ -1525,6 +1525,9 @@ A profile of the server, as shares of all its samples:
 A metadata block is checked at each use, also from the cache, and once more before its
 commit. INTEGRITY1 already has an entry for a faster CRC32C.
 
+**These timings are older than [AFS-METAPERF1](metaperf1.md).** It repeated the profile before its changes, made the
+checksum and the bitmap faster, and measured both builds in pairs.
+
 ### Checkpoints, mounts and recovery
 
 | Event | Cost |

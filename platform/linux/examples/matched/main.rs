@@ -220,7 +220,8 @@ fn remove(dir: &Path, trial: u32) -> io::Result<()> {
         fs::remove_file(name(i))?;
         parent.sync_all()
     })?;
-    // Large parts: 1,024 extents. The second truncate has to wait for all of them.
+    // Large parts: 1,024 extents. The calls return when their part is durable, and the
+    // server frees the rest in the background, outside of the timed part.
     for layout in ["fragmented", "long"] {
         let path = dir.join(layout);
         let file = File::create_new(&path)?;
