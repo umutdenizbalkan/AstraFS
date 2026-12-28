@@ -80,6 +80,7 @@ jobs:
             awk -v name="$2" '
               / Running / { on = index($0, "Running " name " ") }
               on && /^test result: ok\. [1-9][0-9]* passed; 0 failed/ { print name ": " $0; found = 1 }
+              /^test result:/ { on = 0 }
               END { exit !found }' "$1" || { echo "::error::no result for the suite $2"; bad=1; }
           }
           bad=0
