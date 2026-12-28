@@ -12,6 +12,7 @@
 use super::{
     disk::Disk,
     memory::{DATA, Desk, MAX_WRITE, MountLimits, One, Pool, Shortage, reserve},
+    report::{self, Failures, Say},
     tables::{Handles, Open, Removed},
 };
 use astrafs_core::{
@@ -142,11 +143,17 @@ fn name_errno<E>(error: &NameError<E>) -> i32 {
     }
 }
 
-/// For requests that only read.
-fn errno(error: Failure) -> i32 {
-    match judge(&error) {
-        Verdict::Stop(Stop::Errno(code)) => code,
-        _ => libc::EIO,
+/// Count a request that failed at a block, and name each place once.
+fn tell(group: u32, keeper: &Mutex<Keeper>, error: &Failure) {
+    let mut keeper = lock(keeper);
+    let say = keeper.failures.note(error);
+    if say == Say::Nothing {
+        return;
+    }
+    keeper.stats.failed_blocks += 1;
+    drop(keeper);
+    if say != Say::Known {
+        report::print(|out| report::failure(out, group, &say, error));
     }
 }
 
@@ -297,11 +304,14 @@ pub struct MountStats {
     pub commit_flushes: u64,
     pub checkpoint_writes: u64,
     pub checkpoint_flushes: u64,
+    /// Requests that failed at a damaged or unreadable block.
+    pub failed_blocks: u64,
 }
 
 /// What the background thread needs to know. Never held across I/O.
 struct Keeper {
     stats: MountStats,
+    failures: Failures,
     /// Transactions since the last checkpoint, and the time of the last commit.
     live: bool,
     last_commit: Instant,
@@ -393,6 +403,7 @@ impl<'a> State<'a> {
             match self.attempt(keeper, &mut f) {
                 Ok(value) => return Ok(value),
                 Err(error) => {
+                    tell(self.context.group.id(), keeper, &error);
                     if self.healthy().is_err() {
                         eprintln!(
                             "astrafs: group {}: no more writes: {error:?}",
@@ -693,6 +704,7 @@ impl<'a> Engine<'a> {
             gate: Mutex::new(()),
             keeper: Mutex::new(Keeper {
                 stats: MountStats::default(),
+                failures: Failures::new(),
                 live: false,
                 last_commit: Instant::now(),
                 // A mount goes on with what an earlier one has left.
@@ -789,12 +801,22 @@ impl<'a> Engine<'a> {
 
     // Requests that only read.
 
+    /// The error for the kernel. It has no place for the block, so the log names that.
+    fn failed(&self, error: impl Into<Failure>) -> i32 {
+        let error = error.into();
+        tell(self.group, &self.keeper, &error);
+        match judge(&error) {
+            Verdict::Stop(Stop::Errno(code)) => code,
+            _ => libc::EIO,
+        }
+    }
+
     pub fn lookup(&self, reader: &mut Reader, parent: u64, name: &[u8]) -> Result<FileAttr> {
         let _busy = self.enter();
         let state = self.shared()?;
         let mut view = View::new(&mut reader.disk, &state.writer);
         let found = lookup_name(&mut view, parent, name, &mut reader.work);
-        match found.map_err(|e| name_errno(&e))? {
+        match found.map_err(|e| self.failed(e))? {
             Some((_, record)) => attributes(&record),
             None => Err(libc::ENOENT),
         }
@@ -804,7 +826,7 @@ impl<'a> Engine<'a> {
         let _busy = self.enter();
         let state = self.shared()?;
         let mut view = View::new(&mut reader.disk, &state.writer);
-        let found = inode(&mut view, number, &mut reader.page).map_err(|e| name_errno(&e))?;
+        let found = inode(&mut view, number, &mut reader.page).map_err(|e| self.failed(e))?;
         state.show(number, found)
     }
 
@@ -816,7 +838,7 @@ impl<'a> Engine<'a> {
         let file = OpenFile::new(state.id(number));
         let staged = None::<&FileData<'_, Pool>>;
         let length = read_link(&mut view, staged, &file, &mut reader.out, &mut reader.work);
-        let length = length.map_err(errno)?;
+        let length = length.map_err(|e| self.failed(e))?;
         Ok(&reader.out[..length])
     }
 
@@ -841,7 +863,7 @@ impl<'a> Engine<'a> {
         let staged = None::<&FileData<'_, Pool>>;
         let out = &mut reader.out[..];
         let length = read_whole(&mut view, staged, file, offset, out, &mut reader.work);
-        let length = length.map_err(errno)?;
+        let length = length.map_err(|e| self.failed(e))?;
         Ok(&reader.out[..length])
     }
 
@@ -876,7 +898,7 @@ impl<'a> Engine<'a> {
         match result {
             // Removed since the open. It has no entries any more.
             Ok(_) | Err(NameError::NotFound) => Ok(()),
-            Err(e) => Err(name_errno(&e)),
+            Err(e) => Err(self.failed(e)),
         }
     }
 

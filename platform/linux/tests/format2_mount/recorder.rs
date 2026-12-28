@@ -311,6 +311,16 @@ impl Recorder {
         lock(&self.media).log.len()
     }
 
+    /// The medium changes one block by itself. No event tells.
+    pub fn change(&self, block: usize, f: impl FnOnce(&mut Block)) {
+        let mut media = lock(&self.media);
+        let from = block * BLOCK_SIZE;
+        let bytes = media.now.read(from..from + BLOCK_SIZE).unwrap();
+        let mut page: Block = bytes.try_into().unwrap();
+        f(&mut page);
+        media.now.write(block, &page).unwrap();
+    }
+
     pub fn arm(&self, fault: Fault) {
         lock(&self.media).fault = Some(fault);
     }

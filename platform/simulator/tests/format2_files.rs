@@ -55,6 +55,8 @@ mod generated;
 mod graft;
 #[path = "format2_files/heights.rs"]
 mod heights;
+#[path = "format2_files/integrity.rs"]
+mod integrity;
 #[path = "format2_files/limits.rs"]
 mod limits;
 #[path = "format2_files/model.rs"]

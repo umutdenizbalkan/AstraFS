@@ -40,9 +40,11 @@ const COMMANDS: &[(&str, &str)] = &[
         "format",
         "astrafs format IMAGE BLOCKS [--paged | --incremental | --groups COUNT]
   astrafs format IMAGE BLOCKS --experimental-format2 [--groups COUNT] [--journal BLOCKS]
-                 [--experimental-digests | --experimental-data-check]
+                 [--no-integrity | --experimental-digests | --experimental-data-check]
     Create a new regular image in 4096-byte blocks. Never overwrite an existing path.
-    Format 2 is not frozen: a later version may not read the image.",
+    Format 2 is not frozen: a later version may not read the image.
+    --no-integrity creates it without file digests. For now that is also the default.
+    The other two add digests, the second with one-flush commits. An image keeps its mode.",
     ),
     (
         "inspect",
@@ -53,7 +55,8 @@ const COMMANDS: &[(&str, &str)] = &[
         "check",
         "astrafs check IMAGE [--data]
     Check every group offline, read-only. Never replay or repair.
-    --data also compares file digests, for format 2 only.",
+    --data also reads every file block and compares its digest, for format 2 only.
+    The line data= says how much of the contents that has verified.",
     ),
     (
         "repair",

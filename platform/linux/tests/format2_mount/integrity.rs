@@ -1,0 +1,489 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+// Copyright 2026 Umut Deniz Balkan
+
+//! Damaged file contents from outside (AFS-INTEGRITY1). An image at rest gets a wrong block.
+//! Then the real command checks it without a write, and a real mount reads it, through the
+//! page cache and around it.
+
+use crate::{
+    ASTRAFS, MODES, Mounted, PLAIN, Rng, clean, format,
+    recorder::{Fault, Recorder},
+    report,
+    reports::lines,
+};
+use nix::{errno::Errno, libc::O_DIRECT};
+use std::{
+    collections::BTreeMap,
+    fs::{self, File, OpenOptions},
+    io,
+    os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, symlink},
+    path::{Path, PathBuf},
+    process::Command,
+};
+use tempfile::{TempDir, tempdir};
+
+const B: usize = 4096;
+const QUIET: [&str; 2] = ["--idle-checkpoint", "0"];
+/// The first block at 4 GiB.
+const FAR: u64 = 1 << 20;
+
+/// The number of a file, its block there and the block of the image.
+type Place = (usize, u64, u64);
+
+const NAMES: [&str; 4] = ["inline", "tree", "sparse", "healthy"];
+
+struct Volume {
+    dir: TempDir,
+    image: PathBuf,
+    root: PathBuf,
+    bytes: Vec<u8>,
+    /// The written blocks of each file, and its size.
+    files: Vec<(BTreeMap<u64, Vec<u8>>, u64)>,
+    inodes: Vec<u64>,
+    target: String,
+    link: u64,
+}
+
+fn is_eio<T: std::fmt::Debug>(result: io::Result<T>) {
+    assert_eq!(result.unwrap_err().raw_os_error(), Some(Errno::EIO as i32));
+}
+
+/// One `pread` with memory at a block boundary.
+fn pread(file: &File, at: u64, length: usize) -> io::Result<Vec<u8>> {
+    let mut space = vec![0xee; length + B];
+    let from = space.as_ptr().align_offset(B);
+    let out = &mut space[from..from + length];
+    let count = file.read_at(out, at)?;
+    Ok(out[..count].to_vec())
+}
+
+fn open(path: &Path, direct: bool) -> File {
+    let flags = if direct { O_DIRECT } else { 0 };
+    let mut options = OpenOptions::new();
+    options.read(true).custom_flags(flags).open(path).unwrap()
+}
+
+impl Volume {
+    fn new(mode: &[&str]) -> Self {
+        let dir = tempdir().unwrap();
+        let (image, root) = (dir.path().join("image"), dir.path().join("root"));
+        fs::create_dir(&root).unwrap();
+        format(&image, 2_500, mode);
+        let mut rng = Rng::new(31);
+        let mut files = Vec::new();
+        let mounted = Mounted::start(&image, &root, &QUIET);
+        // Every second block of the tree file is written twice, so it has an item each.
+        let writes: [Vec<(u64, u64)>; 4] = [
+            vec![(0, 4)],
+            std::iter::once((0, 24))
+                .chain((0..12).map(|i| (2 * i, 1)))
+                .collect(),
+            vec![(0, 1), (FAR - 1, 2)],
+            vec![(0, 30)],
+        ];
+        for (name, writes) in NAMES.iter().zip(writes) {
+            let file = File::create_new(root.join(name)).unwrap();
+            let mut blocks = BTreeMap::new();
+            for (at, count) in writes {
+                let bytes = rng.bytes(count as usize * B);
+                file.write_all_at(&bytes, at * B as u64).unwrap();
+                blocks.extend((at..).zip(bytes.chunks(B).map(<[u8]>::to_vec)));
+            }
+            // A written tail of 100 bytes.
+            let last = *blocks.keys().last().unwrap() + 1;
+            let bytes = rng.bytes(100);
+            file.write_all_at(&bytes, last * B as u64).unwrap();
+            let mut block = vec![0; B];
+            block[..100].copy_from_slice(&bytes);
+            blocks.insert(last, block);
+            files.push((blocks, last * B as u64 + 100));
+        }
+        let target = "t".repeat(300);
+        symlink(&target, root.join("link")).unwrap();
+        let inode = |n: &str| root.join(n).symlink_metadata().unwrap().ino();
+        let inodes = NAMES.map(inode).to_vec();
+        let link = inode("link");
+        mounted.finish();
+        clean(&image);
+        let bytes = fs::read(&image).unwrap();
+        Self {
+            dir,
+            image,
+            root,
+            bytes,
+            files,
+            inodes,
+            target,
+            link,
+        }
+    }
+
+    /// Where a file block lies, by its bytes.
+    fn place(&self, file: usize, at: u64) -> Place {
+        let wanted = &self.files[file].0[&at];
+        let mut all = self.bytes.chunks(B).enumerate();
+        let block = all.find(|(_, b)| b == wanted).unwrap().0;
+        assert!(all.all(|(_, b)| b != wanted));
+        (file, at, block as u64)
+    }
+
+    /// Read every block alone, and then across the bad ones.
+    fn reads(&self, bad: &[Place], direct: bool, digests: bool) {
+        for (i, (blocks, size)) in self.files.iter().enumerate() {
+            let hit = |at: u64| digests && bad.iter().any(|b| (b.0, b.1) == (i, at));
+            let harmed = |at: u64| bad.iter().any(|b| (b.0, b.1) == (i, at));
+            let file = open(&self.root.join(NAMES[i]), direct);
+            let expected = |at: u64| {
+                let block = blocks.get(&at).cloned().unwrap_or(vec![0; B]);
+                block[..B.min((size - at * B as u64) as usize)].to_vec()
+            };
+            // From the bad block itself, before any other request. Every time.
+            for (_, at, _) in bad.iter().filter(|b| b.0 == i) {
+                for _ in 0..2 {
+                    let found = pread(&file, at * B as u64, B);
+                    if digests {
+                        is_eio(found);
+                    } else {
+                        // Its tail is behind the end of the file, or it is wrong.
+                        assert_eq!(found.unwrap().len(), expected(*at).len());
+                    }
+                }
+            }
+            // Holes behind and before a block, too.
+            let near = blocks
+                .keys()
+                .flat_map(|at| [at.saturating_sub(1), *at, at + 1]);
+            for at in near.filter(|at| at * (B as u64) < *size) {
+                let found = pread(&file, at * B as u64, B);
+                match (hit(at), harmed(at)) {
+                    (true, _) => is_eio(found),
+                    (false, true) => {}
+                    (false, false) => assert!(found.unwrap() == expected(at), "{i} {at}"),
+                }
+            }
+            // One long call. An earlier part may arrive, and nothing after the bad block.
+            let first = bad.iter().filter(|b| b.0 == i).map(|b| b.1).min();
+            let start = first.map_or(0, |at| at.saturating_sub(3));
+            let file = open(&self.root.join(NAMES[i]), direct);
+            let length = 64 * B;
+            match (pread(&file, start * B as u64, length), first) {
+                (Ok(found), Some(first)) if digests => {
+                    assert!(!found.is_empty(), "a false end of the file");
+                    assert!(found.len() as u64 <= (first - start) * B as u64);
+                    for (at, page) in (start..).zip(found.chunks(B)) {
+                        assert!(page == &expected(at)[..page.len()], "{i} {at}");
+                    }
+                }
+                (Err(e), Some(_)) if digests => {
+                    assert_eq!(e.raw_os_error(), Some(Errno::EIO as i32));
+                }
+                (found, _) => {
+                    let found = found.unwrap();
+                    let end = (*size - start * B as u64).min(length as u64);
+                    assert_eq!(found.len() as u64, end);
+                }
+            }
+        }
+    }
+
+    /// Both checks of the real command, on a device that would show a write.
+    fn checked(&self, bad: &[Place], link: bool, digests: bool) {
+        let recorder = Recorder::start(&self.image);
+        let before = fs::read(&self.image).unwrap();
+        let ask = |options: &[&str]| {
+            let mut command = Command::new(ASTRAFS);
+            command.arg("check").arg(recorder.image()).args(options);
+            let out = command.output().unwrap();
+            assert!(out.stderr.is_empty(), "{out:?}");
+            (
+                out.status.code().unwrap(),
+                String::from_utf8(out.stdout).unwrap(),
+            )
+        };
+        // Each file has blocks of its own, and the target of the link is one more.
+        let written = self.files.iter().map(|f| f.0.len()).sum::<usize>() + 1;
+        let (code, text) = ask(&[]);
+        assert_eq!(code, 0, "{text}");
+        let line = format!(
+            "data=not_read written_blocks={written} compared_blocks=0 mismatched_blocks=0\n"
+        );
+        assert!(
+            text.starts_with("status=clean ") && text.contains(&line),
+            "{text}"
+        );
+        let (code, text) = ask(&["--data"]);
+        let (wrong, state, compared) = match digests {
+            true => (bad.len() + usize::from(link), "compared", written),
+            false => (0, "unverifiable", 0),
+        };
+        assert_eq!(code, if wrong == 0 { 0 } else { 4 }, "{text}");
+        let line = format!(
+            "data={state} written_blocks={written} compared_blocks={compared} \
+             mismatched_blocks={wrong}\n"
+        );
+        assert!(text.contains(&line), "{line} {text}");
+        assert_eq!(text.matches("finding=digest ").count(), wrong.min(8));
+        if digests && wrong <= 8 {
+            for (file, at, block) in bad {
+                let inode = self.inodes[*file];
+                let line =
+                    format!("finding=digest group=1 block={block} inode={inode} logical={at} ");
+                assert!(text.contains(&line), "{line} {text}");
+            }
+        }
+        assert_eq!(recorder.writes_and_flushes(0), (0, 0));
+        recorder.stop();
+        assert!(fs::read(&self.image).unwrap() == before);
+    }
+
+    /// All of it for one damaged image.
+    fn judge(&self, bad: &[Place], digests: bool, change: impl Fn(&mut [u8])) {
+        let mut bytes = self.bytes.clone();
+        for (_, _, block) in bad {
+            change(&mut bytes[*block as usize * B..][..B]);
+        }
+        fs::write(&self.image, &bytes).unwrap();
+        self.checked(bad, false, digests);
+        for direct in [false, true] {
+            let mounted = Mounted::start(&self.image, &self.root, &QUIET);
+            self.reads(bad, direct, digests);
+            assert_eq!(
+                fs::read_link(self.root.join("link")).unwrap().to_str(),
+                Some(&*self.target)
+            );
+            // The group still takes changes.
+            fs::write(self.root.join("new"), "new").unwrap();
+            fs::remove_file(self.root.join("new")).unwrap();
+            let mut said = lines(&mounted.finish());
+            said.sort();
+            let mut wanted: Vec<_> = bad
+                .iter()
+                .filter(|_| digests)
+                .map(|b| self.line(*b))
+                .collect();
+            wanted.sort();
+            assert_eq!(said, wanted);
+        }
+    }
+
+    fn line(&self, (file, at, block): Place) -> String {
+        format!(
+            "astrafs: warning: group 1: the contents of inode {}, file block {at}, block {block} \
+             do not match their digest. Requests that need the block fail",
+            self.inodes[file]
+        )
+    }
+}
+
+/// First, middle and last block of both mapping forms, both sides of 4 GiB, a byte behind the
+/// end of a file, several blocks at once, and old contents.
+#[test]
+#[ignore = "requires FUSE"]
+fn a_wrong_block_is_an_error_at_its_place() {
+    for mode in MODES {
+        let volume = Volume::new(mode);
+        let digests = mode != PLAIN;
+        let place = |file, at| volume.place(file, at);
+        for bad in [
+            vec![],
+            vec![place(0, 0)],
+            vec![place(0, 2)],
+            vec![place(1, 0)],
+            vec![place(1, 11)],
+            vec![place(1, 23)],
+            vec![place(2, FAR - 1)],
+            vec![place(2, FAR)],
+            vec![
+                place(0, 1),
+                place(1, 5),
+                place(1, 6),
+                place(1, 17),
+                place(2, 0),
+            ],
+        ] {
+            volume.judge(&bad, digests, |b| b[1_234] ^= 8);
+        }
+        // Behind the last byte of each file.
+        let tails = [place(0, 4), place(1, 24), place(2, FAR + 1)];
+        for tail in tails {
+            volume.judge(&[tail], digests, |b| b[4_000] ^= 1);
+        }
+        // A lost write: the block still has what another file had there.
+        volume.judge(&[place(1, 7)], digests, |b| {
+            b.copy_from_slice(&volume.files[3].0[&9]);
+        });
+        volume.judge(&[place(1, 8)], digests, |b| b.fill(0));
+        // More than the check shows of one kind.
+        let many: Vec<_> = (0..24).map(|at| place(1, at)).collect();
+        volume.judge(&many, digests, |b| b[0] ^= 1);
+        println!("MOUNTED,{mode:?},images=15");
+    }
+}
+
+/// A partial write needs the old bytes and fails. A whole block is a repair by the
+/// application. The target of a long symlink fails like contents.
+#[test]
+#[ignore = "requires FUSE"]
+fn writes_and_links_over_damage() {
+    for mode in [MODES[1], MODES[2]] {
+        let volume = Volume::new(mode);
+        let bad = volume.place(1, 5);
+        let mut bytes = volume.bytes.clone();
+        bytes[bad.2 as usize * B] ^= 1;
+        let mut all = volume.bytes.chunks(B);
+        let link = all
+            .position(|b| b.starts_with(volume.target.as_bytes()))
+            .unwrap();
+        bytes[link * B + 4_000] ^= 1;
+        fs::write(&volume.image, &bytes).unwrap();
+        volume.checked(&[bad], true, true);
+        let mounted = Mounted::start(&volume.image, &volume.root, &QUIET);
+        let mut options = OpenOptions::new();
+        // Around the cache, or the kernel reads the page before it writes.
+        let options = options.read(true).write(true).custom_flags(O_DIRECT);
+        let file = options.open(volume.root.join("tree")).unwrap();
+        let at = 5 * B as u64;
+        for _ in 0..2 {
+            is_eio(file.write_all_at(b"part", at + 9));
+            is_eio(fs::read_link(volume.root.join("link")));
+        }
+        let new = Rng::new(5).bytes(B);
+        file.write_all_at(&new, at).unwrap();
+        file.sync_data().unwrap();
+        assert!(pread(&file, at, B).unwrap() == new);
+        file.write_all_at(b"part", at + 9).unwrap();
+        fs::remove_file(volume.root.join("link")).unwrap();
+        drop(file);
+        let said = lines(&mounted.finish());
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert_eq!(said[0], volume.line(bad));
+        let line = format!(
+            "inode {}, file block 0, block {link} do not match",
+            volume.link
+        );
+        assert!(said[1].contains(&line), "{said:?}");
+        clean(&volume.image);
+        drop(volume.dir);
+    }
+}
+
+/// The last name of an open file is gone, and then its block changes on the device. The open
+/// file reports it, and so does the check of what a kill leaves.
+#[test]
+#[ignore = "requires FUSE"]
+fn an_open_file_without_a_name_is_guarded() {
+    for mode in MODES {
+        let digests = mode != PLAIN;
+        let volume = Volume::new(mode);
+        let bad = volume.place(1, 9);
+        // The server refuses an image that somebody else has changed. This one hides that.
+        let recorder = Recorder::start(&volume.image);
+        let mounted = Mounted::start(&recorder.image(), &volume.root, &QUIET);
+        let file = open(&volume.root.join("tree"), true);
+        fs::remove_file(volume.root.join("tree")).unwrap();
+        assert_eq!(file.metadata().unwrap().nlink(), 0);
+        let at = 9 * B as u64;
+        assert!(pread(&file, at, B).unwrap() == volume.files[1].0[&9]);
+        recorder.change(bad.2 as usize, |b| b[..16].fill(0));
+        let found = pread(&file, at, B);
+        match digests {
+            true => is_eio(found),
+            false => assert_eq!(found.unwrap()[..16], [0; 16]),
+        }
+        assert!(pread(&file, at + B as u64, B).unwrap() == volume.files[1].0[&10]);
+        mounted.kill_under(|| drop(file));
+        let checked = report(&recorder.image());
+        let digest = checked
+            .findings
+            .iter()
+            .filter(|f| f.block == Some(bad.2))
+            .count();
+        assert_eq!(digest, usize::from(digests), "{:?}", checked.findings);
+        assert_eq!(checked.groups[0].orphans, 1);
+        // The next mount removes the file. That needs no contents.
+        let mounted = Mounted::start(&recorder.image(), &volume.root, &[]);
+        assert!(!volume.root.join("tree").exists());
+        let said = mounted.finish();
+        assert_eq!(lines(&said), [""; 0]);
+        clean(&recorder.image());
+        recorder.stop();
+    }
+}
+
+/// A wrong digest, a device that cannot read and damaged metadata have lines of their own.
+/// The check calls an unreadable block an I/O error, and gives no report.
+#[test]
+#[ignore = "requires FUSE"]
+fn each_kind_of_failure_has_its_own_line() {
+    for mode in MODES {
+        let volume = Volume::new(mode);
+        let bad = volume.place(0, 1);
+        let recorder = Recorder::start(&volume.image);
+        let block = bad.2 as usize;
+        recorder.arm(Fault::Read { block });
+        let mut command = Command::new(ASTRAFS);
+        let out = command
+            .arg("check")
+            .arg(recorder.image())
+            .arg("--data")
+            .output();
+        let out = out.unwrap();
+        let text = String::from_utf8(out.stderr).unwrap();
+        if mode == PLAIN {
+            // It has no reason to read the block.
+            assert!(out.status.success() && text.is_empty(), "{text}");
+        } else {
+            assert!(!out.status.success() && out.stdout.is_empty());
+            let line = format!("group=1 block={block} ");
+            assert!(
+                text.starts_with("status=io_error") && text.contains(&line),
+                "{text}"
+            );
+        }
+        let mounted = Mounted::start(&recorder.image(), &volume.root, &QUIET);
+        let file = open(&volume.root.join("inline"), true);
+        for _ in 0..2 {
+            is_eio(pread(&file, B as u64, B));
+        }
+        drop(file);
+        let (code, said) = mounted.stop();
+        assert_ne!(code, 0);
+        let said = lines(&said);
+        let place = format!(
+            "the device cannot read inode {}, file block 1, block {block}: ",
+            volume.inodes[0]
+        );
+        assert_eq!(
+            said.iter().filter(|l| l.contains(&place)).count(),
+            1,
+            "{said:?}"
+        );
+        assert!(!said.iter().any(|l| l.contains("digest")), "{said:?}");
+        recorder.stop();
+
+        // The mapping leaf of the tree file.
+        let mut bytes = volume.bytes.clone();
+        // The journal has copies of it. Only the home is at its own address.
+        let mut leaves = Vec::new();
+        for (at, page) in bytes.chunks_mut(B).enumerate() {
+            if page.starts_with(b"AFS2EXTT") && page[8..16] == (at as u64).to_le_bytes() {
+                page[2_000] ^= 1;
+                leaves.push(format!("block {at}"));
+            }
+        }
+        fs::write(&volume.image, &bytes).unwrap();
+        let mounted = Mounted::start(&volume.image, &volume.root, &QUIET);
+        is_eio(fs::read(volume.root.join("tree")));
+        let (_, said) = mounted.stop();
+        let said = lines(&said);
+        let metadata = |l: &&String| {
+            l.contains("metadata is damaged") && leaves.iter().any(|at| l.contains(at))
+        };
+        assert_eq!(
+            said.iter().filter(metadata).count(),
+            1,
+            "{leaves:?} {said:?}"
+        );
+        assert!(!said.iter().any(|l| l.contains("their digest")), "{said:?}");
+    }
+}

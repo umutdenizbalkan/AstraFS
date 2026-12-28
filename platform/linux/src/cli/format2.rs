@@ -7,7 +7,10 @@ use super::report::{Diagnosis, failure};
 use crate::format2::{CheckError, Checked, SummaryError, SummaryRepair};
 use astrafs_core::{
     format2::{
-        fsck::{Detail, Finding, GroupReport, RepairError, Status, header_status},
+        fsck::{
+            Code, Contents, Detail, Finding, GroupReport, RepairError, Report, Status,
+            header_status,
+        },
         header::{Access, HeaderChoice},
         journal::tail::SlotState,
         layout::TailSlot,
@@ -40,6 +43,7 @@ pub(super) fn render(result: Result<Checked, CheckError>) -> io::Result<Diagnosi
     let mut out = io::stdout().lock();
     writeln!(out, "status={} format=2", diagnosis.native().0)?;
     volume(&mut out, &checked)?;
+    contents(&mut out, &checked.report)?;
     for finding in &checked.findings {
         print(&mut out, finding)?;
     }
@@ -102,6 +106,23 @@ fn volume(out: &mut impl Write, checked: &Checked) -> io::Result<()> {
     )
 }
 
+/// What the check knows about file contents. The status does not say it.
+fn contents(out: &mut impl Write, report: &Report) -> io::Result<()> {
+    let state = match report.contents {
+        Contents::NotRead => "not_read",
+        Contents::NoDigests => "unverifiable",
+        Contents::Incomplete => "incomplete",
+        Contents::Complete => "compared",
+    };
+    writeln!(
+        out,
+        "data={state} written_blocks={} compared_blocks={} mismatched_blocks={}",
+        report.written,
+        report.digests,
+        report.counts.of(Code::Digest)
+    )
+}
+
 fn print(out: &mut impl Write, finding: &Finding) -> io::Result<()> {
     write!(out, "finding={}", finding.code.name())?;
     if let Some(group) = finding.group {
@@ -123,6 +144,7 @@ fn print(out: &mut impl Write, finding: &Finding) -> io::Result<()> {
         Detail::Header(e) => write!(out, " cause={e:?}")?,
         Detail::Refusal(e) => write!(out, " cause={e:?}")?,
         Detail::Data(e) => write!(out, " logical={}", e.logical)?,
+        Detail::Digest { logical, error } => write!(out, " logical={logical} cause={error:?}")?,
         Detail::Part(e) => write!(out, " part={e:?}")?,
         Detail::Shortage(e) => write!(out, " memory={e:?}")?,
     }

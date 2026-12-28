@@ -6,6 +6,8 @@
 
 #[path = "format2_mount/faults.rs"]
 mod faults;
+#[path = "format2_mount/integrity.rs"]
+mod integrity;
 #[path = "format2_mount/kill.rs"]
 mod kill;
 #[path = "format2_mount/limits.rs"]
