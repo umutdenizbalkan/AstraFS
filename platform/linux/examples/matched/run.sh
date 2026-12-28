@@ -11,16 +11,24 @@
 # WORK/mounts.csv. Build first:
 #
 #   cargo build --release --locked -p astrafs-linux --bins --example matched
+#
+# For doc/metaperf1.md: with the target directory of an older build in ASTRAFS_BASE, each
+# AstraFS path also runs with that build right before or after, as `path@base`, and the
+# rows end with the processor time of the server. MATCHED_MORE=1 adds the overwrites with
+# equal starting layouts and the removals, on an image of their own.
 
-set -eu
+set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-bin=${ASTRAFS_TARGET:-$here/../../../../target}/release
+own=${ASTRAFS_TARGET:-$here/../../../../target}/release
+base=${ASTRAFS_BASE:+$ASTRAFS_BASE/release}
+matched=$own/examples/matched # The same for both builds.
+bin=$own
 work=$(cd "$1" && pwd)
 trials=${2:-6}
 blocks=262144 # 1 GiB for all
 mkdir -p "$work/mnt"
 mnt=$work/mnt
-echo "path,trial,workload,n,elapsed_ns,ops_s,p50_ns,p99_ns" > "$work/matched.csv"
+echo "path,trial,workload,n,elapsed_ns,ops_s,p50_ns,p99_ns${base:+,processor_ns,user_ns}" > "$work/matched.csv"
 echo "path,trial,mount_ns,unmount_ns,written_bytes,peak_kib" > "$work/mounts.csv"
 
 # Leave no mount behind after an error.
@@ -91,28 +99,58 @@ written() {
 	fi
 }
 
+rows() { sed "s/^/$1,$2,/" >> "$work/matched.csv"; }
+
+check() {
+	case $1 in
+	ext4) e2fsck -fn "$work/image" > /dev/null 2>&1 ;;
+	xfs) xfs_repair -n "$work/image" > /dev/null 2>&1 ;;
+	*) "$bin/astrafs" check "$work/image" > /dev/null ;;
+	esac
+}
+
+# The arguments are the label, the trial and the path without its build.
 trial() {
-	local path=$1 number=$2 t0 t1 t2 t3 bytes peak=
+	local path=$3 number=$2 t0 t1 t2 t3 bytes peak=
 	format "$path"
 	start "$path"
-	"$bin/examples/matched" prepare "$mnt"
+	"$matched" prepare "$mnt"
 	stop
 	evict "$work/image"
 	t0=$(now)
 	start "$path"
 	t1=$(now)
-	"$bin/examples/matched" run "$mnt" "$number" | sed "s/^/$path,$number,/" >> "$work/matched.csv"
+	[ -z "$base" ] || [ -z "$pid" ] || export MATCHED_PID=$pid
+	"$matched" run "$mnt" "$number" | rows "$1" "$number"
 	bytes=$(written)
 	[ -z "$pid" ] || peak=$(awk '/^VmHWM/ { print $2 }' "/proc/$pid/status")
 	t2=$(now)
 	stop
 	t3=$(now)
-	echo "$path,$number,$((t1 - t0)),$((t3 - t2)),$bytes,$peak" >> "$work/mounts.csv"
-	case $path in
-	ext4) e2fsck -fn "$work/image" > /dev/null 2>&1 ;;
-	xfs) xfs_repair -n "$work/image" > /dev/null 2>&1 ;;
-	*) "$bin/astrafs" check "$work/image" > /dev/null ;;
-	esac
+	echo "$1,$number,$((t1 - t0)),$((t3 - t2)),$bytes,$peak" >> "$work/mounts.csv"
+	check "$path"
+	[ -z "${MATCHED_MORE-}" ] || more "$@"
+	unset MATCHED_PID
+}
+
+more() {
+	local path=$3 number=$2 i all
+	format "$path"
+	start "$path"
+	[ -z "$base" ] || [ -z "$pid" ] || export MATCHED_PID=$pid
+	all=("fragmented fsync" "fragmented fdatasync" "long fsync" "long fdatasync" remove)
+	# The fixed catalog of v3 holds neither an extent for each block nor the small files.
+	[ "$path" != v3 ] || all=("long fsync" "long fdatasync")
+	for ((i = 0; i < ${#all[@]}; i++)); do
+		set -- "$1" "$number" ${all[$(((i + number) % ${#all[@]}))]}
+		if [ "$3" = remove ]; then
+			"$matched" remove "$mnt" "$number"
+		else
+			"$matched" overwrite "$mnt" "$3" "$4" "$number"
+		fi | rows "$1" "$number"
+	done
+	stop
+	check "$path"
 }
 
 paths=(v3 format2 format2-digests format2-data-check ext4 xfs)
@@ -122,7 +160,25 @@ for ((t = 1; t <= trials; t++)); do
 	for ((i = 0; i < ${#paths[@]}; i++)); do
 		k=$(((i + t) % ${#paths[@]}))
 		[ $((t % 2)) -eq 0 ] || k=$((${#paths[@]} - 1 - k))
-		sync
-		trial "${paths[$k]}" "$t"
+		path=${paths[$k]}
+		builds=(own)
+		case $path in
+		ext4 | xfs) ;;
+		*) if [ -n "$base" ]; then
+			# Each build goes first in half of the trials of a path.
+			builds=(own base)
+			[ $(((t / 2 + k) % 2)) -eq 0 ] || builds=(base own)
+		fi ;;
+		esac
+		for build in "${builds[@]}"; do
+			sync
+			if [ "$build" = base ]; then
+				bin=$base
+				trial "$path@base" "$t" "$path"
+			else
+				bin=$own
+				trial "$path" "$t" "$path"
+			fi
+		done
 	done
 done

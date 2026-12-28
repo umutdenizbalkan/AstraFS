@@ -506,23 +506,22 @@ fn spread(mut all: Vec<Duration>) -> String {
     format!("{},{tail},{}", ms(all[n / 2]), ms(all[n - 1]))
 }
 
+/// A new sparse image with one file. An older one may come from a run that was stopped.
 fn image_of(dir: &Path, gib: u64) -> PathBuf {
     let path = dir.join(format!("{gib}g.img"));
-    if !path.exists() {
-        format(&path, gib << 18, &Format2::default()).unwrap();
-        mounted(&path, &[1], |ready| {
-            let engine = &ready[0].engine;
-            let (attr, fh) = engine.create(1, b"file").unwrap();
-            for i in 0..FILE / 32 {
-                let bytes = [i as u8; 32 * B];
-                engine
-                    .write(attr.ino.0, fh, i * 32 * B as u64, &bytes)
-                    .unwrap();
-            }
-            engine.release(fh).unwrap();
-        })
-        .unwrap();
-    }
+    let _ = fs::remove_file(&path);
+    format(&path, gib << 18, &Format2::default()).unwrap();
+    mounted(&path, &[1], |ready| {
+        let engine = &ready[0].engine;
+        let (attr, fh) = engine.create(1, b"file").unwrap();
+        for i in 0..FILE / 32 {
+            let bytes = [i as u8; 32 * B];
+            let at = i * 32 * B as u64;
+            engine.write(attr.ino.0, fh, at, &bytes).unwrap();
+        }
+        engine.release(fh).unwrap();
+    })
+    .unwrap();
     path
 }
 
