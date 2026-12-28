@@ -84,8 +84,9 @@ jobs:
           }
           bad=0
           suite core.log "unittests src/lib.rs"
-          suite core.log tests/allocator_model.rs
-          suite core.log tests/format2/main.rs
+          for name in allocator allocator_model btree format2/main metadata metadata_model v0; do
+            suite core.log "tests/$name.rs"
+          done
           suite simulator.log tests/format2.rs
           suite simulator.log tests/format2_orphans.rs
           # FIX3 F8b.
