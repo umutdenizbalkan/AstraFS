@@ -2993,6 +2993,37 @@ fn coverage_is_selected_by_magic_and_level_only() {
     );
 }
 
+/// C2 and C3 of arbitrary bytes, and exactly which bytes each of them covers.
+#[test]
+fn both_coverages_match_the_reference_byte_by_byte() {
+    let mut block = [0u8; 4096];
+    let mut x = 0x1234_5678_9abc_def1u64;
+    for byte in &mut block {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        *byte = (x >> 32) as u8;
+    }
+    let sums = |b: &Block| [Coverage::C2, Coverage::C3].map(|c| envelope::checksum(b, c));
+    let before = sums(&block);
+    assert_eq!(before, [crc(&block[..4092]), masked(&block)]);
+    let mut masked_bytes = 0;
+    for at in 0..4096 {
+        block[at] ^= 0x10;
+        let after = sums(&block);
+        let field = (0..15).any(|i| (316 + 256 * i..320 + 256 * i).contains(&at));
+        masked_bytes += usize::from(field);
+        assert_eq!(after[0] != before[0], at < 4092, "C2 {at}");
+        assert_eq!(after[1] != before[1], at < 4092 && !field, "C3 {at}");
+        // The references need most of the time, so only around the fields.
+        if at % 256 > 57 && at % 256 < 67 || at > 4088 {
+            assert_eq!(after, [crc(&block[..4092]), masked(&block)], "{at}");
+        }
+        block[at] ^= 0x10;
+    }
+    assert_eq!(masked_bytes, 60);
+}
+
 /// Every encoder refusal leaves the whole output zero, including refusals
 /// found after the envelope and earlier payloads were written. The fuzz
 /// target `format2_extent_leaf` found the late slotted refusal.

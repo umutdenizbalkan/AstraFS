@@ -36,6 +36,56 @@ fn bit(block: &Block, i: u64) -> bool {
     byte >> (i % 8) & 1 == 1
 }
 
+/// Whole 64-bit words of a body. A last one of 32 bits remains.
+const WORDS: usize = BODY / 8;
+
+/// The bits of a body in words, low bit first. The last word has its upper half set,
+/// so a bit that does not exist counts as allocated.
+fn words(block: &Block) -> impl Iterator<Item = u64> + '_ {
+    const { assert!(BODY == 8 * WORDS + 4) };
+    let (whole, rest) = block[ENVELOPE..CHECKSUM].as_chunks::<8>();
+    let rest = rest
+        .iter()
+        .rev()
+        .fold(u64::MAX, |w, b| w << 8 | u64::from(*b));
+    let whole = whole.iter().map(|w| u64::from_le_bytes(*w));
+    whole.chain([rest])
+}
+
+/// The first clear bit in `from..to`, a range inside the body.
+fn first_clear(block: &Block, from: u64, to: u64) -> Option<u64> {
+    if from >= to {
+        return None;
+    }
+    let first = from / 64;
+    let count = to.div_ceil(64) - first;
+    for (at, word) in (first..).zip(words(block).skip(first as usize).take(count as usize)) {
+        // The bits before the range count as set.
+        let before = from.saturating_sub(at * 64);
+        let clear = !word & (u64::MAX << before);
+        if clear != 0 {
+            let i = at * 64 + u64::from(clear.trailing_zeros());
+            return (i < to).then_some(i);
+        }
+    }
+    None
+}
+
+/// Whether `bits` has a run of `n` set bits, `n` from 1 to 64.
+const fn has_run(mut bits: u64, n: u32) -> bool {
+    let mut length = 1;
+    while length < n {
+        let step = if length < n - length {
+            length
+        } else {
+            n - length
+        };
+        bits &= bits >> step;
+        length += step;
+    }
+    bits != 0
+}
+
 /// Set or clear `count` bits from `first` on in a bitmap page. The caller
 /// seals the page again.
 pub(crate) fn assign(page: &mut Block, first: u64, count: u64, set: bool) {
@@ -143,20 +193,23 @@ impl<'a> Bitmap<'a> {
         let first = index * BITS_PER_BITMAP_BLOCK;
         let fixed = group.data_start() - group.start();
         let size = group.size();
-        for i in 0..BITS_PER_BITMAP_BLOCK {
-            let block_index = first + i;
-            if (block_index < fixed || block_index >= size) && !bit(block, i) {
-                return Err(Error::new(
-                    BM,
-                    Field::Bits,
-                    Problem::Expected {
-                        expected: 1,
-                        actual: 0,
-                    },
-                )
-                .item(i as usize)
-                .at(envelope.address));
-            }
+        // The parts of this block before the end of the fixed region and past the end of
+        // the group. Most blocks have neither.
+        let fixed = fixed.saturating_sub(first).min(BITS_PER_BITMAP_BLOCK);
+        let end = size.saturating_sub(first).min(BITS_PER_BITMAP_BLOCK);
+        let clear = first_clear(block, 0, fixed)
+            .or_else(|| first_clear(block, end.max(fixed), BITS_PER_BITMAP_BLOCK));
+        if let Some(i) = clear {
+            return Err(Error::new(
+                BM,
+                Field::Bits,
+                Problem::Expected {
+                    expected: 1,
+                    actual: 0,
+                },
+            )
+            .item(i as usize)
+            .at(envelope.address));
         }
         Ok(Self {
             block,
@@ -182,16 +235,32 @@ impl<'a> Bitmap<'a> {
 
     /// Recompute the summary entry of this bitmap block.
     pub fn summary(&self) -> SummaryEntry {
-        let (mut free, mut run, mut longest) = (0u16, 0u16, 0u16);
-        for i in 0..BITS_PER_BITMAP_BLOCK {
-            if bit(self.block, i) {
-                run = 0;
-            } else {
-                free += 1;
-                run += 1;
+        let (mut free, mut run, mut longest) = (0, 0, 0);
+        for word in words(self.block) {
+            let clear = !word;
+            // Most words are uniform.
+            if clear == 0 {
                 longest = longest.max(run);
+                run = 0;
+                continue;
+            }
+            if clear == u64::MAX {
+                free += 64;
+                run += 64;
+                continue;
+            }
+            // The run that comes from the word before ends here.
+            longest = longest.max(run + clear.trailing_ones());
+            run = clear.leading_ones();
+            let count = clear.count_ones();
+            free += count;
+            // Runs inside the word. Few words have one longer than all before.
+            while count > longest && has_run(clear, longest + 1) {
+                longest += 1;
             }
         }
+        // The last word ends with set bits, so no run is left. At most 32,224 of each.
+        let (free, longest) = (free as u16, longest as u16);
         SummaryEntry { free, longest }
     }
 }
@@ -419,3 +488,6 @@ impl<'a> Summary<'a> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

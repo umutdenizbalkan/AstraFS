@@ -424,3 +424,83 @@ fn a_failed_read_keeps_the_progress() {
     })
     .unwrap();
 }
+
+/// A count of the free space can go in smaller portions than the other work of the
+/// ledger (P1 of AFS-METAPERF1). The limit stays set, so the caller puts the usual one
+/// back. A search and a promise between two portions then do exactly their usual share.
+#[test]
+fn small_portions_of_a_count_leave_other_limits_alone() {
+    let (image, ctx) = comb(Integrity::Off, &[], &[]);
+    let request = data(at(&ctx, HOME, 500), 16, 16);
+    let all: u64 = {
+        let mut sim = Simulator::reopen(image.clone());
+        session(&mut sim, &ctx, |sim, writer, ledger| {
+            ledger.free_blocks(sim, writer).unwrap()
+        })
+        .unwrap()
+        .1
+    };
+    for (usual, limit) in [(2, 1), (3, 1), (3, 2)] {
+        let portion = |sim: &mut Simulator, writer: &Writer<'_>, ledger: &mut Allocator<'_>| {
+            ledger.set_budget(limit);
+            let from = ledger.stats.count_reads;
+            let answer = ledger.free_blocks(sim, writer);
+            ledger.set_budget(usual);
+            let reads = ledger.stats.count_reads - from;
+            match answer {
+                Ok(free) => assert!(free == all && reads <= limit),
+                Err(PlanError::Budget { .. }) => assert_eq!(reads, limit),
+                Err(error) => panic!("{error:?}"),
+            }
+        };
+        let mut sim = Simulator::reopen(image.clone());
+        session(&mut sim, &ctx, |sim, writer, ledger| {
+            let mut sheets = Sheets::new(4, 0);
+            let mut plan = plan(sim, writer, ledger, &mut sheets);
+            let mut calls = 0;
+            loop {
+                portion(sim, writer, ledger);
+                let before = ledger.stats;
+                let answer = step(sim, writer, ledger, &mut plan, &request, usual);
+                calls += 1;
+                if answer == Err(PlanError::Fragmented { longest: 1 }) {
+                    break;
+                }
+                assert!(
+                    matches!(answer, Err(PlanError::Budget { .. })),
+                    "{answer:?}"
+                );
+                let now = ledger.stats;
+                let work = now.searched - before.searched + now.summary_reads;
+                assert_eq!(work - before.summary_reads, usual);
+            }
+            assert_eq!(calls, M.div_ceil(usual));
+            ledger.abort(plan);
+        })
+        .unwrap();
+        let mut sim = Simulator::reopen(image.clone());
+        session(&mut sim, &ctx, |sim, writer, ledger| {
+            portion(sim, writer, ledger);
+            let mut sheets = Sheets::new(4, 0);
+            // More than there is, so the promise has to count everything.
+            let need = Need::images(4).with(Purpose::Ordinary, all as u32 + 1);
+            let mut left = M - limit;
+            loop {
+                let from = ledger.stats.count_reads;
+                let answer = ledger.begin(sim, writer, sheets.storage(), &need).err();
+                let reads = ledger.stats.count_reads - from;
+                assert_eq!(reads, left.min(usual));
+                left -= reads;
+                match answer {
+                    Some(PlanError::Budget { .. }) => {}
+                    Some(PlanError::NoSpace { free, .. }) => {
+                        assert_eq!((free, left), (all, 0));
+                        break;
+                    }
+                    other => panic!("{:?}", other.is_some()),
+                }
+            }
+        })
+        .unwrap();
+    }
+}

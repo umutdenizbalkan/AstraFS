@@ -743,7 +743,7 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   - [x] D1: [what `statfs` answers](format2-fix3.md#d1-statfs-after-a-group-has-stopped) after a group has stopped. Tests in the
     [core](../platform/simulator/tests/format2_orphans/stopped.rs) and [mounted](../platform/linux/src/format2/tests/stopped.rs).
 - [x] Decide whether the first `statfs` of a mount may take 0.7 s for each TiB. The owner
-  [accepts it provisionally](format2-fix3.md#decision-and-follow-up) for the experimental format. AFS-METAPERF1 measures it further.
+  [accepts it provisionally](format2-fix3.md#decision-and-follow-up) for the experimental format. [AFS-METAPERF1](metaperf1.md#p1-the-first-question-for-the-space) measured it further.
 - [ ] Correct `open64()` in the test-only [shim of fstests](../platform/linux/fstests/mount-source.c) before the next
   fstests qualification. It reads a mode argument that callers without `O_CREAT` do not pass.
 - [ ] Quote paths in the advice of the mount to run `fusermount3 -u` ([place](../platform/linux/src/format2/place.rs)). With a
@@ -1004,11 +1004,12 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   the [FORMAT1 integrity design](format1.md#file-data-integrity). Implement
   XXH64 data digests in safe Rust, usable without `std`, with bounded
   buffers, and review any dependency. Measure them against the guardrails.
-  Separately, add a faster CRC32C for metadata in safe Rust with no new
-  dependency, such as slicing-by-8, and measure it. Add
+  The faster CRC32C for metadata is a separate item below. Add
   `mkfs --no-integrity`. Time both commit orders and
   [choose the default](format1.md#choosing-the-commit-order). One-flush
   commits stay experimental until then.
+  - [x] A faster CRC32C for metadata in safe Rust with no new dependency, measured against the bytewise table:
+    [AFS-METAPERF1](metaperf1.md#crc32c). It finds no damage that the old one did not, and closes nothing else here.
 - [ ] **AFS-SOAK1** — Exercise long mixed workloads, near-full volumes,
   reclaim and interrupted recovery against an independent model. Measure what
   [sparse right edges](format2-mappings.md#sparse-right-edge) after truncates cost in
@@ -1120,12 +1121,23 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   folios, atomic write units, flush/FUA support and zoned constraints only
   on compatible stacks. Maintain a tested fallback or reject unsupported media.
 
-- [ ] **AFS-METAPERF1** — Faster metadata of format 2. Not started.
-  - [ ] P1: the first count of the free space ([costs so far](format2-fix3.md#what-it-costs)). Releasing the lock
-    between two portions still occupies a request worker. Measure one worker with one cold `statfs`, and
-    four workers with four cold calls, each beside queued reads and durable writes. Compare portions of 16, 32,
-    64 and 1,024 bitmap blocks and evaluate cooperative scheduling. Report the wait for a worker apart from the
-    time under the lock. Keep the exact count and its [conditions](format2-fix3.md#decision-and-follow-up).
+- [x] **AFS-METAPERF1** — [Less processor time for metadata](metaperf1.md) of format 2, and a study of the first `statfs`. The disk
+  format, the journal order, durability and all limits are the same.
+  - [x] [CRC32C](metaperf1.md#crc32c) with 16 bytes for each step, in safe Rust, against a bitwise reference and the old loop.
+    [Unit tests](../core/src/checksum.rs) and [C2 and C3](../core/tests/format2/blocks.rs).
+  - [x] [Bitmap check and summary](metaperf1.md#bitmap-blocks) by words, against a model that goes bit by bit. [Tests](../core/src/format2/free/tests.rs).
+  - [x] P1: [the first count of the free space](metaperf1.md#p1-the-first-question-for-the-space), with one and four workers, four
+    sizes of a portion and three schedules, beside reads and durable writes. The exact count and its
+    [conditions](format2-fix3.md#decision-and-follow-up) are kept, with [tests of changes on both sides of the
+    count](../platform/simulator/tests/format2_orphans/space.rs). The schedule of a mount did not change.
+  - [x] Review of P1: the study works only in [directories of its own](metaperf1.md#p1-the-first-question-for-the-space), and every answer of
+    each schedule is [compared with the bitmap](../platform/linux/src/format2/engine/study.rs).
+- [ ] Return the worker between two portions of a count, before groups of many TiB are qualified. METAPERF1 [compared](metaperf1.md#recommendation)
+  portions of 64 and 1,024 blocks in an experiment, and neither is decided. The reply then waits outside
+  of a worker, so this needs its own review of unmount, shutdown and [reply lifetimes](harden4.md).
+- [ ] Keep a decoded bitmap block between two releases of one plan. METAPERF1 [measured what is left](metaperf1.md#reclamation). It changes how long a
+  validation counts, so it needs its own review.
+- [ ] Run the [paired trials](metaperf1.md#end-to-end) of METAPERF1 on the machines for which the [limits](format1.md#timed-limits) are registered.
 
 ## Portability
 

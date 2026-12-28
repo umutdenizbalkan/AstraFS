@@ -2261,6 +2261,10 @@ usable without `std`, with bounded buffers. A new dependency needs the
 review that the [agent rules](AI_AGENT_RULES.md#rust-and-platform-boundaries) require. The crate-level unsafe ban
 stays in force.
 
+**The first benchmark is done.** [AFS-METAPERF1](metaperf1.md#crc32c) replaced the bytewise loop by a safe one with 16 bytes
+for each step, in the shared primitive. Block coverage, masks and stored values are the same. The second, XXH64, is open and stays
+in INTEGRITY1.
+
 ### Space accounting
 
 Digests count as metadata and are charged to the file's `blocks`. Two
@@ -3955,9 +3959,8 @@ stable pages and verification before up-to-date folios
   and no precedent for verified buffered reads through iomap was confirmed
   ([data checksums in the kernel](#data-checksums-in-the-kernel)). KCORE1
   must settle both.
-- **Digest and CRC speed.** XXH64 has no measured cost on these paths.
-  The core's CRC is bytewise and unsafe-free, and INTEGRITY1 must add a
-  faster safe implementation for metadata ([O2](#o2-integrity-default)). If
+- **Digest speed.** XXH64 has no measured cost on these paths. The faster
+  safe CRC32C for metadata exists since [METAPERF1](metaperf1.md#crc32c). If
   the data digest misses the guardrails, integrity stays off by default.
 - **Pinned memory.** Deferred install keeps up to `R` blocks per group in
   memory unless checkpoints run early.

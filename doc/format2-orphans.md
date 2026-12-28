@@ -447,6 +447,9 @@ A part makes at most a few, so it does not show here. To keep the decoded page
 between two releases would be the first thing to try. That is performance work and
 not in this stage.
 
+[AFS-METAPERF1](metaperf1.md#reclamation) made both functions faster and kept every decode. It has the new times and
+what is left for a reuse of the page.
+
 ## Limits
 
 - Simulator and portable core only. No mount, no thread, no system call.

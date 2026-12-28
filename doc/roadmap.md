@@ -104,7 +104,7 @@ gate in POWER1.
 
 | Order | Milestone | Evidence to collect |
 | ---: | --- | --- |
-| 6 | AFS-INTEGRITY1 | Implement the [FORMAT1 integrity design](format1.md#file-data-integrity). Test persistent checksums bound to file, range and version, atomic data and checksum updates, corruption detection, read errors and offline scrubbing. Implement the XXH64 data digests that [A1](format1.md#a1-review-follow-up) specifies in safe Rust, usable without `std`, after a dependency review, and measure them. Separately, add a faster CRC32C for metadata in safe Rust with no new dependency and measure it. Add `mkfs --no-integrity`. Measure CPU and write amplification, and time both commit orders to [choose the default](format1.md#choosing-the-commit-order). Specify the separate threat model for authentication. |
+| 6 | AFS-INTEGRITY1 | Implement the [FORMAT1 integrity design](format1.md#file-data-integrity). Test persistent checksums bound to file, range and version, atomic data and checksum updates, corruption detection, read errors and offline scrubbing. Implement the XXH64 data digests that [A1](format1.md#a1-review-follow-up) specifies in safe Rust, usable without `std`, after a dependency review, and measure them. The faster CRC32C for metadata came with [METAPERF1](metaperf1.md#crc32c). Add `mkfs --no-integrity`. Measure CPU and write amplification, and time both commit orders to [choose the default](format1.md#choosing-the-commit-order). Specify the separate threat model for authentication. |
 | 7 | AFS-META1 | Accept the [FORMAT1 layout](format1.md) with its recorded [decisions](format1.md#decisions), and freeze it under the [freeze conditions](format1.md#implementation-plan): codecs, golden vectors and golden images confirm it. The Q6 mechanism and the tail-fallback policy are [decided and tested](q6-q7-outcome.md). It specifies versioned dynamic metadata, durable roots, block ownership, space reservations, bounded traversal, integrity records, compatibility, refusal, crash states and migration from existing layouts. |
 | 8 | AFS-META2 | Implement [FORMAT1 stages 1–3](format1.md#implementation-plan): growth beyond the fixed catalog within a group. Test exhaustion, interrupted root publication, recovery, delayed reclamation, stale page reuse and independent offline ownership checks. Verify old formats against the META1 contract. |
 
@@ -146,10 +146,12 @@ untrusted media safely."
 
 ### Where the code stands
 
-These points were checked against the code on `main` after LINUX2.
+These points were checked against the code on `main` after LINUX2. The CRC32C has
+changed since.
 
 - The [portable core](../core/src/lib.rs) is `no_std` and forbids unsafe
-  code. It uses 4 KiB blocks and a bytewise CRC32C.
+  code. It uses 4 KiB blocks and a CRC32C from tables, with [16 bytes for each
+  step](metaperf1.md#crc32c).
 - Images use header version 0, or version 1 for up to 64 groups. Catalogs
   are compact 1, paged 2, incremental 3 or grouped 4, each with its own
   journal record version. A transaction carries at most 251 block images.
