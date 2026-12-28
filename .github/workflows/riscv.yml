@@ -64,6 +64,9 @@ jobs:
         run: |
           set -o pipefail
           time cargo test --locked --release -p astrafs-simulator --test format2 --test format2_orphans 2>&1 | tee simulator.log
+      - name: Unpack the format 2 golden images without the Rust code
+        if: ${{ !cancelled() }}
+        run: python3 -I tools/format2_golden.py
       - name: Require the results that this job is for
         if: ${{ !cancelled() }}
         run: |
