@@ -2,11 +2,16 @@
 // Copyright 2026 Umut Deniz Balkan
 
 //! P1 of AFS-METAPERF1: what other requests wait for while the first question for the
-//! space counts the bitmap. An experiment, whose results are in `doc/metaperf1.md`. It
-//! runs only by hand and with `METAPERF1` set, because it measures times:
+//! space counts the bitmap. An experiment, whose results are in `doc/metaperf1.md`. What
+//! measures times runs only by hand and with `METAPERF1` set:
 //!
 //! `METAPERF1=DIR cargo test --release -p astrafs-linux --lib study:: -- --ignored \
 //! --nocapture --test-threads=1`
+//!
+//! DIR has to exist, and may hold other files. Each test works in a new directory
+//! `metaperf1-PROCESS-NUMBER` in it, with its own image and mountpoint, and removes only
+//! those. The directory stays, and the test says so, if a mount in it may still be live
+//! or if it holds anything else. A killed test leaves it too.
 //!
 //! The engine is the one of a mount. The queue and the workers are copies of those in
 //! `server.rs`, which can also schedule a count in other ways. Nothing here is used by a
@@ -32,9 +37,13 @@ use std::{
     collections::VecDeque,
     env,
     fs::{self, File, OpenOptions},
-    os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt},
+    io,
+    os::unix::{
+        ffi::OsStringExt,
+        fs::{FileExt, MetadataExt, OpenOptionsExt},
+    },
     path::{Path, PathBuf},
-    process::Command,
+    process::{self, Command},
     sync::{
         Barrier, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -43,10 +52,13 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use tempfile::tempdir;
 
 const B: usize = 4096;
 /// Blocks of the file that the clients read and write.
 const FILE: u64 = 1024;
+/// What the clients do.
+const LOAD: &[&str] = &["read", "write", "new file"];
 /// Load before the first question, and the whole length of a run without one.
 const LEAD: Duration = Duration::from_millis(60);
 const ALONE: Duration = Duration::from_millis(400);
@@ -95,6 +107,10 @@ struct Run {
     counted: bool,
     /// Whether the host has forgotten the pages of the image.
     cold: bool,
+    /// One client for each.
+    load: &'static [&'static str],
+    /// Whether no portion begins before all questions are asked. Not for times.
+    held: bool,
 }
 
 type Work = Box<dyn FnOnce(&Engine<'_>, &mut Reader) + Send>;
@@ -373,6 +389,8 @@ struct Outcome {
     early: usize,
     overlap: bool,
     reads: u64,
+    /// Each question with the times when it was asked and answered.
+    replies: Vec<(Instant, Reply, Instant)>,
 }
 
 fn forget(image: &Path) {
@@ -421,8 +439,9 @@ fn one(engine: &Engine<'_>, run: Run) -> Outcome {
                 }
             }
         });
-        let clients: Vec<_> = ["read", "write", "new file"]
-            .into_iter()
+        let clients: Vec<_> = run
+            .load
+            .iter()
             .map(|kind| {
                 let samples = Vec::new();
                 let client_of = Client {
@@ -437,10 +456,12 @@ fn one(engine: &Engine<'_>, run: Run) -> Outcome {
         thread::sleep(LEAD);
         let begin = Instant::now();
         let together = Barrier::new(run.callers);
+        let all_asked = Barrier::new(run.callers + 1);
         let replies: Vec<_> = thread::scope(|scope| {
+            let lock = run.held.then(|| engine.alone().unwrap());
             let callers: Vec<_> = (0..run.callers)
                 .map(|_| {
-                    let (send, together) = (send.clone(), &together);
+                    let (send, together, all_asked) = (send.clone(), &together, &all_asked);
                     scope.spawn(move || {
                         let (reply, answer) = channel();
                         together.wait();
@@ -451,12 +472,19 @@ fn one(engine: &Engine<'_>, run: Run) -> Outcome {
                             reply,
                         };
                         send.send(Job::Space(question)).unwrap();
+                        if run.held {
+                            all_asked.wait();
+                        }
                         let reply: Reply = answer.recv().unwrap();
                         assert!(*reply.free.as_ref().unwrap() > 0);
                         (asked, reply, Instant::now())
                     })
                 })
                 .collect();
+            if let Some(lock) = lock {
+                all_asked.wait();
+                drop(lock);
+            }
             callers.into_iter().map(|c| c.join().unwrap()).collect()
         });
         if run.callers == 0 {
@@ -482,6 +510,7 @@ fn one(engine: &Engine<'_>, run: Run) -> Outcome {
             early: replies.iter().filter(|r| r.1.early).count(),
             overlap: last_start < first,
             reads: 0,
+            replies,
         }
     });
     outcome.portions = shared.portions.into_inner().unwrap();
@@ -506,24 +535,92 @@ fn spread(mut all: Vec<Duration>) -> String {
     format!("{},{tail},{}", ms(all[n / 2]), ms(all[n - 1]))
 }
 
-/// A new sparse image with one file. An older one may come from a run that was stopped.
-fn image_of(dir: &Path, gib: u64) -> PathBuf {
-    let path = dir.join(format!("{gib}g.img"));
-    let _ = fs::remove_file(&path);
-    format(&path, gib << 18, &Format2::default()).unwrap();
-    mounted(&path, &[1], |ready| {
-        let engine = &ready[0].engine;
-        let (attr, fh) = engine.create(1, b"file").unwrap();
-        for i in 0..FILE / 32 {
-            let bytes = [i as u8; 32 * B];
-            let at = i * 32 * B as u64;
-            engine.write(attr.ino.0, fh, at, &bytes).unwrap();
-        }
-        engine.release(fh).unwrap();
-    })
-    .unwrap();
-    path
+/// The files of one test, in a directory of their own.
+struct Scratch {
+    dir: PathBuf,
+    /// Only what this test has created.
+    image: Option<PathBuf>,
+    root: Option<PathBuf>,
+    /// Whether something may be mounted at `root`.
+    live: bool,
 }
+
+impl Scratch {
+    /// Never takes a directory that is there already.
+    fn new(parent: &Path) -> io::Result<Self> {
+        let parent = parent.canonicalize()?;
+        let mut number = 0;
+        loop {
+            let dir = parent.join(format!("metaperf1-{}-{number}", process::id()));
+            match fs::create_dir(&dir) {
+                Ok(()) => {
+                    return Ok(Self {
+                        dir,
+                        image: None,
+                        root: None,
+                        live: false,
+                    });
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => number += 1,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// A new sparse image with one file.
+    fn image(&mut self, blocks: u64) -> io::Result<PathBuf> {
+        let path = self.dir.join("image");
+        format(&path, blocks, &Format2::default())?;
+        self.image = Some(path.clone());
+        mounted(&path, &[1], |ready| {
+            let engine = &ready[0].engine;
+            let (attr, fh) = engine.create(1, b"file").unwrap();
+            for i in 0..FILE / 32 {
+                let bytes = [i as u8; 32 * B];
+                let at = i * 32 * B as u64;
+                engine.write(attr.ino.0, fh, at, &bytes).unwrap();
+            }
+            engine.release(fh).unwrap();
+        })?;
+        Ok(path)
+    }
+
+    fn root(&mut self) -> io::Result<PathBuf> {
+        let path = self.dir.join("root");
+        fs::create_dir(&path)?;
+        self.root = Some(path.clone());
+        Ok(path)
+    }
+
+    /// Only by name and only empty directories, so nothing else can go.
+    fn remove(&self) -> io::Result<()> {
+        if self.live {
+            return Err(io::Error::other("a mount in it may still be live"));
+        }
+        self.root.as_ref().map_or(Ok(()), fs::remove_dir)?;
+        self.image.as_ref().map_or(Ok(()), fs::remove_file)?;
+        fs::remove_dir(&self.dir)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if let Err(error) = self.remove() {
+            eprintln!("METAPERF1 leaves {}: {error}", self.dir.display());
+        }
+    }
+}
+
+const BASE: Run = Run {
+    policy: Policy::Keep,
+    portion: SEARCH_BUDGET,
+    workers: 4,
+    callers: 4,
+    counted: false,
+    cold: false,
+    load: LOAD,
+    held: false,
+};
 
 fn settings() -> Option<(PathBuf, u64, usize)> {
     let Some(dir) = env::var_os("METAPERF1") else {
@@ -543,15 +640,10 @@ fn first_question() {
         return;
     };
     let _alone = one_mount_at_a_time();
-    let image = image_of(&dir, gib);
-    let base = Run {
-        policy: Policy::Keep,
-        portion: SEARCH_BUDGET,
-        workers: 4,
-        callers: 4,
-        counted: false,
-        cold: false,
-    };
+    let mut work = Scratch::new(&dir).unwrap();
+    let image = work.image(gib << 18).unwrap();
+    // Apart from the times, and before the clients change the image.
+    check_replies(&image, &[64, SEARCH_BUDGET]);
     let mut runs = Vec::new();
     for (workers, callers) in [(1, 1), (4, 1), (4, 4)] {
         for policy in [Policy::Keep, Policy::Return, Policy::Own] {
@@ -561,7 +653,7 @@ fn first_question() {
                     portion,
                     workers,
                     callers,
-                    ..base
+                    ..BASE
                 });
             }
         }
@@ -571,7 +663,7 @@ fn first_question() {
                 workers,
                 callers,
                 cold: true,
-                ..base
+                ..BASE
             });
         }
         // Without a question, and with a count that is there already.
@@ -580,7 +672,7 @@ fn first_question() {
                 workers,
                 callers,
                 counted,
-                ..base
+                ..BASE
             });
         }
     }
@@ -694,6 +786,184 @@ fn exact(image: &Path, run: Run) -> u64 {
     .unwrap()
 }
 
+/// The bitmap homes of the group as the image has them, after a recovery.
+fn homes(image: &Path) -> Vec<u8> {
+    let (start, blocks) = mounted(image, &[1], |ready| {
+        let group = ready[0].engine.shared().unwrap().context.group;
+        (group.bitmap_start(), group.bitmap_blocks())
+    })
+    .unwrap();
+    let mut homes = vec![0; blocks as usize * B];
+    let file = File::open(image).unwrap();
+    file.read_exact_at(&mut homes, start * B as u64).unwrap();
+    homes
+}
+
+/// The clear bits of these homes, counted without the code of the core.
+fn clear(homes: &[u8]) -> u64 {
+    let pages = homes.chunks(B);
+    pages
+        .map(|page| {
+            assert!(page.starts_with(b"AFS2BMAP"));
+            let body = page[64..4092].iter();
+            body.map(|b| u64::from(b.count_zeros())).sum::<u64>()
+        })
+        .sum()
+}
+
+/// Every answer that a question gets, for each schedule, against the bitmap of an image
+/// that nobody changes. Not a measurement: no portion begins before all are asked.
+fn check_replies(image: &Path, portions: &[u64]) {
+    let bitmap = homes(image);
+    let right = clear(&bitmap);
+    let mut checked = 0;
+    for policy in [Policy::Keep, Policy::Return, Policy::Own] {
+        for &portion in portions {
+            for (workers, callers) in [(1, 1), (1, 4), (4, 4)] {
+                let run = Run {
+                    policy,
+                    portion,
+                    workers,
+                    callers,
+                    load: &["read"],
+                    held: true,
+                    ..BASE
+                };
+                let (outcome, blocks, ledger) = mounted(image, &[1], |ready| {
+                    let engine = &ready[0].engine;
+                    let outcome = one(engine, run);
+                    let ledger = engine.shared().unwrap();
+                    let free = ledger.ledger.known_free(&ledger.writer);
+                    (outcome, ledger.context.group.bitmap_blocks(), free)
+                })
+                .unwrap();
+                // The state after the answers. It says nothing about them.
+                assert_eq!(ledger, Some(right), "the ledger after {run:?}");
+                assert!(homes(image) == bitmap, "the image after {run:?}");
+                assert_eq!(outcome.reads, blocks, "{run:?}");
+                assert!(outcome.portions.len() as u64 >= blocks.div_ceil(portion));
+
+                let replies = outcome.replies;
+                assert_eq!(replies.len(), callers);
+                let last_asked = replies.iter().map(|r| r.0).max();
+                let first_answer = replies.iter().map(|r| r.2).min();
+                assert!(last_asked < first_answer, "{run:?}");
+                for (_, reply, _) in replies {
+                    assert_eq!(reply.free, Ok(right), "a reply of {run:?}");
+                    checked += 1;
+                }
+            }
+        }
+    }
+    println!("REPLIES,{},{right},{checked}", bitmap.len() / B);
+}
+
+/// Five bitmap blocks, and portions of one and two of them.
+#[test]
+fn every_reply_is_the_count_of_the_bitmap() {
+    let _alone = one_mount_at_a_time();
+    let dir = tempdir().unwrap();
+    let mut work = Scratch::new(dir.path()).unwrap();
+    let image = work.image(150_000).unwrap();
+    check_replies(&image, &[1, 2]);
+}
+
+/// All files below `dir` with their contents, and all directories and links.
+fn tree(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let kind = path.symlink_metadata().unwrap().file_type();
+        if kind.is_dir() {
+            found.extend(tree(&path));
+            found.push((path, Vec::new()));
+        } else if kind.is_symlink() {
+            let target = path.read_link().unwrap();
+            found.push((path, target.into_os_string().into_vec()));
+        } else {
+            let bytes = fs::read(&path).unwrap();
+            found.push((path, bytes));
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The names of older images and mountpoints, and those that this process would take
+/// first, are someone else's.
+#[test]
+fn files_of_others_stay_as_they_are() {
+    const BLOCKS: u64 = 8_192;
+    let _alone = one_mount_at_a_time();
+    let dir = tempdir().unwrap();
+    let parent = dir.path().canonicalize().unwrap();
+    let taken = |i: u32| parent.join(format!("metaperf1-{}-{i}", process::id()));
+    for name in ["root", "root/sub"] {
+        fs::create_dir(parent.join(name)).unwrap();
+    }
+    for name in [
+        "1024g.img",
+        "2g.img",
+        "0g.img",
+        "image",
+        "root/new0",
+        "root/sub/x",
+    ] {
+        fs::write(parent.join(name), format!("marker of {name}")).unwrap();
+    }
+    fs::create_dir(taken(0)).unwrap();
+    fs::write(taken(0).join("image"), "marker").unwrap();
+    std::os::unix::fs::symlink("nowhere", taken(1)).unwrap();
+    fs::write(taken(2), "marker").unwrap();
+    let before = tree(&parent);
+
+    // A geometry that is refused.
+    let mut refused = Scratch::new(&parent).unwrap();
+    assert_eq!(refused.dir, taken(3));
+    assert!(refused.image(0).is_err());
+    drop(refused);
+    assert_eq!(tree(&parent), before);
+
+    // Two tests at the same time share nothing, and the end of one leaves the other.
+    let (mut one, mut two) = (
+        Scratch::new(&parent).unwrap(),
+        Scratch::new(&parent).unwrap(),
+    );
+    let images = [&mut one, &mut two].map(|work| {
+        let root = work.root().unwrap();
+        assert!(root.starts_with(&work.dir) && root != parent.join("root"));
+        work.image(BLOCKS).unwrap()
+    });
+    let inode = |path: &PathBuf| path.metadata().unwrap().ino();
+    assert_ne!(one.dir, two.dir);
+    assert_ne!(inode(&images[0]), inode(&images[1]));
+    // An image that is there already is never replaced.
+    let kept = fs::read(&images[1]).unwrap();
+    assert!(two.image(BLOCKS).is_err());
+    mounted(&images[0], &[1], |ready| {
+        ready[0].engine.unlink(1, b"file", false).unwrap();
+    })
+    .unwrap();
+    drop(one);
+    assert!(fs::read(&images[1]).unwrap() == kept);
+    drop(two);
+    assert_eq!(tree(&parent), before);
+
+    // What may be live or is not from the test stays where it is, and so does the image.
+    for live in [true, false] {
+        let mut work = Scratch::new(&parent).unwrap();
+        let (image, root) = (work.image(BLOCKS).unwrap(), work.root().unwrap());
+        work.live = live;
+        if !live {
+            fs::write(root.join("other"), "marker").unwrap();
+        }
+        let all = tree(&work.dir);
+        let dir = work.dir.clone();
+        drop(work);
+        assert!(tree(&dir) == all && image.exists());
+    }
+}
+
 /// The limit of a portion ends with it. Every later call of the ledger counts as many
 /// bitmap blocks as in a mount.
 #[test]
@@ -702,7 +972,9 @@ fn the_limit_of_a_portion_stays_in_it() {
     let Some((dir, ..)) = settings() else {
         return;
     };
-    let image = image_of(&dir, 1024);
+    let _alone = one_mount_at_a_time();
+    let mut work = Scratch::new(&dir).unwrap();
+    let image = work.image(1024 << 18).unwrap();
     for limit in [16, 32, 64, 1024] {
         mounted(&image, &[1], |ready| {
             let engine = &ready[0].engine;
@@ -735,9 +1007,9 @@ fn first_question_of_a_mount() {
         return;
     };
     let _alone = one_mount_at_a_time();
-    let image = image_of(&dir, gib);
-    let root = dir.join("root");
-    fs::create_dir_all(&root).unwrap();
+    let mut work = Scratch::new(&dir).unwrap();
+    let image = work.image(gib << 18).unwrap();
+    let root = work.root().unwrap();
     println!("MOUNT,gib,threads,callers,counted,kind,n,p50,p95,max");
     for (threads, callers, counted) in [
         (1, 1, false),
@@ -750,6 +1022,7 @@ fn first_question_of_a_mount() {
         for _ in 0..trials {
             let before = root.metadata().unwrap().dev();
             let (path, at) = (image.clone(), root.clone());
+            work.live = true;
             let server = thread::spawn(move || {
                 let limits = MountLimits {
                     threads,
@@ -773,6 +1046,8 @@ fn first_question_of_a_mount() {
             let ended = Command::new("fusermount3").arg("-u").arg(&root).status();
             assert!(ended.unwrap().success());
             server.join().unwrap().unwrap();
+            assert_eq!(root.metadata().unwrap().dev(), before);
+            work.live = false;
         }
         for kind in ["statfs", "read", "write", "new file"] {
             let own = all.iter().filter(|s| s.0 == kind).map(|s| s.1);
