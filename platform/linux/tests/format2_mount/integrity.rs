@@ -10,6 +10,7 @@ use crate::{
     recorder::{Fault, Op, Recorder},
     report,
     reports::lines,
+    sessions::{free, until},
 };
 use nix::{errno::Errno, libc::O_DIRECT};
 use std::{
@@ -380,6 +381,7 @@ fn an_open_file_without_a_name_is_guarded() {
         let recorder = Recorder::start(&volume.image);
         let mounted = Mounted::start(&recorder.image(), &volume.root, &QUIET);
         let file = open(&volume.root.join("tree"), true);
+        let before = free(&volume.root);
         fs::remove_file(volume.root.join("tree")).unwrap();
         assert_eq!(file.metadata().unwrap().nlink(), 0);
         let at = 9 * B as u64;
@@ -400,8 +402,12 @@ fn an_open_file_without_a_name_is_guarded() {
             .count();
         assert_eq!(digest, usize::from(digests), "{:?}", checked.findings);
         assert_eq!(checked.groups[0].orphans, 1);
-        // The next mount removes the file. That needs no contents.
+        // The next mount removes the file in the background. That needs no contents.
         let mounted = Mounted::start(&recorder.image(), &volume.root, &[]);
+        let blocks = volume.files[1].0.len() as u64;
+        until("the blocks of the file", || {
+            free(&volume.root) >= before + blocks
+        });
         assert!(!volume.root.join("tree").exists());
         let said = mounted.finish();
         assert_eq!(lines(&said), [""; 0]);

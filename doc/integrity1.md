@@ -175,21 +175,214 @@ afterwards**, which the journal cannot tell apart. That is the [accepted window]
 | --no-integrity sets digests | `modes::each_mode_has_its_header` |
 | The last mode wins | `modes::contradictions_are_refused_before_the_image` |
 
+## Machine and method
+
+The virtual machine of [METAPERF1](metaperf1.md#machine-and-method): 4 shared processors (Intel Xeon, 2.1 GHz), 15 GiB of memory, Linux 6.18.44, rustc
+1.97.0, the release profile, image files on ext4 whose flushes are cheap. It is **neither the PERF1 guest nor PERF5 hardware**, so every
+time below is **exploratory** and decides no gate. Nothing else ran beside the timings, and the timed builds have no counters.
+
+| What | Command | Rows |
+| --- | --- | --- |
+| XXH64 | `cargo run --release -p astrafs-simulator --example metaperf digest`, three runs of 31 rounds | [digest](integrity1-digest.csv) |
+| Mounts | `MATCHED_CPU=1 MATCHED_SMALL=1 MATCHED_MORE=1 bash platform/linux/examples/matched/run.sh WORK 6`. Each path is once at each place, and every second trial runs backwards | [matched](integrity1-matched.csv), [mounts](integrity1-mounts.csv) |
+| Limits | `COST_ROUNDS=1000 cargo test --release -p astrafs-simulator --test format2_crash costs:: -- --nocapture` | Below |
+| Traffic | `cargo test --release -p astrafs-linux --test format2_mount -- --ignored integrity::traffic --nocapture` | Below |
+| Replay | `INTEGRITY1_RINGS=DIR cargo test --release -p astrafs-simulator --test format2_files replay:: -- --nocapture` makes the images. Each was copied, dropped from the page cache and mounted, 6 times in rotating order | [replay](integrity1-replay.csv) |
+
 ## XXH64
 
-Pending.
+The core's own path: the 64 bytes of the binding, then the 4,096 of the block. Median of the three medians, with their range:
+
+| Case | Time |
+| --- | ---: |
+| One bound block | 0.39 µs (0.39–0.43), about 10 bytes in a nanosecond |
+| The same block after other data has replaced the first level of the cache | 0.45 µs (0.39–0.49), less the time to replace it |
+| 32 bound blocks, for each | 0.44 µs (0.40–0.46) |
+| CRC32C of one metadata block, for comparison | 1.16 µs (1.13–1.33) |
+
+The two do not stand for each other: the CRC32C guards metadata, in all modes alike. A digest is about 0.5% of the 84 µs of
+processor time of a first 4 KiB read, and 0.1% of the 400 µs of an overwrite with a sync. So the XXH64 of META2a stays, with no
+faster variant and no dependency.
 
 ## Mounts
 
-Pending.
+Six trials, medians. *Off* and *digests* commit with two flushes. *In the inode* is a file of one block. *In a tree* is one of 64
+blocks that begins with an extent for each. Version 3 cannot hold the fragmented and the small files.
+
+| Operations a second | Version 3 | Off | Digests | `DATA_CHECK` | ext4 | XFS |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| First random 4 KiB read | 6,215 | 6,729 | 5,747 | 5,913 | 12,598 | 14,454 |
+| 4 KiB overwrite, `fsync` | 1,447 | 1,181 | 1,322 | 1,328 | 5,128 | 7,715 |
+| 4 KiB overwrite, `fdatasync` | 1,321 | 1,215 | 1,284 | 1,329 | 6,341 | 7,263 |
+| 4 KiB, mapping in the inode, `fsync` | 1,599 | 1,197 | 1,279 | 1,509 | 6,270 | 8,022 |
+| 4 KiB, mapping in the inode, `fdatasync` | 1,475 | 1,133 | 1,314 | 1,451 | 7,041 | 6,899 |
+| 4 KiB, mapping in a tree, `fsync` | 1,544 | 1,256 | 1,389 | 1,347 | 5,668 | 6,944 |
+| 4 KiB, mapping in a tree, `fdatasync` | 1,487 | 1,298 | 1,230 | 1,424 | 6,673 | 7,286 |
+| 128 KiB overwrite, `fsync` | 662 | 537 | 549 | 538 | 1,602 | 2,104 |
+| 128 KiB overwrite, `fdatasync` | 721 | 710 | 737 | 729 | 2,070 | 2,020 |
+| 128 KiB, long extents, `fsync` | 713 | 716 | 728 | 764 | 2,095 | 3,154 |
+| 128 KiB, long extents, `fdatasync` | 664 | 798 | 786 | 795 | 3,120 | 3,242 |
+| 128 KiB, fragmented, `fsync` |  | 382 | 377 | 304 | 1,718 | 2,422 |
+| 128 KiB, fragmented, `fdatasync` |  | 353 | 380 | 277 | 2,262 | 2,407 |
+| Rename, directory `fsync` | 970 | 891 | 996 | 855 | 1,439 | 6,349 |
+| Unlink of a 4 KiB file |  | 651 | 687 | 642 | 1,345 | 4,481 |
+| Truncate of 4 MiB, fragmented |  | 184 | 181 | 175 | 584 | 1,294 |
+| Truncate of 4 MiB, long extents |  | 564 | 559 | 544 | 785 | 1,555 |
+
+**What each choice costs.** Median of the ratios inside the trials, and in how many of six it is above 1. A ratio of processor time below 1 is less work:
+
+| Workload | Digests / off, op/s | Processor time | `DATA_CHECK` / digests, op/s | Processor time |
+| --- | ---: | ---: | ---: | ---: |
+| First random 4 KiB read | 0.74, 2/6 | 1.19, 4/6 | 0.97, 2/6 | 1.08, 4/6 |
+| 4 KiB overwrite, `fsync` | 1.10, 4/6 | 0.91, 0/6 | 1.00, 3/6 | 1.12, 4/6 |
+| 4 KiB overwrite, `fdatasync` | 0.99, 3/6 | 0.97, 3/6 | 1.05, 5/6 | 1.03, 4/6 |
+| 4 KiB, mapping in the inode, `fsync` | 1.10, 4/6 | 0.95, 1/6 | 1.13, 6/6 | 0.95, 1/6 |
+| 4 KiB, mapping in the inode, `fdatasync` | 1.06, 5/6 | 0.92, 0/6 | 1.10, 5/6 | 0.96, 2/6 |
+| 4 KiB, mapping in a tree, `fsync` | 1.06, 5/6 | 0.92, 2/6 | 0.99, 3/6 | 1.10, 6/6 |
+| 4 KiB, mapping in a tree, `fdatasync` | 0.95, 3/6 | 1.03, 4/6 | 1.13, 4/6 | 1.01, 4/6 |
+| 128 KiB overwrite, `fsync` | 0.97, 2/6 | 0.96, 2/6 | 1.02, 3/6 | 1.11, 5/6 |
+| 128 KiB overwrite, `fdatasync` | 0.96, 2/6 | 1.03, 4/6 | 1.00, 3/6 | 1.06, 4/6 |
+| 128 KiB, long extents, `fsync` | 1.09, 4/6 | 0.99, 2/6 | 1.08, 4/6 | 0.97, 2/6 |
+| 128 KiB, long extents, `fdatasync` | 1.04, 3/6 | 0.97, 2/6 | 1.01, 4/6 | 1.03, 5/6 |
+| 128 KiB, fragmented, `fsync` | 1.02, 4/6 | 0.98, 2/6 | 0.75, 0/6 | 1.53, 6/6 |
+| 128 KiB, fragmented, `fdatasync` | 1.05, 5/6 | 0.93, 2/6 | 0.73, 0/6 | 1.58, 6/6 |
+| Rename, directory `fsync` | 1.08, 4/6 | 0.95, 2/6 | 0.87, 1/6 | 1.16, 5/6 |
+| Unlink of a 4 KiB file | 1.05, 5/6 | 0.96, 0/6 | 0.97, 1/6 | 1.04, 5/6 |
+| Truncate of 4 MiB, fragmented | 0.96, 1/6 | 1.06, 6/6 | 0.98, 3/6 | 1.08, 4/6 |
+| Truncate of 4 MiB, long extents | 1.00, 3/6 | 1.16, 5/6 | 0.93, 3/6 | 1.06, 4/6 |
+
+- **Digests, both with two flushes:** the 4 KiB overwrites are at 0.95 to 1.10, and their processor time at 0.91 to 1.03. Digests cannot make them faster, so
+  this is the noise of the machine, which hides their cost. The first read is at 0.74 with 2 of 6, and its processor time at 1.19. The
+  0.4 µs of the hash do not explain 11 µs, and these reads vary most in every run. The trials do not settle that row.
+- **One flush, both with digests:** 4 KiB overwrites are at 0.99 to 1.13. In the workloads that the rule names, `fsync` is at 1.00 and `fdatasync` at 1.05.
+- **`DATA_CHECK` loses for 128 KiB overwrites of fragmented files:** 0.75 and 0.73, slower in all 12 pairs, with 53 to 58% more processor time. Its
+  commits [hold more freed extents, and for longer](format1.md#data-check-commits). Whether that is the cause was not examined.
+
+**A first complete run was thrown away**, because a build ran beside its first 21 seconds. It is no evidence, but it shows how little six trials decide
+here: it had 1.26 and 1.12 for the two rows of the rule, six of six both times, and 0.87 and 0.84 for the fragmented files, again slower in all 12.
+
+Processor time of the server for one operation, then the median and the 99th percentile of the latency:
+
+| Workload | Off | Digests | `DATA_CHECK` |
+| --- | ---: | ---: | ---: |
+| First random 4 KiB read | 84 µs; 0.12 / 0.44 ms | 95 µs; 0.14 / 0.56 ms | 95 µs; 0.14 / 0.51 ms |
+| 4 KiB overwrite, `fsync` | 422 µs; 0.78 / 1.80 ms | 371 µs; 0.69 / 1.76 ms | 406 µs; 0.69 / 1.67 ms |
+| 4 KiB overwrite, `fdatasync` | 413 µs; 0.75 / 1.85 ms | 378 µs; 0.72 / 1.82 ms | 401 µs; 0.71 / 1.66 ms |
+| 4 KiB, mapping in the inode, `fsync` | 400 µs; 0.77 / 1.83 ms | 378 µs; 0.70 / 1.72 ms | 353 µs; 0.64 / 1.27 ms |
+| 4 KiB, mapping in the inode, `fdatasync` | 418 µs; 0.81 / 1.78 ms | 369 µs; 0.71 / 1.56 ms | 360 µs; 0.65 / 1.43 ms |
+| 4 KiB, mapping in a tree, `fsync` | 391 µs; 0.73 / 1.67 ms | 357 µs; 0.66 / 1.55 ms | 402 µs; 0.70 / 1.63 ms |
+| 4 KiB, mapping in a tree, `fdatasync` | 388 µs; 0.71 / 1.68 ms | 378 µs; 0.74 / 1.75 ms | 376 µs; 0.67 / 1.35 ms |
+| 128 KiB overwrite, `fsync` | 1,081 µs; 1.48 / 4.06 ms | 1,032 µs; 1.53 / 4.07 ms | 1,169 µs; 1.41 / 4.18 ms |
+| 128 KiB overwrite, `fdatasync` | 668 µs; 1.36 / 2.29 ms | 662 µs; 1.29 / 2.34 ms | 716 µs; 1.30 / 2.65 ms |
+| 128 KiB, long extents, `fsync` | 678 µs; 1.35 / 2.42 ms | 710 µs; 1.32 / 2.35 ms | 679 µs; 1.26 / 2.55 ms |
+| 128 KiB, long extents, `fdatasync` | 652 µs; 1.21 / 2.06 ms | 662 µs; 1.21 / 2.20 ms | 684 µs; 1.20 / 2.33 ms |
+| 128 KiB, fragmented, `fsync` | 1,730 µs; 2.56 / 4.09 ms | 1,747 µs; 2.64 / 4.41 ms | 2,487 µs; 3.14 / 6.00 ms |
+| 128 KiB, fragmented, `fdatasync` | 1,853 µs; 2.72 / 4.59 ms | 1,744 µs; 2.64 / 3.90 ms | 2,757 µs; 3.68 / 6.05 ms |
+| Rename, directory `fsync` | 694 µs; 1.07 / 2.14 ms | 607 µs; 0.93 / 2.30 ms | 712 µs; 1.11 / 2.49 ms |
+| Unlink of a 4 KiB file | 1,038 µs; 1.49 / 2.85 ms | 986 µs; 1.41 / 2.65 ms | 1,054 µs; 1.49 / 2.69 ms |
+| Truncate of 4 MiB, fragmented | 4,035 µs; 5.02 / 6.29 ms | 4,328 µs; 5.34 / 6.05 ms | 4,514 µs; 5.62 / 6.20 ms |
+| Truncate of 4 MiB, long extents | 758 µs; 1.64 / 2.14 ms | 861 µs; 1.63 / 2.17 ms | 882 µs; 1.74 / 2.08 ms |
+
+**The pairs for the commit order:**
+
+| `DATA_CHECK` / two flushes with digests | Trial 1 | Trial 2 | Trial 3 | Trial 4 | Trial 5 | Trial 6 | Median | Faster in |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 KiB overwrite, `fsync` | 1.17 | 1.03 | 0.92 | 0.86 | 0.96 | 1.09 | **1.00** | 3 of 6 |
+| 4 KiB overwrite, `fdatasync` | 1.20 | 1.05 | 1.05 | 0.86 | 1.19 | 1.02 | **1.05** | 5 of 6 |
+| 4 KiB, mapping in the inode, `fsync` | 1.05 | 1.27 | 1.36 | 1.18 | 1.07 | 1.03 | **1.13** | 6 of 6 |
+| 4 KiB, mapping in the inode, `fdatasync` | 1.25 | 1.06 | 1.13 | 1.08 | 1.27 | 0.89 | **1.10** | 5 of 6 |
+| 4 KiB, mapping in a tree, `fsync` | 1.02 | 1.01 | 0.83 | 0.96 | 1.06 | 0.81 | **0.99** | 3 of 6 |
+| 4 KiB, mapping in a tree, `fdatasync` | 1.13 | 1.13 | 1.21 | 1.16 | 0.95 | 0.97 | **1.13** | 4 of 6 |
+
+**Beside the timed limits**, which count only on the registered machines. Ratio to version 3 and in how many of six trials it was faster, and
+the median lead of XFS:
+
+| Against version 3 | Limit | Off | Digests | `DATA_CHECK` | XFS / off | XFS / digests | XFS / `DATA_CHECK` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| First random 4 KiB read | 0.95 off, 0.90 on | 1.16, 5/6 | 1.02, 3/6 | 0.95, 2/6 | 1.7 | 2.2 | 2.3 |
+| 4 KiB overwrite, `fsync` | 1.0 | 0.85, 2/6 | 1.00, 3/6 | 0.94, 2/6 | 6.3 | 5.4 | 5.7 |
+| 4 KiB overwrite, `fdatasync` | 1.0 | 0.90, 1/6 | 0.97, 3/6 | 1.01, 4/6 | 6.0 | 5.3 | 5.2 |
+| 128 KiB overwrite, `fsync` | 1.0 | 0.82, 2/6 | 0.84, 1/6 | 0.85, 1/6 | 4.1 | 3.9 | 3.7 |
+| 128 KiB overwrite, `fdatasync` | 1.0 | 0.97, 3/6 | 0.97, 3/6 | 1.04, 4/6 | 2.9 | 2.9 | 2.9 |
+| Rename, directory `fsync` | 1.0 | 0.97, 1/6 | 0.94, 2/6 | 0.84, 2/6 | 6.9 | 6.4 | 7.4 |
+
+On this machine no mode would meet all of them. ext4 and XFS run in the kernel.
+
+### Traffic by phase
+
+200 random 4 KiB overwrites, each with a sync, on a mount whose image lies on a filesystem that records each request. `fsync` and
+`fdatasync` have the same counts:
+
+| | Off | Digests | `DATA_CHECK` |
+| --- | ---: | ---: | ---: |
+| In the inode, one commit | 4 writes, 16 KiB, 2 flushes | the same | 4 writes, 16 KiB, **1 flush** |
+| In a tree, one commit | 5 writes, 20 KiB, 2 flushes | the same | 5 writes, 20 KiB, **1 flush** |
+| Checkpoints between them, in the inode / in a tree | 2 / 3 with 14 / 24 writes, 6 / 9 flushes | the same | the same |
+| Unmount | 7 / 8 writes, 3 flushes | the same | the same |
+| Reads during the overwrites | 2 / 3 | the same | the same |
+| Mount and recovery of a clean image | 519 reads, 2 writes, 2 flushes | the same | the same |
+
+A commit is what an acknowledged sync waits for. In this test the digests fit into blocks that are written anyway. Large files need [more
+mapping leaves](#space).
+
+### Space
+
+Counted by `astrafs check --data` after an unmount. Tree blocks include those of the other trees, and the last column is what digests add for
+each byte of data:
+
+| File | Mappings | Tree blocks, off | With digests | Added |
+| --- | ---: | ---: | ---: | ---: |
+| 256 MiB, written in order | 2,048 | 47 | 296 | 0.38% |
+| 64 MiB, single blocks in random order | 16,384 | 267 | 312 | 0.27% |
+
+[FORMAT1](format1.md#space-accounting) calculates 0.2 to 1.3% for full leaves, and twice that for half full ones. Both orders have the same numbers.
 
 ## Deterministic limits
 
-Pending.
+With real trees in the simulator, equal in debug and release, and run in CI:
+
+| Synced operation | Where the mappings are | Bytes, all modes | Limit | |
+| --- | --- | ---: | ---: | --- |
+| 4 KiB overwrite and `fsync` | in the inode | 16 KiB | 20 KiB | Met |
+| | in a leaf | 20 KiB | 20 KiB | Met |
+| 4 KiB overwrite and `fdatasync` | in the inode | 16 KiB | 16 KiB | Met |
+| | in a leaf | **20 KiB** | 16 KiB | **Missed** |
+| 128 KiB overwrite and sync | in the inode, digests off | 140 KiB | 144 KiB | Met |
+| | in a leaf | 144 KiB | 144 KiB | Met |
+| Rename in one directory | one / two inode leaves | 12 / 16 KiB | 16 KiB | Met |
+
+Flushes are 2 and 1, and 1 for a rename in both orders. All flush limits are met. The missed row is the known one, in every mode, and its
+limit was not changed. [Longer workloads](format2-crash.md#longer-workloads) gave the same numbers as before.
 
 ## Replay of a full ring
 
-Pending.
+The default ring of 1,024 blocks, filled with overwrites until no transaction fits: 228 or 229 transactions with 922 or 923 of 1,020
+blocks. Then the power fails. *Damaged* blocks are current blocks of the file that older transactions wrote.
+
+| New data of a transaction, mode | Damaged | Blocks read | Mount, ms | Processor, ms | Over a clean mount, ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4 KiB, Off, two flushes | 0 | 1,025 | 15.1 (14.0–21.5) | 13.4 | 4.9 |
+| 4 KiB, Off, two flushes | 64 | 1,025 | 15.2 (13.3–17.5) | 13.5 | 4.3 |
+| 4 KiB, Digests, two flushes | 0 | 1,025 | 14.5 (13.8–16.3) | 13.1 | 4.4 |
+| 4 KiB, Digests, two flushes | 64 | 1,025 | 15.9 (14.4–20.6) | 13.8 | 5.4 |
+| 4 KiB, `DATA_CHECK` | 0 | 1,253 | 21.4 (19.8–24.7) | 17.0 | 10.5 |
+| 4 KiB, `DATA_CHECK` | 64 | 1,253 | 21.1 (19.2–24.8) | 16.9 | 10.2 |
+| 16 KiB, Off, two flushes | 0 | 1,025 | 15.8 (14.1–18.8) | 14.0 | 4.9 |
+| 16 KiB, Off, two flushes | 64 | 1,025 | 15.9 (14.0–19.1) | 14.3 | 4.7 |
+| 16 KiB, Digests, two flushes | 0 | 1,025 | 16.2 (15.5–18.1) | 14.2 | 5.6 |
+| 16 KiB, Digests, two flushes | 64 | 1,025 | 16.5 (13.9–18.7) | 15.4 | 5.7 |
+| 16 KiB, `DATA_CHECK` | 0 | 1,937 | 26.2 (23.7–36.4) | 21.5 | 14.4 |
+| 16 KiB, `DATA_CHECK` | 64 | 1,937 | 26.7 (25.1–29.5) | 21.3 | 15.9 |
+
+- Every replay writes 698 to 700 blocks and flushes 4 times, whatever the order and the damage.
+- `DATA_CHECK` also reads each new data block once: 228 or 912 more. That took about 5 ms more here for 4 KiB and 10 ms for 16 KiB.
+- **Damage does not make it slower.** `DATA_CHECK` finds all 64 and reports each. Two flushes read no data and report none. There a read or `check --data`
+  finds them, if the image has digests.
+- 1 MiB for each transaction does not fill the ring under `DATA_CHECK`: the [limit of data blocks to verify](format1.md#recovery-bounds) asks for a
+  checkpoint after three. The largest case here has 912 of them.
+- A clean mount took 10.1 ms.
+
+[`replay::`](../platform/simulator/tests/format2_files/replay.rs) checks the counts, the damage that recovery reports, and the state afterwards from the bytes alone.
 
 ## Verdicts
 
@@ -201,7 +394,7 @@ The [rules](format1.md#performance-guardrails) as they are registered, with no t
 | Deterministic limits, `DATA_CHECK` | **Missed** at the same row |
 | Crash matrix and data-check cases | Pass in both orders |
 | Timed limits, both orders | **Open.** They count only on the PERF1 guest or PERF5 hardware |
-| `DATA_CHECK` faster at 4 KiB `fsync` and `fdatasync`, median and five of six pairs | **Open** for the same reason. Exploratory numbers are pending |
+| `DATA_CHECK` faster at 4 KiB `fsync` and `fdatasync`, median and five of six pairs | **Open** for the same reason. Exploratory: 1.00 with 3 of 6, and 1.05 with 5 of 6. That would [not be enough](#mounts) |
 | Peak memory with 1,000 and 1,000,000 files | **Open.** Not run here |
 | Replay of a full ring in both orders, with and without damage | Reported [above](#replay-of-a-full-ring) |
 
@@ -216,6 +409,8 @@ The [rules](format1.md#performance-guardrails) as they are registered, with no t
 2. **The registered trials** need the PERF1 guest or PERF5 hardware. The harness below is ready for them.
 3. **Damage of the newest acknowledged transaction** drops it under `DATA_CHECK`, and under two flushes leaves an `EIO`. A default of
    `DATA_CHECK` would accept that.
+4. **Fragmented 128 KiB overwrites** are about a quarter slower with one flush here. The rules look at them only through the limit against version 3, which
+   cannot hold such a file.
 
 ## Limits
 
@@ -227,4 +422,21 @@ The [rules](format1.md#performance-guardrails) as they are registered, with no t
 
 ## Checks run
 
-Pending.
+On the machine above:
+
+| Check | Result |
+| --- | --- |
+| Workspace, debug | 966 tests pass, and the documentation tests. 158 are ignored there: those that need FUSE, most of which run in the third row, and long ones by hand. The two tests of the full ring came later and pass in both builds |
+| Simulator suites and codecs, release | 657 pass |
+| `format2_mount`, `format2_chunk` and the server's own mounted tests, release with debug assertions | 93 pass, after the correction below |
+| 21 fuzz targets, 4,096 inputs each, and 14 runs with other seeds | Pass |
+| Golden images and codec vectors against the Python programs | Pass |
+| Core for x86-64, AArch64 and RISC-V without an operating system | Builds |
+| Clippy with warnings as errors for the workspace and the fuzz targets, format, documentation, headers | Pass |
+
+`an_open_file_without_a_name_is_guarded` failed once in the full run. The test had looked at the image before the background had removed the unlinked
+file. It waits now, and passed 25 times in a row on an overloaded machine. The code under test did not change.
+
+Not run here: any device, the registered machines, and FSTESTS, whose [last results](format2-mount.md) are older. CI runs the suites
+on x86-64 and AArch64. The native RISC-V pilot has the tests of the digests and the decision table, and no mount.
+
