@@ -158,6 +158,21 @@ search passes over it to other work or `Idle`. Any later plan removes the inode 
 - The rule after the commit is unchanged. A token of an earlier plan is good after other commits, and nothing asks
   that its plan is the latest.
 
+### F8b and the next inode number
+
+The lower bound in `Plan::has_made` comes from the committed anchor. Its upper bound comes from the latest
+anchor in the plan. A caller of `set_anchor` could lower that upper bound after creating an unnamed inode.
+
+The regression deletes inode 2, then creates unnamed inodes 3 and 4 in one plan. The root and those two inodes
+give a count of three, so the anchor codec alone allows a next number of four. That left inode 4 outside the
+protected range. In the [test run on the unchanged core](https://github.com/umutdenizbalkan/AstraFS/actions/runs/52271204162/job/161648420812),
+both reclamation paths removed inode 4 in all three commit modes. The committed trees lacked its inode and
+orphan records, yet adoption returned a handle and took a slot in all six cases.
+
+The allocator now checks the proposed number against the current counter in the plan before staging the anchor.
+A decrease returns `PlanError::Image` with `Field::NextInode` and leaves the plan usable. Equal and increasing
+values remain valid up to the existing limit. The check takes no extra storage or device access.
+
 ## F9: exact free space
 
 **Cause.** `Allocator::free_blocks` added up the summaries. They are advisory, and a damaged one counted as
@@ -297,6 +312,7 @@ in plain two flushes, two flushes with digests and data check with digests, F7 i
 | F8a: reclamation by number and by search before the commit, one and two new inodes, with and without adoption | `a_plan_does_not_remove_what_it_has_made` |
 | The committed trees and recovery from bytes alone, before and after a checkpoint | `what_a_plan_has_kept_survives_as_an_orphan` |
 | Older orphans go in the same plan | `a_plan_with_a_new_inode_still_reclaims` |
+| F8b: a decreasing counter, both reclamation paths, adoption of both inodes, close, reclamation and recovery | `a_staged_anchor_cannot_hide_the_last_unnamed_inode` in [tokens](../platform/simulator/tests/format2_orphans/tokens.rs) |
 | D1: five events, three states of the count, anchor in a pin and at home | [stopped](../platform/simulator/tests/format2_orphans/stopped.rs): `only_a_readable_group_has_an_answer` |
 | Damaged and unreadable bitmap and anchor, asked again; the other group in all of them | `damage_below_the_question`, `a_failed_read_can_be_repeated` |
 | The same through a real mount of two groups, a part forced between two portions | [engine](../platform/linux/src/format2/tests/stopped.rs): `only_a_readable_group_has_an_answer`, `harm_below_the_question` |

@@ -16,7 +16,8 @@ use crate::{
 };
 use astrafs_core::format2::{
     Context,
-    alloc::Plan,
+    alloc::{Plan, PlanError},
+    error::{Field, Structure},
     fsck::Status,
     journal::writer::CommitOrder,
     mkfs::{Integrity, format},
@@ -448,13 +449,14 @@ fn a_plan_with_a_new_inode_still_reclaims() {
     }
 }
 
+/// Leave a gap so that next_inode = 4 with three live inodes passes the
+/// anchor codec. It would exclude the second token from its plan's range.
 #[test]
 fn a_staged_anchor_cannot_hide_the_last_unnamed_inode() {
-    let mut mismatches = 0;
     for mode in MODES {
         for asks in [Asks::Inode, Asks::Search] {
             let (image, [ctx, _]) = volume(mode, 1);
-            lab(&image, &ctx, mode, |l| {
+            let ((), image) = lab(&image, &ctx, mode, |l| {
                 assert_eq!(l.make("gone"), 2);
                 l.name(&unlink("gone")).unwrap();
                 l.b.w.checkpoint();
@@ -462,27 +464,51 @@ fn a_staged_anchor_cannot_hide_the_last_unnamed_inode() {
                     let a = unnamed(l, plan);
                     let b = unnamed(l, plan);
                     assert_eq!((a.id().number, b.id().number), (3, 4));
-                    let mut anchor = *plan.anchor();
-                    assert_eq!((anchor.inodes, anchor.next_inode), (3, 5));
-                    anchor.next_inode = 4;
+                    let old = *plan.anchor();
+                    assert_eq!((old.inodes, old.next_inode), (3, 5));
+                    let mut lower = old;
+                    lower.next_inode = 4;
                     let w = &mut *l.b.w;
-                    let edit = w.ledger.set_anchor::<SimError, _, _>(w.writer, plan, &anchor);
-                    let step = asked(l, plan, asks, 4).unwrap();
+                    let before = (w.device.trace().len(), plan.images(), plan.limit());
+                    let edit = w.ledger.set_anchor::<SimError, _, _>(w.writer, plan, &lower);
+                    let Err(PlanError::Image(error)) = edit else {
+                        panic!("expected a refused anchor, got {edit:?}");
+                    };
+                    assert_eq!(error.structure, Structure::Anchor);
+                    assert_eq!(error.field, Field::NextInode);
+                    assert_eq!(*plan.anchor(), old);
+                    let after = (w.device.trace().len(), plan.images(), plan.limit());
+                    assert_eq!(after, before);
+                    assert!(!w.writer.is_stopped());
+
+                    let expected = match asks {
+                        Asks::Inode => Reclaimed::Passed,
+                        Asks::Search => Reclaimed::Idle,
+                    };
+                    assert_eq!(asked(l, plan, asks, 4), Ok(expected));
                     l.commit(plan).unwrap();
                     let state = l.state();
-                    let lives = state.inodes.contains_key(&4);
-                    assert_eq!(state.orphans.contains_key(&4), lives);
-                    let handle = l.opens.adopt::<SimError, _, _>(l.b.w.writer, plan, b);
-                    let took = l.opens.is_open(4);
-                    println!(
-                        "F8b,{mode:?},{asks:?},edit={edit:?},step={step:?},lives={lives},adopt={handle:?},open={took}"
-                    );
-                    if handle.is_ok() != lives || took != lives {
-                        mismatches += 1;
+                    assert_eq!(state.next_inode, 5);
+                    for token in [a, b] {
+                        let n = token.id().number;
+                        assert_eq!(state.inodes[&n].generation, plan.sequence());
+                        assert_eq!(state.orphans.get(&n), Some(&(1, 0)));
+                        let writer = &*l.b.w.writer;
+                        let result = l.opens.adopt::<SimError, _, _>(writer, plan, token);
+                        let handle = result.unwrap();
+                        assert_eq!(handle.id().number, n);
+                        assert!(l.opens.close(handle));
                     }
                 });
+                l.worker.wake();
+                assert_eq!(l.finish_checked(), 2);
+                assert_eq!(l.make("later"), 5);
+                l.b.w.checkpoint();
             });
+            let (state, image) = recovered(&image, &ctx);
+            assert!(state.orphans.is_empty());
+            assert_eq!(state.next_inode, 6);
+            assert_eq!(verdict(&image).0, Status::Clean);
         }
     }
-    assert_eq!(mismatches, 0, "adoption disagrees with the committed trees");
 }

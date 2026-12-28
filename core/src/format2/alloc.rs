@@ -30,7 +30,7 @@
 use super::{
     anchor::Anchor,
     envelope::{self, Context, ENVELOPE, Envelope, Generation, Magic, Owner},
-    error::{Error, Field, Problem, Structure},
+    error::{Error, Field, Problem, Structure, range},
     free::{Bitmap, Summary, SummaryEntry, assign},
     journal::{
         descriptor::{Entry, Kind, MAX_IMAGES},
@@ -2529,8 +2529,9 @@ impl<'a> Allocator<'a> {
         stage_image(writer, plan, block, image, Some(claim.envelope()))
     }
 
-    /// Change the anchor: roots, their levels and the inode counters. The
-    /// free count follows the allocator, and the other fields are fixed.
+    /// Change the roots, their levels and the inode counters of the anchor.
+    /// The next inode number may only stay the same or increase. The free
+    /// count follows the allocator, and the other fields are fixed.
     pub fn set_anchor<E, P: Pages + ?Sized, Q: Pages + ?Sized>(
         &mut self,
         writer: &GroupWriter<'_, '_, P>,
@@ -2551,6 +2552,16 @@ impl<'a> Allocator<'a> {
     ) -> Result<(), PlanError<E>> {
         self.open(writer, plan)?;
         let old = plan.anchor;
+        // Plan::has_made relies on the upper end of the range never shrinking,
+        // even between two updates in the same plan.
+        range(
+            Structure::Anchor,
+            Field::NextInode,
+            old.next_inode,
+            envelope::MAX_INODE + 1,
+            anchor.next_inode,
+        )
+        .map_err(PlanError::Image)?;
         let new = Anchor {
             free_blocks: old.free_blocks,
             reserve_blocks: old.reserve_blocks,

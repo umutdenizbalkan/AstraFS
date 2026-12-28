@@ -736,6 +736,8 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
     [core](../platform/simulator/tests/format2_orphans/space.rs) and [mounted](../platform/linux/tests/format2_mount/space.rs). Summary repair stays offline.
   - [x] F8a: an inode without a name stays until the plan that made it has ended, so its token never
     names a removed one. [Tests](../platform/simulator/tests/format2_orphans/tokens.rs).
+  - [x] F8b — [The next inode number cannot decrease](format2-fix3.md#f8b-and-the-next-inode-number)
+    within a plan. [Regression](../platform/simulator/tests/format2_orphans/tokens.rs).
   - [x] T1: a wrong count or record that only a plan has ends the call. The plan stays usable, with
     [tests](../platform/simulator/tests/format2_orphans/counts.rs) that keep it alive.
   - [x] D1: [what `statfs` answers](format2-fix3.md#d1-statfs-after-a-group-has-stopped) after a group has stopped. Tests in the

@@ -840,8 +840,9 @@ fn contradictions_of_a_plan_stay_in_the_plan() {
     };
     let few = edit_anchor(|a| (a.inodes, a.directories) = (1, 1));
     let one_dir = edit_anchor(|a| a.directories = 1);
-    // The counters allow a next inode of 7 at the least, so one inode goes.
-    let low = edit_anchor(|a| (a.next_inode, a.inodes) = (6, 5));
+    // set_anchor refuses a decreasing counter. Stage the same collision
+    // in the last inode record so that create still has to detect it.
+    let low = set(6, 0, 7);
     let size_and_blocks = |ns: &mut Desk<'_, '_, '_, '_>, plan: &mut Plan<'_, Heap>| {
         edit_inode(ns, plan, 3, |r| {
             r[40..48].copy_from_slice(&8192u64.to_le_bytes());
