@@ -100,7 +100,8 @@ fixed budget, and its blocks go in bounded steps. The layout does not change.
 
 **The frontend has to serialize:** an open against a plan that takes the last name of
 the same inode, until that plan has ended. The adoption of a new inode without a name
-against reclamation, from its commit on. Changes and queries of one file, as
+against reclamation, from its commit on. Before that, [its plan keeps
+it](format2-fix3.md#f8a-removal-in-the-plan-that-made-the-inode). Changes and queries of one file, as
 [before](format2-mappings.md#mapping-query). The table itself is `&mut`. Links,
 permissions and the errors of a system call are the frontend's work too.
 
@@ -110,7 +111,8 @@ directory in the anchor until its removal. One that nobody uses goes at once.
 
 **`O_TMPFILE`.** `Namespace::create_unnamed` makes an inode with links 0 and its record in
 one transaction. After the commit `Opens::adopt` turns the returned token into the first
-reference. The token is good for that plan, group and admission [alone](format2-fix3.md#f8-a-token-and-its-plan). A dropped plan leaves neither. A crash before the adoption leaves an orphan
+reference. The token is good for that plan, group and admission [alone](format2-fix3.md#f8-a-token-and-its-plan). A dropped plan leaves neither. Reclamation in
+the same plan counts the inode as in use, and a later plan takes it if it got no reference. A crash before the adoption leaves an orphan
 for the worker. Giving such an inode a name later (`linkat`) is **not** included: it
 needs 23 + 15 + 3 = 41 images, more than the 28 of a link. The owner
 [granted 41](format1.md#decisions-of-2026-12-25) for the stage that adds the system call.
@@ -176,7 +178,8 @@ unlinked inode also the inode record.
 
 `stored_with_orphan` checks a record against its inode in every operation that meets
 one. A contradiction in the committed state stops the group before a write. The same in
-a plan ends that plan, and a failed read decides neither.
+a plan ends only the call: the check comes before the first change, so the plan stays as it
+was and [can go on](format2-fix3.md#t1-the-plan-after-a-refusal). A failed read decides neither.
 
 | Contradiction | Error |
 | --- | --- |

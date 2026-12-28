@@ -6,6 +6,11 @@ part of F9 was refuted, and each has a correction with tests. The layout, the fo
 the journal order, durability, Q6 to Q8, the shares of the reserve and every limit are as
 they were. No dependency was added, and no [release gate](production-readiness.md) changes.
 
+A review of that work at `8b90001` accepted the corrections for their cases and left three questions:
+[F8a](#f8a-removal-in-the-plan-that-made-the-inode), a defect, now corrected; [T1](#t1-the-plan-after-a-refusal), a test that
+proved less than its name said; and [D1](#d1-statfs-after-a-group-has-stopped), a rule in this document that was wrong. T1 and D1
+changed no behavior.
+
 | Finding | On `720beb8` | Now |
 | --- | --- | --- |
 | **F5** | One transaction changes 129 and 130 bitmap blocks. The limit is 128 | At most 128. What does not fit goes into a second transaction |
@@ -63,9 +68,29 @@ for directories. A recount of a whole tree stays with [FSCK](format2-fsck.md).
   and the third removed the inode. The image was sound after that, so **the removal took the
   only evidence away**.
 - Damage in a pin or at home stops this group before a write or a flush. A contradiction that only a
-  plan has ends the plan, and the group works on. A failed read decides nothing.
+  plan has ends [only the call](#t1-the-plan-after-a-refusal). A failed read decides nothing.
 - **A wrong count proves no lost block.** In the case here the bitmap agreed with all owners, and
   only the count was wrong.
+
+### T1: the plan after a refusal
+
+This document said that such a contradiction ends the plan. The test behind that dropped the plan itself
+after every error, so it could not know. Now it keeps the plan and asks it, for the 8 wrong counts in all
+three modes, on `8b90001` with the same result:
+
+| Step in one plan | Result |
+| --- | --- |
+| A new file, then the wrong count, staged past all operations | |
+| `reclaim_inode` | `Field::Blocks`. Images, promises and released blocks of the plan are as before, the group is not stopped |
+| Another new file | Works. The plan is **not** `Unfinished` |
+| `reclaim_inode` again | The same refusal |
+| The right count, `reclaim_inode` | The inode is removed. In a second run it is left for later |
+| Up to here | No write and no flush, and the committed state is as it was |
+| Commit, checkpoint, recovery from the bytes | Both files, a clean FSCK, and the rest is reclaimed |
+
+The check comes before the first change, so there is nothing to undo. An operation that fails **between** its
+changes still leaves the plan `Unfinished`, as before. A caller that commits a plan with the wrong count
+gets committed damage, and that stops the group. A wrong kind in an orphan record behaves in the same way.
 
 ## F7: four leaves for a call
 
@@ -102,6 +127,37 @@ All of this comes before the first change of the table.
   this limit. A mount refuses the same image twice.
 - `linkat` for such an inode is still [not included](format2-orphans.md#open-references).
 
+### F8a: removal in the plan that made the inode
+
+**Cause.** The rule for the caller, no reclamation between commit and adoption, begins at the commit. Before it,
+reclamation in the same plan saw the staged record, found no reference, and removed the inode. The key of
+the plan is the same after any change in it, so the token stayed good.
+
+**On `8b90001`,** in all three modes, by `reclaim_inode` and by the search, with one and with two new inodes:
+
+| Step | Result |
+| --- | --- |
+| Reclamation in the plan of A | `Removed` |
+| Commit | Works. Neither the inode tree nor the orphan tree has A |
+| `Opens::adopt` with the token of A | **A handle**, one place of the table and one reference, for an inode that is not there |
+
+**Correction.** For reclamation, an inode that its own plan has made counts as in use. `reclaim_inode` answers `Passed`, and the
+search passes over it to other work or `Idle`. Any later plan removes the inode if it got no reference.
+
+- **How the plan knows.** It keeps the first inode number that it can give away. Numbers never come back, so all
+  from there to its next one are its own. That is 8 bytes for each plan, and no read, write, flush or change of the API. The
+  bounds of the work are the same.
+- **Progress.** Orphans of earlier commits go in the same plan, on both sides of the new one. A token that
+  is dropped costs nothing: the next plan takes the inode. After the commit the caller wakes the worker, as after
+  every commit that leaves a record.
+- **What it costs.** A caller that makes an inode and wants it gone in the same plan has to drop the plan or wait for
+  the next one. Unfinished truncates of a new file go on in its plan.
+- **Not chosen:** a look at the committed inode in `adopt`. It would also be right, but it reads up to 17 blocks, so it needs a
+  device, a page and new errors at a place that cannot fail that way today. The token of A alone could be
+  ended by a mark in the plan, but then the plan has to keep a list.
+- The rule after the commit is unchanged. A token of an earlier plan is good after other commits, and nothing asks
+  that its plan is the latest.
+
 ## F9: exact free space
 
 **Cause.** `Allocator::free_blocks` added up the summaries. They are advisory, and a damaged one counted as
@@ -120,7 +176,7 @@ first bitmap blocks. `free_blocks` now takes the same count to the last one.
 | A large bitmap | One portion of at most 1,024 bitmap blocks for each time under the lock. What is counted stays, also over commits. The next step begins 0.2 ms later, because the lock is not fair |
 | A failed read | The call fails, and no part is shown. The next one goes on |
 | A damaged bitmap block | `EIO`, and the group stops, as if an allocation had met it |
-| A group that has stopped | Its number if the count was complete, else `EIO` |
+| A group that has stopped | [Depends on why](#d1-statfs-after-a-group-has-stopped), not on how far the count was |
 | A wrong summary | Reported like by every other reader, and repaired [offline only](format2-fsck.md#summary-repair) |
 
 **Refuted.** The finding also named the way back to `anchor.free_blocks` after the lock is dropped
@@ -128,6 +184,43 @@ and taken again. The step was there, but no order of events reached it: once the
 a sum, commits, checkpoints and dropped plans kept it. A test that commits, frees and
 checkpoints exactly between the two locks got the right number on `720beb8` too, and a probe at that place
 never ran. A stale anchor changed no answer either. The step is gone now.
+
+### D1: `statfs` after a group has stopped
+
+This document said: its number if the count was complete, else `EIO`. **Both halves were wrong**, and the code
+was right. A group has two ends:
+
+| | Metadata error in a committed block | Failure of the device |
+| --- | --- | --- |
+| `GroupWriter::is_stopped` | Yes | Yes, from the next use of the writer on |
+| `device_stopped`, or `requires_reopen` of the device | No | Yes |
+| `View::admit`: reads through the writer | Go on | `ViewError::Stopped`, also for pins |
+| `Allocator::free_blocks` with a part counted | Counts on to the end | `Stopped` |
+| `Allocator::known_free` with a whole count | The number | The number |
+| The anchor, for the reserve and the inodes | Readable | `Stopped` |
+
+So the answer of the mount is, with the same result for a count not begun, in part and whole:
+
+| Event, then `statfs` | Not begun or in part | Whole |
+| --- | --- | --- |
+| None | Exact | Exact |
+| Metadata error elsewhere, writes ended | **Exact** | Exact |
+| Failed write, failed flush, or the shared device has failed | `EIO` | **`EIO`** |
+| Damaged bitmap block at home | `EIO`, the group stops. Exact if the block is well again | Exact, nobody reads the block |
+| Damaged anchor at home, no pin of it | `EIO`, the group stops. Exact if the block is well again | The same |
+| The same with a pin of the anchor | Exact | Exact |
+| Failed read of a bitmap block, core alone | `ViewError::Read`, no stop. Exact when asked again | Exact, no read |
+| Failed read of the anchor, core alone | The same | The same |
+| Either failed read, on Linux | `EIO`, also when asked again. Exact after the next mount | Bitmap: exact, no read. Anchor: `EIO` until the next mount |
+
+- **Exact** is the clear bits of the committed bitmap for free, and that less the reserve for available. In the simulator these
+  are 105,144 and 104,319 in every such case. The tests read both from the raw blocks.
+- In the core a failed read is only an error of its call. On Linux it fails [the whole image](format2-mount.md#errors), as every
+  failed request to the device does.
+- A part never came out, and the answers wrote nothing. A change after the stop is refused without a write.
+- **Another group** has its exact number and takes changes after each of these events in the core, unless the shared
+  device itself has failed. On Linux it does so after damage. After a failed request it is `EIO` as well, because
+  the image is one device.
 
 **The question of the mount.** A start [asks each group once](format2-mount.md#admission-and-outcomes) for its space and gives itself zeros. If an application
 sent another request first, that question came after the admission and was an ordinary one. With
@@ -150,8 +243,9 @@ Release build, sparse images on one machine, warm page cache. Times are observat
 | 1 TiB | 8,331 | 0.7 s | 33 MiB | 0.1 to 0.4 ms, none | 0.6 ms, 36 KiB |
 | 15 TiB | 124,961 | 11 s | 489 MiB | 0.1 to 0.3 ms, none | |
 
-**Beside a first count** other requests wait for a portion each time, about 80 ms here. To create, write, sync and close a small file
-took 0.6 s at most instead of 2.5 ms, in the time of the first count only. Without the pause it was 0.4 s for a
+**Beside a first count** other requests wait for a portion each time, about 80 ms here. To create, write, sync and close a small file,
+**all four together**, took 0.6 s at most instead of 2.5 ms, in the time of the first count only. This is an observation on one
+machine, and it does not tell the wait for a worker from the wait for the lock. Without the pause it was 0.4 s for a
 single request at 1 TiB. A search for free space may already hold the lock that long. Every request
 for the space that comes during the count occupies one worker thread.
 
@@ -171,6 +265,16 @@ The alternatives, none of them chosen:
 | Show the sum until the count is there | Fast | A number that nothing has checked, which was the finding |
 | Faster decoding of bitmap blocks | Makes all of this cheaper | AFS-METAPERF1, after this |
 
+### Decision and follow-up
+
+The owner accepts, provisionally and for the experimental format, the exact count at the first question of an
+application. The verified count stays over compatible commits and checkpoints. Pins before homes, the readiness of
+[FIX2](format2-mount.md#admission-and-outcomes), the offline repair of summaries and Q8 are kept. There is no new count at the start, no
+speculative answer, no scan in the background that has to run, and no change of the durable format.
+
+**P1** of AFS-METAPERF1 in the [checklist](TODO.md#performance-and-storage-experiments) measures what is left: a count gives the lock back between portions, but
+it keeps its worker.
+
 ## Tests
 
 Simulator modules are parts of [`format2_orphans`](../platform/simulator/tests/format2_orphans.rs). All cases of F5, F6, F8 and F9 run
@@ -185,10 +289,17 @@ in plain two flushes, two flushes with digests and data check with digests, F7 i
 | No existing case is above 128 | [limits](../platform/simulator/tests/format2_orphans/limits.rs): the assertion in `report` |
 | Price of the count | `the_price_of_the_count` |
 | F6: FSCK, a look, reclamation; pins and homes; no write, no flush | [counts](../platform/simulator/tests/format2_orphans/counts.rs): `a_wrong_count_at_home_stops_the_group`, `a_wrong_count_in_a_pin_stops_the_group` |
-| Only in a plan; every read fails once; the healthy file; the other group | `a_wrong_count_in_a_plan_ends_the_plan`, `a_failed_read_decides_nothing`, `the_other_group_goes_on` |
+| Every read fails once; the healthy file; the other group | `a_failed_read_decides_nothing`, `the_other_group_goes_on` |
+| T1: a refusal in a plan that lives on, retry, commit, checkpoint, recovery | `a_wrong_count_in_a_plan_ends_only_the_call`, and for records [damage](../platform/simulator/tests/format2_orphans/damage.rs): `a_mistake_in_a_plan_ends_only_the_call` |
 | F7: maximum for each call from every start, pins and homes | [turns](../platform/simulator/tests/format2_orphans/turns.rs): `a_search_stops_after_four_leaves_on_both_sides_of_the_end` |
 | Work beside the end, a close during a round, failed reads | `a_search_finds_what_lies_beside_the_end`, `a_close_during_a_search_is_not_lost`, `a_failed_read_skips_nothing` |
 | F8: another admission, group, volume; empty table and occupied entry; the replacement's own token | [tokens](../platform/simulator/tests/format2_orphans/tokens.rs) |
+| F8a: reclamation by number and by search before the commit, one and two new inodes, with and without adoption | `a_plan_does_not_remove_what_it_has_made` |
+| The committed trees and recovery from bytes alone, before and after a checkpoint | `what_a_plan_has_kept_survives_as_an_orphan` |
+| Older orphans go in the same plan | `a_plan_with_a_new_inode_still_reclaims` |
+| D1: five events, three states of the count, anchor in a pin and at home | [stopped](../platform/simulator/tests/format2_orphans/stopped.rs): `only_a_readable_group_has_an_answer` |
+| Damaged and unreadable bitmap and anchor, asked again; the other group in all of them | `damage_below_the_question`, `a_failed_read_can_be_repeated` |
+| The same through a real mount of two groups, a part forced between two portions | [engine](../platform/linux/src/format2/tests/stopped.rs): `only_a_readable_group_has_an_answer`, `harm_below_the_question` |
 | F9: entries wrong by one, damaged summary, stale anchor, pins | [space](../platform/simulator/tests/format2_orphans/space.rs): `hints_decide_no_answer` |
 | Allocation, release, dropped plans, checkpoints, restart, small portions | `a_count_follows_every_change`, `names_change_the_count` |
 | Failed and damaged bitmap reads, reads of ordinary changes | `a_failed_read_leaves_no_answer`, `a_damaged_bitmap_has_no_count`, `the_price_of_an_answer` |
@@ -211,6 +322,14 @@ search, adoption by the right plan, and a stale anchor.
 | `turns` | 3 of 4 | `a_failed_read_skips_nothing` |
 | `tokens` | 3 of 4 | `a_token_needs_its_plan_and_its_table` |
 | `space`, mounted `space` | Entries wrong by one gave an answer wrong by one, a damaged summary gave 0 instead of 105,659. Mounted, 39,406 instead of 39,405 | The stale anchor |
+
+**The later tests on `8b90001`,** with its core and adapter unchanged:
+
+| Tests | Failed there | Passed there |
+| --- | --- | --- |
+| F8a in `tokens` | 3 of 3. The handle for nothing in each of the 12 combinations that adopt | The four older cases: restart, group, volume, later commits |
+| T1 in `counts` and `damage` | None: a gap of the test, not of the code | All |
+| D1, `stopped` in the core and mounted | None: an error of this document | All, the healthy control among them |
 
 ## Limits
 

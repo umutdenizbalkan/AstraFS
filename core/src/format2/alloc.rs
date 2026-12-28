@@ -1199,7 +1199,8 @@ impl<'a> Allocator<'a> {
     /// Clear bits of the whole acknowledged bitmap, if all of it has been counted.
     /// Commits of this ledger keep the count, and nothing else can change the bitmap.
     /// Neither the count of the anchor nor the summaries decide it. What open plans
-    /// have taken or promised is still free here.
+    /// have taken or promised is still free here. The count also outlives the end of the
+    /// writer. A reader still needs the anchor, which a failed device no longer gives.
     pub fn known_free<P: Pages + ?Sized>(&self, writer: &GroupWriter<'_, '_, P>) -> Option<u64> {
         let whole = self.counted.next == writer.context().group.bitmap_blocks();
         (whole && Stamp::of(writer) == self.stamp).then_some(self.counted.blocks)
@@ -1210,6 +1211,9 @@ impl<'a> Allocator<'a> {
     /// compare them. It ends with [`PlanError::Budget`] if there are more. Then, and
     /// after a failed read, the next call goes on where this one ended, also after a
     /// commit in between.
+    ///
+    /// A group that takes no more writes after a metadata error still counts. After a
+    /// failure of the device every read is [`ViewError::Stopped`].
     pub fn free_blocks<D: ReadBlocks, P: Pages + ?Sized>(
         &mut self,
         device: &mut D,

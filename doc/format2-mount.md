@@ -192,6 +192,10 @@ returns `EIO`, and so does each later write, `fsync` and `close`. The failure is
 whole image, so all groups of one mount stop. An error in the background shows on the next call.
 Mount again to recover. Nothing is retried, because Linux may have dropped the pages.
 
+**After damaged metadata** only the group with the damage takes no more changes. Its other files and `statfs`
+still answer, and other groups work on. After a failure of the device `statfs` is `EIO`, too
+([table](format2-fix3.md#d1-statfs-after-a-group-has-stopped)).
+
 ## Recovery reports
 
 A mount writes these to standard error, with or without `--stats`:

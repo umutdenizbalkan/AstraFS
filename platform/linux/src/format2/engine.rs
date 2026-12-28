@@ -876,6 +876,9 @@ impl<'a> Engine<'a> {
     /// The space of one committed state: the clear bits of its bitmap, and the reserve
     /// and the inodes of its anchor. The first call after a mount counts the bitmap.
     /// Commits keep the count from then on, and a checkpoint does not change it.
+    ///
+    /// A metadata error elsewhere ends the writes of the group and not this. A failed
+    /// device is always an error, also with a whole count, because of the anchor.
     pub fn statfs(&self, reader: &mut Reader) -> Result<Space> {
         let _busy = self.enter();
         let state = self.shared()?;
