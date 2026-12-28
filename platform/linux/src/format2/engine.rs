@@ -51,6 +51,9 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(test)]
+mod study;
+
 pub(super) type Result<T> = std::result::Result<T, i32>;
 type Failure = FileError<io::Error>;
 type Tools<'n, 'a, 'd> = Files<'n, 'a, 'a, 'a, 'd, Disk, Pool, Pool>;
@@ -731,11 +734,15 @@ impl<'a> Engine<'a> {
 
     // A panic with the lock held poisons it, and every later request fails.
     fn shared(&self) -> Result<RwLockReadGuard<'_, State<'a>>> {
+        #[cfg(test)]
+        let _wait = study::Wait::begin();
         let _turn = self.gate.lock().map_err(|_| libc::EIO)?;
         self.state.read().map_err(|_| libc::EIO)
     }
 
     fn alone(&self) -> Result<RwLockWriteGuard<'_, State<'a>>> {
+        #[cfg(test)]
+        let _wait = study::Wait::begin();
         let _turn = self.gate.lock().map_err(|_| libc::EIO)?;
         self.state.write().map_err(|_| libc::EIO)
     }

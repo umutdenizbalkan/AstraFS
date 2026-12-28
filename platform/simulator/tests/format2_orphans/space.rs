@@ -302,6 +302,115 @@ fn a_count_follows_every_change() {
     }
 }
 
+/// What happens between two portions of a count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Between {
+    Commit,
+    Checkpoint,
+    Dropped,
+    /// A commit, then a read error in the next portion.
+    Retry,
+}
+
+/// One change on a chosen side of the last counted bitmap block. The count keeps its
+/// progress: no home is read again, except one whose read has failed. The three modes take
+/// turns, because the ledger does the same in all of them.
+#[test]
+fn changes_on_both_sides_of_the_frontier() {
+    use Between::*;
+    // One file over the first three bitmap blocks.
+    let images = MODES.map(|mode| {
+        let (image, ctx) = base(mode);
+        let (old, image) = lab(&image, &ctx, mode, |l| {
+            l.open(2);
+            for part in 0..43 {
+                let op = FileOp::Preallocate(part * 2_000 * BLOCK, 2_000 * BLOCK, false);
+                change(l, &op).unwrap();
+            }
+            l.b.w.checkpoint();
+            l.state().used
+        });
+        (mode, image, ctx, old)
+    });
+    let mut cases = Vec::new();
+    for (frontier, limit) in [(1, 1), (2, 1), (2, 2)] {
+        for ahead in [false, true] {
+            for event in [Commit, Checkpoint, Dropped, Retry] {
+                cases.push((frontier, limit, ahead, event));
+            }
+        }
+    }
+    for (i, (frontier, limit, ahead, event)) in cases.into_iter().enumerate() {
+        // Each event and each side with every mode.
+        let (mode, image, ctx, old) = &images[(i + i / 4 + i / 8) % 3];
+        let what = format!("{mode:?} {frontier} {limit} {ahead} {event:?}");
+        println!("FRONTIER,{what}");
+        let (right, after) = lab(image, ctx, *mode, |l| {
+            l.open(2);
+            let from = l.b.w.device.trace().len();
+            l.b.w.ledger.set_budget(limit);
+            for _ in 0..frontier / limit {
+                assert!(matches!(ask(l), Err(PlanError::Budget { .. })), "{what}");
+            }
+            assert_eq!(reads(l, from).0 as u64, frontier);
+            let place = if ahead { 85_000 } else { 100 };
+            let op = FileOp::Punch(place * BLOCK, 500 * BLOCK);
+            if event == Dropped {
+                let handle = l.handles[&2].last().unwrap();
+                let opens = &mut l.opens;
+                let result: Result<(), _> = l.b.plan(|files, plan, _| {
+                    step(files, plan, opens.file(handle).unwrap(), &op, 9)?;
+                    Err(FileError::NotRegular)
+                });
+                assert!(result.is_err());
+                l.opens.settle();
+            } else {
+                change(l, &op).unwrap();
+            }
+            if event == Checkpoint {
+                l.b.w.checkpoint();
+            }
+            let new = l.state().used;
+            let side = |b: &&u64| ((**b - ctx.group.start()) / BITS >= frontier) == ahead;
+            let freed = old.difference(&new).filter(side).count();
+            assert_eq!(freed >= 500, event != Dropped, "{what}: {freed}");
+            assert!(event != Dropped || *old == new, "{what}");
+            let right = ctx.group.end() - ctx.group.data_start() - new.len() as u64;
+            assert_eq!(known(l), None, "{what}: a part is no answer");
+            let pinned = |k: &u64| {
+                let home = ctx.group.bitmap_start() + k;
+                l.b.w.writer.pinned(home).is_some()
+            };
+            let pins = (frontier..HOMES).filter(pinned).count();
+            let from = l.b.w.device.trace().len();
+            if event == Retry {
+                l.b.w
+                    .device
+                    .inject_at(from, Fault::Io(Edge::Before))
+                    .unwrap();
+            }
+            let mut failed = 0;
+            let answer = loop {
+                match ask(l) {
+                    Ok(free) => break free,
+                    Err(PlanError::Budget { .. }) => {}
+                    Err(PlanError::View(ViewError::Read { .. })) => failed += 1,
+                    Err(error) => panic!("{what}: {error:?}"),
+                }
+                assert_eq!(known(l), None, "{what}");
+            };
+            assert_eq!(answer, right, "{what}");
+            assert_eq!(failed, usize::from(event == Retry), "{what}");
+            let left = HOMES as usize - frontier as usize - pins;
+            assert_eq!(reads(l, from).0, left + failed, "{what}");
+            right
+        });
+        lab(&after, ctx, *mode, |l| {
+            assert_eq!(ask(l).unwrap(), right, "{what}, after a restart");
+        });
+    }
+}
+
 /// A failed read of a bitmap block ends the call. No part of the count is an answer, and
 /// the next call goes on.
 #[test]
