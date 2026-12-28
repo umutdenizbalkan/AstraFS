@@ -2624,7 +2624,9 @@ where
     ///
     /// Takes no new block, so it works in a full group. If the ring has no room, the
     /// error is [`PlanError::CheckpointRequired`]. `opens` tells which inodes are in
-    /// use. Tell it with [`Opens::settle`] when the plan ends.
+    /// use. An inode that `plan` itself has made also counts as in use, because its
+    /// [`Unnamed`](super::opens::Unnamed) can still get a reference. A later plan
+    /// removes it if it got none. Tell `opens` with [`Opens::settle`] when the plan ends.
     pub fn reclaim<Q: Pages + ?Sized>(
         &mut self,
         plan: &mut Plan<'_, Q>,
@@ -2636,7 +2638,8 @@ where
             return Err(PlanError::Stale.into());
         }
         let mut view = plan.view(&mut *self.device, self.writer)?;
-        let found = reclaimer.find(&mut view, |n| opens.is_open(n), &mut self.work.tree);
+        let is_open = |n| opens.is_open(n) || plan.has_made(n);
+        let found = reclaimer.find(&mut view, is_open, &mut self.work.tree);
         self.counts.add(&view.counts);
         match found? {
             Search::Found(inode) => self.reclaim_inode(plan, opens, inode),
@@ -2646,7 +2649,8 @@ where
     }
 
     /// The same for one inode, to finish what [`FileError::Pending`] waits for.
-    /// [`Reclaimed::Passed`] if there is nothing to do for it now.
+    /// [`Reclaimed::Passed`] if there is nothing to do for it now, also for an inode
+    /// without a name that `plan` has made.
     pub fn reclaim_inode<Q: Pages + ?Sized>(
         &mut self,
         plan: &mut Plan<'_, Q>,
@@ -2663,7 +2667,9 @@ where
         let Some(orphan) = job.orphan else {
             return Ok(Reclaimed::Passed);
         };
-        let last = orphan.kind.is_unlinked() && !opens.is_open(inode);
+        // The first reference to a new inode comes after the commit.
+        let is_open = opens.is_open(inode) || job.e.plan.has_made(inode);
+        let last = orphan.kind.is_unlinked() && !is_open;
         if !last && !orphan.kind.truncates() {
             return Ok(Reclaimed::Passed);
         }

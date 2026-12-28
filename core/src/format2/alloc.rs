@@ -459,6 +459,8 @@ pub struct Plan<'a, P: Pages + ?Sized> {
     promised: [u64; PURPOSES],
     used: [u64; PURPOSES],
     anchor: Anchor,
+    /// The number of the first inode that the plan makes. Later ones follow it.
+    first_inode: u64,
     search: Option<Search>,
     /// Changed through the public staging calls, which know no operation.
     foreign: bool,
@@ -603,6 +605,11 @@ impl<P: Pages + ?Sized> Plan<'_, P> {
     /// The anchor with this plan's changes.
     pub const fn anchor(&self) -> &Anchor {
         &self.anchor
+    }
+
+    /// Whether the plan itself has made the inode. No number comes back.
+    pub(crate) fn has_made(&self, inode: u64) -> bool {
+        (self.first_inode..self.anchor.next_inode).contains(&inode)
     }
 
     /// Distinct images staged so far.
@@ -1283,6 +1290,7 @@ impl<'a> Allocator<'a> {
             promised: [0; PURPOSES],
             used: [0; PURPOSES],
             anchor,
+            first_inode: anchor.next_inode,
             search: None,
             foreign: false,
             touched: Touched::default(),

@@ -233,7 +233,8 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editor<'_, '_, '_, '_,
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reclaimed {
     /// A search from any record around to itself has found nothing to do. What is
-    /// left are inodes without a name that are in use. The plan is as it was.
+    /// left are inodes without a name that are in use or that the plan has made. The
+    /// plan is as it was.
     Idle,
     /// The records that this call has seen have nothing to do. Call again. The plan
     /// is as it was.

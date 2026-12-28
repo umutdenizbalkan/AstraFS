@@ -6,7 +6,8 @@
 //! the reclaimer what it should have done.
 
 use crate::{
-    bench::{Bench, Mode, id, started, step, survives, with, with_device},
+    bench::{Bench, Mode, Tools, id, started, step, survives, with, with_device},
+    desk::Sheets,
     graft::{Ext, Shape, graft, stacked},
     model::{BLOCK, FileOp},
     rig::Heap,
@@ -16,13 +17,13 @@ use astrafs_core::{
     BlockDevice, ReadBlocks,
     format2::{
         Context,
-        alloc::Plan,
+        alloc::{Plan, PlanError},
         files::Files,
         journal::storage::Pages,
         names::{InodeId, NameError},
         namespace::Namespace,
         opens::{Handle, OpenInode, Opens},
-        query::{FileError, OpenFile},
+        query::{FileData, FileError, OpenFile},
         reclaim::{Reclaimed, Reclaimer},
         view::Counts,
     },
@@ -181,6 +182,46 @@ where
         for number in numbers {
             while !self.close(number) {}
         }
+    }
+
+    /// A plan that lives as long as `f` runs, whatever its calls return. Nothing
+    /// commits it but [`Self::commit`].
+    pub fn alive<R>(&mut self, f: impl FnOnce(&mut Self, &mut Plan<'_, Heap>) -> R) -> R {
+        let mut sheets = Sheets::new(250, 64);
+        let w = &mut *self.b.w;
+        let need = Default::default();
+        let mut plan = w
+            .ledger
+            .begin(w.device, w.writer, sheets.storage(), &need)
+            .unwrap();
+        let result = f(self, &mut plan);
+        self.b.w.ledger.abort(plan);
+        self.opens.settle();
+        result
+    }
+
+    /// One call in the plan of [`Self::alive`], without data of files.
+    pub fn call<R>(
+        &mut self,
+        f: impl FnOnce(&mut Tools<'_, '_, '_, '_, D>, &mut Opens<'_>, &mut Reclaimer) -> R,
+    ) -> R {
+        let w = &mut *self.b.w;
+        let mut files = Files {
+            device: &mut *w.device,
+            writer: &*w.writer,
+            ledger: &mut *w.ledger,
+            work: &mut self.b.work,
+            data: &mut FileData::new(&mut self.b.heap, &mut self.b.table),
+            order: w.order,
+            counts: Counts::default(),
+        };
+        f(&mut files, &mut self.opens, &mut self.worker)
+    }
+
+    pub fn commit(&mut self, plan: &mut Plan<'_, Heap>) -> Result<(), PlanError<D::Error>> {
+        let w = &mut *self.b.w;
+        let done = w.ledger.commit(w.device, w.writer, plan, &[], w.order);
+        done.map(|_| ())
     }
 
     /// One operation on names in a plan of its own.

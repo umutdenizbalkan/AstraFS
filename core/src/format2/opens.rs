@@ -22,7 +22,8 @@
 //!   operation to the end of the plan. Such an operation asks `is_open` and may
 //!   remove an inode that nobody uses at once.
 //! - [`Opens::adopt`] of a new inode without a name, against reclamation, from the
-//!   commit on.
+//!   commit on. Before that, reclamation in the same plan leaves the inode alone, and
+//!   no other plan can see it.
 //! - Changes and queries of one file, as [`query`](super::query) asks.
 //! - The table itself. Its `&mut` asks for that. A reference that is taken or given
 //!   back while a plan is open needs no undo if the plan is dropped, because a plan

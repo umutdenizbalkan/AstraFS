@@ -9,20 +9,22 @@
 use crate::{
     bench::{MODES, Mode},
     desk::Sheets,
-    lab::{Lab, lab},
+    lab::{Lab, lab, names, unlink},
     model::FileOp,
     rig::{Heap, config},
-    world::{at, attributes, recovered},
+    world::{at, attributes, check::verdict, recovered},
 };
 use astrafs_core::format2::{
     Context,
     alloc::Plan,
+    fsck::Status,
     journal::writer::CommitOrder,
     mkfs::{Integrity, format},
     mutate::Workspace,
     names::NameError,
     namespace::Namespace,
     opens::Unnamed,
+    query::FileError,
     reclaim::Reclaimed,
 };
 use astrafs_simulator::{Image, SimError, Simulator};
@@ -231,5 +233,217 @@ fn a_token_needs_its_plan_and_its_table() {
             // Nobody has a reference, so the worker takes the inode.
             assert_eq!(l.finish_checked(), 1);
         });
+    }
+}
+
+/// Who asks for the removal of an inode in the plan that has made it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asks {
+    Inode,
+    Search,
+}
+
+type Answer = Result<Reclaimed, FileError<SimError>>;
+
+fn unnamed(l: &mut L<'_, '_, '_, '_, '_, '_>, plan: &mut Plan<'_, Heap>) -> Unnamed {
+    l.call(|files, _, _| {
+        let mut names = names(files, &|_| false);
+        names.create_unnamed(plan, &attributes(3), at(3)).unwrap()
+    })
+}
+
+fn asked(
+    l: &mut L<'_, '_, '_, '_, '_, '_>,
+    plan: &mut Plan<'_, Heap>,
+    asks: Asks,
+    number: u64,
+) -> Answer {
+    l.call(|files, opens, worker| match asks {
+        Asks::Inode => files.reclaim_inode(plan, opens, number),
+        Asks::Search => files.reclaim(plan, opens, worker),
+    })
+}
+
+/// Adopt, and hold the answer against the committed trees: a handle only for an inode
+/// that is there, with the generation of its plan and its orphan record. A refusal takes
+/// no place. Both leave the reference `control` as it was.
+fn adopted(
+    l: &mut L<'_, '_, '_, '_, '_, '_>,
+    plan: &Plan<'_, Heap>,
+    token: Unnamed,
+    control: u64,
+    what: &str,
+) -> bool {
+    let number = token.id().number;
+    let state = l.state();
+    let lives = state.inodes.get(&number).is_some_and(|record| {
+        assert_eq!((record.links, record.generation), (0, plan.sequence()));
+        true
+    });
+    assert_eq!(state.orphans.get(&number), lives.then_some(&(1, 0)));
+    let before = l.opens.len();
+    let answer = l.opens.adopt::<SimError, _, _>(l.b.w.writer, plan, token);
+    println!("TOKEN,{what},inode={number},committed={lives},adopt={answer:?}");
+    assert_eq!(answer.is_ok(), lives, "{what}: a handle for nothing");
+    match answer {
+        Ok(handle) => {
+            assert_eq!(handle.generation(), plan.sequence(), "{what}");
+            l.handles.insert(number, vec![handle]);
+            l.b.models.insert(number, Default::default());
+        }
+        Err(error) => assert_eq!(error, NameError::NotFound, "{what}"),
+    }
+    assert_eq!(l.opens.len(), before + usize::from(lives), "{what}");
+    assert_eq!(l.opens.is_open(number), lives, "{what}");
+    // One reference to the control, and it can have another.
+    assert_eq!(l.handles[&control].len(), 1);
+    l.open(control);
+    assert!(!l.close(control), "{what}: the control");
+    lives
+}
+
+/// The plan that makes an inode without a name also asks for its removal, which nobody
+/// has a reference against yet. The inode stays until the plan has ended, so its token
+/// is good after the commit. `second` is a token of the same plan that no call named.
+#[test]
+fn a_plan_does_not_remove_what_it_has_made() {
+    for mode in MODES {
+        for asks in [Asks::Inode, Asks::Search] {
+            for second in [false, true] {
+                for holds in [true, false] {
+                    creator(mode, asks, second, holds);
+                }
+            }
+        }
+    }
+}
+
+fn creator(mode: Mode, asks: Asks, second: bool, holds: bool) {
+    let what = format!("{mode:?},{asks:?},second={second},holds={holds}");
+    let (image, [ctx, _]) = volume(mode, 1);
+    let ((), image) = lab(&image, &ctx, mode, |l| {
+        let control = l.make("control");
+        l.open(control);
+        let old = l.state();
+        let tokens = l.alive(|l, plan| {
+            let a = unnamed(l, plan);
+            let number = a.id().number;
+            let b = second.then(|| unnamed(l, plan));
+            let first = asked(l, plan, asks, number);
+            println!("TOKEN,{what},in its plan={first:?}");
+            // The same again, as a worker does that wants to come to an end.
+            let again = asked(l, plan, asks, number);
+            println!("TOKEN,{what},in its plan again={again:?}");
+            assert!(l.state() == old, "{what}: a plan is no change");
+            l.commit(plan).unwrap();
+            let count = 1 + usize::from(second);
+            let all: Vec<_> = [Some(a), b].into_iter().flatten().collect();
+            let numbers: Vec<_> = all.iter().map(|t| t.id().number).collect();
+            for token in all {
+                if holds {
+                    adopted(l, plan, token, control, &what);
+                }
+            }
+            let state = l.state();
+            assert_eq!(state.orphans.len(), count, "{what}: all are committed");
+            let none = match asks {
+                Asks::Inode => Reclaimed::Passed,
+                Asks::Search => Reclaimed::Idle,
+            };
+            assert_eq!((first, again), (Ok(none), Ok(none)), "{what}");
+            numbers
+        });
+        // Nothing woke the worker for these commits.
+        l.worker.wake();
+        if holds {
+            for number in &tokens {
+                l.run(*number, &FileOp::Write(9, vec![7; 9_000]));
+            }
+            let before = l.state();
+            l.check(&before);
+            while l.checked() != Reclaimed::Idle {}
+            assert!(tokens.iter().all(|n| l.state().inodes.contains_key(n)));
+            for number in &tokens {
+                assert!(l.close(*number), "{what}: a reference is left");
+            }
+        }
+        // Without a reference, the next plan takes them. A lost token costs nothing.
+        assert_eq!(l.finish_checked(), tokens.len(), "{what}");
+        let state = l.state();
+        assert!(state.orphans.is_empty() && state.used == old.used, "{what}");
+        assert_eq!(l.opens.len(), 1);
+        assert!(l.close(control));
+        l.b.w.checkpoint();
+    });
+    let (state, image) = recovered(&image, &ctx);
+    assert_eq!((state.inodes.len(), state.orphans.len()), (2, 0), "{what}");
+    assert_eq!(verdict(&image).0, Status::Clean, "{what}");
+}
+
+/// The other end of the same plan: a power loss after the commit, with the token in no
+/// table. The bytes alone say that the inode is there, and the next session takes it.
+#[test]
+fn what_a_plan_has_kept_survives_as_an_orphan() {
+    for mode in MODES {
+        for asks in [Asks::Inode, Asks::Search] {
+            for checkpoint in [false, true] {
+                let (image, [ctx, _]) = volume(mode, 1);
+                let (number, image) = lab(&image, &ctx, mode, |l| {
+                    let number = l.alive(|l, plan| {
+                        let token = unnamed(l, plan);
+                        let number = token.id().number;
+                        asked(l, plan, asks, number).unwrap();
+                        l.commit(plan).unwrap();
+                        number
+                    });
+                    if checkpoint {
+                        l.b.w.checkpoint();
+                    }
+                    number
+                });
+                let (state, image) = recovered(&image, &ctx);
+                println!(
+                    "TOKEN,{mode:?},{asks:?},checkpoint={checkpoint},recovered={}",
+                    state.inodes.contains_key(&number)
+                );
+                assert_eq!(state.orphans.get(&number), Some(&(1, 0)));
+                assert_eq!(state.inodes[&number].links, 0);
+                let (_, steps, image) = crate::lab::restart_and_finish(&image, &ctx, mode);
+                assert_eq!(steps, 1);
+                assert_eq!(verdict(&image).0, Status::Clean);
+            }
+        }
+    }
+}
+
+/// Only the inodes of the plan itself wait. The search in the same plan passes them and
+/// does the work that an earlier commit has left, on both sides of them.
+#[test]
+fn a_plan_with_a_new_inode_still_reclaims() {
+    for mode in MODES {
+        let (image, [ctx, _]) = volume(mode, 1);
+        let ((), image) = lab(&image, &ctx, mode, |l| {
+            let old = l.make("old");
+            l.open(old);
+            l.run(old, &FileOp::Write(0, vec![7; 9_000]));
+            l.name(&unlink("old")).unwrap();
+            l.close(old);
+            l.alive(|l, plan| {
+                let token = unnamed(l, plan);
+                let number = token.id().number;
+                let first = asked(l, plan, Asks::Search, number).unwrap();
+                let blocks = 3;
+                assert_eq!(first, Reclaimed::Removed { inode: old, blocks });
+                let next = asked(l, plan, Asks::Search, number).unwrap();
+                assert_eq!(next, Reclaimed::Idle);
+                l.commit(plan).unwrap();
+                l.b.models.remove(&old);
+                let orphans: Vec<_> = l.state().orphans.into_keys().collect();
+                assert_eq!(orphans, [number]);
+                drop(token);
+            });
+            assert_eq!(l.finish_checked(), 1);
+        });
+        assert_eq!(recovered(&image, &ctx).0.inodes.len(), 1);
     }
 }
