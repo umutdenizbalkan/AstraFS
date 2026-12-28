@@ -84,7 +84,7 @@ fn miscount(leaf: &mut Block, number: u64, by: i64) {
 }
 
 /// The same in an image at rest.
-fn damaged(image: &Image, ctx: &Context, number: u64, by: i64) -> Image {
+pub fn damaged(image: &Image, ctx: &Context, number: u64, by: i64) -> Image {
     let anchor = peek(image, ctx.group.start());
     let home = u64::from_le_bytes(anchor[64..72].try_into().unwrap());
     let mut leaf = peek(image, home);

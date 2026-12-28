@@ -21,9 +21,9 @@ use std::{
 
 type Turns = (Sender<()>, Receiver<()>);
 /// Tells of each point, and waits there.
-static TURNS: Mutex<Option<Turns>> = Mutex::new(None);
+pub(super) static TURNS: Mutex<Option<Turns>> = Mutex::new(None);
 /// Bitmap blocks of one portion, or 0 for the usual number.
-static PORTION: AtomicU64 = AtomicU64::new(0);
+pub(super) static PORTION: AtomicU64 = AtomicU64::new(0);
 
 /// The engine calls this without its lock, before each portion of a count.
 pub(crate) fn between() {
@@ -55,6 +55,25 @@ fn start(image: &Path, root: &Path) -> Session {
         dir: root.into(),
         server: Some(server),
     }
+}
+
+/// The same for the first groups of an image, one for each root.
+pub(super) fn start_groups(
+    image: &Path,
+    roots: &[PathBuf],
+    limits: MountLimits,
+) -> JoinHandle<io::Result<()>> {
+    let (tell, answered) = channel();
+    let (path, dirs) = (image.to_path_buf(), roots.to_vec());
+    let server = spawn(move || {
+        super::super::starts::tell_of_the_answer(tell);
+        let roots: Vec<_> = (1..).map(Some).zip(dirs.iter().map(|d| &**d)).collect();
+        mount(&path, &roots, &limits)
+    });
+    for _ in roots {
+        answered.recv_timeout(Duration::from_secs(20)).unwrap();
+    }
+    server
 }
 
 /// Four bitmap blocks.

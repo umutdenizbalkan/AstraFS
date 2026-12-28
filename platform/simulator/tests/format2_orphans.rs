@@ -67,6 +67,8 @@ mod random;
 mod shorter;
 #[path = "format2_orphans/space.rs"]
 mod space;
+#[path = "format2_orphans/stopped.rs"]
+mod stopped;
 #[path = "format2_orphans/tokens.rs"]
 mod tokens;
 #[path = "format2_orphans/tree.rs"]
