@@ -43,12 +43,16 @@ mod world;
 mod accept;
 #[path = "format2_orphans/costs.rs"]
 mod costs;
+#[path = "format2_orphans/counts.rs"]
+mod counts;
 #[path = "format2_orphans/crash.rs"]
 mod crash;
 #[path = "format2_orphans/damage.rs"]
 mod damage;
 #[path = "format2_orphans/full.rs"]
 mod full;
+#[path = "format2_orphans/homes.rs"]
+mod homes;
 #[path = "format2_orphans/huge.rs"]
 mod huge;
 #[path = "format2_orphans/lab.rs"]
@@ -61,5 +65,13 @@ mod limits;
 mod random;
 #[path = "format2_orphans/shorter.rs"]
 mod shorter;
+#[path = "format2_orphans/space.rs"]
+mod space;
+#[path = "format2_orphans/stopped.rs"]
+mod stopped;
+#[path = "format2_orphans/tokens.rs"]
+mod tokens;
 #[path = "format2_orphans/tree.rs"]
 mod tree;
+#[path = "format2_orphans/turns.rs"]
+mod turns;

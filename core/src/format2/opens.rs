@@ -22,7 +22,8 @@
 //!   operation to the end of the plan. Such an operation asks `is_open` and may
 //!   remove an inode that nobody uses at once.
 //! - [`Opens::adopt`] of a new inode without a name, against reclamation, from the
-//!   commit on.
+//!   commit on. Before that, reclamation in the same plan leaves the inode alone, and
+//!   no other plan can see it.
 //! - Changes and queries of one file, as [`query`](super::query) asks.
 //! - The table itself. Its `&mut` asks for that. A reference that is taken or given
 //!   back while a plan is open needs no undo if the plan is dropped, because a plan
@@ -37,7 +38,7 @@ use super::{
     names::{InodeId, NameError, judge},
     query::OpenFile,
     reclaim::stored_with_orphan,
-    view::{Committed, Stamp, View},
+    view::{Committed, Stamp, View, ViewStamp},
 };
 use crate::{Block, ReadBlocks};
 
@@ -89,8 +90,9 @@ impl Handle {
 pub struct Unnamed {
     pub(crate) id: InodeId,
     pub(crate) generation: u64,
-    /// The plan. The sequence and the number alone can return after an abort.
-    pub(crate) plan: u64,
+    /// The plan and the committed state that it began with. The sequence and the number
+    /// can return after an abort, and the number of a plan with each new ledger.
+    pub(crate) plan: ViewStamp,
 }
 
 impl Unnamed {
@@ -189,14 +191,23 @@ impl<'o> Opens<'o> {
     /// The first reference to an inode without a name. `plan` has made it, and its
     /// commit has returned. If the table is full the inode is left to reclamation:
     /// ask [`Self::is_full`] before.
+    ///
+    /// Another plan, another admission or another group is refused as
+    /// [`NameError::NotFound`], also if it has made an inode with the same number and
+    /// sequence. Then the table is as it was.
     pub fn adopt<E, P: Pages + ?Sized, Q: Pages + ?Sized>(
         &mut self,
         writer: &GroupWriter<'_, '_, P>,
         plan: &Plan<'_, Q>,
         unnamed: Unnamed,
     ) -> Result<Handle, NameError<E>> {
-        let own = plan.id() == unnamed.plan && plan.has_committed(writer);
-        if !own || !Stamp::of(writer).same_admission(&self.admission) {
+        let own = plan.key() == unnamed.plan && plan.has_committed(writer);
+        let here = unnamed.id.group == writer.context().group.id() && self.is_of(writer);
+        // An entry of another inode with this number would get the reference.
+        let other = self
+            .find(unnamed.id.number)
+            .is_ok_and(|at| self.entries[at].generation != unnamed.generation);
+        if !own || !here || other {
             return Err(NameError::NotFound);
         }
         self.take(unnamed.id, unnamed.generation)

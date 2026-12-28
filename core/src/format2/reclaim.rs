@@ -21,7 +21,8 @@
 //!
 //! **Checks.** A record and its inode have to agree wherever an operation meets one
 //! of them: `stored_with_orphan` has the rules. A contradiction in the committed
-//! state stops the group. One that only a plan has ends that plan.
+//! state stops the group. One that only a plan has ends the call. These checks come
+//! before the first change, so the plan stays as it was and can go on.
 
 use super::{
     alloc::Purpose,
@@ -42,8 +43,8 @@ use super::{
 };
 use crate::{Block, ReadBlocks};
 
-/// Leaves of the orphan tree that one search visits, with 125 records at most
-/// each.
+/// Leaves of the orphan tree that one call of the search visits, with 125 records at
+/// most each. A visit counts wherever the block comes from.
 pub const SEARCH_LEAVES: u64 = 4;
 
 /// An inode and its orphan record, as far as there are any.
@@ -233,7 +234,8 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editor<'_, '_, '_, '_,
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reclaimed {
     /// A search from any record around to itself has found nothing to do. What is
-    /// left are inodes without a name that are in use. The plan is as it was.
+    /// left are inodes without a name that are in use or that the plan has made. The
+    /// plan is as it was.
     Idle,
     /// The records that this call has seen have nothing to do. Call again. The plan
     /// is as it was.
@@ -291,9 +293,11 @@ impl Reclaimer {
             return Ok(Search::Idle);
         };
         let (start, mut wrapped) = self.pass.unwrap_or((self.next, false));
+        // For the whole call, on both sides of the end of the tree.
+        let mut left = SEARCH_LEAVES;
         loop {
             let mut cursor = Cursor::<Orphans>::seek(view, &root, self.next, &mut work.paths[0])?;
-            cursor.limit_leaves(SEARCH_LEAVES);
+            cursor.limit_leaves(left);
             if wrapped {
                 cursor.end_before(start);
             }
@@ -319,7 +323,12 @@ impl Reclaimer {
                 self.next = 0;
                 return Ok(Search::Idle);
             }
+            left -= cursor.leaves();
             (self.next, wrapped) = (0, true);
+            if left == 0 {
+                self.pass = Some((start, wrapped));
+                return Ok(Search::Passed);
+            }
         }
     }
 }

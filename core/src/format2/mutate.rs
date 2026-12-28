@@ -83,6 +83,19 @@ pub(crate) const fn most_released(level: u8) -> usize {
     if level == 0 { 1 } else { 2 * level as usize }
 }
 
+/// The blocks that one removal takes out of a tree.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Gone {
+    blocks: [u64; most_released(MAX_LEVEL)],
+    count: usize,
+}
+
+impl Gone {
+    pub(crate) fn blocks(&self) -> &[u64] {
+        &self.blocks[..self.count]
+    }
+}
+
 /// New blocks for one insertion, allocated before the first change.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Pool {
@@ -328,6 +341,9 @@ where
     pub(crate) plan: &'e mut Plan<'p, Q>,
     pub(crate) work: &'e mut Workspace,
     pub(crate) counts: &'e mut Counts,
+    /// While a removal only finds out what it would take out of a tree. `None` for
+    /// every change.
+    pub(crate) gone: Option<&'e mut Gone>,
 }
 
 /// What a level of the path above a changed block has to do.
@@ -371,6 +387,9 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editor<'_, '_, '_, '_,
 
     /// Stage output page `out` at `address`.
     fn stage(&mut self, address: u64, out: usize) -> Result<(), PlanError<D::Error>> {
+        if self.gone.is_some() {
+            return Ok(());
+        }
         let image = &self.work.out[out];
         self.ledger.stage(self.writer, self.plan, address, image)
     }
@@ -383,6 +402,11 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editor<'_, '_, '_, '_,
         stop: &Stop,
         page: Option<(usize, usize)>,
     ) -> Result<(), PlanError<D::Error>> {
+        if let Some(gone) = &mut self.gone {
+            gone.blocks[gone.count] = stop.envelope.address;
+            gone.count += 1;
+            return Ok(());
+        }
         let page = match page {
             Some((side, at)) => &self.work.paths[side][at],
             None => &self.work.near,
@@ -771,6 +795,28 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editor<'_, '_, '_, '_,
         self.shrink(side, root, &path, skip, &[], true).map(Some)
     }
 
+    /// The blocks that [`Self::remove`] would take out of the tree now. The same code
+    /// decides it, and changes nothing.
+    pub(crate) fn foresee<K: Tree>(
+        &mut self,
+        side: usize,
+        root: &Root<K>,
+        key: u64,
+    ) -> Result<Gone, PlanError<D::Error>> {
+        let mut gone = Gone::default();
+        let mut dry = Editor {
+            device: &mut *self.device,
+            writer: self.writer,
+            ledger: &mut *self.ledger,
+            plan: &mut *self.plan,
+            work: &mut *self.work,
+            counts: &mut *self.counts,
+            gone: Some(&mut gone),
+        };
+        dry.remove(side, root, key)?;
+        Ok(gone)
+    }
+
     /// Change a leaf that is empty or sparse afterwards. Without `merges` only
     /// empty blocks leave the tree.
     fn shrink<K: Tree>(
@@ -917,11 +963,19 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editor<'_, '_, '_, '_,
         })?;
         self.retire(root, stop, Some(page))?;
         change.removed += 1;
+        // One that has taken in another block has two items at least. Without a change
+        // it still shows its own alone.
+        if joined && self.gone.is_some() {
+            return Ok((next.envelope.address, next.envelope.level));
+        }
         while next.envelope.level > 0 && next.count() == 1 {
             let old = next;
             self.retire(root, &old, None)?;
             change.removed += 1;
             next = self.look(|view, work| only_child(view, root, &old, &mut work.near))?;
+        }
+        if self.gone.is_some() {
+            return Ok((next.envelope.address, next.envelope.level));
         }
         let claim = next.claim(root, &self.work.near, self.plan.stamp());
         self.ledger

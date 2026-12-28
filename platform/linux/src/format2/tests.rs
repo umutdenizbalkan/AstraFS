@@ -30,6 +30,8 @@ use tempfile::tempdir;
 #[path = "../../tests/format2_mount/recorder.rs"]
 mod recorder;
 use recorder::{Fault, Recorder};
+pub(super) mod space;
+mod stopped;
 
 const B: usize = BLOCK_SIZE;
 const DIGESTS: Integrity = Integrity::Experimental { data_check: false };

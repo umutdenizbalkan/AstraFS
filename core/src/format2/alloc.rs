@@ -30,7 +30,7 @@
 use super::{
     anchor::Anchor,
     envelope::{self, Context, ENVELOPE, Envelope, Generation, Magic, Owner},
-    error::{Error, Field, Problem, Structure},
+    error::{Error, Field, Problem, Structure, range},
     free::{Bitmap, Summary, SummaryEntry, assign},
     journal::{
         descriptor::{Entry, Kind, MAX_IMAGES},
@@ -459,6 +459,8 @@ pub struct Plan<'a, P: Pages + ?Sized> {
     promised: [u64; PURPOSES],
     used: [u64; PURPOSES],
     anchor: Anchor,
+    /// The number of the first inode that the plan makes. Later ones follow it.
+    first_inode: u64,
     search: Option<Search>,
     /// Changed through the public staging calls, which know no operation.
     foreign: bool,
@@ -603,6 +605,11 @@ impl<P: Pages + ?Sized> Plan<'_, P> {
     /// The anchor with this plan's changes.
     pub const fn anchor(&self) -> &Anchor {
         &self.anchor
+    }
+
+    /// Whether the plan itself has made the inode. No number comes back.
+    pub(crate) fn has_made(&self, inode: u64) -> bool {
+        (self.first_inode..self.anchor.next_inode).contains(&inode)
     }
 
     /// Distinct images staged so far.
@@ -837,6 +844,12 @@ impl<P: Pages + ?Sized> Plan<'_, P> {
         if let Some(i) = self.slot(context.group.bitmap_start() + k) {
             self.touched.set(i, true);
         }
+    }
+
+    /// Whether the operation changes bitmap block `k` already.
+    pub(crate) fn has_touched_bitmap(&self, k: u64, context: &Context) -> bool {
+        let slot = self.slot(context.group.bitmap_start() + k);
+        slot.is_some_and(|i| self.touched.has(i))
     }
 
     /// Keep what the operation changes until [`Self::settle`] or
@@ -1130,7 +1143,7 @@ pub struct Allocator<'a> {
     next_plan: u64,
     hints: Option<Hints>,
     /// Free blocks by the summaries, or exact once all blocks are counted.
-    /// Only the anchor's advisory count uses it.
+    /// Only the anchor's advisory count uses it. [`Self::known_free`] does not.
     free: Option<u64>,
     counted: Counted,
     /// Changes whenever a run is chosen or given up.
@@ -1183,24 +1196,31 @@ impl<'a> Allocator<'a> {
         self.report.take()
     }
 
-    /// Free blocks of the acknowledged state, if they are known without a read. The
-    /// count of the anchor is behind after an allocation, and this one is not.
+    /// Clear bits of the whole acknowledged bitmap, if all of it has been counted.
+    /// Commits of this ledger keep the count, and nothing else can change the bitmap.
+    /// Neither the count of the anchor nor the summaries decide it. What open plans
+    /// have taken or promised is still free here. The count also outlives the end of the
+    /// writer. A reader still needs the anchor, which a failed device no longer gives.
     pub fn known_free<P: Pages + ?Sized>(&self, writer: &GroupWriter<'_, '_, P>) -> Option<u64> {
-        self.free.filter(|_| Stamp::of(writer) == self.stamp)
+        let whole = self.counted.next == writer.context().group.bitmap_blocks();
+        (whole && Stamp::of(writer) == self.stamp).then_some(self.counted.blocks)
     }
 
-    /// The same, and add up the summaries if it is not known: one read for each
-    /// summary block at most, or none at all. A damaged one counts as nothing.
+    /// The same, and count what is not counted yet: pins first, then homes. One call
+    /// reads at most [`SEARCH_BUDGET`] bitmap blocks, and the summaries of those to
+    /// compare them. It ends with [`PlanError::Budget`] if there are more. Then, and
+    /// after a failed read, the next call goes on where this one ended, also after a
+    /// commit in between.
+    ///
+    /// A group that takes no more writes after a metadata error still counts. After a
+    /// failure of the device every read is [`ViewError::Stopped`].
     pub fn free_blocks<D: ReadBlocks, P: Pages + ?Sized>(
         &mut self,
         device: &mut D,
         writer: &GroupWriter<'_, '_, P>,
     ) -> Result<u64, PlanError<D::Error>> {
         self.sync(writer)?;
-        if self.free.is_none() {
-            self.sum(device, writer)?;
-        }
-        Ok(self.free.unwrap_or_default())
+        self.count_to(device, writer, u64::MAX)
     }
 
     /// Blocks promised to open plans for `purpose`.
@@ -1274,6 +1294,7 @@ impl<'a> Allocator<'a> {
             promised: [0; PURPOSES],
             used: [0; PURPOSES],
             anchor,
+            first_inode: anchor.next_inode,
             search: None,
             foreign: false,
             touched: Touched::default(),
@@ -2508,8 +2529,9 @@ impl<'a> Allocator<'a> {
         stage_image(writer, plan, block, image, Some(claim.envelope()))
     }
 
-    /// Change the anchor: roots, their levels and the inode counters. The
-    /// free count follows the allocator, and the other fields are fixed.
+    /// Change the roots, their levels and the inode counters of the anchor.
+    /// The next inode number may only stay the same or increase. The free
+    /// count follows the allocator, and the other fields are fixed.
     pub fn set_anchor<E, P: Pages + ?Sized, Q: Pages + ?Sized>(
         &mut self,
         writer: &GroupWriter<'_, '_, P>,
@@ -2530,6 +2552,16 @@ impl<'a> Allocator<'a> {
     ) -> Result<(), PlanError<E>> {
         self.open(writer, plan)?;
         let old = plan.anchor;
+        // Plan::has_made relies on the upper end of the range never shrinking,
+        // even between two updates in the same plan.
+        range(
+            Structure::Anchor,
+            Field::NextInode,
+            old.next_inode,
+            envelope::MAX_INODE + 1,
+            anchor.next_inode,
+        )
+        .map_err(PlanError::Image)?;
         let new = Anchor {
             free_blocks: old.free_blocks,
             reserve_blocks: old.reserve_blocks,

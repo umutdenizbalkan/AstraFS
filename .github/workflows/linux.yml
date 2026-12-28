@@ -595,7 +595,7 @@ jobs:
           - part: crashes
             tests: "kill:: power:: faults::"
           - part: limits
-            tests: "limits::"
+            tests: "limits:: space::"
     name: format2-mount (${{ matrix.part }})
     steps:
       - uses: actions/checkout@v6

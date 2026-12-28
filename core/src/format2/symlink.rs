@@ -66,6 +66,7 @@ where
             plan,
             work: self.work.names(),
             counts: &mut self.counts,
+            gone: None,
         };
         let long = target.len() > INLINE_TARGET;
         let new = New {

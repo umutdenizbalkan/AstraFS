@@ -24,6 +24,8 @@ mod refusals;
 mod reports;
 #[path = "format2_mount/sessions.rs"]
 mod sessions;
+#[path = "format2_mount/space.rs"]
+mod space;
 
 use astrafs_core::format2::fsck::{Options, Status};
 use astrafs_linux::format2::{Checked, check};

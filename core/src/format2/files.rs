@@ -72,8 +72,8 @@ use super::{
         Binding, DIGEST, INLINE_ITEMS, INLINE_KEY, ITEM_HEADER, Item, ItemRef, MAX_DIGEST_BLOCKS,
         MAX_ITEM_BLOCKS, MAX_LOGICAL, State,
     },
-    mutate::{Add, Editor, Pool, Workspace},
-    names::{Judged, NameError, agrees, record_error, recount},
+    mutate::{Add, Editor, Gone, Pool, Workspace},
+    names::{Judged, NameError, agrees, inode, record_error, recount, sound_directory},
     namespace::{check_time, slots_for},
     opens::Opens,
     orphan::{OrphanKind, OrphanRecord},
@@ -84,7 +84,7 @@ use super::{
     reclaim::{Reclaimed, Reclaimer, Search},
     tree::{
         Cursor, Evidence, ExtentClaim, Extents, FileMap, MAX_HEIGHT, Path, Root, Tree, descend,
-        extent_root, inline_of, item_before, owner_of,
+        extent_root, inline_of, inode_root, item_before, orphan_root, owner_of,
     },
     view::{Counts, View, ViewError},
 };
@@ -114,8 +114,10 @@ struct Parts {
     count: usize,
     /// The digests of the new part.
     digests: [u8; DIGEST * MAX_DIGEST_BLOCKS as usize],
-    /// The bitmap blocks that a truncate changes.
+    /// The bitmap blocks that a truncate changes. The first `ends` are those of the
+    /// tree blocks that go with the orphan and the inode record at the end.
     bitmaps: [u64; TRUNCATE_BITMAPS],
+    ends: usize,
 }
 
 const NONE: Item = Item {
@@ -145,6 +147,7 @@ impl FileWork {
                 count: 0,
                 digests: [0; DIGEST * MAX_DIGEST_BLOCKS as usize],
                 bitmaps: [0; TRUNCATE_BITMAPS],
+                ends: 0,
             },
         }
     }
@@ -474,6 +477,18 @@ fn item_at<'x>(
     }
 }
 
+/// Whether the record of an inode with an orphan record agrees with itself. A directory
+/// has lost its two links, and nothing else.
+fn sound_orphan(record: &InodeRecord, horizon: u64, context: &Context) -> Judged<()> {
+    if record.file_type() == Some(FileType::Directory) {
+        return sound_directory(&InodeRecord {
+            links: 2,
+            ..*record
+        });
+    }
+    sound_file(record, horizon, context)
+}
+
 /// Hold the blocks of a file against its mapping, as far as a recount goes.
 fn recount_file<D: ReadBlocks>(
     view: &mut View<'_, D>,
@@ -647,14 +662,19 @@ where
     /// Bitmap blocks that a bounded part can still change for data with one more
     /// leaf, whose path has `depth` blocks. The step merges nothing. It changes the
     /// path. It frees blocks of the path, a root with a chain of only children and
-    /// the last leaf, each with a bitmap block of its own.
+    /// the last leaf, each with a bitmap block of its own. The end of the part may
+    /// add those from [`Self::count_end`].
     fn bitmap_room(&mut self, depth: usize) -> usize {
         let (images, leaves, bitmaps) = self.e.plan.touched();
         let end = self.bounded.map_or(0, |b| b.0);
         let frees = 2 * depth - 1;
         // The last leaf that stays can move into the inode.
         let leaves = leaves + 1 + usize::from(depth > 1);
-        let needs = (images + depth + frees + end, leaves, bitmaps + frees);
+        let own = self.parts.bitmaps[..self.parts.ends].iter();
+        let ends = own
+            .filter(|k| !self.e.plan.has_touched_bitmap(**k, &self.context))
+            .count();
+        let needs = (images + depth + frees + end, leaves, bitmaps + frees + ends);
         self.needs = (needs.0 + 1, needs.1, needs.2 + 1);
         if needs.1 > self.limits.leaves {
             return 0;
@@ -662,6 +682,41 @@ where
         let most = usize::from(self.limits.operation.images());
         let left = most.saturating_sub(needs.0);
         left.min(self.limits.bitmaps.saturating_sub(needs.2))
+    }
+
+    /// Find the bitmap blocks that the end of the operation changes, before it changes
+    /// anything: it may take the orphan record out of its tree and, for the `last` part
+    /// of an inode, the inode record too. A group with no more bitmap blocks than an
+    /// operation may change needs no answer, and reads nothing for it.
+    fn count_end(&mut self, last: bool) -> Outcome<(), D> {
+        self.parts.ends = 0;
+        if self.context.group.bitmap_blocks() <= TRUNCATE_BITMAPS as u64 {
+            return Ok(());
+        }
+        let number = self.record.number;
+        let anchor = *self.e.plan.anchor();
+        // A file without a name keeps its record until the last part.
+        let removes = self.orphan.is_some() && (last || self.settled().is_none());
+        if let Some(root) = orphan_root(&anchor).filter(|_| removes) {
+            let gone = self.e.foresee(0, &root, number)?;
+            self.add_end(&gone);
+        }
+        if last {
+            let gone = self.e.foresee(0, &inode_root(&anchor), number)?;
+            self.add_end(&gone);
+        }
+        Ok(())
+    }
+
+    fn add_end(&mut self, gone: &Gone) {
+        let Parts { bitmaps, ends, .. } = &mut *self.parts;
+        for block in gone.blocks() {
+            let k = (block - self.context.group.start()) / BITS;
+            if !bitmaps[..*ends].contains(&k) {
+                bitmaps[*ends] = k;
+                *ends += 1;
+            }
+        }
     }
 
     /// Release slots for the removal of the orphan record.
@@ -963,6 +1018,21 @@ where
     fn check_count(&mut self) -> Outcome<(), D> {
         let sound = sound_file(&self.record, self.e.plan.sequence(), &self.context);
         sound.map_err(|error| self.miscounted(error))
+    }
+
+    /// The same before reclamation changes anything, for each kind of inode. What goes
+    /// without a step through its mapping would take the contradiction with it.
+    fn check_record(&mut self) -> Outcome<(), D> {
+        let number = self.record.number;
+        let sound = sound_orphan(&self.record, self.e.plan.sequence(), &self.context);
+        sound.map_err(|error| {
+            let ask = |view: &mut View<'_, D>, work: &mut Workspace| {
+                let record = inode(view, number, &mut work.near)?.ok_or(NameError::NotFound)?;
+                let (horizon, context) = (view.horizon(), *view.context());
+                Ok(sound_orphan(&record, horizon, &context))
+            };
+            self.e.damaged(error, ask).into()
+        })
     }
 
     fn miscounted(&mut self, error: Error) -> FileError<D::Error> {
@@ -1681,12 +1751,13 @@ where
             plan,
             work,
             counts,
+            ..
         } = &mut self.e;
         let (ledger, plan) = (&**ledger, &**plan);
         let is_backed = |start, blocks| ledger.check_data(plan, start, blocks);
         let mut count = Survey {
             bitmaps: &mut self.parts.bitmaps,
-            used: 0,
+            used: self.parts.ends,
             leaves: 0,
             path: [Node::default(); MAX_HEIGHT],
             depth: 0,
@@ -1865,7 +1936,11 @@ where
             let level = self.e.plan.anchor().inode_root_level;
             end = (REMOVAL_END, end.1 + slots_for(level, false));
         }
+        self.check_record()?;
         self.check_slots(end.1, 0)?;
+        if holds {
+            self.count_end(last)?;
+        }
         self.begin(if holds { TRUNCATE } else { REMOVE })?;
         self.bounded = Some(end);
         let mut start = orphan.cursor;
@@ -1977,16 +2052,19 @@ struct Survey<'b> {
 impl Survey<'_> {
     fn bits(&mut self, block: u64, blocks: u32) -> bool {
         let start = block - self.group.start();
-        for k in start / BITS..=(start + u64::from(blocks) - 1) / BITS {
-            if self.bitmaps[..self.used].contains(&k) {
-                continue;
-            }
-            if self.used == TRUNCATE_BITMAPS {
-                return false;
-            }
-            self.bitmaps[self.used] = k;
-            self.used += 1;
+        (start / BITS..=(start + u64::from(blocks) - 1) / BITS).all(|k| self.bit(k))
+    }
+
+    /// Bitmap block `k` changes.
+    fn bit(&mut self, k: u64) -> bool {
+        if self.bitmaps[..self.used].contains(&k) {
+            return true;
         }
+        if self.used == TRUNCATE_BITMAPS {
+            return false;
+        }
+        self.bitmaps[self.used] = k;
+        self.used += 1;
         true
     }
 
@@ -2291,6 +2369,7 @@ where
             plan,
             work: tree,
             counts: &mut self.counts,
+            gone: None,
         };
         let (record, orphan) = find(&mut e)?;
         Ok(Job {
@@ -2503,6 +2582,7 @@ where
             return Ok(Truncated::Done);
         }
         let cut = size.div_ceil(BLOCK);
+        job.count_end(false)?;
         let work = job.survey(cut)?;
         if work == Work::Long {
             job.begin(TRUNCATE)?;
@@ -2544,7 +2624,9 @@ where
     ///
     /// Takes no new block, so it works in a full group. If the ring has no room, the
     /// error is [`PlanError::CheckpointRequired`]. `opens` tells which inodes are in
-    /// use. Tell it with [`Opens::settle`] when the plan ends.
+    /// use. An inode that `plan` itself has made also counts as in use, because its
+    /// [`Unnamed`](super::opens::Unnamed) can still get a reference. A later plan
+    /// removes it if it got none. Tell `opens` with [`Opens::settle`] when the plan ends.
     pub fn reclaim<Q: Pages + ?Sized>(
         &mut self,
         plan: &mut Plan<'_, Q>,
@@ -2556,7 +2638,8 @@ where
             return Err(PlanError::Stale.into());
         }
         let mut view = plan.view(&mut *self.device, self.writer)?;
-        let found = reclaimer.find(&mut view, |n| opens.is_open(n), &mut self.work.tree);
+        let is_open = |n| opens.is_open(n) || plan.has_made(n);
+        let found = reclaimer.find(&mut view, is_open, &mut self.work.tree);
         self.counts.add(&view.counts);
         match found? {
             Search::Found(inode) => self.reclaim_inode(plan, opens, inode),
@@ -2566,7 +2649,8 @@ where
     }
 
     /// The same for one inode, to finish what [`FileError::Pending`] waits for.
-    /// [`Reclaimed::Passed`] if there is nothing to do for it now.
+    /// [`Reclaimed::Passed`] if there is nothing to do for it now, also for an inode
+    /// without a name that `plan` has made.
     pub fn reclaim_inode<Q: Pages + ?Sized>(
         &mut self,
         plan: &mut Plan<'_, Q>,
@@ -2583,7 +2667,9 @@ where
         let Some(orphan) = job.orphan else {
             return Ok(Reclaimed::Passed);
         };
-        let last = orphan.kind.is_unlinked() && !opens.is_open(inode);
+        // The first reference to a new inode comes after the commit.
+        let is_open = opens.is_open(inode) || job.e.plan.has_made(inode);
+        let last = orphan.kind.is_unlinked() && !is_open;
         if !last && !orphan.kind.truncates() {
             return Ok(Reclaimed::Passed);
         }

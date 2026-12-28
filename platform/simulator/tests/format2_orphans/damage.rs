@@ -2,21 +2,21 @@
 // Copyright 2026 Umut Deniz Balkan
 
 //! Records, inodes and blocks that contradict each other. Committed damage stops the
-//! group before a write. A mistake in a plan ends that plan.
+//! group before a write. A mistake in a plan ends only the call that meets it.
 
 use crate::{
     bench::{PLAIN, step},
     grove::seal,
     lab::{Lab, lab, name_with, unlink},
     model::{BLOCK, FileOp},
-    rig::{mutations, peek, reseal, store},
+    rig::{Heap, mutations, peek, reseal, store},
     world::{Op, State, recovered},
 };
 use astrafs_core::{
     Block,
     format2::{
         Context,
-        alloc::Need,
+        alloc::{Need, Plan, PlanError},
         error::{Error, Field, Structure},
         inode::record_crc,
         names::NameError,
@@ -26,7 +26,7 @@ use astrafs_core::{
         view::{Inspection, ViewError},
     },
 };
-use astrafs_simulator::{Image, Simulator};
+use astrafs_simulator::{Image, SimError, Simulator};
 
 type L<'x, 'b, 'w, 'a, 'l, 'o> = Lab<'x, 'b, 'w, 'a, 'l, 'o, Simulator>;
 type Result<T> = core::result::Result<T, FileError<astrafs_simulator::SimError>>;
@@ -324,40 +324,62 @@ fn a_free_block_in_use_stops_the_group() {
     }
 }
 
-/// A record that the caller stages wrongly ends the plan and not the group.
+/// A record that the caller stages wrongly ends the call. The plan and the group go on,
+/// and with the right record the same plan does a part of the work.
 #[test]
-fn a_mistake_in_a_plan_ends_the_plan() {
+fn a_mistake_in_a_plan_ends_only_the_call() {
     let (image, ctx, state) = base();
     let (_, image) = lab(&image, &ctx, PLAIN, |l| {
-        let opens = &mut l.opens;
-        let result: Result<Reclaimed> = l.b.plan(|files, plan, _| {
+        l.alive(|l, plan| {
             // An operation of its own first, so that the plan has the leaf.
-            name_with(files, plan, opens, &unlink("b"), 3)?;
-            let mut page = [0; 4096];
-            let claim = {
-                let mut view = plan.view(files.device, files.writer)?;
-                let anchor = view.anchor(&mut page)?;
-                let root = orphan_root(&anchor).unwrap();
-                *lookup::<Orphans, _>(&mut view, &root, 3, &mut page)?
-                    .path()
-                    .next()
-                    .unwrap()
-            };
-            record(&mut page, 2)[8] = 3;
-            page[48..56].copy_from_slice(&plan.sequence().to_le_bytes());
-            reseal(&mut page);
-            let need = Need::images(1);
-            files.ledger.join(files.device, files.writer, plan, &need)?;
-            files.ledger.put(files.writer, plan, &claim, &page)?;
-            files.reclaim_inode(plan, opens, 2)
+            l.call(|files, opens, _| name_with(files, plan, opens, &unlink("b"), 3))
+                .unwrap();
+            let right = stage(l, plan, 3);
+            assert_ne!(right, 3);
+            let result = l.call(|files, opens, _| files.reclaim_inode(plan, opens, 2));
+            let error = structure(&result, "a staged record");
+            assert_eq!(error.field, Field::OrphanKind);
+            assert!(!l.b.w.writer.is_stopped());
+            assert!(l.state() == state);
+            stage(l, plan, right);
+            let result = l.call(|files, opens, _| files.reclaim_inode(plan, opens, 2));
+            println!("ORPHAN DAMAGE,a staged record,the same plan={result:?}");
+            assert!(matches!(result, Ok(Reclaimed::Part { inode: 2, .. })));
+            l.commit(plan).unwrap();
         });
-        let error = structure(&result, "a staged record");
-        assert_eq!(error.field, Field::OrphanKind);
-        assert!(!l.b.w.writer.is_stopped());
-        assert!(l.state() == state);
         assert!(l.finish_checked() > 2);
     });
     recovered(&image, &ctx);
+}
+
+/// Stage the record of inode 2 with another kind, and return the one that it had.
+fn stage(
+    l: &mut Lab<'_, '_, '_, '_, '_, '_, Simulator>,
+    plan: &mut Plan<'_, Heap>,
+    kind: u8,
+) -> u8 {
+    l.call(|files, _, _| {
+        let mut page = [0; 4096];
+        let claim = {
+            let mut view = plan.view(files.device, files.writer).unwrap();
+            let anchor = view.anchor(&mut page).unwrap();
+            let root = orphan_root(&anchor).unwrap();
+            let found = lookup::<Orphans, _>(&mut view, &root, 3, &mut page).unwrap();
+            *found.path().next().unwrap()
+        };
+        let old = std::mem::replace(&mut record(&mut page, 2)[8], kind);
+        page[48..56].copy_from_slice(&plan.sequence().to_le_bytes());
+        reseal(&mut page);
+        let need = Need::images(1);
+        let ledger = &mut *files.ledger;
+        ledger
+            .join(files.device, files.writer, plan, &need)
+            .unwrap();
+        let put: core::result::Result<_, PlanError<SimError>> =
+            ledger.put(files.writer, plan, &claim, &page);
+        put.unwrap();
+        old
+    })
 }
 
 /// A report of a volume at rest finds the same contradictions and writes nothing.

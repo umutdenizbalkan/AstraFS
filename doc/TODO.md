@@ -721,20 +721,33 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   [blocks production use](production-readiness.md#platform-boundaries), and needs an unmount under a condition or another library.
 - [ ] Replace the child process of a start if a FUSE library reports that its session is ready. The
   owner [accepts the child](format2-mount.md#identity-and-evidence) for this adapter only.
-- [ ] **AFS-META2c-FIX3** — Reclamation, admission and `statfs`. Findings of the same
-  review, **not yet reproduced**.
-  - [ ] F5: the survey of a truncate may omit the bitmap regions of the last removals from
-    the orphan and inode trees. Boundary: 128 data regions and an orphan leaf in a 129th. The
-    limits helper prints bitmap counts but asserts only leaves and images.
-  - [ ] F6: a closed regular inode with no links, an empty mapping, an orphan record and
-    `blocks = 1` may be removed without the check of its block count.
-  - [ ] F7: a search of the reclaimer that wraps may get a second allowance of four
-    leaves, so up to eight.
-  - [ ] F8: the adoption token names its plan only by a number that is used again. Test an
-    old token after the commit of a replacement, with other groups and with another
-    admission of the volume.
-  - [ ] F9: the cached free count comes from summary hints that nothing has verified, which
-    can show in `statfs`. Summary repair stays offline.
+- [x] **AFS-META2c-FIX3** — [Reclamation, adoption and `statfs`](format2-fix3.md). Five findings of the same
+  review, each reproduced on `720beb8` before its correction. One part of F9 was refuted.
+  - [x] F5: a truncate and a last removal count the bitmap blocks of the orphan and inode
+    trees too, so no transaction is over 128. [Tests](../platform/simulator/tests/format2_orphans/homes.rs), and
+    the missing assertion in the [limits](../platform/simulator/tests/format2_orphans/limits.rs).
+  - [x] F6: a closed inode without links goes only after the check of its block count, also with
+    an empty mapping. [Tests](../platform/simulator/tests/format2_orphans/counts.rs).
+  - [x] F7: a search of the reclaimer has four leaves for the whole call.
+    [Tests](../platform/simulator/tests/format2_orphans/turns.rs).
+  - [x] F8: the adoption token is bound to its plan, group and admission.
+    [Tests](../platform/simulator/tests/format2_orphans/tokens.rs).
+  - [x] F9: `statfs` counts the committed bitmap, and a start counts nothing. Tests in the
+    [core](../platform/simulator/tests/format2_orphans/space.rs) and [mounted](../platform/linux/tests/format2_mount/space.rs). Summary repair stays offline.
+  - [x] F8a: an inode without a name stays until the plan that made it has ended, so its token never
+    names a removed one. [Tests](../platform/simulator/tests/format2_orphans/tokens.rs).
+  - [x] F8b — [The next inode number cannot decrease](format2-fix3.md#f8b-and-the-next-inode-number)
+    within a plan. [Regression](../platform/simulator/tests/format2_orphans/tokens.rs).
+  - [x] T1: a wrong count or record that only a plan has ends the call. The plan stays usable, with
+    [tests](../platform/simulator/tests/format2_orphans/counts.rs) that keep it alive.
+  - [x] D1: [what `statfs` answers](format2-fix3.md#d1-statfs-after-a-group-has-stopped) after a group has stopped. Tests in the
+    [core](../platform/simulator/tests/format2_orphans/stopped.rs) and [mounted](../platform/linux/src/format2/tests/stopped.rs).
+- [x] Decide whether the first `statfs` of a mount may take 0.7 s for each TiB. The owner
+  [accepts it provisionally](format2-fix3.md#decision-and-follow-up) for the experimental format. AFS-METAPERF1 measures it further.
+- [ ] Correct `open64()` in the test-only [shim of fstests](../platform/linux/fstests/mount-source.c) before the next
+  fstests qualification. It reads a mode argument that callers without `O_CREAT` do not pass.
+- [ ] Quote paths in the advice of the mount to run `fusermount3 -u` ([place](../platform/linux/src/format2/place.rs)). With a
+  space in the path the command as shown does not work.
 - [x] **AFS-CORE4** — Implement [volatile inode records](../core/src/metadata.rs),
   nonzero 64-bit identities and B+ tree lookup. Evaluate fixed and variable
   records in the [metadata guide](metadata.md#representation-choices).
@@ -1106,6 +1119,13 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   or a stricter one. Evaluate large
   folios, atomic write units, flush/FUA support and zoned constraints only
   on compatible stacks. Maintain a tested fallback or reject unsupported media.
+
+- [ ] **AFS-METAPERF1** — Faster metadata of format 2. Not started.
+  - [ ] P1: the first count of the free space ([costs so far](format2-fix3.md#what-it-costs)). Releasing the lock
+    between two portions still occupies a request worker. Measure one worker with one cold `statfs`, and
+    four workers with four cold calls, each beside queued reads and durable writes. Compare portions of 16, 32,
+    64 and 1,024 bitmap blocks and evaluate cooperative scheduling. Report the wait for a worker apart from the
+    time under the lock. Keep the exact count and its [conditions](format2-fix3.md#decision-and-follow-up).
 
 ## Portability
 

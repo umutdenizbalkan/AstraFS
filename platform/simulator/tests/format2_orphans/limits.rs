@@ -52,7 +52,10 @@ fn report(l: &Lab<'_, '_, '_, '_, '_, '_, Simulator>, what: &str) {
         "STEP,{what},images={},leaves={},bitmaps={},freed={},budget=195",
         m.images, m.leaves, m.bitmaps, l.b.w.last.freed
     );
-    assert!(m.images <= 195 && m.leaves <= 32, "{what}");
+    assert!(
+        m.images <= 195 && m.leaves <= 32 && m.bitmaps <= 128,
+        "{what}"
+    );
 }
 
 /// The last file of an inode tree and an orphan tree of eight levels, each block in a
