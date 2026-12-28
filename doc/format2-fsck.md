@@ -81,6 +81,29 @@ the rest, and one `count` line for each rule gives the totals. The status rests 
 all of them. `--data` also reads each written file block and compares its digest.
 It exits with 64 on an image of an older format. `fsck.astrafs` has no such option.
 
+A digest finding also names the block in the file, here block 7 of inode 3:
+
+```text
+finding=digest group=1 block=1319 inode=3 logical=7 cause=…
+```
+
+**What the check says about contents** is one line after that of the volume:
+
+```text
+data=compared written_blocks=17 compared_blocks=17 mismatched_blocks=0
+```
+
+| `data=` | Meaning |
+| --- | --- |
+| `not_read` | The check ran without `--data`. It says nothing about contents |
+| `unverifiable` | The image has no digests, so there is nothing to compare with. `status=clean` covers the structure only |
+| `incomplete` | Something hid a mapping, memory ran out, or a journal was not usable. The counts cover what was reached |
+| `compared` | Every written block of every file and long symlink was read and compared. `mismatched_blocks` counts the wrong ones, also those whose findings are omitted |
+
+The exit codes are the same as before. A wrong block is `corrupt`, 4. An image without digests can only be `clean` in its
+structure, so scripts that need the contents have to look for `data=compared`. The [scrub](integrity1.md#offline-scrub) has
+the tests.
+
 ## Rules and their tests
 
 Each rule has at least one case in

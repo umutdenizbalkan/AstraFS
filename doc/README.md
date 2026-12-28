@@ -266,6 +266,10 @@ cargo test --workspace
 - [Metadata CPU time and the first `statfs`](metaperf1.md) records
   AFS-METAPERF1: a faster CRC32C and bitmap check in safe Rust, paired
   timings of both builds, and the P1 study of requests beside a first count.
+- [File data integrity and the commit order](integrity1.md) records
+  AFS-INTEGRITY1: the three modes, tests of damaged file data from end to end,
+  the offline scrub, the cost of XXH64 and of both commit orders, and a verdict
+  for each gate. The defaults stay: integrity off, two flushes.
 - [Format 2 restart model](format1-model.md) gives the assumptions,
   transitions, results and counterexamples of the small state model behind
   the replay rules of amendment A1, and its extension to the decided rules

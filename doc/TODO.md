@@ -999,15 +999,27 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   pending versions of a block. Model broken flush promises separately.
   Validate against real OS caches and storage behavior before hardware claims.
 - [ ] **AFS-INTEGRITY1** — Detect post-checkpoint data corruption and verify
-  atomic checksum updates. Define offline scrubbing and refusal when no
-  trustworthy copy survives. Evaluate authentication separately. Follow
-  the [FORMAT1 integrity design](format1.md#file-data-integrity). Implement
-  XXH64 data digests in safe Rust, usable without `std`, with bounded
-  buffers, and review any dependency. Measure them against the guardrails.
-  The faster CRC32C for metadata is a separate item below. Add
-  `mkfs --no-integrity`. Time both commit orders and
-  [choose the default](format1.md#choosing-the-commit-order). One-flush
-  commits stay experimental until then.
+  atomic checksum updates, after the [FORMAT1 integrity
+  design](format1.md#file-data-integrity). The [record](integrity1.md) has the
+  tests, measurements and verdicts. It stays open for the parts below that are
+  not done. Integrity is off by default and one-flush commits are experimental.
+  - [x] XXH64 data digests in safe Rust without `std` or a new dependency, [measured apart](integrity1.md#xxh64) from the CRC32C of metadata.
+  - [x] [Three modes](integrity1.md#options) with `--no-integrity` in both commands. [Tests](../platform/linux/tests/images/modes.rs) of the
+    raw header copies and of refusals before the image.
+  - [x] [Detection from end to end](integrity1.md#integrity-from-end-to-end) for every form of a written block, in the
+    [simulator](../platform/simulator/tests/format2_files/integrity.rs) and on a
+    [mount](../platform/linux/tests/format2_mount/integrity.rs), with the damaged place in the messages of the server.
+  - [x] [Offline scrub](integrity1.md#offline-scrub) with `astrafs check --data`, which says what it could not verify.
+  - [x] [Data, digest and mapping together](integrity1.md#publication-and-recovery) after crashes, and the decisions for damaged data in both orders.
+  - [x] [Authentication](integrity1.md#not-authentication) described as a separate question. No threat model or design exists.
+  - [x] Both orders and both states of integrity [compared](integrity1.md#mounts) on one virtual machine, and [full-ring
+    replay](integrity1.md#replay-of-a-full-ring) reported. Exploratory only.
+  - [ ] Meet the `fdatasync` limit of 16 KiB for a file with a mapping leaf. It [writes 20 KiB](integrity1.md#deterministic-limits) in every
+    mode. Whether a commit may leave the inode out is a decision for the owner.
+  - [ ] Run the [registered trials](format1.md#timed-limits) on the PERF1 guest or PERF5 hardware, then [choose the
+    commit order](format1.md#choosing-the-commit-order) and decide [O2](format1.md#o2-integrity-default) again.
+  - [ ] Peak memory with 1,000 and 1,000,000 files against the [limit](format1.md#timed-limits).
+  - [ ] An online scrub and tools for rescue. Neither is designed.
   - [x] A faster CRC32C for metadata in safe Rust with no new dependency, measured against the bytewise table:
     [AFS-METAPERF1](metaperf1.md#crc32c). It finds no damage that the old one did not, and closes nothing else here.
 - [ ] **AFS-SOAK1** — Exercise long mixed workloads, near-full volumes,

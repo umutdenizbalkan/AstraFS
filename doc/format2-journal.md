@@ -66,7 +66,7 @@ because the first root leaf is encoded before the device is asked for
 anything. A cut before the first header write leaves no volume. A later one
 can leave a valid header, always over complete groups. Each group costs
 `J + M + S + 2` writes. Integrity is off unless the caller passes
-`Integrity::Experimental`, until INTEGRITY1.
+`Integrity::Experimental`. The [measurements](integrity1.md#verdicts) of INTEGRITY1 have not changed that default.
 
 **Entry to recovery.** `open` also serves inspection, so a group context
 exists for a volume with unsupported read-only features. `recover` refuses
@@ -543,5 +543,5 @@ inputs reach that branch 8 times. CI runs 4,096 inputs with seed 13.
 metadata error found by a reader stop the writer, which `is_stopped` now
 reports. [META2c.5](format2-fsck.md) checks across blocks. The rest of META2c:
 the Linux mount. [META2c.6](format2-crash.md) repeats the crash matrix with
-transactions from real tree code. INTEGRITY1: timing and the default. The
+transactions from real tree code. [INTEGRITY1](integrity1.md) measured both commit orders and keeps the default. The
 [freeze conditions](format1.md#implementation-plan) list what remains.
