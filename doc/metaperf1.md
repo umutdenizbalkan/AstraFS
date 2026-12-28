@@ -6,7 +6,7 @@ requests wait for beside the first `statfs` of a mount (P1).
 
 | | Before | Now |
 | --- | ---: | ---: |
-| CRC32C of a metadata block | 11.5 µs | 1.1 µs |
+| CRC32C of a metadata block, C2 / C3 | 11.5 / 11.4 µs | 1.1 / 1.3 µs |
 | Decode a bitmap block, then sum it up | 61 to 194 µs | 1.4 to 4.6 µs |
 | 4 KiB overwrite with `fsync`, processor time of the server | 976 µs | 351 µs |
 | 128 KiB overwrite of a fragmented file with `fsync`, the same | 10.9 ms | 1.5 ms |
@@ -20,9 +20,10 @@ All times are observations on one machine. None is a bound.
 
 ## Machine and method
 
-A virtual machine with 4 processors (Intel Xeon, 2.1 GHz, 48 KiB L1 data and 2 MiB L2 cache for each core), 15 GiB of memory, Linux
-6.18.44, rustc 1.97.0, the release profile of the workspace, no other flags. Images are new files on ext4. Every flush
-reaches the kernel's disk, which is mounted without barriers, so flushes are cheap. It is neither the PERF1 guest nor PERF5 hardware, so **no [registered limit](format1.md#timed-limits) is met or missed by these numbers**.
+A virtual machine with 4 processors (Intel Xeon, 2.1 GHz, 48 KiB L1 data and 2 MiB L2 cache for each core), 15 GiB of memory, Linux 6.18.44,
+rustc 1.97.0, the release profile of the workspace, no other flags. Images are new files on ext4. Every flush reaches the kernel's disk, which is
+mounted without barriers, so flushes are cheap. It is neither the PERF1 guest nor PERF5 hardware, so **no [registered
+limit](format1.md#timed-limits) is met or missed by these numbers**.
 
 | Build | Revision |
 | --- | --- |
@@ -38,6 +39,7 @@ Timing, profiles, counts and correctness checks ran apart from each other. Timed
 | What | Command | Rows |
 | --- | --- | --- |
 | Functions | `cargo run --release -p astrafs-simulator --example metaperf crc`, and `library`. 31 rounds, the cases in rotating order | [micro](metaperf1-micro.csv) |
+| Short inputs, and C2 and C3 again | The same example with `short`, then `library`, 5 times each. Added in the review | [short](metaperf1-short.csv) |
 | Mounts, two builds in pairs | `ASTRAFS_BASE=OLD MATCHED_MORE=1 bash platform/linux/examples/matched/run.sh WORK 12` | [matched](metaperf1-matched.csv), [mounts](metaperf1-mounts.csv) |
 | Four builds and one variant | The same workloads on format 2, 5 trials, rotating and in every second trial reversed | [variants](metaperf1-variants.csv) |
 | More pairs of version 3 | Its six workloads, 40 pairs | [v3](metaperf1-v3.csv) |
@@ -74,27 +76,49 @@ together are 96% of the fragmented truncate.
 in pieces is the same, so is every caller, and with it the [coverage](format1.md#checksum-coverage) of each checksum. C3 still
 leaves out the 15 record fields, and the records keep their own checks.
 
-Median time in ns. *Cold* means that the L1 data cache was full of other data, and has the 2,135 ns of filling it taken off:
+The first table chose the design. **Its rows are prototypes** of the [example](../platform/simulator/examples/metaperf.rs), which all end with
+single bytes. The core has the loop of the last one, and then takes a rest of four bytes or more in words. So it differs at 4, 15, 60, 252 and
+4,092 bytes, and its own numbers follow below. Median time in ns. *Cold* means that the L1 data cache was full of other data, and has the 2,135
+ns of filling it taken off:
 
 | Design | Tables | 4 bytes | 15 | 60 | 252 | 4,092 | 4,092, cold |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | A byte at a time, before | 1 KiB | 4.2 | 15.4 | 107 | 647 | 11,501 | 11,584 |
-| Half a byte | 64 bytes | 5.9 | 29.6 | 183 | 862 | 14,414 | 14,501 |
+| Half a byte | 128 bytes | 5.9 | 29.6 | 183 | 862 | 14,414 | 14,501 |
 | 4 bytes | 4 KiB | 3.3 | 7.4 | 32 | 224 | 4,287 | 4,401 |
 | 8 bytes | 8 KiB | 4.2 | 9.8 | 27 | 146 | 2,857 | 2,954 |
-| 8 bytes, in two halves | 8 KiB | 4.6 | 9.1 | 22 | 105 | 2,156 | 2,242 |
+| 8 bytes, in two words | 8 KiB | 4.6 | 9.1 | 22 | 105 | 2,156 | 2,242 |
 | 16 bytes | 16 KiB | 5.2 | 16.0 | 30 | 89 | 1,153 | 1,341 |
-| **16 bytes, in words** | 16 KiB | 5.7 | 16.2 | 30 | 88 | 1,119 | 1,267 |
+| **16 bytes, in words**, the loop of the core | 16 KiB | 5.7 | 16.2 | 30 | 88 | 1,119 | 1,267 |
 
-- **Why 16 bytes.** Only the first word of a step waits for the step before it. In whole mounts 16 bytes used less
-  processor time than 8 in each of the 11 workloads, between 4% and 26% less.
+**The function that ships**, called as `envelope::checksum` on a real block, in two runs of each build:
+
+| Checksum of 4,092 bytes | Before | Now |
+| --- | ---: | ---: |
+| C2 | 11.46 and 11.49 µs | 1.10 µs |
+| C3, with its 15 masked fields | 11.42 and 11.48 µs | 1.33 µs |
+
+In the five later runs C2 took 1.10 to 1.55 µs and C3 1.33 to 1.71. The machine is shared, and two of the runs were slow.
+
+**Short inputs.** The core's own function is private. `metaperf short` times a copy of its steps, which has the same result, at every length from
+0 to 47. Medians of 5 runs in ns:
+
+| | 0 bytes | 1 | 4 | 7 | 8 | 15 | 24 | 60 | 252 | 4,092 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A byte at a time, before | 3.5 | 4.0 | 5.2 | 7.0 | 8.5 | 18.6 | 30.5 | 114 | 657 | 11,700 |
+| 16 bytes in words, the prototype | 4.2 | 4.9 | 6.5 | 7.9 | 8.4 | 19.9 | 15.9 | 32.9 | 93.7 | 1,203 |
+| **Copy of the core's steps** | 6.3 | 6.6 | 5.7 | 6.5 | 7.0 | 9.5 | 8.8 | 22.1 | 68.4 | 1,137 |
+
+- **What short inputs cost.** Below 8 bytes the copy took up to 3.6 ns more than the old loop in a run, most of it at 0 to 3 bytes. At 8 and 9
+  bytes it was not slower in any run, and from 10 on it was faster in each. These are observations of a copy, and no worst case. The short inputs
+  in use are masked fields of 4 bytes inside a block and records of 60 to 252 bytes.
+- **Why 16 bytes.** Only the first word of a step waits for the step before it. In whole mounts the candidate used about 4% to 26% less processor
+  time than the variant with 8 bytes, by the medians of the 11 workloads. In the other direction the variant used about 4% to 34% more.
 - **The smaller tables** lose. Half a byte for each step is slower than before.
-- **Short inputs.** Up to 15 bytes cost at most 1.5 ns more than before. From 24 bytes on it is faster. The short inputs in
-  use are masked fields of 4 bytes inside a block and records of 60 to 252 bytes.
-- **Size.** 16 KiB of read-only tables instead of 1. The text of the server's binary grew by 18.0 KiB to 2,230,720 bytes, 0.8%. The bitmap
-  change is 2.0 KiB of it. The tables are a third of the L1 data cache here, and that is the price that the cold column shows.
-- **Stack.** The [measured use](format2-orphans.md#costs) of the cases for names, files, orphans and FSCK is the same in both builds,
-  15 KiB at most.
+- **Size.** 16 KiB of read-only tables instead of 1. The text of the server's binary grew by 18.0 KiB to 2,230,720 bytes, 0.8%. The bitmap change
+  is 2.0 KiB of it. The tables are a third of the L1 data cache here, and that is the price that the cold column shows.
+- **Stack.** The [measured use](format2-orphans.md#costs) of the cases for names, files, orphans and FSCK is the same in both builds, 15 KiB at
+  most.
 
 ## Bitmap blocks
 
@@ -145,8 +169,8 @@ others begin with an equal layout for `fsync` and `fdatasync`: each round lays t
 
 A trial has four truncates of each kind, so their 99th percentile is the slowest of four. The reads vary most. In one of 12 pairs the candidate was slower.
 
-**The fragmented truncate is timed until its calls return.** They free 400 to 630 of the 1,024 extents, usually 498 in both builds, and the background frees the
-rest afterwards. The [simulator's truncate](#reclamation) counts all of the work.
+**The fragmented truncate is timed until its calls return.** They free 400 to 630 of the 1,024 extents, usually 498 in both builds, and the
+background frees the rest afterwards. The [simulator's truncate](#reclamation) counts all of the work.
 
 The other modes and version 3, as operations a second with the ratio, and the ratio of the processor time:
 
@@ -218,11 +242,14 @@ A copy of each build with counters, one run of its own, for one operation:
 | Truncate of 4 MiB, fragmented, until it returns | 1,316 | 5,170,032 | 503.8 | 499.8 | 0 | 25.5 | 104,448 | 4.0 |
 | Truncate of 4 MiB, long extents | 112.5 | 345,150 | 36.0 | 34.0 | 0 | 6.0 | 24,576 | 2.0 |
 
-**Both builds have the same numbers in 10 of the 11 workloads**, to the last byte ([rows](metaperf1-counts.csv)). The unlinks differ by 0.4% or less, also between runs of
-one build: the background reclamation meets them at different points. For the same reason a repeat of the fragmented truncate can have another share
-of the work, in either build. In the 12 trials the bytes that the server wrote were equal in 41 of 48 pairs, and
-120 bytes apart in the others. That count includes the replies to the kernel, and 120 bytes is one reply with attributes. The deterministic costs, prices, limits and
-traces that the simulator suites print are the same line for line.
+**Both builds have the same numbers in 10 of the 11 workloads**, at the two decimals of the [rows](metaperf1-counts.csv). In the unlinks the
+calls and bytes of checksums and the writes and bytes written differ by at most 0.4%. The bitmap checks, summaries and flushes are equal. Two
+other counters differ more: bytes read for one unlink, 224 to 208 or 7.1% less, and cache lookups, 2.97 to 2.69 or about 9.4% less. The first is
+a single read of 4 KiB in 256 operations. This is one run of each build with counters, so it shows no lasting change of either. Runs of one build
+differ as well, because the background reclamation meets the unlinks at different points. For the same reason a repeat of the fragmented truncate
+can have another share of the work, in either build. In the 12 trials the bytes that the server wrote were equal in 41 of 48 pairs, and 120 bytes
+apart in the others. That count includes the replies to the kernel, and 120 bytes is one reply with attributes. The deterministic costs, prices,
+limits and traces that the simulator suites print are the same line for line.
 
 ### What is left
 
@@ -256,26 +283,45 @@ The simulator's [truncate of one-block extents](format2-orphans.md#costs), by th
 | 256 | 7 | 24.87 ms | 1.75 ms | 3.37 ms | 0.35 ms |
 
 Steps and freed blocks are the same. **Each released extent still costs a full decode and a sum, also beside the one before in the same bitmap
-block**: 504 and 500 of them for
-498 releases in the mounted truncate. Each release also computes about 2.6 checksums. By the profile, checksums, checks and sums are now about half of the 3.8 ms
-of this truncate, or roughly 2 ms. An overwrite of a fragmented file does it three times for each extent that it replaces. That is the most that
-keeping the decoded page between two releases could save. It would change how long a validation counts,
-so it is [open](TODO.md#performance-and-storage-experiments) and not part of this work.
+block**: 504 and 500 of them for 498 releases in the mounted truncate. Each release also computes about 2.6 checksums. By the profile, checksums,
+checks and sums are now about half of the 3.8 ms of this truncate, or roughly 2 ms. An overwrite of a fragmented file does it three times for
+each extent that it replaces. That is the most that keeping the decoded page between two releases could save. It would change how long a
+validation counts, so it is [open](TODO.md#performance-and-storage-experiments) and not part of this work.
 
 ## P1: the first question for the space
 
 The first `statfs` counts the committed bitmap, in portions of 1,024 blocks. The group's lock is free between two portions, for a pause of
 0.2 ms, but the worker is not. [FIX3](format2-fix3.md#what-it-costs) could not tell the two waits apart.
 
-[`study.rs`](../platform/linux/src/format2/engine/study.rs) asks the engine of a mount through copies of the server's queue and workers. Beside the questions run three
-clients: random 4 KiB reads, single durable 4 KiB writes, and new files with create, write, sync and close. It is compiled only for tests and runs only
-by hand. A second test measures the real mount from outside.
+[`study.rs`](../platform/linux/src/format2/engine/study.rs) asks the engine of a mount through copies of the server's queue and workers. Beside
+the questions run three clients: random 4 KiB reads, single durable 4 KiB writes, and new files with create, write, sync and close. It is
+compiled only for tests, and what measures times runs only by hand. A second test measures the real mount from outside.
 
-- **The size of a portion** is set and put back under one lock, because `set_budget` stays in the ledger. A test shows that later calls stop after 1,024 blocks again. In
-  the core, searches and reservations between two small portions keep their results.
-- **Overlap.** With four callers all four questions had begun before the first got its answer, in every trial of 1 TiB and 15 TiB with `Keep` and `Return`.
+**Files.** `METAPERF1` names a directory that exists and may hold other files. Each test makes a new directory `metaperf1-PROCESS-NUMBER` in it,
+takes the next number if a name is in use, and keeps its image and its mountpoint there. At its end it removes these by name and nothing
+recursively. If the unmount is not certain, or if the directory holds something else, it stays and the test prints its path. A killed test leaves
+it too. Then unmount `root` in it if it is still mounted, look inside, and remove it by hand. The revisions that measured the numbers here did
+not do this: they replaced `DIR/1024g.img` or `DIR/GIBg.img` and used `DIR/root`.
+
+- **The size of a portion** is set and put back under one lock, because `set_budget` stays in the ledger. A test shows that later calls stop
+  after 1,024 blocks again. In the core, searches and reservations between two small portions keep their results.
+- **Overlap.** With four callers all four questions had begun before the first got its answer, in every trial of 1 TiB and 15 TiB with `Keep` and
+  `Return`.
 - **Controls.** No question at all, and a count that is there already.
 - **Cold** means that the host has dropped the pages of the image. Each other run has a new ledger and warm pages.
+
+**What was checked, and what was only timed:**
+
+| Where | The free count of the answers |
+| --- | --- |
+| Timed runs of the study | Each answer had to be positive. After the clients had removed their files, a later question was compared with a new ledger on the image, in the first trial and up to 1 TiB. That says nothing about the earlier answers |
+| Control of the study, added in the review | Every answer is equal to the clear bits of the bitmap homes, counted from the image without the core. `Keep`, `Return` and `Own`, one and four questions with one worker, four with four. Nobody writes, no portion begins before all questions are asked, and the bitmap is the same after each run |
+| Timed runs of the real mount | Not checked. The result of `statvfs` was thrown away |
+| Real mount in the [mounted suite](../platform/linux/src/format2/tests/space.rs) | One question with changes between its portions is equal to the bitmap after them, in a group of four bitmap blocks and in all three modes |
+
+The control runs in CI with 5 bitmap blocks and portions of 1 and 2. `first_question` repeats it before its timed part with portions of 64 and
+1,024. At 1 TiB all 54 answers were right. It has no changes between portions. Those are covered in the core and on the mount with the production
+schedule, and not with `Return` and `Own`.
 
 ### The count itself
 
@@ -307,9 +353,9 @@ Two runs of 10 trials at 1 TiB, and 3 trials at 15 TiB, 1 of them before. *Media
 
 At 15 TiB one question took 8.7 s before and 0.54 s now, with one thread. Other requests waited that long too. At 16 GiB it is 1 ms.
 
-The medians are the middle of the two runs' medians, or both where they are far apart: a request waits for whole portions, or for the whole count if no worker is left.
-Most runs beside a question have 10 to 20 samples of a kind, too few for a tail. The [rows](metaperf1-p1-mounts.csv) have the number
-of samples, and a 95th percentile from 40 on.
+The medians are the middle of the two runs' medians, or both where they are far apart: a request waits for whole portions, or for the whole count
+if no worker is left. Most runs beside a question have 10 to 20 samples of a kind, too few for a tail. The [rows](metaperf1-p1-mounts.csv) have
+the number of samples, and a 95th percentile from 40 on.
 
 ### Portions and schedules
 
@@ -344,23 +390,31 @@ all questions. **Own** counts on a thread beside the workers. Reads and the four
 Single durable writes are close to the reads in every row. The rows for all sizes, for 16 GiB and 15 TiB, for cold pages, for the
 baseline and with the waits apart are in the files.
 
-- **The wait is for a worker.** With one worker and the schedule of the mount, a read waited all of its 30 ms for the worker and nothing for the lock.
-  With four workers and one question it is the other way round: 0.09 ms for
-  a worker and 4.4 ms for the lock.
-- **A smaller portion alone makes it worse** when every worker counts. The lock is held for less time, but the pauses make the count longer, and the worker is
-  occupied for all of it: 194 ms instead of 31. Only with a free worker do small portions help.
+- **The wait is for a worker.** With one worker and the schedule of the mount, a read waited all of its 30 ms for the worker and nothing for the
+  lock. With four workers and one question it is the other way round: 0.09 ms for a worker and 4.4 ms for the lock.
+- **A smaller portion alone makes it worse** when every worker counts. The lock is held for less time, but the pauses make the count longer, and
+  the worker is occupied for all of it: 194 ms instead of 31. Only with a free worker do small portions help.
 - **Returning the worker** ends that. With portions of 64 blocks a read took 5.0 ms at most instead of 33. The count takes twice as long with one
   worker, and five times as long beside this load on four.
 - **A thread of its own** gives about the same and costs a thread for each group.
 
 ### Recommendation
 
-**Keep the schedule for now.** The longest wait of another request at 1 TiB fell from 0.6 s to under 0.05 s without touching it. **For groups of many
-TiB** return the worker between two portions of 64
-blocks, with one count for all questions. At 15 TiB the same comparison gives a read of 4.4 ms at most instead of 476. The reply would then
-wait outside of any worker, so unmount, shutdown and the [lifetime of replies](harden4.md) need a review of their own. That is a [separate
-item](TODO.md#performance-and-storage-experiments), and
-the owner's decision.
+**The schedule of a mount stays as it is.** The longest wait of another request at 1 TiB fell from 0.6 s to under 0.05 s without touching it.
+Returning the worker is a [separate item](TODO.md#performance-and-storage-experiments) before groups of many TiB are qualified. The reply would
+then wait outside of any worker, so unmount, shutdown and the [lifetime of replies](harden4.md) need a review of their own.
+
+At 15 TiB, with four workers and four questions, both trials:
+
+| Schedule, portion | Longest read | Whole count |
+| --- | ---: | ---: |
+| `Keep`, 1,024, as in a mount | 484 ms | 437 and 495 ms |
+| `Return`, 1,024 | 9.2 ms | 590 and 619 ms |
+| `Return`, 64 | 5.5 ms | 2,842 and 3,122 ms |
+
+**`Return` with 1,024 blocks merits further study.** It takes away nearly all of the wait and the count takes 25% to 35% longer. The smaller
+portion saves 4 ms more and makes the count about six times as long as `Keep`. No size is decided. Both rows of `Return` were measured only in
+the experiment, with two trials.
 
 The study is not that implementation. It has no unmount or shutdown while a question waits.
 
@@ -379,13 +433,16 @@ The study is not that implementation. It has no unmount or shutdown while a ques
 | Small portions leave the limits of searches and reservations | [search.rs](../platform/simulator/tests/format2_trees/search.rs): `small_portions_of_a_count_leave_other_limits_alone` |
 | Changes on both sides of the count, commits, checkpoints, dropped plans, retries | [space.rs](../platform/simulator/tests/format2_orphans/space.rs): `changes_on_both_sides_of_the_frontier`, `a_count_follows_every_change` |
 | Exact answer or error, pins before homes, no answer in parts | The [F9 and D1 tests](format2-fix3.md#tests), unchanged |
-| The limit of a portion in a mount, overlap, exact answers of each schedule | [study.rs](../platform/linux/src/format2/engine/study.rs), by hand |
+| Every answer of each experimental schedule against the bitmap | [study.rs](../platform/linux/src/format2/engine/study.rs): `every_reply_is_the_count_of_the_bitmap` |
+| The study leaves files of others alone | `files_of_others_stay_as_they_are` |
+| The limit of a portion, overlap, reads of the count, the state at the end | `the_limit_of_a_portion_stays_in_it` and `first_question`, by hand |
 
 The [native RISC-V job](README.md#risc-v) runs all core tests, with those of the checksum and bitmaps, and `format2_orphans`. No timing runs in CI.
 
 ## Limits
 
-- One virtual machine and one kind of processor. A core with a smaller L1 cache gains less from 16 KiB of tables. AArch64 and RISC-V were tested and not timed.
+- One virtual machine and one kind of processor. A core with a smaller L1 cache gains less from 16 KiB of tables. AArch64 and RISC-V were tested
+  and not timed.
 - Its flushes are cheap. Where a flush costs more, the ratio of the elapsed time is smaller, and the saved processor time is the same.
 - 15 TiB has 2 or 3 trials, and one of the baseline, on the real mount only.
 - No other load on the machine, no NUMA, no hardware CRC instructions. Those would need `unsafe` or a dependency.

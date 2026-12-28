@@ -1130,7 +1130,10 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
     sizes of a portion and three schedules, beside reads and durable writes. The exact count and its
     [conditions](format2-fix3.md#decision-and-follow-up) are kept, with [tests of changes on both sides of the
     count](../platform/simulator/tests/format2_orphans/space.rs). The schedule of a mount did not change.
-- [ ] Return the worker between two portions of a count, as METAPERF1 [recommends](metaperf1.md#recommendation). The reply then waits outside
+  - [x] Review of P1: the study works only in [directories of its own](metaperf1.md#p1-the-first-question-for-the-space), and every answer of
+    each schedule is [compared with the bitmap](../platform/linux/src/format2/engine/study.rs).
+- [ ] Return the worker between two portions of a count, before groups of many TiB are qualified. METAPERF1 [compared](metaperf1.md#recommendation)
+  portions of 64 and 1,024 blocks in an experiment, and neither is decided. The reply then waits outside
   of a worker, so this needs its own review of unmount, shutdown and [reply lifetimes](harden4.md).
 - [ ] Keep a decoded bitmap block between two releases of one plan. METAPERF1 [measured what is left](metaperf1.md#reclamation). It changes how long a
   validation counts, so it needs its own review.

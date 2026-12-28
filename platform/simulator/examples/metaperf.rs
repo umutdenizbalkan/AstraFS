@@ -4,7 +4,11 @@
 //! Processor time of the checksum and bitmap work of doc/metaperf1.md, without a
 //! device. Not a test, and no CI job runs it.
 //!
-//! `metaperf crc` compares ways to compute CRC32C that are written here.
+//! `metaperf crc` compares ways to compute CRC32C that are written here. They are
+//! prototypes: the core has the loop of `halves16`, but takes a rest of four bytes or
+//! more in words.
+//! `metaperf short` times each length below 48 with the old loop, that prototype and
+//! `core copy`, which has the same steps as `core/src/checksum.rs`. That one is private.
 //! `metaperf library` times the checks of the core as this build has them. Run the
 //! same example from two builds to compare them.
 //!
@@ -138,6 +142,18 @@ fn halves16(mut crc: u32, bytes: &[u8]) -> u32 {
     bytewise(crc, rest)
 }
 
+/// The steps of `Crc32c::update` in the core, with the tables of this file. A copy: only
+/// `metaperf library` times the function that ships.
+fn core_copy(crc: u32, bytes: &[u8]) -> u32 {
+    let (whole, rest) = bytes.split_at(bytes.len() & !15);
+    let mut crc = halves16(crc, whole);
+    let (words, rest) = rest.as_chunks::<4>();
+    for w in words {
+        crc = four(&T16[..4], crc ^ u32::from_le_bytes(*w));
+    }
+    bytewise(crc, rest)
+}
+
 /// The same with one step of four tables for a rest of four bytes or more.
 fn slicing8_4(crc: u32, bytes: &[u8]) -> u32 {
     let whole = bytes.len() & !7;
@@ -167,6 +183,8 @@ fn slicing16(mut crc: u32, bytes: &[u8]) -> u32 {
     }
     bytewise(crc, rest)
 }
+
+type Way = fn(u32, &[u8]) -> u32;
 
 struct Case<'a> {
     name: String,
@@ -244,7 +262,6 @@ fn noise(len: usize, mut x: u64) -> Vec<u8> {
 }
 
 fn crc() {
-    type Way = fn(u32, &[u8]) -> u32;
     let ways: [(&str, Way); 8] = [
         ("bytewise", bytewise),
         ("nibbles", nibbles),
@@ -293,6 +310,33 @@ fn crc() {
             line[0] = line[0].wrapping_add(1);
         }
     });
+    cases.run();
+}
+
+/// All short lengths, and those of the records and blocks of format 2.
+fn short() {
+    let ways: [(&str, Way); 3] = [
+        ("bytewise", bytewise),
+        ("halves16", halves16),
+        ("core copy", core_copy),
+    ];
+    let data = noise(4096, 7);
+    let mut cases = Cases::default();
+    for (name, way) in ways {
+        for len in (0..48).chain([60, 252, 4092]) {
+            assert_eq!(way(!0, &data[..len]), bytewise(!0, &data[..len]));
+            let data = &data;
+            cases.add(format!("{name},warm"), len, move || {
+                way(black_box(!0), black_box(&data[..len]))
+            });
+        }
+    }
+    // The copy computes what the core does.
+    let page: Block = data[..].try_into().unwrap();
+    assert_eq!(
+        !core_copy(!0, &page[..4092]),
+        envelope::checksum(&page, Coverage::C2)
+    );
     cases.run();
 }
 
@@ -378,8 +422,9 @@ fn main() {
     match std::env::args().nth(1).as_deref() {
         Some("crc") => crc(),
         Some("library") => library(),
+        Some("short") => short(),
         _ => {
-            eprintln!("usage: metaperf crc | library");
+            eprintln!("usage: metaperf crc | short | library");
             std::process::exit(2);
         }
     }
