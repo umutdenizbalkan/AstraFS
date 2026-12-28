@@ -1129,6 +1129,18 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
 
 ## Portability
 
+- [x] Compile the core for `riscv64gc-unknown-none-elf` in [CI](../.github/workflows/linux.yml). No target code runs.
+- [x] **AFS-CI-RISCV1** — Run the core and the `format2` and `format2_orphans` suites on [native 64-bit RISC-V
+  Linux](README.md#risc-v), in one [pilot job](../.github/workflows/riscv.yml). The [first
+  run](https://github.com/umutdenizbalkan/AstraFS/actions/runs/52284298464) passed 129 tests of the core and 178 of the simulator, with
+  none ignored, in 21 of its 30 minutes: about 7 to build and 13.5 to run. The job is not a required check.
+- [ ] Extend native RISC-V execution. Not run there so far:
+  - [ ] The short selection of `format2_crash`. By the ratio to AArch64 it needs about 6 minutes and its
+    build, which is too much for the pilot. Give it a job of its own.
+  - [ ] `format2_trees`, `format2_names`, `format2_files`, `format2_fsck` with its golden images, and `format2_check` of
+    the Linux adapter.
+  - [ ] Mounted tests. The runner has `/dev/fuse` for all users but no `fusermount3`, so the job has to install FUSE 3.
+  - [ ] The long crash cases, fuzz targets and suites of format 1.
 - [ ] Reuse the portable core in a YARM userspace filesystem server. Validate
   native mount and I/O. Booting YARM from AstraFS on NVMe and eventually
   developing YARM there remain long-term goals.

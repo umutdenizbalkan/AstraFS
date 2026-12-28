@@ -189,7 +189,8 @@ contributing.
 ## Start here
 
 **AstraFS needs a 64-bit target.** The core does not compile for any other.
-CI builds it without an operating system for x86-64, AArch64 and RISC-V 64.
+CI builds it without an operating system for x86-64, AArch64 and RISC-V 64, and
+[runs tests](#risc-v) on native Linux of all three.
 
 Run the workspace tests on Linux with stable Rust from the repository root.
 Cargo fetches the Linux adapter dependencies. The core and simulator remain
@@ -316,12 +317,32 @@ cargo test --workspace
 
 To build the portable library for a bare-metal target, install its Rust target
 and run the following commands. CI also builds for `aarch64-unknown-none`
-and `riscv64gc-unknown-none-elf`. These builds do not execute target code.
+and `riscv64gc-unknown-none-elf`. These builds do not execute target code. The
+native jobs below do.
 
 ```sh
 rustup target add x86_64-unknown-none
 cargo build -p astrafs-core --no-default-features --target x86_64-unknown-none
 ```
+
+### RISC-V
+
+There are two kinds of evidence for 64-bit RISC-V, and they are not the same:
+
+- **Cross-build.** Linux CI compiles the core for `riscv64gc-unknown-none-elf` on x86-64. Nothing runs.
+- **Native execution.** A [pilot job](../.github/workflows/riscv.yml) builds and runs tests on a RISC-V board with
+  Ubuntu 24.04, on pushes to main and on pull requests from this repository. It uses stable Rust in release mode with debug
+  assertions and overflow checks, as the AArch64 jobs do.
+
+The pilot runs all tests of the core, and the simulator suites `format2` (formatter, journal, recovery) and
+`format2_orphans`. It fails unless its log has a passing result for each suite and for named tests of known CRC32C values, bitmap
+accounting, recovery in both commit orders and the F8b case of [FIX3](format2-fix3.md#f8b-and-the-next-inode-number). It also checks that the
+machine, the compiler and a test executable are RISC-V. A Python script checks the golden images there,
+without AstraFS code.
+
+**Not covered:** other suites of the simulator, the crash matrix, the Linux adapter, any mount, format 1 beyond
+the tests of the core, and performance. The board has no vector or bit manipulation extension that Linux
+reports, so code for such extensions would not run there. The [checklist](TODO.md#portability) has the deferred work.
 
 ## Project map
 
