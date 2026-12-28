@@ -8,16 +8,16 @@
 use crate::{
     bench::{DATA_CHECK, MODES, Mode, PLAIN, started},
     grove::seal,
-    lab::{Lab, lab, unlink},
+    lab::{Lab, lab, name_with, unlink},
     model::{BLOCK, FileOp},
-    rig::{mutations, peek, store},
-    world::{Op, apply_in, check::verdict, open, recovered},
+    rig::{Heap, mutations, peek, store},
+    world::{Done, Op, apply_in, check::verdict, open, recovered},
 };
 use astrafs_core::{
     Block, BlockDevice, ReadBlocks,
     format2::{
         Context,
-        alloc::{Need, PlanError},
+        alloc::{Need, Plan, PlanError, Purpose},
         error::{Error, Field, Structure},
         fsck::{Code, Status},
         inode::record_crc,
@@ -194,7 +194,7 @@ fn a_wrong_count_at_home_stops_the_group() {
 /// Stage the inode leaf with a wrong count in the open plan, as no operation does.
 fn stage<D: ReadBlocks>(
     files: &mut crate::bench::Tools<'_, '_, '_, '_, D>,
-    plan: &mut astrafs_core::format2::alloc::Plan<'_, crate::rig::Heap>,
+    plan: &mut Plan<'_, Heap>,
     number: u64,
     by: i64,
 ) -> core::result::Result<(), PlanError<D::Error>> {
@@ -243,27 +243,98 @@ fn a_wrong_count_in_a_pin_stops_the_group() {
     }
 }
 
-/// Only the plan has the wrong count. It ends, and the group works on.
+/// Only the plan has the wrong count, which its caller has staged. The refusal ends the
+/// call and neither the plan nor the group: other work of the plan stays, more can
+/// follow, and with the right count the same call removes the inode.
 #[test]
-fn a_wrong_count_in_a_plan_ends_the_plan() {
+fn a_wrong_count_in_a_plan_ends_only_the_call() {
     for mode in MODES {
         let (image, ctx) = base(mode);
         for (what, number, by) in CASES {
-            let ((), image) = lab(&image, &ctx, mode, |l| {
-                let before = l.state();
-                let opens = &mut l.opens;
-                let result: Result<_> = l.b.plan(|files, plan, _| {
-                    stage(files, plan, number, by)?;
-                    files.reclaim_inode(plan, opens, number)
-                });
-                assert_eq!(structure(&result, what).field, Field::Blocks);
-                assert!(!l.b.w.writer.is_stopped(), "{what}");
-                assert!(l.state() == before, "{what}");
-                assert_eq!(l.finish_checked(), 6, "{what}");
-            });
-            assert_eq!(recovered(&image, &ctx).0.inodes.len(), 2);
+            for retries in [true, false] {
+                refused_in_a_plan(&image, &ctx, mode, (what, number, by), retries);
+            }
         }
     }
+}
+
+/// A new file in an open plan.
+fn create(
+    l: &mut L<'_, '_, '_, '_, '_, '_>,
+    plan: &mut Plan<'_, Heap>,
+    name: &str,
+) -> core::result::Result<Done, NameError<SimError>> {
+    let op = Op::Create(1, name.into());
+    l.call(|files, opens, _| name_with(files, plan, opens, &op, 5))
+}
+
+fn refused_in_a_plan(
+    image: &Image,
+    ctx: &Context,
+    mode: Mode,
+    (what, number, by): (&str, u64, i64),
+    retries: bool,
+) {
+    let what = format!("{what}, {mode:?}, retries={retries}");
+    let ((), image) = lab(image, ctx, mode, |l| {
+        let before = l.state();
+        l.alive(|l, plan| {
+            create(l, plan, "earlier").unwrap();
+            l.call(|files, _, _| stage(files, plan, number, by))
+                .unwrap();
+            let trace = l.b.w.device.trace();
+            let (at, images) = (trace.len(), plan.images());
+            let (freed, limit) = (plan.released().len(), plan.drawn(Purpose::Deletion));
+
+            let refused = l.call(|files, opens, _| files.reclaim_inode(plan, opens, number));
+            println!("COUNT,{what},{refused:?}");
+            let error = structure(&refused, &what);
+            let found = (error.structure, error.field);
+            assert_eq!(found, (Structure::InodeRecord, Field::Blocks), "{what}");
+            assert!(!l.b.w.writer.is_stopped(), "{what}");
+            let after = (plan.released().len(), plan.drawn(Purpose::Deletion));
+            assert_eq!((plan.images(), after), (images, (freed, limit)), "{what}");
+
+            // The plan is alive. It takes work, and says the same again.
+            let more = create(l, plan, "later");
+            println!("COUNT,{what},the same plan={more:?}");
+            assert!(more.is_ok(), "{what}");
+            let again = l.call(|files, opens, _| files.reclaim_inode(plan, opens, number));
+            assert_eq!(again, refused, "{what}");
+            // With the right count it goes on.
+            l.call(|files, _, _| stage(files, plan, number, -by))
+                .unwrap();
+            if retries {
+                let done = l.call(|files, opens, _| files.reclaim_inode(plan, opens, number));
+                let blocks = before.inodes[&number].blocks;
+                let removed = Reclaimed::Removed {
+                    inode: number,
+                    blocks,
+                };
+                assert_eq!(done, Ok(removed), "{what}");
+            }
+            let trace = &l.b.w.device.trace()[at..];
+            assert_eq!((mutations(trace), flushes(trace)), (0, 0), "{what}");
+            assert!(l.state() == before, "{what}: before the commit");
+            l.commit(plan).unwrap();
+        });
+        let state = l.state();
+        assert_eq!(state.names[&1].len(), before.names[&1].len() + 2, "{what}");
+        assert_eq!(state.inodes.contains_key(&number), !retries, "{what}");
+        assert_eq!(state.orphans.contains_key(&number), !retries, "{what}");
+        if !retries {
+            let blocks = |s: &crate::world::State| s.inodes[&number].blocks;
+            assert_eq!(blocks(&state), blocks(&before), "{what}");
+        }
+        l.b.w.checkpoint();
+    });
+    let (state, image) = recovered(&image, ctx);
+    assert_eq!(verdict(&image), (Status::Clean, vec![]), "{what}");
+    assert_eq!(state.orphans.len(), if retries { 5 } else { 6 }, "{what}");
+    let ((), image) = lab(&image, ctx, mode, |l| {
+        assert_eq!(l.finish_checked(), state.orphans.len(), "{what}");
+    });
+    assert_eq!(recovered(&image, ctx).0.inodes.len(), 4, "{what}");
 }
 
 /// A failed read decides nothing, wherever it comes. The next call removes the healthy
