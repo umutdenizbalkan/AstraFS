@@ -10,7 +10,7 @@ order, durability, the acknowledgments and Q8 are as they were.
 | Requirement | Code | State on `ff4f862` |
 | --- | --- | --- |
 | XXH64 in safe Rust without `std`, fixed buffer | [`xxh64.rs`](../core/src/format2/xxh64.rs) | Implemented and tested |
-| Binding, seed, position and order of the digest | [`mapping.rs`](../core/src/format2/mapping.rs) | Implemented. Each field tested in the [codec](../core/tests/format2/mappings.rs) and with [vectors](format1-crc.md). **Unproven** for whole images made by the real operations |
+| Binding, seed, position and order of the digest | [`mapping.rs`](../core/src/format2/mapping.rs) | Implemented. Each field tested in the [codec](../core/tests/format2/fixtures.rs) and with [vectors](format1-crc.md). **Unproven** for whole images made by the real operations |
 | Files whose blocks are CRC32C codewords | The same | Implemented and tested with [vectors](format1-crc.md) |
 | A digest on every read path | [`query.rs`](../core/src/format2/query.rs), [`symlink.rs`](../core/src/format2/symlink.rs) | Implemented. Tested for some blocks, **unproven** for every form of a mapping |
 | No false end of file from a request with damage | [`engine.rs`](../platform/linux/src/format2/engine.rs) | Implemented and tested |
@@ -115,7 +115,7 @@ images of the journal in memory, and compares every written block of every file,
 | `data=compared written_blocks=N compared_blocks=N mismatched_blocks=M` | All of them. M counts also the findings that are not shown |
 
 It makes no write and no flush, and the image is the same byte for byte afterwards. It repairs nothing, and never computes a new digest for bytes that do not match:
-a digest proves damage and does not hold the right bytes. The exit codes are [unchanged](format2-fsck.md#the-result). It needs the image for itself, so an
+a digest proves damage and does not hold the right bytes. The exit codes are [unchanged](format2-fsck.md#results). It needs the image for itself, so an
 online scrub and a rescue tool are separate work.
 
 ### Not authentication
