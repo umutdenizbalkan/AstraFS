@@ -470,7 +470,9 @@ fn a_staged_anchor_cannot_hide_the_last_unnamed_inode() {
                     lower.next_inode = 4;
                     let w = &mut *l.b.w;
                     let before = (w.device.trace().len(), plan.images(), plan.limit());
-                    let edit = w.ledger.set_anchor::<SimError, _, _>(w.writer, plan, &lower);
+                    let edit = w
+                        .ledger
+                        .set_anchor::<SimError, _, _>(w.writer, plan, &lower);
                     let Err(PlanError::Image(error)) = edit else {
                         panic!("expected a refused anchor, got {edit:?}");
                     };
