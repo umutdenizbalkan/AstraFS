@@ -447,3 +447,42 @@ fn a_plan_with_a_new_inode_still_reclaims() {
         assert_eq!(recovered(&image, &ctx).0.inodes.len(), 1);
     }
 }
+
+#[test]
+fn a_staged_anchor_cannot_hide_the_last_unnamed_inode() {
+    let mut mismatches = 0;
+    for mode in MODES {
+        for asks in [Asks::Inode, Asks::Search] {
+            let (image, [ctx, _]) = volume(mode, 1);
+            lab(&image, &ctx, mode, |l| {
+                assert_eq!(l.make("gone"), 2);
+                l.name(&unlink("gone")).unwrap();
+                l.b.w.checkpoint();
+                l.alive(|l, plan| {
+                    let a = unnamed(l, plan);
+                    let b = unnamed(l, plan);
+                    assert_eq!((a.id().number, b.id().number), (3, 4));
+                    let mut anchor = *plan.anchor();
+                    assert_eq!((anchor.inodes, anchor.next_inode), (3, 5));
+                    anchor.next_inode = 4;
+                    let w = &mut *l.b.w;
+                    let edit = w.ledger.set_anchor::<SimError, _, _>(w.writer, plan, &anchor);
+                    let step = asked(l, plan, asks, 4).unwrap();
+                    l.commit(plan).unwrap();
+                    let state = l.state();
+                    let lives = state.inodes.contains_key(&4);
+                    assert_eq!(state.orphans.contains_key(&4), lives);
+                    let handle = l.opens.adopt::<SimError, _, _>(l.b.w.writer, plan, b);
+                    let took = l.opens.is_open(4);
+                    println!(
+                        "F8b,{mode:?},{asks:?},edit={edit:?},step={step:?},lives={lives},adopt={handle:?},open={took}"
+                    );
+                    if handle.is_ok() != lives || took != lives {
+                        mismatches += 1;
+                    }
+                });
+            });
+        }
+    }
+    assert_eq!(mismatches, 0, "adoption disagrees with the committed trees");
+}
