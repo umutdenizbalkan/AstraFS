@@ -38,6 +38,7 @@ mod world;
 
 use astrafs_core::format2::{
     Context,
+    attributes::AttributeUpdate,
     fsck::{Code, Options, Status},
     mkfs::{self, MkfsConfig},
 };
@@ -46,7 +47,10 @@ use astrafs_linux::{
     format2::{Checked, check},
 };
 use bench::{DATA_CHECK, DIGESTS, Mode, PLAIN};
-use nix::libc::EIO;
+use nix::{
+    libc::EIO,
+    unistd::{getegid, geteuid},
+};
 use recorder::Recorder;
 use std::{
     fs::{self, OpenOptions},
@@ -131,6 +135,28 @@ impl Drop for Mounted {
     }
 }
 
+/// The inodes of the fixture belong to the user of this test. The kernel decides by the
+/// stored owner, and only the superuser would get at the files of others.
+fn given_to_us(
+    image: &astrafs_simulator::Image,
+    ctx: &Context,
+    mode: Mode,
+) -> astrafs_simulator::Image {
+    let update = AttributeUpdate {
+        uid: Some(geteuid().as_raw()),
+        gid: Some(getegid().as_raw()),
+        ..Default::default()
+    };
+    let ((), image) = world::on(image, ctx, mode.order, |w| {
+        for number in 1..=3 {
+            w.plan(|ns, plan| ns.set_attributes(plan, bench::id(number), &update, world::at(1)))
+                .unwrap();
+        }
+        w.checkpoint();
+    });
+    image
+}
+
 /// A volume of two such groups. The first one has the blocks of the fixture.
 fn volume(path: &Path, image: &astrafs_simulator::Image, ctx: &Context, mode: Mode) {
     let blocks = ctx.group.end();
@@ -142,8 +168,8 @@ fn volume(path: &Path, image: &astrafs_simulator::Image, ctx: &Context, mode: Mo
         hash_key: ctx.hash_key,
         label: [0; 64],
         integrity: mode.integrity,
-        uid: 0,
-        gid: 0,
+        uid: geteuid().as_raw(),
+        gid: getegid().as_raw(),
         time: Default::default(),
     };
     let mut file = Image::create(path, config.blocks).unwrap();
@@ -261,9 +287,10 @@ fn refusal(mode: Mode) {
     let roots = ["one", "two"].map(|n| dir.path().join(n));
     roots.iter().for_each(|r| fs::create_dir(r).unwrap());
     let tall = tall::fixture(mode, 8, true);
-    volume(&image, &tall.image, &tall.ctx, mode);
+    let mine = given_to_us(&tall.image, &tall.ctx, mode);
+    volume(&image, &mine, &tall.ctx, mode);
     let (at, bytes) = (tall.op_start(), tall.op_bytes());
-    drop(tall.image);
+    drop((tall.image, mine));
     let base = checked(&image);
     let found: Vec<_> = base.report.counts.iter().collect();
     assert_eq!((base.report.status(), found), (Status::Clean, Vec::new()));

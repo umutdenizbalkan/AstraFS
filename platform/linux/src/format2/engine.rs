@@ -1265,18 +1265,24 @@ impl<'a> Engine<'a> {
 /// For tests to which owners and modes do not matter.
 #[cfg(test)]
 impl Engine<'_> {
-    pub const SOMEBODY: Creator = Creator {
-        owner: fuser::Owner { uid: 0, gid: 0 },
-        mode: 0o700,
-    };
+    /// The user of the test, who may then use the files on a mount.
+    pub fn me() -> Creator {
+        Creator {
+            owner: fuser::Owner {
+                uid: nix::unistd::geteuid().as_raw(),
+                gid: nix::unistd::getegid().as_raw(),
+            },
+            mode: 0o700,
+        }
+    }
 
     pub fn file(&self, parent: u64, name: &[u8]) -> Result<(FileAttr, u64)> {
-        let (entry, fh) = self.create(parent, name, Self::SOMEBODY)?;
+        let (entry, fh) = self.create(parent, name, Self::me())?;
         Ok((entry.attr, fh))
     }
 
     pub fn mkdir(&self, parent: u64, name: &[u8]) -> Result<FileAttr> {
-        let made = self.add(parent, name, NewInode::Directory, Self::SOMEBODY)?;
+        let made = self.add(parent, name, NewInode::Directory, Self::me())?;
         Ok(made.attr)
     }
 }

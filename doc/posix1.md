@@ -221,7 +221,7 @@ each test. Broken copies of the new code say more. The control, an unbroken copy
 | A new access time is dropped | 8 mounted tests, all crash runs, 5 simulator tests |
 | The change time is not set | 5 mounted tests, all crash runs, 9 simulator tests |
 | New files belong to the group ID as a user, or to the user of the server | **Only the unit test.** On a mount both users are the same |
-| New files belong to the group of the server | @@GROUP@@ |
+| New files belong to the group of the server | The unit test, 1 mounted test |
 | No group from a set-group-ID directory | The unit test, 1 mounted test |
 | Nanoseconds cut to microseconds, on the way in or out | The unit test, 8 and 13 mounted tests |
 | The size is committed and the attributes are lost | 2 mounted tests |
@@ -230,14 +230,70 @@ each test. Broken copies of the new code say more. The control, an unbroken copy
 | FIFOs are stored as sockets | 4 mounted tests, most crash runs, 2 simulator tests |
 | Major and minor number swapped in the record | 1 unit, 1 mounted, 1 simulator test, the crash runs with devices |
 | Minor number cut to 8 bits | 1 unit, 1 mounted test |
-| A constant generation for the kernel | @@GENERATION@@ |
+| A constant generation for the kernel | Only the unit test. The mounted tests ask for no file handles, where it would show |
 
-Two of them led to a change of the tests: the owner of the server went unnoticed on a mount, so `the_request_names_the_owner` came for the group. For the user, `fuser` refuses
+One of them led to a change of the tests: the owner of the server went unnoticed on a mount, so `the_request_names_the_owner` came for the group. For the user, `fuser` refuses
 every other one before the server sees it.
 
 ## fstests
 
-@@FSTESTS@@
+The 801 generic tests of the group `auto`, on 2026-12-29, with the revision, [harness](fstests1.md#harness-design), options and images of the
+[format 2 run](format2-mount.md#fstests): fstests `71641219a506ac62bfa231592394265ca812670e`, one process as the superuser, images of 8 GiB, four tests at a time, two alone, 900 s each,
+Linux 6.18.44. The 113 cases labeled POSIX1 ran first and on their own. The full run gave the same outcome for each of them. **[Results](posix1-fstests.csv), one row for each test.**
+
+| | Pass | Fail | Timeout | Not run |
+| --- | ---: | ---: | ---: | ---: |
+| [Version 3](fstests1.csv), 2026-12-18 | 80 | 57 | 4 | 660 |
+| [Format 2](format2-fstests.csv), 2026-12-26 | 98 | 50 | 6 | 647 |
+| **Format 2 with POSIX1** | **137** | **34** | **6** | **624** |
+
+- **All 98 former passes pass again.** No test does worse than on format 2 before.
+- After each of the 801 tests both images were clean for the check, the server had ended well and the unmount worked. No server crashed.
+- Against version 3, 79 of 80 passes stay. generic/750 passed there and takes longer than 900 s on format 2, as before POSIX1.
+
+### Transitions
+
+| Before | Now | Tests | Which, generic/ |
+| --- | --- | ---: | --- |
+| Failed | Pass | 34 | 002, 005, 023, 024, 035, 084, 089, 091, 109, 123, 131, 169, 221, 236, 245, 257, 258, 263, 309, 310, 363, 478, 504, 532, 571, 585, 616, 617, 634, 637, 755, 759, 760, 799 |
+| Not run | Pass | 5 | 128, 378, 401, 423, 528 |
+| Not run | Fail | 18 | 087, 088, 125, 126, 184, 193, 294, 306, 314, 317, 355, 434, 564, 597, 598, 680, 684, 696 |
+| Failed | Fail | 16 | 025, 078, 080, 120, 141, 192, 215, 394, 426, 446, 452, 467, 477, 732, 756, 777 |
+| Timeout | Timeout | 6 | 069, 074, 551, 694, 701, 750 |
+
+So 23 more tests run than before, and 5 of these pass. Every change is in a test with the label POSIX1. The labels were only a guess, as the 113 tests show:
+
+| Label POSIX1 before | Tests | Now |
+| --- | ---: | --- |
+| Failed | 43 | 34 pass, 6 fail at a restriction of the mount, 3 at another missing operation |
+| Failed when `touch` set times, part of the 43 | 34 | 31 pass, 3 fail later |
+| Not run | 70 | 5 pass, 18 fail, 47 do not run |
+
+### What fails now
+
+| Cause | Tests | |
+| --- | ---: | --- |
+| Restrictions of the mount, kept on purpose | 21 | Another user is needed (`allow_other`), a program or executable mapping on the mount (`noexec`), a device node (`nodev`) or access times on reads (`noatime`) |
+| File handles after a remount | 5 | 426, 467, 477, 756, 777. `open_by_handle_at` gives `ESTALE`. As before |
+| Read-only mount | 3 | 294, 306, 452. The helper refuses the option `ro` |
+| Exchange and other flags of `renameat2` | 2 | 025, 078 |
+| A second mount of the same image | 1 | 732 |
+| Fail on ext4 too | 2 | 394, 564 |
+| Timeout | 6 | Slow synchronous writes. The same six as before |
+
+Of the 47 cases with the label that still do not run, 11 need inode flags, 10 are refused by fstests for any FUSE filesystem, 10 need extended attributes, ACLs or quotas, 13 other operations
+that the mount lacks, 2 a tool of the environment and 1 access times on reads. 577 other cases do not run for the reasons in the CSV, which did not change.
+
+**Limits.** The ext4 column is the one from the format 2 run. ext4 did not run again. Tests and builds ran beside most of the run, so its durations say nothing. New rules in
+[the summarizer](../platform/linux/fstests/summarize.py) name the restrictions of the mount as such. They change the class and not the outcome.
+
+```sh
+# Built and set up as in doc/fstests1.md, with both format 2 programs of this change.
+h=platform/linux/fstests
+bash $h/run.sh run format2 4 parallel.txt; bash $h/run.sh serial format2 serial.txt
+python3 -I $h/summarize.py merge $FSTESTS_WORK/format2/results.csv ext4.csv $FSTESTS_WORK/format2 doc/posix1-fstests.csv
+python3 -I $h/summarize.py compare doc/format2-fstests.csv doc/posix1-fstests.csv
+```
 
 ## Costs
 

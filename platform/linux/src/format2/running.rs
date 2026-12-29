@@ -88,7 +88,7 @@ const CHANGES: [(&str, Change); 9] = [
     }),
     ("mkdir", |e, _| e.mkdir(1, b"new").map(drop)),
     ("symlink", |e, _| {
-        e.symlink(1, b"new", b"to", Engine::SOMEBODY).map(drop)
+        e.symlink(1, b"new", b"to", Engine::me()).map(drop)
     }),
     ("unlink", |e, _| e.unlink(1, b"f0", false)),
     ("rename", |e, _| e.rename(1, b"f0", 1, b"f1", true)),
@@ -97,7 +97,7 @@ const CHANGES: [(&str, Change); 9] = [
         e.resize(file, None, 10, &Wish::default()).map(drop)
     }),
     ("mknod", |e, _| {
-        e.add(1, b"new", NewInode::Fifo, Engine::SOMEBODY).map(drop)
+        e.add(1, b"new", NewInode::Fifo, Engine::me()).map(drop)
     }),
     ("chmod", |e, r| {
         let file = number(e, r, "f0")?;
@@ -750,7 +750,7 @@ fn a_bad_device_number_fails_one_inode() {
     let mut number = 0;
     on_group(&path, |engine, _| {
         let new = NewInode::CharDevice(Device::new(1, 3).unwrap());
-        let made = engine.add(1, b"null", new, Engine::SOMEBODY).unwrap();
+        let made = engine.add(1, b"null", new, Engine::me()).unwrap();
         assert_eq!(made.attr.rdev, 0x103);
         number = made.attr.ino.0;
         engine.sync().unwrap();
@@ -804,13 +804,13 @@ fn an_entry_has_the_generation_of_its_inode() {
     let mut made = Vec::new();
     on_group(&path, |engine, _| {
         for name in [b"a", b"b"] {
-            let (entry, fh) = engine.create(1, name, Engine::SOMEBODY).unwrap();
+            let (entry, fh) = engine.create(1, name, Engine::me()).unwrap();
             engine.release(fh).unwrap();
             made.push((entry.attr.ino.0, entry.generation));
         }
-        let dir = engine.add(1, b"d", NewInode::Directory, Engine::SOMEBODY);
+        let dir = engine.add(1, b"d", NewInode::Directory, Engine::me());
         let dir = dir.unwrap();
-        let link = engine.symlink(1, b"l", b"to", Engine::SOMEBODY).unwrap();
+        let link = engine.symlink(1, b"l", b"to", Engine::me()).unwrap();
         made.push((dir.attr.ino.0, dir.generation));
         made.push((link.attr.ino.0, link.generation));
         let mut generations: Vec<_> = made.iter().map(|m| m.1).collect();
@@ -833,7 +833,7 @@ fn an_entry_has_the_generation_of_its_inode() {
         assert_eq!(found(reader, 1, b"d"), made[2]);
         assert_eq!(found(reader, 1, b"l"), made[3]);
         // The number of the replaced file does not come back.
-        let (new, fh) = engine.create(1, b"new", Engine::SOMEBODY).unwrap();
+        let (new, fh) = engine.create(1, b"new", Engine::me()).unwrap();
         engine.release(fh).unwrap();
         assert!(made.iter().all(|m| m.0 < new.attr.ino.0));
         assert!(made.iter().all(|m| m.1 < new.generation));
@@ -849,7 +849,7 @@ fn a_removed_inode_cannot_change() {
     pending(&path, 512, &[2], Integrity::Off);
     on_group(&path, |engine, reader| {
         let gone = number_of(engine, reader, "f0");
-        let fifo = engine.add(1, b"p", NewInode::Fifo, Engine::SOMEBODY);
+        let fifo = engine.add(1, b"p", NewInode::Fifo, Engine::me());
         let fifo = fifo.unwrap().attr.ino.0;
         for name in [&b"f0"[..], b"p"] {
             engine.unlink(1, name, false).unwrap();
