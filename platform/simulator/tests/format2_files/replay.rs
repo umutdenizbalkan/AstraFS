@@ -10,7 +10,7 @@ use crate::{
     desk::{session, volume_with},
     generated::bytes,
     model::{BLOCK, FileOp},
-    rig::{Rng, poke},
+    rig::{Rng, peek, poke},
     world::{
         Op,
         check::{check_on, still},
@@ -44,6 +44,10 @@ struct Ring {
     used: u64,
     /// Current file blocks from all transactions but the last.
     data: Vec<u64>,
+    /// The bytes of the file after the last acknowledged write, and before it. They come from
+    /// the writes alone, and nothing that was stored or recovered.
+    file: Vec<u8>,
+    earlier: Vec<u8>,
 }
 
 /// Overwrites of `blocks` blocks each, until the ring has no room for another plan.
@@ -54,9 +58,10 @@ fn full(mode: Mode, blocks: u64, dynamic: u64) -> Ring {
         assert_eq!(w.make(Op::Create(1, b"file".to_vec())), 2);
     });
     let mut rng = Rng(41);
+    let mut file = bytes(&mut rng, (FILE * BLOCK) as usize);
+    let mut earlier = Vec::new();
     let ((transactions, used, data), image) = with(&image, &ctx, mode, |b| {
-        let source = bytes(&mut rng, (FILE * BLOCK) as usize);
-        b.run(2, &FileOp::Write(0, source)).unwrap();
+        b.run(2, &FileOp::Write(0, file.clone())).unwrap();
         b.w.checkpoint();
         b.fills = true;
         let (mut transactions, mut data) = (0, Vec::new());
@@ -65,8 +70,12 @@ fn full(mode: Mode, blocks: u64, dynamic: u64) -> Ring {
             let at = rng.below(FILE / blocks) * blocks;
             let new = bytes(&mut rng, (blocks * BLOCK) as usize);
             let from = b.w.device.trace().len();
-            match b.chunk(2, &FileOp::Write(at * BLOCK, new)) {
-                Ok(done) => assert_eq!(done, blocks * BLOCK),
+            match b.chunk(2, &FileOp::Write(at * BLOCK, new.clone())) {
+                Ok(done) => {
+                    assert_eq!(done, blocks * BLOCK);
+                    earlier.clone_from(&file);
+                    file[(at * BLOCK) as usize..][..new.len()].copy_from_slice(&new);
+                }
                 Err(FileError::Inode(NameError::Plan(PlanError::CheckpointRequired(why)))) => {
                     assert_eq!(why, Trigger::RingSpace);
                     break;
@@ -98,6 +107,8 @@ fn full(mode: Mode, blocks: u64, dynamic: u64) -> Ring {
         transactions,
         used,
         data,
+        file,
+        earlier,
     }
 }
 
@@ -177,16 +188,61 @@ fn a_full_default_ring_is_replayed() {
     }
 }
 
-/// The control: what `with_device` recovers from such a ring is the acknowledged file.
+/// All of inode 2 after recovery: by the reads of the core, and by the raw reader.
+fn recovered(image: &Image, ctx: &Context, mode: Mode) -> Vec<u8> {
+    let mut sim = Simulator::reopen(image.clone());
+    with_device(&mut sim, ctx, mode, |b| {
+        let state = b.w.state();
+        let mut raw = vec![0; state.inodes[&2].size as usize];
+        for (at, cell) in &state.files[&2].cells {
+            assert_ne!(cell.written, 0);
+            let block = cell.bytes.as_ref().unwrap();
+            raw[(at * BLOCK) as usize..][..4096].copy_from_slice(&block[..]);
+        }
+        let mut read = Vec::new();
+        loop {
+            let part = b.read(2, read.len() as u64, 1 << 18).unwrap();
+            if part.is_empty() {
+                break;
+            }
+            read.extend(part);
+        }
+        assert!(read == raw, "the core reads something else than is stored");
+        read
+    })
+}
+
+/// The file after recovery has the length and all bytes of the acknowledged writes. They were
+/// kept beside the volume, so a file that is only consistent is not enough.
 #[test]
 fn a_full_ring_loses_nothing() {
-    for mode in MODES {
-        let ring = full(mode, 1, 3_000);
-        let mut sim = Simulator::reopen(ring.image);
-        with_device(&mut sim, &ring.ctx, mode, |b| {
-            b.learn(2);
-            assert_eq!(b.models[&2].size, FILE * BLOCK);
-            b.check_reads(2);
-        });
+    for (blocks, dynamic) in [(1, 3_000), (4, 5_000)] {
+        for mode in MODES {
+            let ring = full(mode, blocks, dynamic);
+            assert_eq!(ring.file.len() as u64, FILE * BLOCK);
+            let found = recovered(&ring.image, &ring.ctx, mode);
+            assert_eq!(found.len(), ring.file.len());
+            assert!(found == ring.file, "{mode:?} {blocks}");
+
+            // Would it notice? Without its newest descriptor the ring ends one overwrite
+            // earlier. That file has the same size, is sound, and is wrong.
+            let g = ring.ctx.group;
+            let is = |b: &u64| peek(&ring.image, *b).starts_with(b"AFS2JDSC");
+            let sequence = |b: &u64| {
+                let block = peek(&ring.image, *b);
+                u64::from_le_bytes(block[48..56].try_into().unwrap())
+            };
+            let slots = (g.start()..g.data_start()).filter(|b| g.ring_index(*b).is_some());
+            let newest = slots.filter(is).max_by_key(sequence).unwrap();
+            let image = poke(&ring.image, newest, |b| b.fill(0));
+            let old = recovered(&image, &ring.ctx, mode);
+            assert_eq!(old.len(), ring.file.len());
+            assert!(old == ring.earlier && old != ring.file, "{mode:?} {blocks}");
+            // A model that is learned from the volume agrees with it all the same.
+            with_device(&mut Simulator::reopen(image), &ring.ctx, mode, |b| {
+                b.learn(2);
+                b.check_reads(2);
+            });
+        }
     }
 }

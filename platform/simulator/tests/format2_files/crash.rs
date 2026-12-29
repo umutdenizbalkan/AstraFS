@@ -321,7 +321,7 @@ enum Lost {
     Conversion,
     /// A few bytes in the middle of an old block.
     Short,
-    /// An overwrite in a block that another file has had.
+    /// An overwrite in a block that held data of another file.
     Reused,
 }
 
@@ -341,18 +341,26 @@ fn a_lost_file_block_follows_the_decision_table() {
             } else {
                 write(0, 1, 12 * 4096)
             };
-            let (used, image) = with(&image, &ctx, mode, |b| {
+            let (former, image) = with(&image, &ctx, mode, |b| {
                 b.run(2, &base).unwrap();
-                let mut used = Default::default();
+                // Physical blocks and allocation generations of the other file.
+                let mut former = std::collections::BTreeMap::new();
                 if lost == Lost::Reused {
                     // The other file takes what it may have and gives it back.
                     let free = 300 - b.w.state().used.len() as u64 - 220;
                     b.run(3, &write(0, 9, free as usize * 4096)).unwrap();
-                    used = b.w.state().used;
+                    let state = b.w.state();
+                    let cells = state.files[&3].cells.values();
+                    let written = cells.filter(|c| c.written != 0);
+                    former.extend(written.map(|c| (c.physical, c.allocated)));
+                    assert_eq!(former.len() as u64, free);
                     b.run(3, &FileOp::Truncate(0)).unwrap();
+                    let state = b.w.state();
+                    assert!(state.files[&3].cells.is_empty());
+                    assert!(former.keys().all(|b| !state.used.contains(b)));
                 }
                 b.w.checkpoint();
-                used
+                former
             });
             let new = match lost {
                 Lost::Short => write(4 * BLOCK + 1_000, 2, 100),
@@ -379,7 +387,14 @@ fn a_lost_file_block_follows_the_decision_table() {
                     states[1].files[&2].cells.get(&4)
                 );
                 if lost == Lost::Reused {
-                    assert!(used.contains(&bad), "{bad} is a new block");
+                    // It was data of inode 3, then free, and has a new allocation now.
+                    let before = former.get(&bad);
+                    let before = *before.unwrap_or_else(|| panic!("{bad} was not in inode 3"));
+                    assert!(!states[0].used.contains(&bad));
+                    let cell = &states[1].files[&2].cells[&4];
+                    assert!(cell.allocated > before, "{} {before}", cell.allocated);
+                    assert_eq!(cell.allocated, cell.written);
+                    assert!(states[1].files[&3].cells.is_empty());
                 }
                 let committed = after_flushes(&image, &device.log[..from]).pop().unwrap();
                 let mut installed = false;

@@ -132,7 +132,7 @@ old image as a whole is valid here.
 The [crash matrix](format2-crash.md#crash-matrix) already compares data, digest, mapping, allocation generation, ownership and
 contents after every cut, in all three modes, against the state of a session without a crash. It is unchanged and was run again.
 [`a_lost_file_block_follows_the_decision_table`](../platform/simulator/tests/format2_files/crash.rs) now also has a short write and
-a block that another file had before. Damage of the new data, by where the transaction is:
+a block that held data of another file: the test keeps the blocks and allocation generations of that file before it is cut. Damage of the new data, by where the transaction is:
 
 | Transaction with the damaged data | Two flushes | `DATA_CHECK` |
 | --- | --- | --- |
@@ -150,7 +150,7 @@ afterwards**, which the journal cannot tell apart. That is the [accepted window]
 | Crash matrix | Every subset of the unflushed blocks up to 256 combinations at each barrier; larger barriers, torn blocks and mixtures are sampled. [Counts, bounds and seeds](format2-crash.md#crash-matrix) |
 | Damage of each written block | Exhaustive over the blocks of the volume, 26 in each of six states, with one to three positions each |
 | Decision table | Each flush of each of the 16 histories (two orders, four kinds, with and without a successor) |
-| Full ring | [Two sizes](#replay-of-a-full-ring), three modes, healthy and with 64 damaged blocks |
+| Full ring | [Two sizes](#replay-of-a-full-ring), three modes, healthy and with 64 damaged blocks. The contents of the healthy ones against the acknowledged writes |
 
 ## Do the tests notice?
 
@@ -383,7 +383,9 @@ blocks. Then the power fails. *Damaged* blocks are current blocks of the file th
   checkpoint after three. The largest case here has 912 of them.
 - A clean mount took 10.1 ms.
 
-[`replay::`](../platform/simulator/tests/format2_files/replay.rs) checks the counts, the damage that recovery reports, and the state afterwards from the bytes alone.
+[`replay::`](../platform/simulator/tests/format2_files/replay.rs) checks the counts, the damage that recovery reports, and the state afterwards from the bytes alone. `a_full_ring_loses_nothing` keeps the
+bytes of all acknowledged writes beside the volume and compares the whole recovered file with them, for both sizes in all three modes. It also
+cuts the newest transaction off: the file then has the same size and is sound, and only the kept bytes show that the last overwrite is missing.
 
 ## Verdicts
 
