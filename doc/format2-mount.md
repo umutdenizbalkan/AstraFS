@@ -231,7 +231,8 @@ window](q6-q7-outcome.md#policy), and the mount says nothing about it.
 | A device that cannot read metadata | ``the device cannot read the metadata block B: …`` |
 
 Each place has one line for each mount and group, however often it is read. After 64 places one last line says that there are
-more. `--stats` counts the places as `failed_blocks`. [INTEGRITY1](integrity1.md#reports) has the tests. An image made without
+more. `failed_blocks` in `--stats` counts something else: each request that failed at such a block, also a repetition at the same place and
+those that have no line any more. Work of the server itself that fails there, such as reclamation, counts too. [INTEGRITY1](integrity1.md#reports) has the tests. An image made without
 digests has no such line for damaged contents, because nothing can tell.
 
 `--stats` adds one line for each group: the newest transaction, how many were replayed with how many

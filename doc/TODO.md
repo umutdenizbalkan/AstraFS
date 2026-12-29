@@ -1009,13 +1009,16 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   - [x] [Detection from end to end](integrity1.md#integrity-from-end-to-end) for every form of a written block, in the
     [simulator](../platform/simulator/tests/format2_files/integrity.rs) and on a
     [mount](../platform/linux/tests/format2_mount/integrity.rs), with the damaged place in the messages of the server.
-  - [x] [Offline scrub](integrity1.md#offline-scrub) with `astrafs check --data`, which says what it could not verify.
+  - [x] [Offline scrub](integrity1.md#offline-scrub) with `astrafs check --data`, which says what it could not verify. Its
+    [line](format2-fsck.md#results) is apart from what the journal scan finds, and a group with a failed read
+    [is not announced](../platform/simulator/tests/format2_fsck/events.rs).
   - [x] [Data, digest and mapping together](integrity1.md#publication-and-recovery) after crashes, and the decisions for damaged data in both orders.
   - [x] [Authentication](integrity1.md#not-authentication) described as a separate question. No threat model or design exists.
   - [x] Both orders and both states of integrity [compared](integrity1.md#mounts) on one virtual machine, and [full-ring
-    replay](integrity1.md#replay-of-a-full-ring) reported. Exploratory only.
+    replay](integrity1.md#replay-of-a-full-ring) reported. Exploratory only. The first order of the trials was
+    [not balanced](integrity1.md#order-of-the-runs). The script and a second run are.
   - [ ] Meet the `fdatasync` limit of 16 KiB for a file with a mapping leaf. It [writes 20 KiB](integrity1.md#deterministic-limits) in every
-    mode. Whether a commit may leave the inode out is a decision for the owner.
+    mode. The mount commits at the write, before `fsync` or `fdatasync` arrives, so this needs a policy for times and a design review of its own.
   - [ ] Run the [registered trials](format1.md#timed-limits) on the PERF1 guest or PERF5 hardware, then [choose the
     commit order](format1.md#choosing-the-commit-order) and decide [O2](format1.md#o2-integrity-default) again.
   - [ ] Peak memory with 1,000 and 1,000,000 files against the [limit](format1.md#timed-limits).

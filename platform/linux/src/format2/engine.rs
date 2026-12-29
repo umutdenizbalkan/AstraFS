@@ -143,7 +143,7 @@ fn name_errno<E>(error: &NameError<E>) -> i32 {
     }
 }
 
-/// Count a request that failed at a block, and name each place once.
+/// Count each request that failed at a block, repetitions too, and name each place once.
 fn tell(group: u32, keeper: &Mutex<Keeper>, error: &Failure) {
     let mut keeper = lock(keeper);
     let say = keeper.failures.note(error);
@@ -304,7 +304,9 @@ pub struct MountStats {
     pub commit_flushes: u64,
     pub checkpoint_writes: u64,
     pub checkpoint_flushes: u64,
-    /// Requests that failed at a damaged or unreadable block.
+    /// Requests, and steps of the server itself, that failed at a damaged or unreadable
+    /// block. Not places: a repetition at the same place counts again, also when no line
+    /// names it any more.
     pub failed_blocks: u64,
 }
 

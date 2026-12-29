@@ -649,6 +649,62 @@ fn a_failed_read_gives_no_report() {
     assert!(fs::read(&image).unwrap() == bytes);
 }
 
+/// `failed_blocks` counts requests, not places: each repetition too, and those behind the
+/// last line. The lines are another matter, one for each place and at most 64.
+#[test]
+#[ignore = "requires FUSE"]
+fn the_count_has_every_failed_request() {
+    const BLOCKS: usize = 70;
+    for mode in [MODES[1], MODES[2]] {
+        let dir = tempdir().unwrap();
+        let (image, root) = (dir.path().join("image"), dir.path().join("root"));
+        fs::create_dir(&root).unwrap();
+        format(&image, 1_500, mode);
+        let contents = Rng::new(12).bytes((BLOCKS + 1) * B);
+        let mounted = Mounted::start(&image, &root, &QUIET);
+        fs::write(root.join("file"), &contents).unwrap();
+        mounted.finish();
+        clean(&image);
+        // Every block but the last.
+        let mut bytes = fs::read(&image).unwrap();
+        for block in contents[..BLOCKS * B].chunks(B) {
+            let at = bytes.chunks(B).position(|b| b == block).unwrap();
+            bytes[at * B] ^= 1;
+        }
+        fs::write(&image, &bytes).unwrap();
+        // Which blocks, how often each, and the lines of that.
+        for (places, times, named) in [(0, 5, 0), (1, 1, 1), (1, 7, 1), (64, 2, 64), (70, 3, 65)] {
+            let options = ["--idle-checkpoint", "0", "--stats"];
+            let mounted = Mounted::start(&image, &root, &options);
+            let file = open(&root.join("file"), true);
+            for _ in 0..times {
+                for at in 0..places {
+                    is_eio(pread(&file, (at * B) as u64, B));
+                }
+                let good = pread(&file, (BLOCKS * B) as u64, B).unwrap();
+                assert!(good == contents[BLOCKS * B..]);
+            }
+            drop(file);
+            // A write that needs the old bytes is one failed request as well.
+            let mut options = OpenOptions::new();
+            let file = options.write(true).custom_flags(O_DIRECT);
+            let file = file.open(root.join("file")).unwrap();
+            for at in 0..places {
+                is_eio(file.write_all_at(b"part", (at * B) as u64 + 9));
+            }
+            drop(file);
+            let said = mounted.finish();
+            let stats = said.lines().find(|l| l.contains("MountStats")).unwrap();
+            let count = format!(" failed_blocks: {} ", places * (times + 1));
+            assert!(stats.contains(&count), "{count} {stats}");
+            let warned = |what: &str| said.lines().filter(|l| l.contains(what)).count();
+            assert_eq!(warned("do not match their digest"), places.min(64));
+            assert_eq!(warned("at more than 64 places"), usize::from(places > 64));
+            assert_eq!(warned("astrafs: warning: group 1: "), named, "{said}");
+        }
+    }
+}
+
 /// Requests below the server for 200 random overwrites, for each phase apart. The commits
 /// are what an acknowledged sync waits for. `doc/integrity1.md` has the rows.
 #[test]

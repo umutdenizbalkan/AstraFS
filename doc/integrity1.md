@@ -38,6 +38,21 @@ Four findings, each first reproduced with the commands of the unchanged base:
 
 D2 to D4 change no result of a request and no exit code. No fault was found in the digests, the binding, the read path or recovery.
 
+## Corrections after the first review
+
+The first delivery of this work ended at `69dffab`. A review of it led to these changes. Each was looked at on that revision first:
+
+| | Kind | On `69dffab` | How it was seen | Now |
+| --- | --- | --- | --- | --- |
+| **F1** | Defect in the core | A group in which a read failed was announced as finished. After a failed first tail it looked clean and completely compared. The check did return the error, and the commands showed no report | Reproduced with a sink that keeps every call | [No announcement](format2-fsck.md#results). Findings before the failed read are still passed on |
+| **F2** | Wrong words in the output, the help and the API | `data=not_read` next to a `journal_data` finding for a block that was read. The help promised to read every block, also without digests | Reproduced with the command | `data=not_requested`, and the [two readers](format2-fsck.md#results) are described and tested apart. The same reads, counts and codes |
+| **T1** | Gap in a test | The mounted file `inline` had a tree in both modes with digests, and an inline mapping only without. Wrong bytes without digests were compared by length | Reproduced by reading its inode record | A [fixture](#on-linux) whose stored form is checked, and exact bytes |
+| **T2** | Gap in a test | The recovered full ring was compared with a model learned from itself. The reused block was only known to have been in use | Read in the source. A ring without its last overwrite passes the old comparison | [Bytes kept beside the volume](#replay-of-a-full-ring), and the former owner of the block |
+| **T3** | Defect in the harness, wrong claim here | Each path kept to every second place of the order | From the rows of the run | [A balanced order](#order-of-the-runs) with a test, and the old rows labeled |
+| **D1** | Wrong words | `failed_blocks` was described as a number of places. The loss under `DATA_CHECK` was told without its conditions | Five reads of one block count five | [The count](#reports) and [the window](#publication-and-recovery) are described, and the count is tested |
+
+No behavior of a mount changed, and neither did a layout, a digest, recovery, a limit or a default.
+
 ## Options
 
 `astrafs format` and `mkfs.astrafs` take one of three modes after `--experimental-format2`:
@@ -100,7 +115,9 @@ astrafs: warning: group 1: the contents of inode 2, file block 2, block 1033 do 
 ```
 
 Other lines are for a device that cannot read contents or metadata and for damaged metadata ([all](format2-mount.md#recovery-reports)).
-64 places are named, then one line says that there are more. `--stats` has the number as `failed_blocks`. This takes a table of fixed
+64 places are named, then one line says that there are more. `failed_blocks` in `--stats` counts the failed requests and not the places: five
+reads of one block have one line and add five. Two tests hold both apart, with [1, 64 and 70 places](../platform/linux/tests/format2_mount/integrity.rs)
+that fail several times, and the lines [alone](../platform/linux/src/format2/report.rs). This takes a table of fixed
 size in the server, no read and no change of a reply.
 
 ### Offline scrub
@@ -142,8 +159,23 @@ a block that held data of another file: the test keeps the blocks and allocation
 
 20 classes, all four kinds of a block in each. Under two flushes a cut cannot leave this state, because the data is durable
 before the descriptor is written: only later damage can, and then a read or the scrub finds it. Under `DATA_CHECK` a cut
-before the acknowledgment can, and the discard is right. **The same discard follows if the newest acknowledged transaction is damaged
-afterwards**, which the journal cannot tell apart. That is the [accepted window](q6-q7-outcome.md#policy).
+before the acknowledgment can, and the discard is right. The journal cannot tell this from
+damage after the acknowledgment. So an acknowledged transaction can be lost to damage of its **file data**, but only if all of this holds:
+
+- the image uses `DATA_CHECK`;
+- the transaction is the newest of its group, with no valid one after it;
+- no durable install floor covers it, so no checkpoint has made it safe. A mount [checkpoints an idle group](format2-mount.md#checkpoints-mounts-and-recovery)
+  after five seconds by default;
+- a block that it wrote is damaged, and recovery runs before any of this changes.
+
+Then recovery reports and discards it with everything that shared it. This is the
+[data-check window](format1.md#risks). With a successor or a durable floor the transaction stays, and a read of the damaged block is `EIO`,
+as it always is under two flushes with digests. With integrity off, which is the default, there is no digest, and
+nothing detects a silent change of file data: the wrong bytes are read.
+
+**Damage of the journal is a separate policy.** The descriptor or an image of the newest uncovered transaction can be damaged in every
+mode, and then it is lost under two flushes too. That is the [accepted window](q6-q7-outcome.md#policy) of Q6, and
+these cases do not change it.
 
 | Evidence | Extent |
 | --- | --- |
@@ -454,11 +486,12 @@ The [rules](format1.md#performance-guardrails) as they are registered, with no t
 
 ## For the owner
 
-1. **The inode write of `fdatasync`.** Without it the tree case would write 16 KiB and meet its limit. The core has one kind of commit and logs
-   the inode for its times. Leaving it out needs a rule for which times may be lost in a crash. It is [open](TODO.md) and was not begun.
+1. **The missed `fdatasync` limit**, 20 KiB against 16. One of the five blocks is the inode leaf, which is logged for its times. In this mount `fdatasync`
+   cannot leave it out: each write has already committed, with its inode, when `fsync` or `fdatasync` arrives. A change needs a policy for times first, in a
+   [design review of its own](TODO.md). Nothing was begun here.
 2. **The registered trials** need the PERF1 guest or PERF5 hardware. The harness below is ready for them.
-3. **Damage of the newest acknowledged transaction** drops it under `DATA_CHECK`, and under two flushes leaves an `EIO`. A default of
-   `DATA_CHECK` would accept that.
+3. **The [data-check window](#publication-and-recovery).** Damaged file data drops the newest acknowledged transaction under `DATA_CHECK` if nothing follows it and
+   no durable floor covers it. Two flushes with digests keep it and answer `EIO`. A default of `DATA_CHECK` would accept that window.
 4. **Fragmented 128 KiB overwrites** are about a quarter slower with one flush here. The rules look at them only through the limit against version 3, which
    cannot hold such a file.
 
