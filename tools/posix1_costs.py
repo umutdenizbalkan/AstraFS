@@ -30,7 +30,10 @@ def operations(fd):
         ("4 KiB overwrite", lambda i: os.pwrite(fd, BLOCK, (i * 7 % 64) * 4096)),
         ("rename", lambda i: os.rename(f"c{i}", f"r{i}")),
         ("ftruncate, shorter and longer", lambda i: os.ftruncate(fd, 4096 * (64 - i % 2 * 32))),
-        ("ftruncate past the end", lambda i: os.ftruncate(fd, 4096 * (100 + i % 2 * 50))),
+        # The row above leaves 32 blocks. So this grows to 100, and then grows to 150 and
+        # shrinks to 100 in turn, all in a hole: 101 of 200 calls grow, 751 of 1,500.
+        ("ftruncate, alternating sparse resize",
+         lambda i: os.ftruncate(fd, 4096 * (100 + i % 2 * 50))),
         ("unlink", lambda i: os.unlink(f"r{i}")),
         ("chmod", lambda i: os.chmod("data", 0o600 | i % 8)),
         ("fchmod", lambda i: os.fchmod(fd, 0o600 | i % 8)),

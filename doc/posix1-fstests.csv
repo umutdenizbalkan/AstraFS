@@ -77,15 +77,15 @@ generic/076,notrun,notrun,require /var/tmp/xfst/w801/format2/s2/scratch.img to b
 generic/077,notrun,notrun,attr namespace user not supported by this filesystem type: fuse,12.0,ok,,clean,clean,clean,pass,,"xattrs, ACLs or quotas",POSIX2,attr namespace user not supported by this filesystem type: fuse
 generic/078,fail,fail,output mismatch,12.5,ok,,clean,clean,clean,pass,,unsupported operations,untracked,samedir regu/none -> Operation not supported
 generic/079,notrun,notrun,file system doesn't support chattr +ia,6.0,ok,,clean,clean,clean,pass,,inode flags,untracked,file system doesn't support chattr +ia
-generic/080,fail,fail,output mismatch,7.4,ok,,clean,clean,clean,pass,,mount restrictions,kept,mmap: Operation not permitted
+generic/080,fail,fail,output mismatch,7.4,ok,,clean,clean,clean,pass,,mount restrictions,kept,"mmap: Operation not permitted | xfs_io mmap asks for PROT_EXEC, and the mount is noexec. ext4 with noexec gives the same output"
 generic/081,notrun,notrun,require /var/tmp/xfst/w801/format2/s3/scratch.img to be valid block disk,4.8,ok,,clean,clean,clean,notrun,This test requires dm snapshot support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
 generic/082,notrun,notrun,disk quotas not supported by this filesystem type: fuse,7.8,ok,,clean,clean,clean,notrun,Installed kernel not built with CONFIG_QFMT_V2,"xattrs, ACLs or quotas",POSIX2,disk quotas not supported by this filesystem type: fuse
 generic/083,notrun,notrun,Filesystem fuse not supported in _scratch_mkfs_sized,6.4,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,Filesystem fuse not supported in _scratch_mkfs_sized
 generic/084,pass,pass,,14.2,ok,,clean,clean,clean,pass,,,,
 generic/085,notrun,notrun,require /var/tmp/xfst/w801/format2/s3/scratch.img to be valid block disk,6.3,ok,,clean,clean,clean,notrun,This test requires dm linear support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
 generic/086,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),7.6,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
-generic/087,fail,fail,output mismatch,8.3,ok,,clean,clean,clean,pass,,mount restrictions,kept,t a 600 file owned by (99/99) as user/group(99/99) FAIL
-generic/088,fail,fail,output mismatch,5.9,ok,,clean,clean,clean,pass,,mount restrictions,kept,"access(TEST_DIR/t_access, 0) returns -1"
+generic/087,fail,fail,output mismatch,8.3,ok,,clean,clean,clean,pass,,mount restrictions,kept,t a 600 file owned by (99/99) as user/group(99/99) FAIL | fs_perms sets times as user 99 or 100. strace: EACCES
+generic/088,fail,fail,output mismatch,5.9,ok,,clean,clean,clean,pass,,mount restrictions,kept,"access(TEST_DIR/t_access, 0) returns -1 | t_access_root calls access as user 500. strace: EACCES"
 generic/089,pass,pass,,559.5,ok,,clean,clean,clean,pass,,,,
 generic/090,notrun,notrun,require /var/tmp/xfst/w801/format2/s0/scratch.img to be valid block disk,7.5,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
 generic/091,pass,pass,,47.7,ok,,clean,clean,clean,pass,,,,
@@ -117,13 +117,13 @@ generic/116,notrun,notrun,Reflink not supported by test filesystem type: fuse,6.
 generic/117,notrun,notrun,attr namespace user not supported by this filesystem type: fuse,5.1,ok,,clean,clean,clean,pass,,"xattrs, ACLs or quotas",POSIX2,attr namespace user not supported by this filesystem type: fuse
 generic/118,notrun,notrun,Reflink not supported by test filesystem type: fuse,7.3,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
 generic/119,notrun,notrun,Reflink not supported by test filesystem type: fuse,9.3,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
-generic/120,fail,fail,output mismatch,23.1,ok,,clean,clean,clean,pass,,mount restrictions,kept,tests/generic/120: line 50: scratch/lstat64: Permission denied
+generic/120,fail,fail,output mismatch,23.1,ok,,clean,clean,clean,pass,,mount restrictions,kept,"tests/generic/120: line 50: scratch/lstat64: Permission denied | runs a program from the mount, which is noexec. ext4 with noexec gives the same output"
 generic/121,notrun,notrun,Dedupe not supported by test filesystem type: fuse,5.2,ok,,clean,clean,clean,notrun,Dedupe not supported by test filesystem type: ext4,unsupported operations,not planned,Dedupe not supported by test filesystem type: fuse
 generic/122,notrun,notrun,Dedupe not supported by test filesystem type: fuse,7.3,ok,,clean,clean,clean,notrun,Dedupe not supported by test filesystem type: ext4,unsupported operations,not planned,Dedupe not supported by test filesystem type: fuse
 generic/123,pass,pass,,9.5,ok,,clean,clean,clean,pass,,,,
 generic/124,pass,pass,,18.0,ok,,clean,clean,clean,pass,,,,
-generic/125,fail,fail,output mismatch,66.1,ok,,clean,clean,clean,pass,,mount restrictions,kept,open failed: Permission denied
-generic/126,fail,fail,output mismatch,7.6,ok,,clean,clean,clean,pass,,mount restrictions,kept,x a 001 file owned by (99/99) as user/group(12/100) FAIL
+generic/125,fail,fail,output mismatch,66.1,ok,,clean,clean,clean,pass,,mount restrictions,kept,open failed: Permission denied | ftrunc runs as fsgqa
+generic/126,fail,fail,output mismatch,7.6,ok,,clean,clean,clean,pass,,mount restrictions,kept,"x a 001 file owned by (99/99) as user/group(12/100) FAIL | fs_perms works as users 12, 99 and 200. strace: EACCES. Three cases run a program too"
 generic/127,pass,pass,,451.8,ok,,clean,clean,clean,pass,,,,
 generic/128,pass,pass,,8.3,ok,,clean,clean,clean,pass,,,,
 generic/129,pass,pass,,229.7,ok,,clean,clean,clean,pass,,,,
@@ -138,7 +138,7 @@ generic/137,notrun,notrun,Reflink not supported by test filesystem type: fuse,5.
 generic/138,notrun,notrun,Reflink not supported by test filesystem type: fuse,8.1,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
 generic/139,notrun,notrun,Reflink not supported by test filesystem type: fuse,5.7,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
 generic/140,notrun,notrun,Reflink not supported by test filesystem type: fuse,5.0,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
-generic/141,fail,fail,output mismatch,8.2,ok,,clean,clean,clean,pass,,mount restrictions,kept,mmap: Operation not permitted
+generic/141,fail,fail,output mismatch,8.2,ok,,clean,clean,clean,pass,,mount restrictions,kept,"mmap: Operation not permitted | xfs_io mmap asks for PROT_EXEC, and the mount is noexec. ext4 with noexec gives the same output"
 generic/142,notrun,notrun,Reflink not supported by test filesystem type: fuse,7.2,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
 generic/143,notrun,notrun,Reflink not supported by test filesystem type: fuse,5.3,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
 generic/144,notrun,notrun,Reflink not supported by test filesystem type: fuse,5.4,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
@@ -181,7 +181,7 @@ generic/180,notrun,notrun,Reflink not supported by test filesystem type: fuse,5.
 generic/181,notrun,notrun,Reflink not supported by test filesystem type: fuse,5.5,ok,,clean,clean,clean,notrun,Reflink not supported by test filesystem type: ext4,unsupported operations,not planned,Reflink not supported by test filesystem type: fuse
 generic/182,notrun,notrun,Dedupe not supported by test filesystem type: fuse,5.7,ok,,clean,clean,clean,notrun,Dedupe not supported by test filesystem type: ext4,unsupported operations,not planned,Dedupe not supported by test filesystem type: fuse
 generic/183,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,7.9,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
-generic/184,fail,fail,output mismatch,5.6,ok,,clean,clean,clean,pass,,mount restrictions,kept,tests/generic/184: line 22: test/null: Permission denied
+generic/184,fail,fail,output mismatch,5.6,ok,,clean,clean,clean,pass,,mount restrictions,kept,"tests/generic/184: line 22: test/null: Permission denied | opens a device node, and the mount is nodev. ext4 with nodev gives the same output"
 generic/185,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,7.7,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
 generic/186,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,8.2,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
 generic/187,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,7.9,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
@@ -189,8 +189,8 @@ generic/188,notrun,notrun,Reflink not supported by scratch filesystem type: fuse
 generic/189,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,7.7,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
 generic/190,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,8.5,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
 generic/191,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,7.8,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
-generic/192,fail,fail,output mismatch,12.0,ok,,clean,clean,clean,pass,,mount restrictions,kept,delta1 has value of 0
-generic/193,fail,fail,output mismatch,6.2,ok,,clean,clean,clean,pass,,mount restrictions,kept,chown: cannot access 'test.root': Permission denied
+generic/192,fail,fail,output mismatch,12.0,ok,,clean,clean,clean,pass,,mount restrictions,kept,"delta1 has value of 0 | needs an access time that moves with a read, and the mount is noatime. fstests itself refuses the test on ext4 with noatime"
+generic/193,fail,fail,output mismatch,6.2,ok,,clean,clean,clean,pass,,mount restrictions,kept,chown: cannot access 'test.root': Permission denied | chown and chgrp run as fsgqa
 generic/194,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,10.6,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
 generic/195,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,7.7,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
 generic/196,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,8.2,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
@@ -212,7 +212,7 @@ generic/211,notrun,notrun,Filesystem fuse not supported in _scratch_mkfs_sized,5
 generic/212,pass,pass,,7.5,ok,,clean,clean,clean,pass,,,,
 generic/213,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),4.5,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
 generic/214,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),6.6,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
-generic/215,fail,fail,output mismatch,13.4,ok,,clean,clean,clean,pass,,mount restrictions,kept,mmap: Operation not permitted
+generic/215,fail,fail,output mismatch,13.4,ok,,clean,clean,clean,pass,,mount restrictions,kept,"mmap: Operation not permitted | xfs_io mmap asks for PROT_EXEC, and the mount is noexec. ext4 with noexec gives the same output"
 generic/216,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,8.1,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
 generic/217,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,8.2,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
 generic/218,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,8.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
@@ -311,10 +311,10 @@ generic/310,pass,pass,,99.8,ok,,clean,clean,clean,pass,,,,
 generic/311,notrun,notrun,require /var/tmp/xfst/w801/format2/s1/scratch.img to be valid block disk,8.6,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
 generic/312,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),7.2,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
 generic/313,pass,pass,,8.8,ok,,clean,clean,clean,pass,,,,
-generic/314,fail,fail,output mismatch,4.7,ok,,clean,clean,clean,pass,,mount restrictions,kept,mkdir: cannot create directory 'test/314-dir/subdir': Permission denied
+generic/314,fail,fail,output mismatch,4.7,ok,,clean,clean,clean,pass,,mount restrictions,kept,mkdir: cannot create directory 'test/314-dir/subdir': Permission denied | mkdir runs as fsgqa
 generic/315,notrun,notrun,xfs_io falloc -k failed (old kernel/wrong fs?),6.9,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc -k failed (old kernel/wrong fs?)
 generic/316,notrun,notrun,xfs_io fiemap failed (old kernel/wrong fs?),7.1,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io fiemap failed (old kernel/wrong fs?)
-generic/317,fail,fail,output mismatch,10.0,ok,,clean,clean,clean,pass,,mount restrictions,kept,touch: cannot touch 'scratch/file1': Permission denied
+generic/317,fail,fail,output mismatch,10.0,ok,,clean,clean,clean,pass,,mount restrictions,kept,touch: cannot touch 'scratch/file1': Permission denied | touch runs in a user namespace with the user of fsgqa
 generic/318,notrun,notrun,ACLs not supported by this filesystem type: fuse,4.2,ok,,clean,clean,clean,pass,,"xattrs, ACLs or quotas",POSIX2,ACLs not supported by this filesystem type: fuse
 generic/319,notrun,notrun,ACLs not supported by this filesystem type: fuse,5.9,ok,,clean,clean,clean,pass,,"xattrs, ACLs or quotas",POSIX2,ACLs not supported by this filesystem type: fuse
 generic/320,notrun,notrun,Filesystem fuse not supported in _scratch_mkfs_sized,7.8,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,Filesystem fuse not supported in _scratch_mkfs_sized
@@ -349,7 +349,7 @@ generic/348,notrun,notrun,require /var/tmp/xfst/w801/format2/s1/scratch.img to b
 generic/352,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,7.7,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
 generic/353,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,7.4,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
 generic/354,pass,pass,,197.4,ok,,clean,clean,clean,pass,,,,
-generic/355,fail,fail,output mismatch,5.5,ok,,clean,clean,clean,pass,,mount restrictions,kept,stat: Permission denied
+generic/355,fail,fail,output mismatch,5.5,ok,,clean,clean,clean,pass,,mount restrictions,kept,stat: Permission denied | xfs_io writes as fsgqa
 generic/356,notrun,notrun,swapfiles are not supported,8.2,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,KERNEL1,swapfiles are not supported
 generic/357,notrun,notrun,swapfiles are not supported,7.6,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,KERNEL1,swapfiles are not supported
 generic/358,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,7.8,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
@@ -419,7 +419,7 @@ generic/422,notrun,notrun,xfs_io falloc -k failed (old kernel/wrong fs?),4.7,ok,
 generic/423,pass,pass,,5.7,ok,,clean,clean,clean,pass,,,,
 generic/424,notrun,notrun,file system doesn't support any of /usr/bin/chattr +a/+c/+d/+i,5.2,ok,,clean,clean,clean,pass,,inode flags,untracked,file system doesn't support any of /usr/bin/chattr +a/+c/+d/+i
 generic/425,notrun,notrun,attr namespace user not supported by this filesystem type: fuse,4.0,ok,,clean,clean,clean,pass,,"xattrs, ACLs or quotas",POSIX2,attr namespace user not supported by this filesystem type: fuse
-generic/426,fail,fail,output mismatch,30.5,ok,,clean,clean,clean,pass,,unsupported operations,untracked,open_by_handle(test/426-dir/file000000) returned 116 incorrectly on a linked file!
+generic/426,fail,fail,output mismatch,30.5,ok,,clean,clean,clean,pass,,unsupported operations,untracked,"open_by_handle(test/426-dir/file000000) returned 116 incorrectly on a linked file! | the test drops all caches within one mount, so the kernel has no inode for the handle and cannot ask for it. No remount"
 generic/427,notrun,notrun,Filesystem fuse not supported in _scratch_mkfs_sized,5.2,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,Filesystem fuse not supported in _scratch_mkfs_sized
 generic/428,pass,pass,,5.5,ok,,clean,clean,clean,pass,,,,
 generic/429,notrun,notrun,No encryption support for fuse,5.0,ok,,clean,clean,clean,notrun,"keyctl utility required, skipped this test",unsupported operations,not planned,No encryption support for fuse
@@ -427,7 +427,7 @@ generic/430,pass,pass,,5.4,ok,,clean,clean,clean,pass,,,,
 generic/431,pass,pass,,6.1,ok,,clean,clean,clean,pass,,,,
 generic/432,pass,pass,,5.4,ok,,clean,clean,clean,pass,,,,
 generic/433,pass,pass,,5.2,ok,,clean,clean,clean,pass,,,,
-generic/434,fail,fail,output mismatch,5.0,ok,,clean,clean,clean,pass,,mount restrictions,kept,test-434/dev1: Permission denied
+generic/434,fail,fail,output mismatch,5.0,ok,,clean,clean,clean,pass,,mount restrictions,kept,"test-434/dev1: Permission denied | opens a device node, and the mount is nodev. ext4 with nodev gives the same output"
 generic/435,notrun,notrun,No encryption support for fuse,5.4,ok,,clean,clean,clean,notrun,"keyctl utility required, skipped this test",unsupported operations,not planned,No encryption support for fuse
 generic/436,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),5.1,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
 generic/437,pass,pass,,6.5,ok,,clean,clean,clean,pass,,,,
@@ -438,7 +438,7 @@ generic/441,notrun,notrun,require /var/tmp/xfst/w801/format2/s2/scratch.img to b
 generic/443,pass,pass,,4.5,ok,,clean,clean,clean,pass,,,,
 generic/444,notrun,notrun,ACLs not supported by this filesystem type: fuse,5.1,ok,,clean,clean,clean,pass,,"xattrs, ACLs or quotas",POSIX2,ACLs not supported by this filesystem type: fuse
 generic/445,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),5.8,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
-generic/446,fail,fail,output mismatch,21.2,ok,,clean,clean,clean,pass,,mount restrictions,kept,mmap: Operation not permitted
+generic/446,fail,fail,output mismatch,21.2,ok,,clean,clean,clean,pass,,mount restrictions,kept,"mmap: Operation not permitted | xfs_io mmap asks for PROT_EXEC, and the mount is noexec. ext4 with noexec gives the same output"
 generic/447,notrun,notrun,Reflink not supported by scratch filesystem type: fuse,7.7,ok,,clean,clean,clean,notrun,Reflink not supported by scratch filesystem type: ext4,unsupported operations,not planned,Reflink not supported by scratch filesystem type: fuse
 generic/448,pass,pass,,5.1,ok,,clean,clean,clean,pass,,,,
 generic/449,notrun,notrun,ACLs not supported by this filesystem type: fuse,5.4,ok,,clean,clean,clean,pass,,"xattrs, ACLs or quotas",POSIX2,ACLs not supported by this filesystem type: fuse
@@ -459,7 +459,7 @@ generic/463,notrun,notrun,Reflink not supported by test filesystem type: fuse,4.
 generic/464,pass,pass,,85.4,ok,,clean,clean,clean,pass,,,,
 generic/465,pass,pass,,14.5,ok,,clean,clean,clean,pass,,,,
 generic/466,notrun,notrun,require /var/tmp/xfst/w801/format2/s2/scratch.img to be valid block disk,5.0,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
-generic/467,fail,fail,output mismatch,7.6,ok,,clean,clean,clean,pass,,unsupported operations,untracked,open_by_handle(test/467-dir/file000000) returned 116 incorrectly on a linked file!
+generic/467,fail,fail,output mismatch,7.6,ok,,clean,clean,clean,pass,,unsupported operations,untracked,"open_by_handle(test/467-dir/file000000) returned 116 incorrectly on a linked file! | the test drops all caches within one mount, so the kernel has no inode for the handle and cannot ask for it. No remount"
 generic/468,notrun,notrun,fuse does not support shutdown,7.8,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,fuse does not support shutdown
 generic/469,notrun,notrun,xfs_io falloc -k failed (old kernel/wrong fs?),9.4,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc -k failed (old kernel/wrong fs?)
 generic/470,notrun,notrun,This test requires a valid $LOGWRITES_DEV,4.8,ok,,clean,clean,clean,notrun,This test requires a valid $LOGWRITES_DEV,fstests FUSE limits,KERNEL1,This test requires a valid $LOGWRITES_DEV
@@ -468,7 +468,7 @@ generic/472,notrun,notrun,swapfiles are not supported,7.9,ok,,clean,clean,clean,
 generic/474,notrun,notrun,fuse does not support shutdown,12.7,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,fuse does not support shutdown
 generic/475,notrun,notrun,require /var/tmp/xfst/w801/format2/s2/scratch.img to be valid block disk,5.8,ok,,clean,clean,clean,notrun,This test requires dm error support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
 generic/476,pass,pass,,710.8,ok,,clean,clean,clean,pass,,,,
-generic/477,fail,fail,output mismatch,14.0,ok,,clean,clean,clean,pass,,unsupported operations,untracked,open_by_handle(test/file000000) returned 116 incorrectly on a linked file!
+generic/477,fail,fail,output mismatch,14.0,ok,,clean,clean,clean,pass,,unsupported operations,untracked,"open_by_handle(test/file000000) returned 116 incorrectly on a linked file! | the test remounts, so the kernel has no inode for the handle and cannot ask for it. It drops the caches too"
 generic/478,pass,pass,,22.4,ok,,clean,clean,clean,pass,,,,
 generic/479,notrun,notrun,require /var/tmp/xfst/w801/format2/s2/scratch.img to be valid block disk,5.3,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
 generic/480,notrun,notrun,require /var/tmp/xfst/w801/format2/s3/scratch.img to be valid block disk,3.5,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
@@ -586,8 +586,8 @@ generic/593,notrun,notrun,No encryption support for fuse,5.1,ok,,clean,clean,cle
 generic/594,notrun,notrun,disk quotas not supported by this filesystem type: fuse,5.4,ok,,clean,clean,clean,notrun,Installed kernel not built with CONFIG_QFMT_V2,"xattrs, ACLs or quotas",POSIX2,disk quotas not supported by this filesystem type: fuse
 generic/595,notrun,notrun,No encryption support for fuse,5.1,ok,,clean,clean,clean,notrun,"keyctl utility required, skipped this test",unsupported operations,not planned,No encryption support for fuse
 generic/596,notrun,notrun,"accton utility required, skipped this test",5.0,ok,,clean,clean,clean,notrun,"accton utility required, skipped this test",environment,environment,"accton utility required, skipped this test"
-generic/597,fail,fail,output mismatch,5.5,ok,,clean,clean,clean,pass,,mount restrictions,kept,Permission denied
-generic/598,fail,fail,output mismatch,4.8,ok,,clean,clean,clean,pass,,mount restrictions,kept,Permission denied
+generic/597,fail,fail,output mismatch,5.5,ok,,clean,clean,clean,pass,,mount restrictions,kept,Permission denied | cat and ln run as fsgqa
+generic/598,fail,fail,output mismatch,4.8,ok,,clean,clean,clean,pass,,mount restrictions,kept,Permission denied | xfs_io opens the files as fsgqa
 generic/599,notrun,notrun,fuse does not support shutdown,8.1,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,fuse does not support shutdown
 generic/600,notrun,notrun,disk quotas not supported by this filesystem type: fuse,5.1,ok,,clean,clean,clean,notrun,Installed kernel not built with CONFIG_QFMT_V2,"xattrs, ACLs or quotas",POSIX2,disk quotas not supported by this filesystem type: fuse
 generic/601,notrun,notrun,disk quotas not supported by this filesystem type: fuse,5.5,ok,,clean,clean,clean,notrun,Installed kernel not built with CONFIG_QFMT_V2,"xattrs, ACLs or quotas",POSIX2,disk quotas not supported by this filesystem type: fuse
@@ -669,11 +669,11 @@ generic/676,pass,pass,,26.0,ok,,clean,clean,clean,pass,,,,
 generic/677,notrun,notrun,require /var/tmp/xfst/w801/format2/s1/scratch.img to be valid block disk,2.8,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
 generic/678,pass,pass,,5.3,ok,,clean,clean,clean,pass,,,,
 generic/679,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),2.8,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
-generic/680,fail,fail,output mismatch,5.2,ok,,clean,clean,clean,pass,,mount restrictions,kept,open failed: Permission denied
+generic/680,fail,fail,output mismatch,5.2,ok,,clean,clean,clean,pass,,mount restrictions,kept,open failed: Permission denied | splice2pipe runs as fsgqa
 generic/681,notrun,notrun,disk quotas not supported by this filesystem type: fuse,3.7,ok,,clean,clean,clean,notrun,Installed kernel not built with CONFIG_QFMT_V2,"xattrs, ACLs or quotas",POSIX2,disk quotas not supported by this filesystem type: fuse
 generic/682,notrun,notrun,disk quotas not supported by this filesystem type: fuse,5.0,ok,,clean,clean,clean,notrun,Installed kernel not built with CONFIG_QFMT_V2,"xattrs, ACLs or quotas",POSIX2,disk quotas not supported by this filesystem type: fuse
 generic/683,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),2.9,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
-generic/684,fail,fail,output mismatch,7.2,ok,,clean,clean,clean,pass,,mount restrictions,kept,stat: Permission denied
+generic/684,fail,fail,output mismatch,7.2,ok,,clean,clean,clean,pass,,mount restrictions,kept,stat: Permission denied | xfs_io punches as fsgqa
 generic/685,notrun,notrun,xfs_io fzero failed (old kernel/wrong fs?),4.9,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io fzero failed (old kernel/wrong fs?)
 generic/686,notrun,notrun,xfs_io finsert failed (old kernel/wrong fs?),5.0,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io finsert failed (old kernel/wrong fs?)
 generic/687,notrun,notrun,xfs_io fcollapse failed (old kernel/wrong fs?),2.9,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io fcollapse failed (old kernel/wrong fs?)
@@ -685,7 +685,7 @@ generic/692,notrun,notrun,"fsverity utility required, skipped this test",4.7,ok,
 generic/693,notrun,notrun,No encryption support for fuse,4.6,ok,,clean,clean,clean,notrun,encryption policy '-c 1 -n 10 -v 2 -f 0' is unusable; probably missing kernel crypto API support,unsupported operations,not planned,No encryption support for fuse
 generic/694,timeout,timeout,no verdict within 900s,900.9,ok,,clean,clean,clean,pass,,slow synchronous writes,untracked,no verdict within 900s
 generic/695,notrun,notrun,require /var/tmp/xfst/w801/format2/s3/scratch.img to be valid block disk,2.9,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
-generic/696,fail,fail,check: possible mount failures,6.7,ok,,clean,clean,clean,pass,,mount restrictions,kept,vfstest.c: 1807: setgid_create_umask - Permission denied - failure: create
+generic/696,fail,fail,check: possible mount failures,6.7,ok,,clean,clean,clean,pass,,mount restrictions,kept,"vfstest.c: 1807: setgid_create_umask - Permission denied - failure: create | vfstest creates a file as group 10000. Its second part needs the mount option noacl, which the helper refuses"
 generic/697,notrun,notrun,ACLs not supported by this filesystem type: fuse,4.3,ok,,clean,clean,clean,pass,,"xattrs, ACLs or quotas",POSIX2,ACLs not supported by this filesystem type: fuse
 generic/698,notrun,notrun,idmapped mounts not support by fuse,4.6,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,idmapped mounts not support by fuse
 generic/699,notrun,notrun,idmapped mounts not support by fuse,2.9,ok,,clean,clean,clean,pass,,fstests FUSE limits,KERNEL1,idmapped mounts not support by fuse
@@ -745,7 +745,7 @@ generic/752,notrun,notrun,xfs_io exchangerange support is missing,4.4,ok,,clean,
 generic/753,notrun,notrun,require /var/tmp/xfst/w801/format2/s1/scratch.img to be valid block disk,6.3,ok,,clean,clean,clean,notrun,This test requires dm error support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
 generic/754,pass,pass,,10.7,ok,,clean,clean,clean,pass,,,,
 generic/755,pass,pass,,7.1,ok,,clean,clean,clean,pass,,,,
-generic/756,fail,fail,output mismatch,30.4,ok,,clean,clean,clean,pass,,unsupported operations,untracked,open_by_handle(test/756-dir/file000000) returned 116 incorrectly on a linked file!
+generic/756,fail,fail,output mismatch,30.4,ok,,clean,clean,clean,pass,,unsupported operations,untracked,"open_by_handle(test/756-dir/file000000) returned 116 incorrectly on a linked file! | the test drops all caches within one mount, so the kernel has no inode for the handle and cannot ask for it. No remount"
 generic/757,notrun,notrun,This test requires a valid $LOGWRITES_DEV,9.3,ok,,clean,clean,clean,notrun,This test requires a valid $LOGWRITES_DEV,fstests FUSE limits,KERNEL1,This test requires a valid $LOGWRITES_DEV
 generic/758,notrun,notrun,xfs_io fzero failed (old kernel/wrong fs?),4.6,ok,,clean,clean,clean,pass,,unsupported operations,META2,xfs_io fzero failed (old kernel/wrong fs?)
 generic/759,pass,pass,,24.3,ok,,clean,clean,clean,pass,,,,
@@ -766,7 +766,7 @@ generic/773,notrun,notrun,write atomic not supported by this block device,5.4,ok
 generic/774,notrun,notrun,need fio >= 3.38 (found 3.36),8.1,ok,,clean,clean,clean,notrun,need fio >= 3.38 (found 3.36),environment,environment,need fio >= 3.38 (found 3.36)
 generic/775,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),7.3,ok,,clean,clean,clean,notrun,xfs_io pwrite doesn't support -A,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
 generic/776,notrun,notrun,write atomic not supported by this block device,5.2,ok,,clean,clean,clean,notrun,write atomic not supported by this block device,unsupported operations,KERNEL1,write atomic not supported by this block device
-generic/777,fail,fail,output mismatch,11.4,ok,,clean,clean,clean,pass,,unsupported operations,untracked,open_by_handle(test/file000000) returned 116 incorrectly on a linked file!
+generic/777,fail,fail,output mismatch,11.4,ok,,clean,clean,clean,pass,,unsupported operations,untracked,"open_by_handle(test/file000000) returned 116 incorrectly on a linked file! | the test remounts, so the kernel has no inode for the handle and cannot ask for it. It drops the caches too"
 generic/778,notrun,notrun,xfs_io falloc failed (old kernel/wrong fs?),7.7,ok,,clean,clean,clean,notrun,xfs_io pwrite doesn't support -A,unsupported operations,META2,xfs_io falloc failed (old kernel/wrong fs?)
 generic/779,notrun,notrun,require /var/tmp/xfst/w801/format2/s3/scratch.img to be valid block disk,4.1,ok,,clean,clean,clean,notrun,This test requires dm flakey support,fstests FUSE limits,KERNEL1,require scratch.img to be valid block disk
 generic/781,notrun,notrun,"scratch device too small, 8388608 < 16777216",4.5,ok,,clean,clean,clean,notrun,"scratch device too small, 8388608 < 16777216",environment,environment,"scratch device too small, 8388608 < 16777216"

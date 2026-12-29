@@ -207,15 +207,13 @@ fn a_new_image_belongs_to_its_maker() {
     }
 }
 
-/// An image from before AFS-POSIX1 with its real 0:0 root, or for the superuser one that
-/// belongs to somebody else.
-fn foreign(image: &Path) -> (u32, u32) {
-    let owner = if is_root() { (4_242, 4_243) } else { (0, 0) };
-    let blocks = 3_000;
+/// An image from before AFS-POSIX1: its roots belong to `owner`, whoever makes it.
+pub fn foreign(image: &Path, groups: u32, owner: (u32, u32)) {
+    let blocks = 3_000 * u64::from(groups);
     let mut file = Image::create(image, blocks).unwrap();
     let config = MkfsConfig {
         blocks,
-        groups: 1,
+        groups,
         journal: 512,
         volume_id: [1; 16],
         hash_key: [2; 16],
@@ -226,16 +224,16 @@ fn foreign(image: &Path) -> (u32, u32) {
         time: Default::default(),
     };
     mkfs::format(&mut file, &config).unwrap();
-    owner
 }
 
 /// A mount shows the stored owner and changes nothing about it. For an ordinary user the
-/// root is then read-only, and only the superuser can hand it over.
+/// root is then read-only. The superuser has an image of somebody else here.
 #[test]
 #[ignore = "requires FUSE"]
 fn an_old_image_keeps_its_owner() {
     let (_dir, image, root) = place();
-    let owner = foreign(&image);
+    let owner = if is_root() { (4_242, 4_243) } else { (0, 0) };
+    foreign(&image, 1, owner);
     let before = records(&image)[0][&1].clone();
     let mounted = Mounted::start(&image, &root, &[]);
     let r = shown(&root).1;
@@ -254,22 +252,6 @@ fn an_old_image_keeps_its_owner() {
     mounted.finish();
     clean(&image);
     assert_eq!(records(&image)[0][&1], before, "a mount claims nothing");
-    if is_root() {
-        // The remedy: the owner of the mount is the superuser, for this one change.
-        let mounted = Mounted::start(&image, &root, &[]);
-        chown(&root, Some(1_000), Some(1_001)).unwrap();
-        mounted.finish();
-        let after = records(&image)[0][&1].clone();
-        let want = Raw {
-            uid: 1_000,
-            gid: 1_001,
-            change: before.change + 1,
-            times: [before.times[0], before.times[1], after.times[2]],
-            ..before
-        };
-        assert_eq!(after, want);
-        clean(&image);
-    }
 }
 
 /// The umask counts once. A mode of zero stays zero, and so does an explicit one.

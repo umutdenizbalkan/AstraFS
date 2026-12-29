@@ -10,6 +10,8 @@ mod attributes;
 mod capture;
 #[path = "format2_mount/faults.rs"]
 mod faults;
+#[path = "format2_mount/handover.rs"]
+mod handover;
 #[path = "format2_mount/integrity.rs"]
 mod integrity;
 #[path = "format2_mount/kill.rs"]
@@ -95,9 +97,13 @@ impl Mounted {
     }
 
     fn launch(mut command: Command, dirs: &[&Path], options: &[&str]) -> Self {
+        command.arg(OPT_IN).args(options);
+        Self::run(command, dirs)
+    }
+
+    fn run(mut command: Command, dirs: &[&Path]) -> Self {
         let device = |dir: &Path| dir.metadata().map(|m| m.dev()).ok();
         let before: Vec<_> = dirs.iter().map(|d| device(d)).collect();
-        command.arg(OPT_IN).args(options);
         let (server, said) = Capture::spawn(&mut command).unwrap();
         let mut mounted = Self {
             server,
