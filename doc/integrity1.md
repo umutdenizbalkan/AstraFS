@@ -51,6 +51,12 @@ The first delivery of this work ended at `69dffab`. A review of it led to these 
 | **T3** | Defect in the harness, wrong claim here | Each path kept to every second place of the order | From the rows of the run | [A balanced order](#order-of-the-runs) with a test, and the old rows labeled |
 | **D1** | Wrong words | `failed_blocks` was described as a number of places. The loss under `DATA_CHECK` was told without its conditions | Five reads of one block count five | [The count](#reports) and [the window](#publication-and-recovery) are described, and the count is tested |
 
+A second review found one more fault, in the harness of the mounted tests:
+
+| | Kind | On `5b0e109` | How it was seen | Now |
+| --- | --- | --- | --- | --- |
+| **T4** | Defect in the test harness | The server writes a warning before it answers the failed request, and the harness read its pipe only after the end. With a small pipe both waited for each other | Reproduced with the real mount and a pipe of 8,192 bytes: the 64 places stopped after 55 answers, with a worker of the server waiting to write. The 65,536 bytes that Linux gives by default were enough | Standard error goes to a [temporary file](../platform/linux/tests/format2_mount/capture.rs) from the start. Tests with more than 1 MiB of warnings, a kill, an early end and a failed unmount |
+
 No behavior of a mount changed, and neither did a layout, a digest, recovery, a limit or a default.
 
 ## Options

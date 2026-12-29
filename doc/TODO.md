@@ -1017,6 +1017,8 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   - [x] Both orders and both states of integrity [compared](integrity1.md#mounts) on one virtual machine, and [full-ring
     replay](integrity1.md#replay-of-a-full-ring) reported. Exploratory only. The first order of the trials was
     [not balanced](integrity1.md#order-of-the-runs). The script and a second run are.
+  - [x] What a server says is [kept from its start](../platform/linux/tests/format2_mount/capture.rs) in the mounted tests, so a full pipe
+    cannot stop one that has yet to answer.
   - [ ] Meet the `fdatasync` limit of 16 KiB for a file with a mapping leaf. It [writes 20 KiB](integrity1.md#deterministic-limits) in every
     mode. The mount commits at the write, before `fsync` or `fdatasync` arrives, so this needs a policy for times and a design review of its own.
   - [ ] Run the [registered trials](format1.md#timed-limits) on the PERF1 guest or PERF5 hardware, then [choose the
