@@ -1,131 +1,656 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 // Copyright 2026 Umut Deniz Balkan
 
-//! F3 as it is before the correction: a record does not tell whether its inode has
-//! survived the plan, nor where it comes from. These tests hold the wrong outcomes.
+//! The first reference to an inode that a plan has made with a name (F3 of AFS-POSIX1).
+//!
+//! The committed plan is the proof. A number, a generation or a record is none: a plan can
+//! remove what it has made, and another group or volume can make the same numbers. What is
+//! expected comes from the committed trees, by the reader of the tests.
+//!
+//! A reference too many shows in the closes alone: the last good handle is not the last
+//! one, and the inode never goes. The length of the table does not tell.
 
 use crate::{
-    bench::MODES,
-    lab::{Lab, lab, lab_with, names, unlink},
-    rig::Heap,
+    bench::{MODES, Mode},
+    desk::Sheets,
+    lab::{Lab, lab, lab_with, names, table, unlink},
+    model::FileOp,
+    rig::{Heap, Rng},
     tokens::volume,
-    world::{at, attributes},
+    world::{at, attributes, check::verdict, recovered},
 };
 use astrafs_core::format2::{
-    alloc::Plan, inode::InodeRecord, names::InodeId, namespace::NewInode, reclaim::Reclaimed,
+    Context,
+    alloc::{Plan, PlanError},
+    attributes::AttributeUpdate,
+    fsck::Status,
+    names::{InodeId, NameError},
+    namespace::{Namespace, NewInode, Renamed},
+    opens::{Handle, Opens},
+    reclaim::Reclaimed,
 };
-use astrafs_simulator::{SimError, Simulator};
+use astrafs_simulator::{Edge, Fault, SimError, Simulator};
 
 type L<'x, 'b, 'w, 'a, 'l, 'o> = Lab<'x, 'b, 'w, 'a, 'l, 'o, Simulator>;
+type Names<'n, 'a, 's, 'l> = Namespace<'n, 'a, 's, 'l, Simulator, Heap>;
+type Answer<T> = Result<T, NameError<SimError>>;
 
-fn create(group: u32, l: &mut L<'_, '_, '_, '_, '_, '_>, plan: &mut Plan<'_, Heap>) -> InodeRecord {
-    l.call(|files, _, _| {
-        let root = InodeId { group, number: 1 };
-        let mut names = names(files, &|_| false);
-        let kind = NewInode::File;
-        names
-            .create(plan, root, b"new", kind, &attributes(3), at(3))
-            .unwrap()
-    })
+const fn root(group: u32) -> InodeId {
+    InodeId { group, number: 1 }
 }
 
-fn made(group: u32, l: &mut L<'_, '_, '_, '_, '_, '_>) -> InodeRecord {
-    l.alive(|l, plan| {
-        let record = create(group, l, plan);
+/// One operation on names in an open plan.
+fn on<R>(
+    l: &mut L<'_, '_, '_, '_, '_, '_>,
+    in_use: bool,
+    f: impl FnOnce(&mut Names<'_, '_, '_, '_>) -> R,
+) -> R {
+    l.call(|files, _, _| f(&mut names(files, &|_| in_use)))
+}
+
+fn create(
+    l: &mut L<'_, '_, '_, '_, '_, '_>,
+    plan: &mut Plan<'_, Heap>,
+    ctx: &Context,
+    name: &[u8],
+) -> InodeId {
+    let group = ctx.group.id();
+    let made = on(l, false, |names| {
+        let new = NewInode::File;
+        names.create(plan, root(group), name, new, &attributes(3), at(3))
+    });
+    let number = made.unwrap().number;
+    InodeId { group, number }
+}
+
+fn can(
+    l: &L<'_, '_, '_, '_, '_, '_>,
+    ctx: &Context,
+    plan: &Plan<'_, Heap>,
+    id: InodeId,
+) -> Answer<()> {
+    l.opens.can_open_new(ctx, plan, id)
+}
+
+fn open(l: &mut L<'_, '_, '_, '_, '_, '_>, plan: &Plan<'_, Heap>, id: InodeId) -> Answer<Handle> {
+    l.opens.open_new(&*l.b.w.writer, plan, id)
+}
+
+fn refused<T: core::fmt::Debug>(answer: Answer<T>, what: &str) {
+    assert_eq!(answer.unwrap_err(), NameError::NotFound, "{what}");
+}
+
+/// A file of its own transaction, with its first reference.
+fn first(l: &mut L<'_, '_, '_, '_, '_, '_>, ctx: &Context, name: &str) -> u64 {
+    let id = l.alive(|l, plan| {
+        let id = create(l, plan, ctx, name.as_bytes());
+        assert_eq!(can(l, ctx, plan, id), Ok(()));
         l.commit(plan).unwrap();
-        record
-    })
+        let handle = open(l, plan, id).unwrap();
+        assert_eq!((handle.id(), handle.generation()), (id, plan.sequence()));
+        l.handles.entry(id.number).or_default().push(handle);
+        id
+    });
+    l.b.models.insert(id.number, Default::default());
+    id.number
 }
 
+/// The number has exactly the references that `l.handles` knows, each of them is good, and
+/// the last close gives the inode to reclamation and the place to another one.
+fn ends_well(l: &mut L<'_, '_, '_, '_, '_, '_>, ctx: &Context, number: u64, name: &str) {
+    for handle in &l.handles[&number] {
+        assert_eq!(l.opens.get(handle).unwrap().id().number, number);
+    }
+    l.name(&unlink(name)).unwrap();
+    assert_eq!(l.checked(), Reclaimed::Idle, "still in use");
+    // [`Lab::close`] holds the answer of each close against its own list.
+    while !l.close(number) {}
+    assert!(!l.opens.is_open(number));
+    assert_eq!(l.finish_checked(), 1, "nobody uses it any more");
+    assert!(!l.state().inodes.contains_key(&number));
+    let len = l.opens.len();
+    let next = first(l, ctx, "in its place");
+    assert_eq!(l.opens.len(), len + 1);
+    assert!(l.close(next));
+    l.name(&unlink("in its place")).unwrap();
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Then {
+    Nothing,
+    Renamed,
+    /// Gets a second name and loses the first one.
+    OneOfTwo,
+    Changed,
+    Unlinked,
+    /// Somebody seems to use it, so its record stays without a name.
+    UnlinkedInUse,
+    Replaced,
+    BothNames,
+}
+
+impl Then {
+    const ALL: [Self; 8] = [
+        Self::Nothing,
+        Self::Renamed,
+        Self::OneOfTwo,
+        Self::Changed,
+        Self::Unlinked,
+        Self::UnlinkedInUse,
+        Self::Replaced,
+        Self::BothNames,
+    ];
+
+    fn run(
+        self,
+        l: &mut L<'_, '_, '_, '_, '_, '_>,
+        plan: &mut Plan<'_, Heap>,
+        ctx: &Context,
+        id: InodeId,
+    ) {
+        let dir = root(ctx.group.id());
+        let new = &b"new"[..];
+        match self {
+            Self::Nothing => (),
+            Self::Renamed => {
+                let done = on(l, false, |n| {
+                    n.rename(plan, dir, new, dir, b"other", false, at(4))
+                });
+                assert_eq!(done, Ok(Renamed::Moved));
+            }
+            Self::OneOfTwo | Self::BothNames => {
+                on(l, false, |n| n.link(plan, id, dir, b"other", at(4))).unwrap();
+                on(l, false, |n| n.unlink(plan, dir, new, at(5))).unwrap();
+                if self == Self::BothNames {
+                    on(l, false, |n| n.unlink(plan, dir, b"other", at(6))).unwrap();
+                }
+            }
+            Self::Changed => {
+                let update = AttributeUpdate {
+                    permissions: Some(0o711),
+                    ..Default::default()
+                };
+                on(l, false, |n| n.set_attributes(plan, id, &update, at(4))).unwrap();
+            }
+            Self::Unlinked | Self::UnlinkedInUse => {
+                let in_use = self == Self::UnlinkedInUse;
+                on(l, in_use, |n| n.unlink(plan, dir, new, at(4))).unwrap();
+            }
+            Self::Replaced => {
+                create(l, plan, ctx, b"other");
+                let done = on(l, false, |n| {
+                    n.rename(plan, dir, b"other", dir, new, true, at(4))
+                });
+                assert_eq!(done, Ok(Renamed::Moved));
+            }
+        }
+    }
+}
+
+/// Case A. The plan makes a file and goes on with it. Only what has a name at its end can
+/// be opened, whatever the operation that made it has returned.
 #[test]
-fn reviewed_a_file_that_its_plan_removed() {
+fn a_plan_can_remove_what_it_has_made() {
+    for mode in MODES {
+        for then in Then::ALL {
+            let (image, [ctx, _]) = volume(mode, 1);
+            let ((), image) = lab(&image, &ctx, mode, |l| {
+                let control = first(l, &ctx, "control");
+                let mut other = None;
+                let (id, lives) = l.alive(|l, plan| {
+                    let id = create(l, plan, &ctx, b"new");
+                    // At this point it could be opened.
+                    assert_eq!(can(l, &ctx, plan, id), Ok(()));
+                    then.run(l, plan, &ctx, id);
+                    let before = can(l, &ctx, plan, id);
+                    // No commit, no inode.
+                    refused(open(l, plan, id), "an open plan");
+                    l.commit(plan).unwrap();
+                    let lives = l
+                        .state()
+                        .inodes
+                        .get(&id.number)
+                        .is_some_and(|r| r.links != 0);
+                    let trace = l.b.w.device.trace().len();
+                    let answer = open(l, plan, id);
+                    assert_eq!(l.b.w.device.trace().len(), trace, "no read");
+                    println!(
+                        "FIRST,{mode:?},{then:?},lives={lives},before={before:?},opened={}",
+                        answer.is_ok()
+                    );
+                    assert_eq!((before.is_ok(), answer.is_ok()), (lives, lives), "{then:?}");
+                    match answer {
+                        Ok(handle) => l.handles.entry(id.number).or_default().push(handle),
+                        Err(error) => assert_eq!(error, NameError::NotFound),
+                    }
+                    if then == Then::Replaced {
+                        let id = InodeId {
+                            number: id.number + 1,
+                            ..id
+                        };
+                        let handle = open(l, plan, id).unwrap();
+                        l.handles.insert(id.number, vec![handle]);
+                        other = Some(id.number);
+                    }
+                    (id, lives)
+                });
+                let gone = [
+                    Then::Unlinked,
+                    Then::UnlinkedInUse,
+                    Then::Replaced,
+                    Then::BothNames,
+                ];
+                assert_eq!(lives, !gone.contains(&then), "{then:?}");
+                assert_eq!(l.opens.is_open(id.number), lives);
+                assert_eq!(
+                    l.opens.len(),
+                    1 + usize::from(lives) + usize::from(other.is_some())
+                );
+                if then == Then::UnlinkedInUse {
+                    assert_eq!(l.finish_checked(), 1, "an orphan that nobody uses");
+                }
+                let name = match then {
+                    Then::Renamed | Then::OneOfTwo => "other",
+                    _ => "new",
+                };
+                for number in lives.then_some(id.number).into_iter().chain(other) {
+                    l.b.models.insert(number, Default::default());
+                    l.run(number, &FileOp::Write(9, vec![7; 9_000]));
+                    ends_well(l, &ctx, number, name);
+                }
+                ends_well(l, &ctx, control, "control");
+                assert!(l.opens.is_empty());
+                l.b.w.checkpoint();
+            });
+            let (state, image) = recovered(&image, &ctx);
+            assert_eq!(
+                (state.inodes.len(), state.orphans.len()),
+                (1, 0),
+                "{then:?}"
+            );
+            assert_eq!(verdict(&image).0, Status::Clean, "{then:?}");
+        }
+    }
+}
+
+/// Many files in one plan, so that leaves of the inode tree split, merge and leave the
+/// tree. Every number of the group is asked before and after the commit.
+#[test]
+fn every_number_of_a_plan() {
+    let (mut opened, mut gone, mut split) = (0, 0, 0);
+    for seed in 0..60 {
+        let mode = MODES[seed as usize % MODES.len()];
+        let mut rng = Rng(seed + 1);
+        let (image, [ctx, _]) = volume(mode, 1);
+        lab_with(&image, &ctx, mode, 200, |l| {
+            for i in 0..20 {
+                l.make(&format!("old {i}"));
+            }
+            let old = l.state();
+            l.alive(|l, plan| {
+                let dir = root(1);
+                let mut live: Vec<(Vec<u8>, InodeId)> = Vec::new();
+                for i in 0..70 {
+                    if plan.images() > 150 {
+                        break;
+                    }
+                    let name = format!("n{i}").into_bytes();
+                    let pick = (!live.is_empty()).then(|| rng.below(live.len() as u64) as usize);
+                    match (rng.below(8), pick) {
+                        (0 | 1, Some(at_)) => {
+                            let (name, _) = live.swap_remove(at_);
+                            let in_use = rng.below(3) == 0;
+                            on(l, in_use, |n| n.unlink(plan, dir, &name, at(4))).unwrap();
+                        }
+                        (2, Some(at_)) => {
+                            let id = live[at_].1;
+                            on(l, false, |n| n.link(plan, id, dir, &name, at(4))).unwrap();
+                            live.push((name, id));
+                        }
+                        (3, Some(at_)) => {
+                            let from = &live[at_].0;
+                            on(l, false, |n| {
+                                n.rename(plan, dir, from, dir, &name, false, at(4))
+                            })
+                            .unwrap();
+                            live[at_].0 = name;
+                        }
+                        _ => {
+                            let id = create(l, plan, &ctx, &name);
+                            live.push((name, id));
+                        }
+                    }
+                }
+                let end = plan.anchor().next_inode + 2;
+                let id = |number| InodeId { group: 1, number };
+                let before: Vec<_> = (0..end)
+                    .map(|n| can(l, &ctx, plan, id(n)).is_ok())
+                    .collect();
+                l.commit(plan).unwrap();
+                let state = l.state();
+                split += usize::from(plan.anchor().inode_root_level != 0);
+                for number in 0..end {
+                    let new = number >= old.next_inode;
+                    let there = state.inodes.get(&number).is_some_and(|r| r.links != 0);
+                    let answer = open(l, plan, id(number));
+                    assert_eq!(answer.is_ok(), new && there, "{seed}: {number}");
+                    assert_eq!(before[number as usize], new && there, "{seed}: {number}");
+                    opened += usize::from(answer.is_ok());
+                    gone += usize::from(new && !there && number < state.next_inode);
+                    if let Ok(handle) = answer {
+                        assert_eq!(handle.generation(), state.inodes[&number].generation);
+                        assert!(l.opens.close(handle));
+                    }
+                }
+                assert!(l.opens.is_empty());
+            });
+        });
+    }
+    println!("FIRST,numbers,opened={opened},gone={gone},trees with nodes={split}");
+    assert!(opened > 500 && gone > 100 && split > 30);
+}
+
+/// Advance the group by one transaction.
+fn advance(l: &mut L<'_, '_, '_, '_, '_, '_>, ctx: &Context, permissions: u16) {
+    let update = AttributeUpdate {
+        permissions: Some(permissions),
+        ..Default::default()
+    };
+    l.alive(|l, plan| {
+        let id = root(ctx.group.id());
+        on(l, false, |n| n.set_attributes(plan, id, &update, at(9))).unwrap();
+        l.commit(plan).unwrap();
+    });
+}
+
+/// Case B. The table, the writer and the reference of A belong together. B has really made
+/// an inode with the number of A's and the newest sequence of A, or with the number and
+/// the generation of A's.
+#[test]
+fn a_plan_is_for_one_group_of_one_volume() {
+    for mode in MODES {
+        for group in [0, 1] {
+            // The other group of the volume, or the same group of another volume.
+            for equal in [false, true] {
+                for occupied in [true, false] {
+                    foreign(mode, group, equal, occupied);
+                }
+            }
+        }
+    }
+}
+
+fn foreign(mode: Mode, group: usize, equal: bool, occupied: bool) {
+    let what = format!(
+        "{mode:?},group={},equal={equal},occupied={occupied}",
+        group + 1
+    );
+    let (image, [ctx, _]) = volume(mode, 1);
+    let (other, contexts) = volume(mode, if group == 1 { 1 } else { 2 });
+    let theirs = contexts[group];
+    lab_with(&image, &ctx, mode, 2, |a| {
+        let (number, generation) = a.alive(|a, plan| {
+            let id = create(a, plan, &ctx, b"own");
+            a.commit(plan).unwrap();
+            if occupied {
+                let handle = open(a, plan, id).unwrap();
+                a.handles.insert(id.number, vec![handle]);
+            }
+            (id.number, plan.sequence())
+        });
+        a.b.models.insert(number, Default::default());
+        if !equal {
+            advance(a, &ctx, 0o700);
+        }
+        let newest = a.b.w.writer.newest();
+        assert_eq!(newest, generation + u64::from(!equal));
+        lab(&other, &theirs, mode, |b| {
+            if !equal {
+                advance(b, &theirs, 0o700);
+            }
+            b.alive(|b, plan| {
+                let id = create(b, plan, &theirs, b"foreign");
+                b.commit(plan).unwrap();
+                assert_eq!((id.number, plan.sequence()), (number, newest), "{what}");
+                assert_eq!(b.b.w.writer.newest(), newest);
+                let len = a.opens.len();
+                let own = InodeId { group: 1, number };
+                for id in [id, own] {
+                    // A's table and writer, with their context or A's.
+                    refused(open(a, plan, id), &what);
+                    refused(can(a, &ctx, plan, id), &what);
+                    refused(can(a, &theirs, plan, id), &what);
+                    // A's table with the plan's own writer.
+                    let mixed = a.opens.open_new(&*b.b.w.writer, plan, id);
+                    refused(mixed, &what);
+                }
+                assert_eq!(a.opens.len(), len);
+                // The plan is good where it belongs.
+                let handle = open(b, plan, id).unwrap();
+                // Handles do not travel either.
+                assert!(a.opens.get(&handle).is_none());
+                assert!(b.opens.close(handle));
+            });
+        });
+        if !occupied {
+            assert!(a.opens.is_empty());
+            a.open(number);
+        }
+        assert_eq!(a.handles[&number].len(), 1);
+        a.run(number, &FileOp::Write(9, vec![7; 9_000]));
+        ends_well(a, &ctx, number, "own");
+        println!("FIRST,{what},own=({number},{generation}),newest={newest},refused");
+    });
+}
+
+/// A plan of its own memory, which outlives a session.
+fn begin<'p>(l: &mut L<'_, '_, '_, '_, '_, '_>, sheets: &'p mut Sheets) -> Plan<'p, Heap> {
+    let w = &mut *l.b.w;
+    let need = Default::default();
+    w.ledger
+        .begin(w.device, w.writer, sheets.storage(), &need)
+        .unwrap()
+}
+
+/// Two plans of one state make the same number with the same sequence, and one commits.
+/// Then the same over a restart, where the plans also have the same local number.
+#[test]
+fn a_plan_that_has_not_committed_opens_nothing() {
     for mode in MODES {
         let (image, [ctx, _]) = volume(mode, 1);
         lab(&image, &ctx, mode, |l| {
-            let record = l.alive(|l, plan| {
-                let record = create(1, l, plan);
-                l.call(|files, _, _| {
-                    let root = InodeId {
-                        group: 1,
-                        number: 1,
-                    };
-                    names(files, &|_| false)
-                        .unlink(plan, root, b"new", at(4))
-                        .unwrap();
-                });
-                l.commit(plan).unwrap();
-                record
+            let (mut one, mut two) = (Sheets::new(250, 64), Sheets::new(250, 64));
+            let mut lost = begin(l, &mut one);
+            let id = create(l, &mut lost, &ctx, b"new");
+            assert_eq!(can(l, &ctx, &lost, id), Ok(()));
+            let mut plan = begin(l, &mut two);
+            assert_eq!(create(l, &mut plan, &ctx, b"new"), id);
+            assert_eq!(plan.sequence(), lost.sequence());
+            l.commit(&mut plan).unwrap();
+            for occupied in [false, true] {
+                refused(open(l, &lost, id), "the plan that is lost");
+                assert_eq!(l.opens.len(), usize::from(occupied));
+                if !occupied {
+                    let handle = open(l, &plan, id).unwrap();
+                    l.handles.insert(id.number, vec![handle]);
+                }
+            }
+            l.b.models.insert(id.number, Default::default());
+            l.b.w.ledger.abort(lost);
+            l.b.w.ledger.abort(plan);
+            ends_well(l, &ctx, id.number, "new");
+        });
+
+        for committed in [false, true] {
+            let mut sheets = Sheets::new(250, 64);
+            let mut entries = table(2);
+            let ((plan, id, mut before), durable) = lab(&image, &ctx, mode, |l| {
+                let mut plan = begin(l, &mut sheets);
+                let id = create(l, &mut plan, &ctx, b"new");
+                if committed {
+                    l.commit(&mut plan).unwrap();
+                }
+                (plan, id, Opens::new(&*l.b.w.writer, &mut entries))
             });
-            assert!(!l.state().inodes.contains_key(&record.number));
-            let answer = l.opens.open_new::<SimError>(&*l.b.w.writer, &record);
-            println!(
-                "FIRST A,{mode:?},inode {} is gone, open_new={answer:?}, open={}",
-                record.number,
-                l.opens.len()
-            );
-            // Wrong: a handle for nothing.
-            assert!(l.opens.close(answer.unwrap()));
+            lab(&durable, &ctx, mode, |l| {
+                if !committed {
+                    assert_eq!(first(l, &ctx, "new"), id.number);
+                    assert_eq!(l.b.w.writer.newest(), plan.sequence());
+                } else {
+                    assert_eq!(l.b.w.writer.newest(), plan.sequence());
+                    refused(open(l, &plan, id), "no reference, another admission");
+                    l.open(id.number);
+                }
+                refused(open(l, &plan, id), "another admission");
+                refused(can(l, &ctx, &plan, id), "another admission");
+                let old = before.open_new::<SimError, _, _>(&*l.b.w.writer, &plan, id);
+                refused(old, "the table of before");
+                assert!(before.is_empty());
+                assert_eq!(l.opens.len(), 1);
+                ends_well(l, &ctx, id.number, "new");
+            });
+        }
+    }
+}
+
+/// Only the newest transaction counts: a later one may have taken the inode.
+#[test]
+fn a_later_commit_ends_the_offer() {
+    for mode in MODES {
+        let (image, [ctx, _]) = volume(mode, 1);
+        lab(&image, &ctx, mode, |l| {
+            let (mut one, mut two) = (Sheets::new(250, 64), Sheets::new(250, 64));
+            let mut plan = begin(l, &mut one);
+            let id = create(l, &mut plan, &ctx, b"new");
+            l.commit(&mut plan).unwrap();
+            // A checkpoint is no change.
+            l.b.w.checkpoint();
+            let handle = open(l, &plan, id).unwrap();
+            assert!(l.opens.close(handle));
+            let mut later = begin(l, &mut two);
+            on(l, false, |n| n.unlink(&mut later, root(1), b"new", at(4))).unwrap();
+            l.commit(&mut later).unwrap();
+            assert!(!l.state().inodes.contains_key(&id.number));
+            refused(open(l, &plan, id), "removed since");
+            refused(open(l, &later, id), "not made by this plan");
+            assert!(l.opens.is_empty());
+            l.b.w.ledger.abort(plan);
+            l.b.w.ledger.abort(later);
         });
     }
 }
 
+/// Each device call of the commit fails once. Without a success there is no reference, and
+/// the recovery finds a named file or none, but nothing in use.
 #[test]
-fn reviewed_a_record_of_another_volume_or_group() {
+fn a_failed_commit_opens_nothing() {
     for mode in MODES {
-        for group in [0, 1] {
-            let (image, [ctx, _]) = volume(mode, 1);
-            let (other, contexts) = volume(mode, 2 - group as u8);
-            lab_with(&image, &ctx, mode, 4, |a| {
-                let own = made(1, a);
-                let handle = a.opens.open_new::<SimError>(&*a.b.w.writer, &own).unwrap();
-                a.make("later");
-                let newest = a.b.w.writer.newest();
-                let foreign = lab(&other, &contexts[group], mode, |b| {
-                    b.b.w
-                        .plan(|ns, plan| {
-                            let root = InodeId {
-                                group: contexts[group].group.id(),
-                                number: 1,
-                            };
-                            let update = astrafs_core::format2::attributes::AttributeUpdate {
-                                permissions: Some(0o700),
-                                ..Default::default()
-                            };
-                            ns.set_attributes(plan, root, &update, at(9))
-                        })
-                        .unwrap();
-                    made(contexts[group].group.id(), b)
+        let (image, [ctx, _]) = volume(mode, 1);
+        let mut ends = [0; 2];
+        for nth in 0.. {
+            let (done, durable) = lab(&image, &ctx, mode, |l| {
+                l.alive(|l, plan| {
+                    let id = create(l, plan, &ctx, b"new");
+                    assert_eq!(can(l, &ctx, plan, id), Ok(()));
+                    let from = l.b.w.device.trace().len();
+                    let edge = Edge::After;
+                    if l.b.w.device.inject_at(from + nth, Fault::Io(edge)).is_err() {
+                        return true;
+                    }
+                    let commit = l.commit(plan);
+                    if commit.is_ok() {
+                        let handle = open(l, plan, id).unwrap();
+                        assert!(l.opens.close(handle));
+                        return true;
+                    }
+                    assert!(matches!(commit, Err(PlanError::Write(_))), "{commit:?}");
+                    refused(open(l, plan, id), "a commit without an answer");
+                    assert!(l.opens.is_empty());
+                    false
                 })
-                .0;
-                assert_eq!((foreign.number, foreign.generation), (own.number, newest));
-                assert_ne!(own.generation, newest);
-                let answer = a.opens.open_new::<SimError>(&*a.b.w.writer, &foreign);
-                let wrong = answer.unwrap();
-                println!(
-                    "FIRST B,{mode:?},group {},own=({},{}),foreign=({},{}),newest={newest}, get={}",
-                    group + 1,
-                    own.number,
-                    own.generation,
-                    foreign.number,
-                    foreign.generation,
-                    a.opens.get(&wrong).is_some()
-                );
-                // Wrong: one more reference that no handle can give back.
-                assert!(a.opens.get(&wrong).is_none());
-                assert!(!a.opens.close(wrong));
-                assert_eq!(a.opens.len(), 1);
-                assert!(
-                    !a.opens.close(handle),
-                    "the only good handle is not the last"
-                );
-                assert!(a.opens.is_open(own.number));
-                a.name(&unlink("new")).unwrap();
-                assert_eq!(a.reclaim().unwrap(), Reclaimed::Idle);
-                assert!(
-                    a.state().orphans.contains_key(&own.number),
-                    "it stays for ever"
-                );
             });
+            if done {
+                break;
+            }
+            let state = recovered(&durable, &ctx).0;
+            assert!(state.orphans.is_empty());
+            ends[usize::from(state.inodes.len() == 2)] += 1;
         }
+        println!(
+            "FIRST,{mode:?},failed commits: without the file {}, with it {}",
+            ends[0], ends[1]
+        );
+        assert!(ends[0] + ends[1] >= 3);
     }
+}
+
+/// The table has a place or the plan is refused, before anything is written. A place that
+/// becomes free is as good as a new one.
+#[test]
+fn the_last_place_of_the_table() {
+    for mode in MODES {
+        let places = 3;
+        let (image, [ctx, _]) = volume(mode, 1);
+        lab_with(&image, &ctx, mode, places, |l| {
+            let all: Vec<_> = ["a", "b", "c"]
+                .map(|name| (first(l, &ctx, name), name))
+                .into();
+            assert!(l.opens.is_full() && l.opens.len() == places);
+            // Other references to what is there need no place.
+            for (number, _) in &all {
+                l.open(*number);
+                let again = l.opens.again::<SimError>(&l.handles[number][0]).unwrap();
+                l.handles.get_mut(number).unwrap().push(again);
+            }
+            let (old, trace) = (l.state(), l.b.w.device.trace().len());
+            l.alive(|l, plan| {
+                let id = create(l, plan, &ctx, b"d");
+                assert_eq!(can(l, &ctx, plan, id), Err(NameError::TooManyOpen));
+            });
+            let calls = &l.b.w.device.trace()[trace..];
+            assert!(
+                calls
+                    .iter()
+                    .all(|c| matches!(c, astrafs_simulator::Operation::Read(_)))
+            );
+            assert!(l.state() == old);
+            // Without the question the file is there, and the table is as it was.
+            let id = l.alive(|l, plan| {
+                let id = create(l, plan, &ctx, b"d");
+                l.commit(plan).unwrap();
+                assert_eq!(open(l, plan, id).unwrap_err(), NameError::TooManyOpen);
+                id
+            });
+            assert!(!l.opens.is_open(id.number) && l.opens.len() == places);
+            // Close in both orders. The first handle ends first for one file, last for
+            // another.
+            l.handles.get_mut(&all[0].0).unwrap().reverse();
+            for (number, name) in all {
+                assert_eq!(l.handles[&number].len(), 3);
+                ends_well(l, &ctx, number, name);
+            }
+            l.open(id.number);
+            ends_well(l, &ctx, id.number, "d");
+            assert!(l.opens.is_empty());
+        });
+    }
+}
+
+/// The plan can be asked twice. Each answer is a reference that counts.
+#[test]
+fn a_second_answer_is_a_second_reference() {
+    let mode = MODES[0];
+    let (image, [ctx, _]) = volume(mode, 1);
+    lab(&image, &ctx, mode, |l| {
+        let id = l.alive(|l, plan| {
+            let id = create(l, plan, &ctx, b"new");
+            l.commit(plan).unwrap();
+            let all = [0; 2].map(|_| open(l, plan, id).unwrap());
+            l.handles.insert(id.number, all.into());
+            id
+        });
+        l.b.models.insert(id.number, Default::default());
+        assert_eq!(l.opens.len(), 1);
+        ends_well(l, &ctx, id.number, "new");
+    });
 }

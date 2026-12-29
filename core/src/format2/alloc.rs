@@ -29,9 +29,10 @@
 
 use super::{
     anchor::Anchor,
-    envelope::{self, Context, ENVELOPE, Envelope, Generation, Magic, Owner},
+    envelope::{self, Context, ENVELOPE, Envelope, Expect, Generation, INODE_SLOTS, Magic, Owner},
     error::{Error, Field, Problem, Structure, range},
     free::{Bitmap, Summary, SummaryEntry, assign},
+    inode::{InodeLeaf, InodeRecord},
     journal::{
         descriptor::{Entry, Kind, MAX_IMAGES},
         image::{check_metadata_image, for_each_mapping_in},
@@ -610,6 +611,29 @@ impl<P: Pages + ?Sized> Plan<'_, P> {
     /// Whether the plan itself has made the inode. No number comes back.
     pub(crate) fn has_made(&self, inode: u64) -> bool {
         (self.first_inode..self.anchor.next_inode).contains(&inode)
+    }
+
+    /// The record of an inode that this plan has made, as its last operation has left it.
+    /// `None` for any other inode and for one that is gone again.
+    ///
+    /// Reads nothing: the leaf with a new record is an image of the plan, and a leaf that
+    /// leaves the tree is dropped from the images. They stay as they are after the commit.
+    pub(crate) fn made(&self, inode: u64, context: &Context) -> Option<InodeRecord> {
+        if !self.has_made(inode) {
+            return None;
+        }
+        let generation = Generation::Exactly(self.sequence);
+        (0..self.images).find_map(|i| {
+            let page = self.storage.pages.page(i)?;
+            if page[..8] != Magic::Inode.bytes() {
+                return None;
+            }
+            let expected = Expect::group(Magic::Inode, self.storage.homes[i], generation);
+            // A node above the leaves is none.
+            let leaf = InodeLeaf::decode(page, &expected, context).ok()?;
+            let mut records = (0..INODE_SLOTS).map_while(|i| leaf.record(i));
+            records.find(|r| r.number == inode)
+        })
     }
 
     /// Distinct images staged so far.

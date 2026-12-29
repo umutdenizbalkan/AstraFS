@@ -225,6 +225,11 @@ impl Stamp {
         self.newest
     }
 
+    /// Whether this is a state of the group that `context` describes.
+    pub(crate) fn is_in(&self, context: &Context) -> bool {
+        self.volume_id == context.volume_id && self.group == context.group.id()
+    }
+
     /// Whether both belong to one admission of one group.
     pub(crate) fn same_admission(&self, other: &Self) -> bool {
         Self { newest: 0, ..*self }

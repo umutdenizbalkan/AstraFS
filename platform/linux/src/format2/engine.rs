@@ -223,6 +223,13 @@ struct Step<'n, 'p, 'a, 'd> {
     opens: &'n mut Opens<'a>,
 }
 
+/// A plan whose commit has just succeeded, before it ends.
+struct Committed<'n, 'p, 'a> {
+    writer: &'n GroupWriter<'a, 'a, Pool>,
+    plan: &'n Plan<'p, Pool>,
+    opens: &'n mut Opens<'a>,
+}
+
 impl<'a> Step<'_, '_, 'a, '_> {
     /// The operations on names, with the open references that keep an inode.
     fn names<R>(
@@ -351,7 +358,18 @@ impl<'a> State<'a> {
     fn transact<R>(
         &mut self,
         keeper: &Mutex<Keeper>,
-        mut f: impl FnMut(&mut Step<'_, '_, 'a, '_>) -> std::result::Result<R, Failure>,
+        f: impl FnMut(&mut Step<'_, '_, 'a, '_>) -> std::result::Result<R, Failure>,
+    ) -> std::result::Result<R, Stop> {
+        self.transact_then(keeper, f, |_, value| value)
+    }
+
+    /// The same, with `then` for the one attempt that has been committed, while its plan is
+    /// still there. A plan without a change is not committed, and `then` cannot tell.
+    fn transact_then<T, R>(
+        &mut self,
+        keeper: &Mutex<Keeper>,
+        mut f: impl FnMut(&mut Step<'_, '_, 'a, '_>) -> std::result::Result<T, Failure>,
+        mut then: impl FnMut(Committed<'_, '_, 'a>, T) -> R,
     ) -> std::result::Result<R, Stop> {
         self.healthy()?;
         if self.writer.checkpoint_due().is_some() {
@@ -359,7 +377,7 @@ impl<'a> State<'a> {
         }
         let mut checkpoints = 0;
         loop {
-            match self.attempt(keeper, &mut f) {
+            match self.attempt(keeper, &mut f, &mut then) {
                 Ok(value) => return Ok(value),
                 Err(error) => {
                     tell(self.context.group.id(), keeper, &error);
@@ -383,10 +401,11 @@ impl<'a> State<'a> {
         }
     }
 
-    fn attempt<R>(
+    fn attempt<T, R>(
         &mut self,
         keeper: &Mutex<Keeper>,
-        f: &mut impl FnMut(&mut Step<'_, '_, 'a, '_>) -> std::result::Result<R, Failure>,
+        f: &mut impl FnMut(&mut Step<'_, '_, 'a, '_>) -> std::result::Result<T, Failure>,
+        then: &mut impl FnMut(Committed<'_, '_, 'a>, T) -> R,
     ) -> std::result::Result<R, Failure> {
         let (storage, pages, table, work) = self.desk.split();
         let plan = self
@@ -437,6 +456,14 @@ impl<'a> State<'a> {
             keeper.stats.commit_writes += done.traffic.writes;
             keeper.stats.commit_flushes += done.traffic.flushes;
             Ok(value)
+        });
+        let result = result.map(|value| {
+            let done = Committed {
+                writer: &self.writer,
+                plan: &plan,
+                opens: &mut self.opens,
+            };
+            then(done, value)
         });
         self.ledger.abort(plan);
         self.opens.settle();
@@ -991,19 +1018,37 @@ impl<'a> Engine<'a> {
             let new_attributes = creator.attributes(dir.as_ref(), new == NewInode::Directory);
             let parent = state.id(parent);
             let now = now()?;
-            let (reply, made) = state.transact(keeper, |step| {
-                step.names(|names, plan| {
-                    let made = names.create(plan, parent, name, new, &new_attributes, now)?;
-                    Ok((entry(&made), made))
-                })
+            let group = parent.group;
+            let context = state.context;
+            let make = |step: &mut Step<'_, '_, '_, '_>| {
+                let made = step.names(|names, plan| {
+                    names.create(plan, parent, name, new, &new_attributes, now)
+                })?;
+                let id = InodeId {
+                    group,
+                    number: made.number,
+                };
+                if open {
+                    // The last moment at which a refusal leaves no file behind.
+                    let place = step.opens.can_open_new(&context, &step.plan, id);
+                    place.map_err(FileError::Inode)?;
+                }
+                Ok((entry(&made), id))
+            };
+            let (reply, first) = state.transact_then(keeper, make, |done, (reply, id)| {
+                let first = open.then(|| {
+                    done.opens
+                        .open_new::<io::Error, _, _>(done.writer, done.plan, id)
+                });
+                (reply, first)
             })?;
-            let handle = if open {
-                // `room` has been there, and nobody else could take it.
-                let handle = state.opens.open_new::<io::Error>(&state.writer, &made);
-                let handle = handle.map_err(|e| name_errno(&e))?;
-                state.add_handle(Open::Inode(handle), keeper)?
-            } else {
-                0
+            let handle = match first {
+                Some(first) => {
+                    // The plan has been asked before its commit, and `room` has been there.
+                    let first = first.map_err(|e| name_errno(&e))?;
+                    state.add_handle(Open::Inode(first), keeper)?
+                }
+                None => 0,
             };
             Ok((reply?, handle))
         })

@@ -9,7 +9,8 @@
 //!
 //! - A reference begins by a name: [`Opens::open`] finds only an inode of the
 //!   committed state that has one. The other ways are a second reference beside a
-//!   given one, and an inode that a committed plan has made without a name.
+//!   given one, and an inode that a committed plan has made, with a name
+//!   ([`Opens::open_new`]) or without one ([`Opens::adopt`]). The plan is the proof.
 //! - A [`Handle`] is the proof of one reference. Only the table makes it, it cannot
 //!   be copied, and [`Opens::close`] takes it back.
 //! - The table keeps the only [`OpenFile`] of the inode, with one mapping sequence
@@ -21,6 +22,7 @@
 //! - An open of an inode, against a plan that takes its last name, from the
 //!   operation to the end of the plan. Such an operation asks `is_open` and may
 //!   remove an inode that nobody uses at once.
+//! - [`Opens::open_new`], against every other commit, from the commit of its plan on.
 //! - [`Opens::adopt`] of a new inode without a name, against reclamation, from the
 //!   commit on. Before that, reclamation in the same plan leaves the inode alone, and
 //!   no other plan can see it.
@@ -34,7 +36,7 @@
 
 use super::{
     alloc::Plan,
-    inode::InodeRecord,
+    envelope::Context,
     journal::{storage::Pages, writer::GroupWriter},
     names::{InodeId, NameError, judge},
     query::OpenFile,
@@ -132,9 +134,13 @@ impl<'o> Opens<'o> {
         (same && self.admission.same_admission(&handle.admission)).then_some(at)
     }
 
-    /// Count one more reference.
+    /// Count one more reference. An entry of another inode with this number refuses it: the
+    /// handle would not fit the entry, and could not give the reference back.
     fn take<E>(&mut self, id: InodeId, generation: u64) -> Result<Handle, NameError<E>> {
         let at = match self.find(id.number) {
+            Ok(at) if self.entries[at].generation != generation => {
+                return Err(NameError::NotFound);
+            }
             Ok(at) => at,
             Err(at) => {
                 if self.is_full() {
@@ -183,26 +189,53 @@ impl<'o> Opens<'o> {
         self.take(id, record.generation)
     }
 
-    /// Open the inode that the newest transaction has made. `record` is what
-    /// [`Namespace::create`](super::namespace::Namespace::create) returned for its plan,
-    /// and nothing else has been committed since. Reads nothing, so after the commit only
-    /// a full table can refuse it: ask [`Self::is_full`] before.
+    /// Whether [`Self::open_new`] will give a reference to the inode `id` that `plan` has
+    /// made, if the plan commits as it is now. Ask before the commit, when a refusal still
+    /// costs nothing, and keep the table and the plan until then. Reads nothing.
     ///
-    /// Any other record is refused as [`NameError::NotFound`]. Then the table is as it was.
-    pub fn open_new<E>(
-        &mut self,
-        base: &dyn Committed,
-        record: &InodeRecord,
-    ) -> Result<Handle, NameError<E>> {
-        let newest = record.generation == base.newest();
-        if !newest || record.links == 0 || !self.is_of(base) {
+    /// [`NameError::TooManyOpen`] if there is no place. [`NameError::NotFound`] if the plan
+    /// has not made the inode, has taken its last name again, or is one of another group or
+    /// admission than this table.
+    pub fn can_open_new<E, Q: Pages + ?Sized>(
+        &self,
+        context: &Context,
+        plan: &Plan<'_, Q>,
+        id: InodeId,
+    ) -> Result<(), NameError<E>> {
+        let own = self.admission.same_admission(&plan.key().base);
+        let here = self.admission.is_in(context) && id.group == context.group.id();
+        let lives = || plan.made(id.number, context).is_some_and(|r| r.links != 0);
+        if !own || !here || !lives() {
             return Err(NameError::NotFound);
         }
-        let id = InodeId {
-            group: base.context().group.id(),
-            number: record.number,
-        };
-        self.take(id, record.generation)
+        match self.find(id.number) {
+            Ok(at) if self.entries[at].generation != plan.sequence() => Err(NameError::NotFound),
+            Err(_) if self.is_full() => Err(NameError::TooManyOpen),
+            _ => Ok(()),
+        }
+    }
+
+    /// Open the inode `id` that `plan` has made with a name. The commit of the plan has
+    /// returned with success, and nothing else has been committed since.
+    ///
+    /// The plan is the proof, and not a record or a number: it belongs to one group of one
+    /// volume in one admission, and its images are the state that has been committed. So an
+    /// inode whose last name has gone in the same plan is not there. Reads nothing. After
+    /// [`Self::can_open_new`] on the same plan and table nothing is left to refuse.
+    ///
+    /// Everything else is refused as [`NameError::NotFound`]. Then the table is as it was.
+    pub fn open_new<E, P: Pages + ?Sized, Q: Pages + ?Sized>(
+        &mut self,
+        writer: &GroupWriter<'_, '_, P>,
+        plan: &Plan<'_, Q>,
+        id: InodeId,
+    ) -> Result<Handle, NameError<E>> {
+        // A later transaction may have taken the name or the inode.
+        if !plan.has_committed(writer) || plan.sequence() != writer.newest() {
+            return Err(NameError::NotFound);
+        }
+        self.can_open_new(writer.context(), plan, id)?;
+        self.take(id, plan.sequence())
     }
 
     /// Another reference to the same inode, also to one without a name.
@@ -226,11 +259,7 @@ impl<'o> Opens<'o> {
     ) -> Result<Handle, NameError<E>> {
         let own = plan.key() == unnamed.plan && plan.has_committed(writer);
         let here = unnamed.id.group == writer.context().group.id() && self.is_of(writer);
-        // An entry of another inode with this number would get the reference.
-        let other = self
-            .find(unnamed.id.number)
-            .is_ok_and(|at| self.entries[at].generation != unnamed.generation);
-        if !own || !here || other {
+        if !own || !here {
             return Err(NameError::NotFound);
         }
         self.take(unnamed.id, unnamed.generation)
