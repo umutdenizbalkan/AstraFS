@@ -74,7 +74,7 @@ impl Want {
     pub fn is(&self, f: &Finding) -> bool {
         let why = match (self.why, f.detail) {
             (Why::Is(detail), found) => detail == found,
-            (Why::Check(structure, field), Detail::Error(e)) => {
+            (Why::Check(structure, field), Detail::Error(e) | Detail::Digest { error: e, .. }) => {
                 (e.structure, e.field) == (structure, field)
             }
             (Why::Refusal(name), Detail::Refusal(r)) => format!("{r:?}").starts_with(name),
@@ -281,7 +281,7 @@ impl Edit {
     }
 
     /// The descriptors of the live transactions, by position.
-    fn live(&self) -> Vec<u64> {
+    pub fn live(&self) -> Vec<u64> {
         let tail = selected(&self.image, &self.ctx);
         let mut at = tail.next;
         let mut all = Vec::new();

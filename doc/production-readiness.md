@@ -38,10 +38,11 @@ track](roadmap.md#mainline-track) adds the [kernel entry gates](#mainline-entry)
   bounded parent walks to it, and META2c.3 [bounded mapping
   queries](format2-mappings.md#mapping-query) with a second fuzz target.
   META2c.4 checks [orphan records](format2-orphans.md#checks-between-records)
-  against their inodes, with a third one. No mount uses them. META2c.5 opens
+  against their inodes, with a third one. The [opt-in mount](format2-mount.md)
+  uses all of them. META2c.5 opens
   whole images offline with a [checker](format2-fsck.md) that has bounded
   reads and memory, a damage case for each rule, golden images and a fuzz
-  target. A mount and the freeze remain open, so this gate stays open.
+  target. The format is not frozen, so this gate stays open.
 - [ ] Demonstrate atomic publication, restart and safe block reuse for
   multi-page metadata and incremental transactions.
   [CORE8](core8.md#verification) covers bounded full snapshots in the
@@ -97,25 +98,25 @@ track](roadmap.md#mainline-track) adds the [kernel entry gates](#mainline-entry)
   catalog home certified by the current descriptor. Exercise interruptions
   in the simulator and before checkpoint on Linux image copies.
 - [ ] Define the file data integrity policy. FSCK1 checks active redo payloads
-  and FSCK2 compares replayed homes before checkpoint. Checkpointed file
-  contents have no persistent integrity guarantee. [FORMAT1](format1.md#file-data-integrity)
-  defines the policy, and the owner accepted it on 2026-12-18
-  ([decisions](format1.md#decisions)): CRC32C digests, on by default once
-  INTEGRITY1 passes, with an option to turn them off. This gate stays open
-  until the format freezes ([freeze conditions](format1.md#implementation-plan)).
-  Under the first [checksum coverage](format1.md#checksum-coverage)
-  correction, file blocks that end with their own CRC32C share one digest
-  per binding ([Q2](format1.md#open-review-items)).
-  [Amendment A1](format1.md#a1-review-follow-up), accepted on 2026-12-21,
-  replaces the data digest with XXH64 and keeps CRC32C for metadata. The
-  checks detect accidental damage only. META2a adds a provisional
-  [XXH64](../core/src/format2/xxh64.rs) that its codec tests check against
-  the published vectors. META2b's simulated
-  [recovery](format2-journal.md) verifies them. No data path computes a
-  digest, and none is measured.
+  and FSCK2 compares replayed homes before checkpoint. In formats 1 to 4,
+  checkpointed file contents have no persistent integrity guarantee.
+  [FORMAT1](format1.md#file-data-integrity) defines the policy for format 2, and
+  the owner accepted it on 2026-12-18 ([decisions](format1.md#decisions)): digests
+  on by default once INTEGRITY1 passes, with an option to turn them off.
+  [Amendment A1](format1.md#a1-review-follow-up), accepted on 2026-12-21, made
+  them XXH64 and kept CRC32C for metadata, because CRC32C digests [fail for
+  files that carry their own](format1.md#open-review-items). The checks detect
+  accidental damage only. [INTEGRITY1](integrity1.md) tests them on every data
+  path and measures them. Its [gates](integrity1.md#verdicts) are not all passed,
+  so integrity is off by default. This gate stays open until the format freezes
+  ([freeze conditions](format1.md#implementation-plan)).
 - [ ] Ship file-data checksums. Verify detection on read, atomic
   publication with data and ownership, scrub, offline checks, CPU cost
   and space accounting against the [FORMAT1 guardrails](format1.md#performance-guardrails).
+  [INTEGRITY1](integrity1.md) has evidence for detection, publication, the
+  offline check and space for the experimental format, and costs from one virtual
+  machine. One deterministic limit is missed, the registered timed trials did not
+  run, and an online scrub does not exist.
   Report damage without inventing replacement data. A kernel driver must
   also keep pages stable during writeback and verify blocks before a folio
   is up to date ([kernel needs](format1.md#data-checksums-in-the-kernel)).

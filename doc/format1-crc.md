@@ -442,9 +442,8 @@ the checkout:
 These checks confirm values only. When they ran the format had no XXH64
 code. META2a later added a provisional
 [XXH64 in the core](../core/src/format2/xxh64.rs), which reproduces these
-values ([codec check](#codec-check)). INTEGRITY1 still measures it and
-chooses the implementation under the
-[dependency rules](format1.md#implementation-plan).
+values ([codec check](#codec-check)). [INTEGRITY1](integrity1.md#xxh64)
+measured it and kept it, with no new dependency.
 
 The PR #40 review corrections (see the [model note](format1-model.md#pr-40-review-corrections))
 reused these fixtures without new bytes: the pair predicate of the transition table

@@ -13,6 +13,8 @@ mod fsck;
 mod groups;
 #[path = "images/helpers.rs"]
 mod helpers;
+#[path = "images/modes.rs"]
+mod modes;
 #[path = "images/repair.rs"]
 mod repair;
 

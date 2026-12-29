@@ -54,7 +54,7 @@ jobs:
       - name: Build the tests
         run: |
           time cargo test --locked --release -p astrafs-core --no-run
-          time cargo test --locked --release -p astrafs-simulator --test format2 --test format2_orphans --no-run
+          time cargo test --locked --release -p astrafs-simulator --test format2 --test format2_orphans --test format2_files --no-run
       - name: Test the core
         run: |
           set -o pipefail
@@ -64,6 +64,11 @@ jobs:
         run: |
           set -o pipefail
           time cargo test --locked --release -p astrafs-simulator --test format2 --test format2_orphans 2>&1 | tee simulator.log
+      - name: Test the digests of file data
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          time cargo test --locked --release -p astrafs-simulator --test format2_files -- integrity:: a_lost_file_block 2>&1 | tee integrity.log
       - name: Unpack the format 2 golden images without the Rust code
         if: ${{ !cancelled() }}
         run: python3 -I tools/format2_golden.py
@@ -102,6 +107,11 @@ jobs:
           # Recovery in both commit orders.
           passed simulator.log restart::every_failed_recovery_operation limits::crashes_during_the_tail_repair \
             crash::power_loss_plain crash::power_loss_digests crash::power_loss_data_check
+          # INTEGRITY1: the binding vectors, and each written block with one wrong byte.
+          passed core.log fixtures::binding_fields_each_change_the_digest
+          passed integrity.log integrity::each_written_block_is_guarded_alone \
+            integrity::the_stored_digests_are_those_of_the_format integrity::old_and_misplaced_blocks_are_found \
+            integrity::without_digests_the_damage_is_served crash::a_lost_file_block_follows_the_decision_table
           exit "$bad"
       - name: Show a test executable
         if: ${{ !cancelled() }}

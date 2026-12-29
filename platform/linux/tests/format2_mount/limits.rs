@@ -16,6 +16,7 @@ use std::{
     io::{self, Write},
     os::unix::fs::{FileExt, MetadataExt},
     path::Path,
+    process::Command,
 };
 use tempfile::tempdir;
 
@@ -33,6 +34,29 @@ fn fill(path: &Path, chunk: usize) -> u64 {
             return file.metadata().unwrap().len();
         }
     }
+}
+
+/// Run `body` where no other test runs. A process that another test starts has a copy of
+/// every open file until its own program begins. If that is the file just read here, the
+/// file stays open after its removal and keeps its blocks, rightly.
+fn in_its_own_process(name: &str, body: impl FnOnce()) {
+    const ALONE: &str = "ASTRAFS_TEST_ALONE";
+    if std::env::var_os(ALONE).is_some() {
+        return body();
+    }
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--include-ignored", "--nocapture"])
+        .env(ALONE, "1")
+        .output()
+        .unwrap();
+    let (said, log) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    print!("{said}");
+    assert!(out.status.success(), "{log}");
+    // A name that matches nothing must not pass.
+    assert!(said.contains("test result: ok. 1 passed"), "{said}");
 }
 
 fn full(mode: &[&str]) {
@@ -108,13 +132,13 @@ fn full(mode: &[&str]) {
 #[test]
 #[ignore = "requires FUSE"]
 fn a_full_group_plain() {
-    full(PLAIN);
+    in_its_own_process("limits::a_full_group_plain", || full(PLAIN));
 }
 
 #[test]
 #[ignore = "requires FUSE"]
 fn a_full_group_with_data_check() {
-    full(DATA_CHECK);
+    in_its_own_process("limits::a_full_group_with_data_check", || full(DATA_CHECK));
 }
 
 #[test]

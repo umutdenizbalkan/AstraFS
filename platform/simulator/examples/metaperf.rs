@@ -11,6 +11,8 @@
 //! `core copy`, which has the same steps as `core/src/checksum.rs`. That one is private.
 //! `metaperf library` times the checks of the core as this build has them. Run the
 //! same example from two builds to compare them.
+//! `metaperf digest` times the XXH64 digest of a file block for doc/integrity1.md, as the
+//! core computes it with its binding, and the CRC32C of a metadata block beside it.
 //!
 //! One CSV row for each case: the median, the least and the greatest of the rounds in
 //! nanoseconds a call. Each round takes the cases in another order.
@@ -23,6 +25,7 @@ use astrafs_core::{
         envelope::{self, Coverage, Expect, Generation, Magic},
         free::Bitmap,
         header::{Features, VolumeHeader},
+        mapping::Binding,
     },
 };
 use std::{hint::black_box, time::Instant};
@@ -418,11 +421,58 @@ fn library() {
     cases.run();
 }
 
+/// The digests of file data. The cold case fills the first level of the data cache
+/// with other bytes before each call, and `fill` is what that costs alone.
+fn digest() {
+    let binding = Binding {
+        volume_id: *b"metaperf digests",
+        group: 1,
+        inode: 2,
+        inode_generation: 3,
+        logical: 4,
+        physical: 5_000,
+        allocation_generation: 6,
+    };
+    let block: Block = noise(4096, 11).try_into().unwrap();
+    let zeros = [0; 4096];
+    let blocks = noise(4096 * 32, 12);
+    let other = noise(64 << 10, 13);
+    let fill = || other.iter().step_by(64).fold(0u8, |a, b| a ^ b);
+    let mut cases = Cases::default();
+    cases.add("xxh64/bound block".into(), 4096, || {
+        binding.digest(black_box(&block))
+    });
+    cases.add("xxh64/bound block of zeros".into(), 4096, || {
+        binding.digest(black_box(&zeros))
+    });
+    cases.add("xxh64/bound block, cold".into(), 4096, || {
+        black_box(fill());
+        binding.digest(black_box(&block))
+    });
+    cases.add("fill the cache".into(), 0, fill);
+    cases.add("xxh64/32 bound blocks".into(), 4096 * 32, || {
+        let all = blocks.as_chunks::<4096>().0.iter().zip(0..);
+        all.fold(0, |sum, (block, j)| {
+            let own = Binding {
+                logical: 4 + j,
+                physical: 5_000 + j,
+                ..binding
+            };
+            sum ^ own.digest(black_box(block))
+        })
+    });
+    cases.add("crc32c/metadata block".into(), 4092, || {
+        envelope::checksum(black_box(&block), Coverage::C2)
+    });
+    cases.run();
+}
+
 fn main() {
     match std::env::args().nth(1).as_deref() {
         Some("crc") => crc(),
         Some("library") => library(),
         Some("short") => short(),
+        Some("digest") => digest(),
         _ => {
             eprintln!("usage: metaperf crc | short | library");
             std::process::exit(2);

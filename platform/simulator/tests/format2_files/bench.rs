@@ -121,6 +121,8 @@ pub struct Bench<'b, 'w, 'a, 'l, D> {
     /// Images and data blocks of the last plan, and the most of any.
     pub most: Most,
     pub last: Most,
+    /// Run no checkpoint. A plan that needs one fails, so the ring gets full.
+    pub fills: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -169,6 +171,7 @@ where
             models: BTreeMap::new(),
             most: Most::default(),
             last: Most::default(),
+            fills: false,
         }
     }
 
@@ -208,7 +211,7 @@ where
             &mut Opens,
         ) -> Result<R, FileError<D::Error>>,
     ) -> Result<R, FileError<D::Error>> {
-        if self.w.writer.checkpoint_due().is_some() {
+        if !self.fills && self.w.writer.checkpoint_due().is_some() {
             self.w.checkpoint();
         }
         loop {
@@ -255,6 +258,7 @@ where
             self.open.values_mut().for_each(OpenFile::settle);
             if let Err(FileError::Inode(NameError::Plan(PlanError::CheckpointRequired(why)))) =
                 result
+                && !self.fills
             {
                 self.w.waits += u64::from(matches!(why, Trigger::Reuse { .. }));
                 self.w.checkpoint();

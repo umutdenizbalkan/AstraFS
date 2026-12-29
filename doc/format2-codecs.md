@@ -173,8 +173,7 @@ checks a refusal of each block encoder.
 
 The core's [XXH64](../core/src/format2/xxh64.rs) is written in safe Rust,
 needs no `std` and uses a fixed 32-byte buffer, as INTEGRITY1's code
-constraints require. It has not been measured. INTEGRITY1 still measures it
-against the guardrails and may replace it.
+constraints require. [INTEGRITY1](integrity1.md#xxh64) measured it and kept it.
 
 ## Evidence
 
@@ -519,7 +518,7 @@ format 2 codecs.
 - **META2c.7** (in progress): [symlink creation](format2-namespace.md#symlinks), done, then
   a mount.
 - **Outside META2:** hybrid
-  enablement, INTEGRITY1's measurement of XXH64 and CRC32C, and the freeze.
+  enablement and the freeze. [INTEGRITY1](integrity1.md) measured XXH64, and [METAPERF1](metaperf1.md#crc32c) CRC32C.
 
 ## Checks run
 

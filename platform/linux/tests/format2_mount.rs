@@ -4,8 +4,12 @@
 //! The format 2 mount from outside: the real command, a real FUSE mount and the
 //! offline check. Run explicitly on Linux with access to /dev/fuse and fusermount3.
 
+#[path = "format2_mount/capture.rs"]
+mod capture;
 #[path = "format2_mount/faults.rs"]
 mod faults;
+#[path = "format2_mount/integrity.rs"]
+mod integrity;
 #[path = "format2_mount/kill.rs"]
 mod kill;
 #[path = "format2_mount/limits.rs"]
@@ -29,16 +33,17 @@ mod space;
 
 use astrafs_core::format2::fsck::{Options, Status};
 use astrafs_linux::format2::{Checked, check};
+use capture::Capture;
 use std::{
-    io::Read,
     os::unix::fs::{FileExt, MetadataExt},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, Command},
     thread::sleep,
     time::{Duration, Instant},
 };
 
 const ASTRAFS: &str = env!("CARGO_BIN_EXE_astrafs");
+const FSCK: &str = env!("CARGO_BIN_EXE_astrafs-fsck");
 const OPT_IN: &str = "--experimental-format2";
 
 /// The options of `format` for each mode.
@@ -64,6 +69,7 @@ fn format(image: &Path, blocks: u64, options: &[&str]) {
 
 struct Mounted {
     server: Child,
+    said: Capture,
     dirs: Vec<PathBuf>,
 }
 
@@ -87,16 +93,18 @@ impl Mounted {
     fn launch(mut command: Command, dirs: &[&Path], options: &[&str]) -> Self {
         let device = |dir: &Path| dir.metadata().map(|m| m.dev()).ok();
         let before: Vec<_> = dirs.iter().map(|d| device(d)).collect();
-        command.arg(OPT_IN).args(options).stderr(Stdio::piped());
+        command.arg(OPT_IN).args(options);
+        let (server, said) = Capture::spawn(&mut command).unwrap();
         let mut mounted = Self {
-            server: command.spawn().unwrap(),
+            server,
+            said,
             dirs: dirs.iter().map(|d| d.to_path_buf()).collect(),
         };
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(20) {
             if let Some(status) = mounted.server.try_wait().unwrap() {
                 mounted.dirs.clear();
-                panic!("the mount ended: {status} {}", mounted.log());
+                panic!("the mount ended: {status} {}", mounted.said.text());
             }
             let ready = |(dir, old): (&&Path, &Option<u64>)| device(dir) != *old;
             if dirs.iter().zip(&before).all(ready) {
@@ -104,24 +112,19 @@ impl Mounted {
             }
             sleep(Duration::from_millis(5));
         }
-        panic!("no mount after 20 seconds");
-    }
-
-    fn log(&mut self) -> String {
-        let mut log = String::new();
-        let stderr = self.server.stderr.take();
-        stderr.unwrap().read_to_string(&mut log).unwrap();
-        log
+        panic!("no mount after 20 seconds: {}", mounted.said.text());
     }
 
     /// Unmount all roots in an orderly way. Returns the exit code and what the server
     /// said.
     fn stop(mut self) -> (i32, String) {
-        for dir in std::mem::take(&mut self.dirs) {
-            unmount(&dir);
+        // They stay on the list until all are gone, for the drop after a failure.
+        for dir in &self.dirs {
+            unmount(dir);
         }
+        self.dirs.clear();
         let status = self.server.wait().unwrap();
-        (status.code().unwrap_or(-1), self.log())
+        (status.code().unwrap_or(-1), self.said.text())
     }
 
     /// The same, and it has to succeed.

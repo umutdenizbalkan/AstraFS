@@ -55,6 +55,8 @@ mod generated;
 mod graft;
 #[path = "format2_files/heights.rs"]
 mod heights;
+#[path = "format2_files/integrity.rs"]
+mod integrity;
 #[path = "format2_files/limits.rs"]
 mod limits;
 #[path = "format2_files/model.rs"]
@@ -65,6 +67,8 @@ mod prefixes;
 mod records;
 #[path = "format2_files/refusals.rs"]
 mod refusals;
+#[path = "format2_files/replay.rs"]
+mod replay;
 #[path = "format2_files/reuse.rs"]
 mod reuse;
 #[path = "format2_files/symlinks.rs"]

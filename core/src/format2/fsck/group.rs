@@ -24,7 +24,7 @@ use crate::{
             tail::{SlotState, TailSelection},
         },
         layout::TailSlot,
-        mapping::{ExtentLeaf, ItemRef, MAX_LOGICAL, verify_digest},
+        mapping::{ExtentLeaf, ItemRef, MAX_LOGICAL, State, verify_digest},
         orphan::OrphanLeaf,
     },
 };
@@ -488,6 +488,9 @@ impl<D: ReadBlocks, P: Pages + ?Sized> Checker<'_, '_, D, P> {
         let blocks = u64::from(i.blocks);
         self.report.items += 1;
         self.report.data_blocks += blocks;
+        if i.state == State::Written {
+            self.report.written += blocks;
+        }
         file.blocks += blocks;
         // A leaf checks its own items. This is for two leaves.
         if i.logical < file.end {
@@ -519,18 +522,17 @@ impl<D: ReadBlocks, P: Pages + ?Sized> Checker<'_, '_, D, P> {
             // The codec bounds the sum.
             let physical = i.physical + u64::from(j);
             self.report.reads += 1;
-            self.report.digests += 1;
             self.device
                 .read(physical, page)
                 .map_err(|e| (physical, e))?;
+            self.report.digests += 1;
             let generation = file.record.generation;
             if let Err(e) = verify_digest(item, j, number, generation, &self.context, page) {
-                self.add(
-                    Code::Digest,
-                    Some(physical),
-                    Some(number),
-                    Detail::Error(e.item(j as usize)),
-                );
+                let detail = Detail::Digest {
+                    logical: i.logical + u64::from(j),
+                    error: e.item(j as usize),
+                };
+                self.add(Code::Digest, Some(physical), Some(number), detail);
             }
         }
         Ok(())

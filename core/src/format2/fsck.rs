@@ -140,7 +140,8 @@ pub fn needs(choice: &HeaderChoice) -> (Reservation, u64) {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Options {
-    /// Also read every written file block and check its digest.
+    /// Also compare each written block of each file with its digest. A volume without digests
+    /// has nothing to compare, and no block is read for it. [`Contents`] says how far this went.
     pub data: bool,
     /// How many findings of one [`Code`] in one group reach the sink. The rest
     /// is counted.
@@ -344,6 +345,11 @@ pub enum Detail {
         target: u64,
     },
     Data(Damage),
+    /// The file block whose digest differs, and both digests.
+    Digest {
+        logical: u64,
+        error: Error,
+    },
     /// Feature bits.
     Bits(u64),
     Part(Part),
@@ -359,10 +365,13 @@ pub struct Finding {
     pub detail: Detail,
 }
 
-/// Receives the results as the check goes on.
+/// Receives the results as the check goes on. If a read fails, what came before stays
+/// true, and [`check`] returns the error.
 pub trait Sink {
     fn finding(&mut self, finding: &Finding);
-    /// After the last finding of the group.
+    /// After the last finding of a group. What it could not judge is among them as
+    /// [`Code::Unchecked`]. A group in which a read failed gets no such call, only the
+    /// findings before that read.
     fn group(&mut self, report: &GroupReport);
 }
 
@@ -449,6 +458,8 @@ pub struct GroupReport {
     pub tree_blocks: u64,
     /// Free blocks by the bitmap.
     pub free_blocks: u64,
+    /// Written blocks among the file data. Only these can have a digest.
+    pub written: u64,
     /// Data blocks whose digest was compared.
     pub digests: u64,
     /// Device reads: the journal, metadata and file data.
@@ -475,6 +486,7 @@ impl GroupReport {
             data_blocks: 0,
             tree_blocks: 0,
             free_blocks: 0,
+            written: 0,
             digests: 0,
             reads: 0,
             counts: Counts::ZERO,
@@ -489,6 +501,33 @@ impl GroupReport {
     pub fn status(&self) -> Status {
         Status::of(&self.counts, self.replay())
     }
+
+    /// Whether every written block that this group has was compared with its digest. A
+    /// hidden mapping can have more blocks than those that were found.
+    pub const fn compared_all(&self) -> bool {
+        self.digests == self.written && self.counts.of(Code::Unchecked) == 0
+    }
+}
+
+/// How far the optional pass over the mapped blocks of all files came, see [`Options::data`].
+/// It is no part of [`Status`]: a volume without digests can be clean, and its contents are
+/// still unverified.
+///
+/// The scan of the journal is another matter. In every check it verifies the blocks that
+/// accepted one-flush transactions have written, as recovery does, and reports them as
+/// [`Code::JournalData`]. Such a block counts neither here nor in [`Report::digests`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Contents {
+    /// The pass was not asked for. The mappings were checked, and no block for them was read.
+    NotRequested,
+    /// The volume has no digests, so nothing can tell a wrong block from a right one. The
+    /// pass reads no block.
+    NoDigests,
+    /// A part of the files could not be reached. Findings name it.
+    Incomplete,
+    /// Every written block that a file maps was read and compared. Findings name those
+    /// that differ.
+    Complete,
 }
 
 /// The whole volume.
@@ -499,6 +538,10 @@ pub struct Report {
     pub pending: u32,
     /// Findings that the sink did not get.
     pub omitted: u64,
+    pub contents: Contents,
+    /// Written file blocks, and those whose digest was compared.
+    pub written: u64,
+    pub digests: u64,
     pub counts: Counts,
 }
 
@@ -586,6 +629,7 @@ pub fn check<D: ReadBlocks, P: Pages + ?Sized>(
     }
     let groups = decoded.header.groups;
     let mut pending = 0;
+    let (mut written, mut digests, mut complete) = (0, 0, true);
     for id in 1..=groups {
         let Some(context) = Context::new(decoded, id) else {
             continue;
@@ -593,27 +637,40 @@ pub fn check<D: ReadBlocks, P: Pages + ?Sized>(
         tally.group = Some(id);
         tally.counts = Counts::ZERO;
         let mut report = GroupReport::new(context.group);
-        let done = group::check(
+        // A read that failed ends the check, and nobody hears of a finished group.
+        group::check(
             device,
             &context,
             memory,
             options.data,
             &mut tally,
             &mut report,
-        );
-        report.counts = tally.counts;
-        pending += u32::from(report.replay());
-        tally.sink.group(&report);
-        done.map_err(|(block, error)| ReadError {
+        )
+        .map_err(|(block, error)| ReadError {
             group: id,
             block,
             error,
         })?;
+        report.counts = tally.counts;
+        pending += u32::from(report.replay());
+        written += report.written;
+        digests += report.digests;
+        complete &= report.compared_all();
+        tally.sink.group(&report);
     }
+    let contents = match (options.data, decoded.header.features.integrity()) {
+        (false, _) => Contents::NotRequested,
+        (true, false) => Contents::NoDigests,
+        (true, true) if complete => Contents::Complete,
+        (true, true) => Contents::Incomplete,
+    };
     Ok(Report {
         groups,
         pending,
         omitted: tally.omitted,
+        contents,
+        written,
+        digests,
         counts: tally.total,
     })
 }

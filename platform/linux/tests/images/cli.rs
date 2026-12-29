@@ -6,7 +6,7 @@ use super::*;
 use astrafs_linux::{format_grouped, format_incremental, format_paged, inspect_volume};
 use std::{ffi::OsStr, os::unix::ffi::OsStrExt, process::Output};
 
-const PRIMARY: &str = env!("CARGO_BIN_EXE_astrafs");
+pub(super) const PRIMARY: &str = env!("CARGO_BIN_EXE_astrafs");
 
 fn call(bin: &str, cmd: &str, path: &Path, args: &[&str], code: i32) -> Output {
     let out = Command::new(bin)

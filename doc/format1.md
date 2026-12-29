@@ -2247,7 +2247,7 @@ The core's bytewise table CRC needs about 6 µs per 4 KiB block at
 4–5 cycles. It would add about 4% to the 158.42 µs mounted first read in
 [PERF3](perf3.md). That was the basis of the first-read expectation while
 the data digest was CRC32C. The kernel's `crc32c()` uses hardware
-instructions. No XXH64 cost is estimated here, and none is measured.
+instructions. INTEGRITY1 [measured the XXH64 path](integrity1.md#xxh64) on a shared virtual machine.
 
 INTEGRITY1 keeps two benchmarks apart. The first is a faster CRC32C in safe
 Rust with no new dependency, such as slicing-by-8, measured against the
@@ -2262,8 +2262,8 @@ review that the [agent rules](AI_AGENT_RULES.md#rust-and-platform-boundaries) re
 stays in force.
 
 **The first benchmark is done.** [AFS-METAPERF1](metaperf1.md#crc32c) replaced the bytewise loop by a safe one with 16 bytes
-for each step, in the shared primitive. Block coverage, masks and stored values are the same. The second, XXH64, is open and stays
-in INTEGRITY1.
+for each step, in the shared primitive. Block coverage, masks and stored values are the same. The second, XXH64, is
+[measured apart from it](integrity1.md#xxh64). The timed guardrails need the registered machines and stay open.
 
 ### Space accounting
 
@@ -3103,7 +3103,8 @@ a descriptor, a mapping leaf and a bitmap block. The
 **Decided 2026-12-18:** integrity is on for new images once the INTEGRITY1
 guardrails pass. `mkfs --no-integrity` turns it off. Until then, format-2
 images are created without `INTEGRITY`. If the guardrails fail, the
-default stays off until a later change passes them.
+default stays off until a later change passes them. [INTEGRITY1](integrity1.md#verdicts) found one
+deterministic limit missed and no registered machine for the timed ones, so it is off.
 
 - **On for new images.** Chosen. It is consistent with mounting untrusted
   media safely. It costs CPU per block and about 0.1–1.2% of space.
@@ -3817,6 +3818,9 @@ Images without `INTEGRITY` always use two flushes.
 4. Replay time for a full default ring is reported for both orders, with
    and without damaged data blocks.
 
+[INTEGRITY1 applied these rules](integrity1.md#verdicts): the first one fails for both orders at the `fdatasync` row with a
+mapping leaf, so two flushes stay the default. The [replay](integrity1.md#replay-of-a-full-ring) is reported there.
+
 ## Implementation plan
 
 [FSTESTS1](fstests1.md) set its baseline first. Each stage below is a separate review with its own
@@ -3875,7 +3879,8 @@ tests. No stage changes the default format until its guardrails pass.
    slicing-by-8, and measure it against the bytewise table. Measure the
    XXH64 data digest separately, with CPU and write amplification, against
    the guardrails. Run the timed comparison of both commit orders and set
-   the defaults. One-flush commits stay experimental until then.
+   the defaults. One-flush commits stay experimental until then. The [record](integrity1.md) gives the
+   results and what is open.
 5. **POSIX1.** Persist owners, modes, timestamps, birth time and
    generations. Add symlinks, device nodes, FIFOs and sockets. Enforce
    permissions in the mount.

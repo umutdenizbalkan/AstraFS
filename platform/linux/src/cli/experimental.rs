@@ -52,22 +52,28 @@ fn format<'a>(image: &'a Path, before: &[OsString], after: &[OsString]) -> Optio
     let [blocks] = before else { return None };
     let blocks = number(Some(blocks))?;
     let mut options = Format2::default();
+    // One of these flags at most, in any order. Nothing is opened before all of them are read.
+    let mut integrity = None;
     let mut args = after.iter();
     while let Some(arg) = args.next() {
         match arg.to_str()? {
             "--groups" => options.groups = number(args.next())?,
             "--journal" => options.journal = number(args.next())?,
-            flag @ ("--experimental-digests" | "--experimental-data-check") => {
-                if options.integrity != Integrity::Off {
+            flag @ ("--no-integrity" | "--experimental-digests" | "--experimental-data-check") => {
+                let wanted = match flag {
+                    "--no-integrity" => Integrity::Off,
+                    _ => Integrity::Experimental {
+                        data_check: flag == "--experimental-data-check",
+                    },
+                };
+                if integrity.replace(wanted).is_some() {
                     return None;
                 }
-                options.integrity = Integrity::Experimental {
-                    data_check: flag == "--experimental-data-check",
-                };
             }
             _ => return None,
         }
     }
+    options.integrity = integrity.unwrap_or(options.integrity);
     Some(Command::Format2(image, blocks, options))
 }
 
@@ -156,7 +162,15 @@ mod tests {
                 Integrity::Experimental { data_check: true }
             );
         });
+        parsed("format a 9 --experimental-format2 --no-integrity", |c| {
+            let Some(Command::Format2(_, 9, options)) = c else {
+                panic!()
+            };
+            assert_eq!(options.integrity, Integrity::Off);
+        });
         for wrong in [
+            "format a 9 --no-integrity",
+            "format a 9 --no-integrity --experimental-format2",
             "format a 9 --paged --experimental-format2",
             "format a 9 --experimental-digests",
             "format a 9 --experimental-format2 --experimental-digests --experimental-data-check",

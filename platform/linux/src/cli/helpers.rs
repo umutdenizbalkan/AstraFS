@@ -27,8 +27,10 @@ use std::{
 const MKFS: &str =
     "usage: mkfs.astrafs [--paged | --incremental | --groups COUNT] [--] IMAGE BLOCKS
        mkfs.astrafs --experimental-format2 [--groups COUNT] [--journal BLOCKS]
-           [--experimental-digests | --experimental-data-check] [--] IMAGE BLOCKS
+           [--no-integrity | --experimental-digests | --experimental-data-check]
+           [--] IMAGE BLOCKS
 Create a new private regular image. BLOCKS counts 4096-byte blocks.
+--no-integrity creates format 2 without file digests. For now that is also the default.
 No overwrite, device formatting or automatic sizing.";
 const FSCK: &str = "usage: fsck.astrafs [-fv] [-n | -a | -p | -y] [--] IMAGE
 Offline diagnosis only. All modes are read-only, including preen and yes.

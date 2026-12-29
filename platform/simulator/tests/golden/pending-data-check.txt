@@ -1,5 +1,6 @@
 status=replay_required format=2
 volume=000102030405060708090a0b0c0d0e0f blocks=817 groups=1 headers=both access=read_write
+data=compared written_blocks=18 compared_blocks=18 mismatched_blocks=0
 group=1 range=2..817 data_start=517
 tail=3 state=valid k=6 c=9 epoch=3 floor=0 flags=0 selected=true
 tail=4 state=valid k=5 c=9 epoch=2 floor=0 flags=0 selected=false

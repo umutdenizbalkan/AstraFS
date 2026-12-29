@@ -61,6 +61,10 @@ The exit codes are [those of the legacy checker](fsck.md#results).
 | `corrupt` | 4 | 4 | Any other rule is broken, also if memory ran out |
 | `io_error` | 32 | 8 | A read failed. The partial report is not shown |
 
+A program that uses the core directly gets the findings and the report of each group as the check goes on. The group in which a
+read fails [gets no report](../platform/simulator/tests/format2_fsck/events.rs), and the call returns the group, the block and the
+error. The reports of the groups before it stay valid.
+
 **The worst finding decides,** in the order of the table up to `corrupt`: a broken rule outranks a
 shortage of memory, and a shortage outranks an unknown feature, a pending replay and
 damage to redundant blocks. The volume and each of its groups follow the same order, so
@@ -78,8 +82,43 @@ finding=link_count group=1 inode=3 stored=4 found=3
 
 At most 8 findings of one rule in one group are shown. `omitted_findings` then counts
 the rest, and one `count` line for each rule gives the totals. The status rests on
-all of them. `--data` also reads each written file block and compares its digest.
+all of them. `--data` also compares each written file block with its digest. An image without digests has nothing to compare, and
+then no file block is read.
 It exits with 64 on an image of an older format. `fsck.astrafs` has no such option.
+
+A digest finding also names the block in the file, here block 7 of inode 3:
+
+```text
+finding=digest group=1 block=1319 inode=3 logical=7 cause=…
+```
+
+**What `--data` did** is one line after that of the volume:
+
+```text
+data=compared written_blocks=17 compared_blocks=17 mismatched_blocks=0
+```
+
+| `data=` | Meaning |
+| --- | --- |
+| `not_requested` | The check ran without `--data`, so the mapped blocks were not compared |
+| `unverifiable` | The image has no digests, so there is nothing to compare with. `status=clean` covers the structure only |
+| `incomplete` | Something hid a mapping, memory ran out, or a journal was not usable. The counts cover what was reached |
+| `compared` | Every written block of every file and long symlink was read and compared. `mismatched_blocks` counts the wrong ones, also those whose findings are omitted |
+
+**The scan of the journal is separate and always runs.** Recovery has to know whether the data of a pending `DATA_CHECK` commit is
+there, so every check looks at those blocks, with and without `--data`. If the transaction has to stay, because a valid one
+follows or a durable floor covers it, all of its blocks are read and compared, unless a read fails or memory runs out. If it is the newest and neither holds, the scan stops at the
+first block that does not match, because that already discards it. The rest of its blocks need not be read. A block that is wrong although its transaction
+stays is `finding=journal_data`, and it is in none of the three counts. So `data=not_requested` can stand next to `journal_data`:
+the damage is real, and the rest of the contents was not looked at. With `--data` a block that is still mapped is read again, and has
+a `digest` finding too. If the newest transaction is the damaged one and no durable floor covers it, recovery would discard it: that
+is neither finding, and `--data` compares the blocks of the state before it. The tests
+[count the reads](../platform/simulator/tests/format2_fsck/scrub.rs) and
+[compare the lines](../platform/linux/tests/format2_check.rs).
+
+The exit codes are the same as before. A wrong block is `corrupt`, 4. An image without digests can only be `clean` in its
+structure, so scripts that need the contents have to look for `data=compared`. The [scrub](integrity1.md#offline-scrub) has
+the tests.
 
 ## Rules and their tests
 
@@ -210,10 +249,10 @@ a short check reports is in the full report too. The fuzz target asserts the sam
 | --- | --- |
 | Four tails | Twice |
 | Ring | Once, all of it: 508 blocks at J = 512 |
-| External data of accepted `DATA_CHECK` transactions | Once |
+| External data of pending `DATA_CHECK` transactions | At most once, with and without `--data`: all of it if the transaction is followed or covered, otherwise up to the first block that does not match |
 | Anchor, bitmap, summaries, directory, mapping and orphan trees | Once |
 | Inode tree | Twice |
-| File data | Never, or once with `--data` |
+| File data that is mapped after this selection | Once with `--data` and digests, otherwise never |
 
 A pinned home is taken from memory and not read. **Bounds on hostile images.** There is
 no recursion. A tree block that passes its checks is entered once in a pass, because

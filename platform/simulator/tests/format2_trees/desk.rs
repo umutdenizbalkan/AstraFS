@@ -89,10 +89,14 @@ impl Sheets {
 
 /// Reference B: a zeroed volume of one group, zero label and times.
 pub fn volume(blocks: u64, integrity: Integrity) -> (Image, Context) {
+    volume_with(512, blocks, integrity)
+}
+
+pub fn volume_with(journal: u32, blocks: u64, integrity: Integrity) -> (Image, Context) {
     let config = MkfsConfig {
         blocks,
         groups: 1,
-        journal: 512,
+        journal,
         volume_id: VOLUME,
         hash_key: core::array::from_fn(|i| 0xa0 + i as u8),
         label: [0; 64],

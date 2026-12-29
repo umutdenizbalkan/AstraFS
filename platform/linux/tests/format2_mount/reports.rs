@@ -138,6 +138,18 @@ pub fn lines(log: &str) -> Vec<String> {
         .collect()
 }
 
+/// Take out the lines about reads that met a wrong digest. There is one for each block.
+fn without_reads(said: Vec<String>, damaged: &[u64]) -> Vec<String> {
+    let of_read = |line: &String| line.contains("do not match their digest");
+    let (reads, rest): (Vec<_>, Vec<_>) = said.into_iter().partition(of_read);
+    assert_eq!(reads.len(), damaged.len(), "{reads:?}");
+    for block in damaged {
+        let place = format!("block {block} do not match");
+        assert!(reads.iter().any(|l| l.contains(&place)), "{reads:?}");
+    }
+    rest
+}
+
 /// The check of a copy. It issues no write and no flush.
 fn examined(volume: &Volume) -> crate::Checked {
     volume.store();
@@ -199,14 +211,14 @@ fn recovered(
     holds(volume, files);
     // The group takes changes.
     fs::write(volume.path("third"), "3").unwrap();
-    let said = lines(&mounted.finish());
+    let said = without_reads(lines(&mounted.finish()), damaged);
     rest(volume, damaged);
     let mounted = Mounted::start(&volume.image, &volume.root, &QUIET);
     holds(volume, files);
     assert_eq!(fs::read(volume.path("third")).unwrap(), b"3");
     fs::remove_file(volume.path("third")).unwrap();
-    // Nothing is left to say. This is why the first mount has to say it.
-    assert_eq!(lines(&mounted.finish()), [""; 0]);
+    // Nothing is left to say about the recovery. This is why the first mount has to say it.
+    assert_eq!(without_reads(lines(&mounted.finish()), damaged), [""; 0]);
     rest(volume, damaged);
     said
 }

@@ -314,6 +314,17 @@ fn after_flushes(start: &Image, log: &[Event]) -> Vec<Image> {
     images
 }
 
+/// How the block came to be that is lost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Lost {
+    Overwrite,
+    Conversion,
+    /// A few bytes in the middle of an old block.
+    Short,
+    /// An overwrite in a block that held data of another file.
+    Reused,
+}
+
 /// A new file block loses its contents after the commit that wrote it. The
 /// data-check order discards that transaction while it is the newest and not
 /// covered by a durable floor. With a successor or a floor it is installed, and
@@ -323,23 +334,44 @@ fn after_flushes(start: &Image, log: &[Event]) -> Vec<Image> {
 fn a_lost_file_block_follows_the_decision_table() {
     let mut seen = std::collections::BTreeMap::new();
     for mode in [DIGESTS, DATA_CHECK] {
-        for conversion in [false, true] {
-            let (image, ctx) = started(300, mode, 1);
-            let base = if conversion {
+        for lost in [Lost::Overwrite, Lost::Conversion, Lost::Short, Lost::Reused] {
+            let (image, ctx) = started(300, mode, 2);
+            let base = if lost == Lost::Conversion {
                 FileOp::Preallocate(0, 12 * BLOCK, false)
             } else {
                 write(0, 1, 12 * 4096)
             };
-            let ((), image) = with(&image, &ctx, mode, |b| {
+            let (former, image) = with(&image, &ctx, mode, |b| {
                 b.run(2, &base).unwrap();
+                // Physical blocks and allocation generations of the other file.
+                let mut former = std::collections::BTreeMap::new();
+                if lost == Lost::Reused {
+                    // The other file takes what it may have and gives it back.
+                    let free = 300 - b.w.state().used.len() as u64 - 220;
+                    b.run(3, &write(0, 9, free as usize * 4096)).unwrap();
+                    let state = b.w.state();
+                    let cells = state.files[&3].cells.values();
+                    let written = cells.filter(|c| c.written != 0);
+                    former.extend(written.map(|c| (c.physical, c.allocated)));
+                    assert_eq!(former.len() as u64, free);
+                    b.run(3, &FileOp::Truncate(0)).unwrap();
+                    let state = b.w.state();
+                    assert!(state.files[&3].cells.is_empty());
+                    assert!(former.keys().all(|b| !state.used.contains(b)));
+                }
                 b.w.checkpoint();
+                former
             });
+            let new = match lost {
+                Lost::Short => write(4 * BLOCK + 1_000, 2, 100),
+                _ => write(3 * BLOCK, 2, 3 * 4096),
+            };
             for followed in [false, true] {
                 let mut device = Recorder::new(Simulator::reopen(image.clone()));
                 let (states, model, from) = with_device(&mut device, &ctx, mode, |b| {
                     b.learn(2);
                     let mut states = vec![b.w.state()];
-                    b.checked(2, &write(3 * BLOCK, 2, 3 * 4096));
+                    b.checked(2, &new);
                     states.push(b.w.state());
                     if followed {
                         b.checked(2, &write(9 * BLOCK, 3, 4096));
@@ -350,6 +382,20 @@ fn a_lost_file_block_follows_the_decision_table() {
                     (states, b.models[&2].clone(), from)
                 });
                 let bad = states[1].files[&2].cells[&4].physical;
+                assert_ne!(
+                    states[0].files[&2].cells.get(&4),
+                    states[1].files[&2].cells.get(&4)
+                );
+                if lost == Lost::Reused {
+                    // It was data of inode 3, then free, and has a new allocation now.
+                    let before = former.get(&bad);
+                    let before = *before.unwrap_or_else(|| panic!("{bad} was not in inode 3"));
+                    assert!(!states[0].used.contains(&bad));
+                    let cell = &states[1].files[&2].cells[&4];
+                    assert!(cell.allocated > before, "{} {before}", cell.allocated);
+                    assert_eq!(cell.allocated, cell.written);
+                    assert!(states[1].files[&3].cells.is_empty());
+                }
                 let committed = after_flushes(&image, &device.log[..from]).pop().unwrap();
                 let mut installed = false;
                 for crashed in after_flushes(&committed, &device.log[from..]) {
@@ -357,7 +403,7 @@ fn a_lost_file_block_follows_the_decision_table() {
                     let mut sim = Simulator::reopen(broken);
                     let (class, ()) = session(&mut sim, &ctx, |_, _, _| ()).unwrap();
                     let end = sim.into_durable();
-                    let what = (mode.order, followed, class.discarded.is_some());
+                    let what = (mode.order, lost, followed, class.discarded.is_some());
                     *seen.entry(format!("{what:?}")).or_insert(0) += 1;
                     if class.discarded.is_some() {
                         assert!(mode == DATA_CHECK && !followed);
@@ -389,7 +435,9 @@ fn a_lost_file_block_follows_the_decision_table() {
             }
         }
     }
-    println!("DECISION,(order, followed, discarded)={seen:?}");
+    println!("DECISION,(order, lost block, followed, discarded)={seen:?}");
+    // Each kind with a discard, and without one in both orders.
+    assert_eq!(seen.len(), 4 * 5);
 }
 
 /// Part of the cache is lost when a flush of the commit fails.

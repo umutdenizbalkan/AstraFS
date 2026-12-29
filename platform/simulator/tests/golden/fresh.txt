@@ -1,5 +1,6 @@
 status=clean format=2
 volume=4d45544132422d53494d554c41544544 blocks=617 groups=1 headers=both access=read_write
+data=unverifiable written_blocks=0 compared_blocks=0 mismatched_blocks=0
 group=1 range=2..617 data_start=517
 tail=3 state=blank
 tail=4 state=valid k=1 c=1 epoch=0 floor=0 flags=0 selected=true

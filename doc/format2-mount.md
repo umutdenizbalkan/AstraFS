@@ -37,10 +37,12 @@ older formats. The version in the header decides, never a guess.
 | --- | --- |
 | `--groups COUNT` | Storage groups. The default is 1 |
 | `--journal BLOCKS` | Ring blocks of each group. The default is 1024 |
+| `--no-integrity` | No digests, two flushes for a commit with data. This is the default, said explicitly |
 | `--experimental-digests` | A digest of every data block, two flushes for a commit with data |
 | `--experimental-data-check` | The same digests, one flush |
 
-Integrity is off by default. `mkfs.astrafs` takes the same options before the image.
+Integrity is off by default. `mkfs.astrafs` takes the same options before the image. At most one of the last three options
+can be given, once, and anything else is a usage error before the image is opened. The mode cannot be changed later.
 
 | Option of `mount` | Default | Meaning |
 | --- | ---: | --- |
@@ -218,6 +220,20 @@ A clean start and an ordinary replay print nothing. **No message is no proof tha
 missing.** If the descriptor of the newest transaction is lost, or its place in the ring holds
 something else, the journal ends one transaction earlier and looks complete. This is the [accepted
 window](q6-q7-outcome.md#policy), and the mount says nothing about it.
+
+**Failed requests** have lines too. The kernel only learns `EIO`, so the server names the place on standard error:
+
+| Cause | Message |
+| --- | --- |
+| Damaged contents | ``the contents of inode I, file block L, block P do not match their digest. Requests that need the block fail`` |
+| A device that cannot read contents | ``the device cannot read inode I, file block L, block P: …`` |
+| Damaged metadata | ``metadata is damaged: …`` with the block and the reason |
+| A device that cannot read metadata | ``the device cannot read the metadata block B: …`` |
+
+Each place has one line for each mount and group, however often it is read. After 64 places one last line says that there are
+more. `failed_blocks` in `--stats` counts something else: each request that failed at such a block, also a repetition at the same place and
+those that have no line any more. Work of the server itself that fails there, such as reclamation, counts too. [INTEGRITY1](integrity1.md#reports) has the tests. An image made without
+digests has no such line for damaged contents, because nothing can tell.
 
 `--stats` adds one line for each group: the newest transaction, how many were replayed with how many
 images, discards, damaged blocks, where the scan stopped and why, which tail copies were repaired,
@@ -1459,7 +1475,8 @@ busier than for the baseline. The times in the file are therefore not a comparis
 
 [`matched`](../platform/linux/examples/matched/run.sh) mounts each file system in turn on the same
 disk and gives each the same calls, without counters. 12 trials on 2026-12-26, on a quiet virtual
-machine with 4 processors and Linux 6.18. Each path had each place in the order. A trial creates a
+machine with 4 processors and Linux 6.18. The order rotated, but gave each path
+only [every second place](integrity1.md#order-of-the-runs). A trial creates a
 new 1 GiB image. ext4 and XFS run in the kernel on a loop device. The rows are in
 [format2-matched.csv](format2-matched.csv) and [format2-mounts.csv](format2-mounts.csv).
 
@@ -1523,7 +1540,7 @@ A profile of the server, as shares of all its samples:
 | Final check of each image (`check_metadata_image`), without its CRC | 3% | 2% |
 
 A metadata block is checked at each use, also from the cache, and once more before its
-commit. INTEGRITY1 already has an entry for a faster CRC32C.
+commit.
 
 **These timings are older than [AFS-METAPERF1](metaperf1.md).** It repeated the profile before its changes, made the
 checksum and the bitmap faster, and measured both builds in pairs.
