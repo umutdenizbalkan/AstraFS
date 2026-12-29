@@ -20,7 +20,7 @@ use nix::{
         stat::{Mode, SFlag, UtimensatFlags, futimens, makedev, mknod, utimensat},
         time::TimeSpec,
     },
-    unistd::{getegid, geteuid, getgroups, mkfifo},
+    unistd::{Gid, Uid, getegid, geteuid, getgroups, mkfifo, setfsgid, setfsuid},
 };
 use std::{
     fs::{self, DirBuilder, File, OpenOptions, Permissions},
@@ -494,6 +494,64 @@ fn nobody_else_reaches_the_mount() {
     }
     mounted.finish();
     clean(&image);
+}
+
+/// The owner of a new inode comes with the request. The kernel sends the file system IDs of
+/// the thread, and lets the mounting user in by the other IDs. So the superuser can create
+/// with another group. A request with another user passes the kernel, and `fuser` refuses it:
+/// without `allow_other` no other user gets to the server.
+#[test]
+#[ignore = "requires FUSE"]
+fn the_request_names_the_owner() {
+    if !is_root() {
+        return;
+    }
+    let (dir, image, root) = place();
+    chmod(dir.path(), 0o755).unwrap();
+    format(&image, 3_000, PLAIN);
+    let mounted = Mounted::start(&image, &root, &[]);
+    let open = root.join("open");
+    fs::create_dir(&open).unwrap();
+    chmod(&open, 0o777).unwrap();
+    let before = shown(&open);
+    let other = |uid: u32, gid: u32, run: &(dyn Fn() + Sync)| {
+        thread::scope(|scope| {
+            let thread = scope.spawn(|| {
+                setfsgid(Gid::from_raw(gid));
+                setfsuid(Uid::from_raw(uid));
+                run();
+            });
+            thread.join().unwrap();
+        });
+    };
+    other(1_234, 4_242, &|| {
+        assert_eq!(errno(open.join("no").symlink_metadata()), Errno::EACCES);
+        assert_eq!(errno(File::create(open.join("no"))), Errno::EACCES);
+    });
+    assert_eq!(shown(&open), before);
+    let names = ["file", "directory", "fifo", "link"];
+    other(0, 4_242, &|| {
+        File::create(open.join("file")).unwrap();
+        fs::create_dir(open.join("directory")).unwrap();
+        mkfifo(&open.join("fifo"), Mode::S_IRUSR).unwrap();
+        symlink("x", open.join("link")).unwrap();
+    });
+    File::create(open.join("mine")).unwrap();
+    let check = || {
+        for name in names {
+            let r = shown(&open.join(name)).1;
+            assert_eq!((r.uid, r.gid), (0, 4_242), "{name}");
+        }
+        assert_eq!(shown(&open.join("mine")).1.gid, me().1);
+    };
+    check();
+    mounted.kill();
+    let mounted = Mounted::start(&image, &root, &[]);
+    check();
+    let now = all_shown(&root);
+    mounted.finish();
+    clean(&image);
+    same(&now, &records(&image)[0]);
 }
 
 /// The kernel works out which set-ID bits go, and each time the whole answer arrives.

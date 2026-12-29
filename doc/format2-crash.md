@@ -331,7 +331,17 @@ selection. No defect of the core was found.
 The model has its own mode, owner, times and device number for each inode, and the judge compares all of them, the root's too.
 A state with a new size and old attributes is neither the one before nor the one after, so it fails.
 
-@@CRASH@@
+Results of 2026-12-29, short and long selection together, all right:
+
+| Run | Transactions | Crashes | Of them in a recovery | Most in a row |
+| --- | ---: | ---: | ---: | ---: |
+| Four new cases, three modes: every subset at 1,013 of 1,114 barriers, else samples | 174 | 36,768 | - | - |
+| `long::attributes_plain`, short and long | 34,535 | 3,990 | 2,634 | 16 |
+| `long::attributes_digests`, short and long | 34,499 | 3,990 | 2,585 | 18 |
+| `long::attributes_data_check`, short and long | 35,490 | 3,990 | 2,596 | 18 |
+
+The histories also read 41,294 images with one damaged journal block: 38,426 gave the right state, 2,457 were refused, and 411 lost the newest
+transaction, which is the [accepted window](q6-q7-outcome.md#policy). The whole matrix, old cases included, passed again.
 
 ## What runs where
 

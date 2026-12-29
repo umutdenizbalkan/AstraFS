@@ -46,7 +46,7 @@ directory has size 0 (4,096 there), and `chown(-1, -1)` leaves `ctime` ([below](
 
 | Question | Who |
 | --- | --- |
-| Who may reach the mount at all | The kernel: only the user who mounted. Others, also the superuser unless they mounted it, get `EACCES`. There is no `allow_other` |
+| Who may reach the mount at all | The kernel, by the real, effective and saved IDs of a process, and then fuser, by the user in each request: only the user who mounted. Others, also the superuser unless they mounted it, get `EACCES`. There is no `allow_other` |
 | Whether an operation is allowed: traversal, mode bits, sticky directories, ownership | The kernel, from the attributes of the server (`default_permissions`). The server checks **no** permission |
 | Owner of a new inode | The kernel sends the IDs of the caller with each request. The server never uses its own |
 | Mode of a new inode | The kernel applies the umask, once. The server gets the result and does not ask for `FUSE_DONT_MASK`. It ignores the umask that comes along |
@@ -178,7 +178,8 @@ Each mounted test holds for the superuser and for an ordinary user, and ran as b
 | Umask 0022, 0027, 0077, modes 0000 and with execute bits, stored and shown | M `modes_of_new_inodes` |
 | Set-group-ID directories | M `a_directory_with_a_group_of_its_own`, U `a_directory_hands_its_group_on` |
 | Traversal, read-only files, open descriptors against new opens, another hard link, refused owners, exact errors, unchanged state | M `permissions_decide` |
-| The owner-only mount against the inode's permissions, files of others, sticky directories | M `nobody_else_reaches_the_mount`, superuser only |
+| A refusal by the owner-only mount although the mode allows it, and a file handed to another owner | M `nobody_else_reaches_the_mount`, superuser only |
+| The owner comes from the request and not from the server | M `the_request_names_the_owner`: another group, superuser only. Another user cannot get to the server, so U `a_directory_hands_its_group_on` |
 | Set-ID bits after write, truncate and `chown` | M `set_id_bits_go_with_changes` |
 | Stored against shown: every field, with a decoder that has no code of the core, after a checkpoint, a kill and a remount | [`raw.rs`](../platform/linux/tests/format2_mount/raw.rs), used by most of M |
 | Nanoseconds, `NOW`, `OMIT`, epoch, before 1970, after 2038, backwards, both ends | M `times_as_they_were_given`, N `every_time_of_the_record`, U `times_keep_every_nanosecond` |
@@ -203,7 +204,10 @@ Each mounted test holds for the superuser and for an ordinary user, and ran as b
 
 ### Crashes
 
-@@CRASH@@
+The [crash matrix](format2-crash.md#attributes) has four new cases for each mode, with all subsets of the unflushed writes at 1,013 of 1,114 barriers and samples at
+the others (seeds `0x2c600013` to `0x2c600016`). Random histories with attributes made 104,524 transactions and 11,970 crashes in three modes. The state
+after each recovery is compared with a model that shares no code with the core. It was always the one before or the one after, with everything that had been acknowledged.
+The fuzz targets ran as in CI, 4,096 inputs each, and `format2_crash` with 2,048 inputs for each of the seeds 13, 116, 117 and 118.
 
 ### Do the tests notice?
 
@@ -211,7 +215,25 @@ On an unchanged copy of the base all mounted tests of this milestone but one fai
 of the damaged group came later). Many of them end at the first call that the base refuses, so this alone says little about the rest of
 each test. Broken copies of the new code say more. The control, an unbroken copy, passes all.
 
-@@MUTANTS@@
+| Broken on purpose | Noticed by |
+| --- | --- |
+| A new group is dropped | 3 mounted tests, all crash runs, 4 simulator tests |
+| A new access time is dropped | 8 mounted tests, all crash runs, 5 simulator tests |
+| The change time is not set | 5 mounted tests, all crash runs, 9 simulator tests |
+| New files belong to the group ID as a user, or to the user of the server | **Only the unit test.** On a mount both users are the same |
+| New files belong to the group of the server | @@GROUP@@ |
+| No group from a set-group-ID directory | The unit test, 1 mounted test |
+| Nanoseconds cut to microseconds, on the way in or out | The unit test, 8 and 13 mounted tests |
+| The size is committed and the attributes are lost | 2 mounted tests |
+| The size changes before the attributes are refused | 1 simulator test |
+| Attributes are left out of a truncate in the core | 2 mounted tests, most crash runs, 2 simulator tests |
+| FIFOs are stored as sockets | 4 mounted tests, most crash runs, 2 simulator tests |
+| Major and minor number swapped in the record | 1 unit, 1 mounted, 1 simulator test, the crash runs with devices |
+| Minor number cut to 8 bits | 1 unit, 1 mounted test |
+| A constant generation for the kernel | @@GENERATION@@ |
+
+Two of them led to a change of the tests: the owner of the server went unnoticed on a mount, so `the_request_names_the_owner` came for the group. For the user, `fuser` refuses
+every other one before the server sees it.
 
 ## fstests
 
@@ -240,7 +262,8 @@ before: 1 image for attributes, 54 for a create of any kind, 56 and a data block
 
 ## Limits
 
-- **One user.** Only the mounting user reaches a mount. Decisions between users were tested where the superuser mounts files of others, and in the core.
+- **One user.** Only the mounting user reaches a mount. So no permission decision between two users could be tested on a mount, sticky directories among them. The attributes that the kernel
+  decides from are tested, and that new files get the owner of the request, by a unit test for the user and on a mount for the group.
   A mount for several users would need its own review.
 - The kernel decides from attributes that it may have cached, as with every `default_permissions` mount. Nothing but this mount changes them.
 - The checks ran on Linux 6.18. Which requests a system call becomes depends on the kernel. Birth time needs `FUSE_STATX`, Linux 6.6 or later.
