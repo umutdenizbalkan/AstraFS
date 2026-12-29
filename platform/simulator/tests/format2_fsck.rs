@@ -46,6 +46,8 @@ mod bounds;
 mod cases;
 #[path = "format2_fsck/damage.rs"]
 mod damage;
+#[path = "format2_fsck/events.rs"]
+mod events;
 #[path = "format2_fsck/gallery.rs"]
 mod gallery;
 #[path = "format2_fsck/golden.rs"]

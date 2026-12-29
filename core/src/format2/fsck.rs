@@ -364,10 +364,13 @@ pub struct Finding {
     pub detail: Detail,
 }
 
-/// Receives the results as the check goes on.
+/// Receives the results as the check goes on. If a read fails, what came before stays
+/// true, and [`check`] returns the error.
 pub trait Sink {
     fn finding(&mut self, finding: &Finding);
-    /// After the last finding of the group.
+    /// After the last finding of a group. What it could not judge is among them as
+    /// [`Code::Unchecked`]. A group in which a read failed gets no such call, only the
+    /// findings before that read.
     fn group(&mut self, report: &GroupReport);
 }
 
@@ -627,25 +630,26 @@ pub fn check<D: ReadBlocks, P: Pages + ?Sized>(
         tally.group = Some(id);
         tally.counts = Counts::ZERO;
         let mut report = GroupReport::new(context.group);
-        let done = group::check(
+        // A read that failed ends the check, and nobody hears of a finished group.
+        group::check(
             device,
             &context,
             memory,
             options.data,
             &mut tally,
             &mut report,
-        );
+        )
+        .map_err(|(block, error)| ReadError {
+            group: id,
+            block,
+            error,
+        })?;
         report.counts = tally.counts;
         pending += u32::from(report.replay());
         written += report.written;
         digests += report.digests;
         complete &= report.compared_all();
         tally.sink.group(&report);
-        done.map_err(|(block, error)| ReadError {
-            group: id,
-            block,
-            error,
-        })?;
     }
     let contents = match (options.data, decoded.header.features.integrity()) {
         (false, _) => Contents::NotRead,

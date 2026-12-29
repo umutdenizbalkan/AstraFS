@@ -61,6 +61,10 @@ The exit codes are [those of the legacy checker](fsck.md#results).
 | `corrupt` | 4 | 4 | Any other rule is broken, also if memory ran out |
 | `io_error` | 32 | 8 | A read failed. The partial report is not shown |
 
+A program that uses the core directly gets the findings and the report of each group as the check goes on. The group in which a
+read fails [gets no report](../platform/simulator/tests/format2_fsck/events.rs), and the call returns the group, the block and the
+error. The reports of the groups before it stay valid.
+
 **The worst finding decides,** in the order of the table up to `corrupt`: a broken rule outranks a
 shortage of memory, and a shortage outranks an unknown feature, a pending replay and
 damage to redundant blocks. The volume and each of its groups follow the same order, so

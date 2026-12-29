@@ -41,6 +41,7 @@ use std::{
 };
 
 const ASTRAFS: &str = env!("CARGO_BIN_EXE_astrafs");
+const FSCK: &str = env!("CARGO_BIN_EXE_astrafs-fsck");
 const OPT_IN: &str = "--experimental-format2";
 
 /// The options of `format` for each mode.

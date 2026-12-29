@@ -6,12 +6,13 @@
 //! page cache and around it.
 
 use crate::{
-    ASTRAFS, MODES, Mounted, PLAIN, Rng, clean, format,
+    ASTRAFS, FSCK, MODES, Mounted, PLAIN, Rng, clean, format,
     recorder::{Fault, Op, Recorder},
     report,
     reports::lines,
     sessions::{free, until},
 };
+use astrafs_core::format2::layout::TailSlot;
 use nix::{errno::Errno, libc::O_DIRECT};
 use std::{
     collections::BTreeMap,
@@ -492,6 +493,85 @@ fn each_kind_of_failure_has_its_own_line() {
         );
         assert!(!said.iter().any(|l| l.contains("their digest")), "{said:?}");
     }
+}
+
+/// A read that fails in either of two groups ends both commands with an I/O error, exit 32 and
+/// 8, the exact place, and nothing on standard output: not even the group before it. The next
+/// try is good.
+#[test]
+#[ignore = "requires FUSE"]
+fn a_failed_read_gives_no_report() {
+    let dir = tempdir().unwrap();
+    let (image, a, b) = (
+        dir.path().join("image"),
+        dir.path().join("a"),
+        dir.path().join("b"),
+    );
+    format(&image, 1_402, &["--experimental-digests", "--groups", "2"]);
+    let mut rng = Rng::new(8);
+    let contents = [rng.bytes(3 * B), rng.bytes(3 * B)];
+    fs::create_dir(&a).unwrap();
+    fs::create_dir(&b).unwrap();
+    let mounted = Mounted::groups(&image, &[(1, &a), (2, &b)], &QUIET);
+    fs::write(a.join("file"), &contents[0]).unwrap();
+    fs::write(b.join("file"), &contents[1]).unwrap();
+    mounted.finish();
+    let groups = clean(&image).groups;
+    let bytes = fs::read(&image).unwrap();
+    let recorder = Recorder::start(&image);
+    let ask = |program: &str, first: &str, last: &[&str]| {
+        let mut command = Command::new(program);
+        command.arg(first).arg(recorder.image()).args(last);
+        let out = command.output().unwrap();
+        let text = |b| String::from_utf8(b).unwrap();
+        (
+            out.status.code().unwrap(),
+            text(out.stdout),
+            text(out.stderr),
+        )
+    };
+    let native = || ask(ASTRAFS, "check", &["--data"]);
+    let good = native();
+    assert_eq!((good.0, &*good.2), (0, ""));
+    assert!(
+        good.1
+            .contains("data=compared written_blocks=6 compared_blocks=6 mismatched")
+    );
+    for (group, contents) in groups.iter().zip(&contents) {
+        let layout = group.group;
+        let data = bytes.chunks(B).position(|b| *b == contents[B..2 * B]);
+        for block in [
+            layout.tail_address(TailSlot::ALL[0]),
+            (layout.start()..)
+                .find(|b| layout.ring_index(*b) == Some(7))
+                .unwrap(),
+            layout.start(),
+            data.unwrap() as u64,
+        ] {
+            recorder.arm(Fault::Read {
+                block: block as usize,
+            });
+            let (code, out, err) = native();
+            assert_eq!((code, &*out), (32, ""), "{err}");
+            let line = format!(
+                "status=io_error format=2 group={} block={block} ",
+                layout.id()
+            );
+            assert!(err.starts_with(&line), "{line} {err}");
+            // The helper reads no contents.
+            if Some(block as usize) != data {
+                let (code, out, err) = ask(FSCK, "-n", &[]);
+                assert_eq!((code, &*out), (8, ""), "{err}");
+                assert!(err.starts_with(&line), "{line} {err}");
+            }
+            // No block has this number.
+            recorder.arm(Fault::Read { block: usize::MAX });
+            assert_eq!(native(), good);
+        }
+    }
+    assert_eq!(recorder.writes_and_flushes(0), (0, 0));
+    recorder.stop();
+    assert!(fs::read(&image).unwrap() == bytes);
 }
 
 /// Requests below the server for 200 random overwrites, for each phase apart. The commits
