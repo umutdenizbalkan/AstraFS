@@ -59,6 +59,7 @@ use super::{
     alloc::{
         Allocation, Allocator, Content, Mark, Need, Operation, Plan, PlanError, Purpose, Request,
     },
+    attributes::AttributeUpdate,
     envelope::Context,
     error::{Error, Field, Problem},
     inode::{FORK, FileType, InodeRecord, MAX_SIZE, Timestamp, fork},
@@ -446,6 +447,8 @@ where
     /// Where the last run ended.
     goal: u64,
     changed: bool,
+    /// Attributes that change with the contents, in the same record.
+    update: AttributeUpdate,
 }
 
 fn records<E>(limit: usize, needed: usize) -> FileError<E> {
@@ -1841,11 +1844,16 @@ where
         }
         self.e.plan.settle();
         let size = if done { size } else { self.record.size };
-        if self.changed || size != self.record.size || self.after != self.orphan {
+        let contents = self.changed || size != self.record.size || self.after != self.orphan;
+        if contents || (done && !self.update.is_empty()) {
             file.change();
             let mut record = self.record;
             record.size = size;
-            record.stamp(now, true);
+            record.stamp(now, contents);
+            if done {
+                // The explicit times come last.
+                self.update.apply(&mut record);
+            }
             let stored = self.store(record);
             self.e.finish(&self.mark, stored)?;
         } else {
@@ -2392,6 +2400,7 @@ where
             needs: (0, 0, 0),
             goal: 0,
             changed: false,
+            update: AttributeUpdate::default(),
         })
     }
 
@@ -2565,7 +2574,24 @@ where
         size: u64,
         now: Timestamp,
     ) -> Outcome<Truncated, D> {
+        self.truncate_with(plan, file, size, &AttributeUpdate::default(), now)
+    }
+
+    /// The same, and `update` with it. One record has the new size and the new attributes
+    /// in the first transaction, also if more have to follow. A refusal changes neither.
+    pub fn truncate_with<Q: Pages + ?Sized>(
+        &mut self,
+        plan: &mut Plan<'_, Q>,
+        file: &mut OpenFile,
+        size: u64,
+        update: &AttributeUpdate,
+        now: Timestamp,
+    ) -> Outcome<Truncated, D> {
+        if !update.is_valid() {
+            return Err(NameError::Attributes.into());
+        }
         let mut job = self.start(plan, file, now)?;
+        job.update = *update;
         if size > MAX_SIZE {
             return Err(FileError::TooLarge);
         }

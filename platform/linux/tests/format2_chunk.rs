@@ -142,6 +142,8 @@ fn volume(path: &Path, image: &astrafs_simulator::Image, ctx: &Context, mode: Mo
         hash_key: ctx.hash_key,
         label: [0; 64],
         integrity: mode.integrity,
+        uid: 0,
+        gid: 0,
         time: Default::default(),
     };
     let mut file = Image::create(path, config.blocks).unwrap();

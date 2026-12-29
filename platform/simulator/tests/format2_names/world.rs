@@ -293,6 +293,32 @@ where
         }
     }
 
+    /// One change of the caller's own, with one image.
+    #[allow(dead_code)]
+    pub fn edit(
+        &mut self,
+        f: impl FnOnce(&mut Namespace<'_, '_, '_, '_, D, Heap>, &mut Plan<'_, Heap>),
+    ) {
+        let storage = self.sheets.storage();
+        let begun = self
+            .ledger
+            .begin(self.device, self.writer, storage, &Need::images(1));
+        let mut plan = begun.unwrap();
+        let mut ns = Namespace {
+            device: &mut *self.device,
+            writer: &*self.writer,
+            ledger: &mut *self.ledger,
+            work: &mut self.work,
+            is_open: &|_| false,
+            counts: Default::default(),
+        };
+        f(&mut ns, &mut plan);
+        self.ledger
+            .commit(self.device, self.writer, &mut plan, &[], self.order)
+            .unwrap();
+        self.ledger.abort(plan);
+    }
+
     pub fn run(&mut self, op: &Op) -> Result<Done, NameError<D::Error>> {
         self.clock += 1;
         let clock = self.clock;
@@ -759,6 +785,12 @@ impl State {
                 state.files.insert(*number, file);
             }
             if !record.is_dir() {
+                if !state.files.contains_key(number) && record.target.is_empty() {
+                    // A FIFO, a socket or a device: no fork, no size, no blocks.
+                    assert!([0o1, 0o2, 0o6, 0o14].contains(&(record.mode >> 12)));
+                    assert_eq!((record.size, record.blocks), (0, 0));
+                    assert!(forks[number][18] == 0 && forks[number][136..].iter().all(|b| *b == 0));
+                }
                 continue;
             }
             let mut names = BTreeMap::new();

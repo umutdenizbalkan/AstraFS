@@ -41,6 +41,8 @@ mod world;
 
 #[path = "format2_orphans/accept.rs"]
 mod accept;
+#[path = "format2_orphans/attributes.rs"]
+mod attributes;
 #[path = "format2_orphans/costs.rs"]
 mod costs;
 #[path = "format2_orphans/counts.rs"]

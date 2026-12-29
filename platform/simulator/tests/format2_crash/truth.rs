@@ -11,7 +11,13 @@ use crate::{
     model::{BLOCK, FileOp, Model},
     world::{Done, Op, State, at, attributes},
 };
-use astrafs_core::format2::{dir::entry_key, reclaim::Reclaimed};
+use astrafs_core::format2::{
+    attributes::AttributeUpdate,
+    dir::entry_key,
+    inode::Timestamp,
+    namespace::{Attributes, NewInode},
+    reclaim::Reclaimed,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// An inode without a name.
@@ -22,6 +28,20 @@ pub struct Ghost {
     pub dying: bool,
 }
 
+/// What was asked for with attributes, since the inode was made.
+#[derive(Clone, Debug, Default)]
+pub struct Asked {
+    /// The type bits of a FIFO, a socket or a device.
+    pub kind: Option<u16>,
+    pub permissions: Option<u16>,
+    pub uid: Option<u32>,
+    pub gid: Option<u32>,
+    pub atime: Option<(i64, u32)>,
+    /// Holds until something else changes the time. Sessions ask only for seconds that
+    /// their clock never has.
+    pub mtime: Option<(i64, u32)>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Truth {
     pub names: kin::Model,
@@ -29,6 +49,7 @@ pub struct Truth {
     /// Targets of symlinks. A long one is also a file.
     pub links: BTreeMap<u64, Vec<u8>>,
     pub ghosts: BTreeMap<u64, Ghost>,
+    pub asked: BTreeMap<u64, Asked>,
     pub open: BTreeMap<u64, usize>,
     /// The last time stamp.
     pub clock: i64,
@@ -41,6 +62,7 @@ impl Truth {
             files: BTreeMap::new(),
             links: BTreeMap::new(),
             ghosts: BTreeMap::new(),
+            asked: BTreeMap::new(),
             open: BTreeMap::new(),
             clock: 100,
         }
@@ -118,23 +140,74 @@ impl Truth {
         done
     }
 
+    /// A name for something without contents. `word` is what the record has to hold.
+    pub fn special(
+        &mut self,
+        dir: u64,
+        name: &[u8],
+        new: NewInode,
+        word: u64,
+        now: i64,
+        plan: u64,
+    ) -> Done {
+        let op = Op::Create(dir, name.to_vec());
+        let done = self.names.apply(&op, now, plan).unwrap();
+        let Done::New(number) = done else {
+            panic!("{done:?}")
+        };
+        let kind = match new {
+            NewInode::Fifo => 0o010_000,
+            NewInode::CharDevice(_) => 0o020_000,
+            NewInode::BlockDevice(_) => 0o060_000,
+            NewInode::Socket => 0o140_000,
+            NewInode::File | NewInode::Directory => unreachable!(),
+        };
+        self.asked.entry(number).or_default().kind = Some(kind);
+        self.inode(number).parent = word;
+        done
+    }
+
+    /// Attributes that were asked for. `alone` if nothing else has changed the inode in
+    /// the same request.
+    pub fn set(&mut self, number: u64, update: &AttributeUpdate, now: i64, alone: bool) {
+        if update.is_empty() {
+            return;
+        }
+        let time = |t: Timestamp| (t.seconds, t.nanoseconds);
+        let asked = self.asked.entry(number).or_default();
+        asked.permissions = update.permissions.or(asked.permissions);
+        asked.uid = update.uid.or(asked.uid);
+        asked.gid = update.gid.or(asked.gid);
+        asked.atime = update.atime.map(time).or(asked.atime);
+        asked.mtime = update.mtime.map(time).or(asked.mtime);
+        let inode = self.inode(number);
+        inode.times[1] = now;
+        if let Some(mtime) = update.mtime {
+            inode.times[0] = mtime.seconds;
+        }
+        inode.change += u64::from(alone);
+    }
+
     fn gone(&mut self, number: u64) {
+        self.asked.remove(&number);
         self.ghosts.remove(&number);
         self.files.remove(&number);
         self.links.remove(&number);
     }
 
-    /// A chunk of a file operation.
-    pub fn file(&mut self, number: u64, op: &FileOp, done: u64, now: i64, sequence: u64) {
+    /// A chunk of a file operation. Returns whether it has changed the inode.
+    pub fn file(&mut self, number: u64, op: &FileOp, done: u64, now: i64, sequence: u64) -> bool {
         let model = self.files.get_mut(&number).unwrap();
         let before = model.changes;
         model.apply(op, done, sequence);
-        if model.changes != before {
+        let changed = model.changes != before;
+        if changed {
             let inode = self.inode(number);
             inode.change += 1;
             inode.times[0] = now;
             inode.times[1] = now;
         }
+        changed
     }
 
     /// A step of the worker.
@@ -214,17 +287,43 @@ impl Truth {
                 want.parent = got.parent;
             }
             assert_eq!(got, want, "inode {number}");
-            if number != 1 {
-                let a = attributes(want.times[2]);
-                let kind = match (want.dir, self.links.contains_key(&number)) {
-                    (true, _) => 0o040_000,
-                    (_, true) => 0o120_000,
-                    _ => 0o100_000,
-                };
-                assert_eq!((r.uid, r.gid), (a.uid, a.gid));
-                assert_eq!(r.mode, kind | a.permissions);
-                assert_eq!(r.times[0], (want.times[2], at(0).nanoseconds));
-            }
+            let asked = self.asked.get(&number).cloned().unwrap_or_default();
+            let a = match number {
+                1 => Attributes {
+                    permissions: 0o755,
+                    uid: 0,
+                    gid: 0,
+                },
+                _ => attributes(want.times[2]),
+            };
+            let kind = match (want.dir, self.links.contains_key(&number)) {
+                (true, _) => 0o040_000,
+                (_, true) => 0o120_000,
+                _ => asked.kind.unwrap_or(0o100_000),
+            };
+            let owner = (asked.uid.unwrap_or(a.uid), asked.gid.unwrap_or(a.gid));
+            assert_eq!((r.uid, r.gid), owner, "owner of {number}");
+            let permissions = asked.permissions.unwrap_or(a.permissions);
+            assert_eq!(r.mode, kind | permissions, "mode of {number}");
+            // A root has the times of the format, until something changes them.
+            let stamp = |seconds| {
+                let made = number == 1 && seconds == 0;
+                (
+                    seconds,
+                    if made {
+                        r.times[3].1
+                    } else {
+                        at(0).nanoseconds
+                    },
+                )
+            };
+            let accessed = asked.atime.unwrap_or(stamp(want.times[2]));
+            assert_eq!(r.times[0], accessed, "access time of {number}");
+            let modified = asked.mtime.filter(|t| t.0 == want.times[0]);
+            let modified = modified.unwrap_or(stamp(want.times[0]));
+            assert_eq!(r.times[1], modified, "modification time of {number}");
+            assert_eq!(r.times[2], stamp(want.times[1]), "change time of {number}");
+            assert_eq!(r.times[3], stamp(want.times[2]), "birth time of {number}");
             if ghost.as_ref().is_some_and(|g| g.dying) {
                 continue;
             }

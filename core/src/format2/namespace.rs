@@ -24,7 +24,7 @@ use super::{
     dir::MAX_NAME,
     envelope::{MAX_INODE, Owner},
     error::{Error, Field, Problem, Structure},
-    inode::{FileType, InodeLeaf, InodeRecord, RECORD, Timestamp, fork, mode},
+    inode::{Device, FileType, InodeLeaf, InodeRecord, RECORD, Timestamp, fork, mode},
     journal::{
         storage::{Pages, Resource, ResourceError},
         writer::GroupWriter,
@@ -49,9 +49,35 @@ pub enum NewInode {
     /// An empty regular file.
     File,
     Directory,
+    /// These four have a name, a type and attributes, and no contents ever.
+    Fifo,
+    Socket,
+    CharDevice(Device),
+    BlockDevice(Device),
 }
 
-/// Stored for later stages. This one checks no permission.
+impl NewInode {
+    const fn file_type(self) -> FileType {
+        match self {
+            Self::File => FileType::Regular,
+            Self::Directory => FileType::Directory,
+            Self::Fifo => FileType::Fifo,
+            Self::Socket => FileType::Socket,
+            Self::CharDevice(_) => FileType::CharDevice,
+            Self::BlockDevice(_) => FileType::BlockDevice,
+        }
+    }
+
+    const fn device(self) -> Option<Device> {
+        match self {
+            Self::CharDevice(device) | Self::BlockDevice(device) => Some(device),
+            _ => None,
+        }
+    }
+}
+
+/// Who owns a new inode, and its permissions. The caller has settled both: nothing here
+/// knows a process, a umask or the attributes of the parent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Attributes {
     /// The low 12 mode bits.
@@ -98,6 +124,7 @@ impl<E> From<PrepareError<E>> for NameError<E> {
 /// A new inode with a name.
 pub(crate) struct New<'n> {
     pub(crate) kind: FileType,
+    pub(crate) device: Option<Device>,
     pub(crate) operation: Operation,
     pub(crate) attributes: &'n Attributes,
     pub(crate) now: Timestamp,
@@ -216,7 +243,7 @@ impl Fate {
 }
 
 impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editing<'_, '_, '_, '_, '_, D, P, Q> {
-    fn here(&self, id: InodeId) -> Outcome<u64, D> {
+    pub(crate) fn here(&self, id: InodeId) -> Outcome<u64, D> {
         if id.group != self.writer.context().group.id() {
             return Err(NameError::CrossGroup);
         }
@@ -362,15 +389,10 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editing<'_, '_, '_, '_
         let wanted = [(of_inode.fresh, near), (of_name.fresh, goal)];
         let (mark, mut pools) = e.reserve(new.operation, Purpose::Ordinary, 0, wanted, 0)?;
 
-        let format = match new.kind {
-            FileType::Directory => mode::S_IFDIR,
-            FileType::Symlink => mode::S_IFLNK,
-            _ => mode::S_IFREG,
-        };
         let mut record = InodeRecord {
             number,
             generation: e.plan.sequence(),
-            mode: format | attributes.permissions,
+            mode: new.kind.mode() | attributes.permissions,
             links: 1 + u32::from(is_dir),
             uid: attributes.uid,
             gid: attributes.gid,
@@ -379,7 +401,11 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editing<'_, '_, '_, '_
             ctime: now,
             birth: now,
             change: 1,
-            type_word: if is_dir { parent } else { 0 },
+            type_word: if is_dir {
+                parent
+            } else {
+                new.device.map_or(0, Device::type_word)
+            },
             ..InodeRecord::default()
         };
         if let Err(error) = fill(e, &mut record, near) {
@@ -405,7 +431,7 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editing<'_, '_, '_, '_
     /// Promise an operation and allocate the blocks of its two insertions, and
     /// `orphans` blocks for an orphan record. Those come out of the share for
     /// deletions. Undoes all on refusal.
-    fn reserve(
+    pub(crate) fn reserve(
         &mut self,
         operation: Operation,
         purpose: Purpose,
@@ -636,7 +662,7 @@ fn checked_name<E>(name: &[u8]) -> Result<(), NameError<E>> {
 }
 
 impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, P> {
-    fn edit<'e, 'p, Q: Pages + ?Sized>(
+    pub(crate) fn edit<'e, 'p, Q: Pages + ?Sized>(
         &'e mut self,
         plan: &'e mut Plan<'p, Q>,
     ) -> Outcome<Editing<'e, 'a, 's, 'l, 'p, D, P, Q>, D> {
@@ -652,7 +678,7 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
         })
     }
 
-    /// Create an empty file or directory and return its number. The inode
+    /// Create an inode without contents and return its number. The inode
     /// generation is the sequence of the transaction.
     pub fn create<Q: Pages + ?Sized>(
         &mut self,
@@ -663,12 +689,9 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
         attributes: &Attributes,
         now: Timestamp,
     ) -> Outcome<InodeId, D> {
-        let kind = match new {
-            NewInode::File => FileType::Regular,
-            NewInode::Directory => FileType::Directory,
-        };
         let new = New {
-            kind,
+            kind: new.file_type(),
+            device: new.device(),
             operation: Operation::Create,
             attributes,
             now,

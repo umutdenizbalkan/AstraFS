@@ -432,6 +432,8 @@ fn the_other_group_goes_on() {
         hash_key: [9; 16],
         label: [0; 64],
         integrity: Integrity::Experimental { data_check: true },
+        uid: 0,
+        gid: 0,
         time: Default::default(),
     };
     let mut sim = Simulator::new(blocks).unwrap();

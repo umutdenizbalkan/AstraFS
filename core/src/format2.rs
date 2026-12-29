@@ -37,6 +37,7 @@
 
 pub mod alloc;
 pub mod anchor;
+pub mod attributes;
 mod bytes;
 pub mod dir;
 pub mod envelope;

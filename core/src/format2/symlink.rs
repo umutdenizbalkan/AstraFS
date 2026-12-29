@@ -71,6 +71,7 @@ where
         let long = target.len() > INLINE_TARGET;
         let new = New {
             kind: FileType::Symlink,
+            device: None,
             operation: if long {
                 Operation::LongSymlink
             } else {

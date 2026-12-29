@@ -23,6 +23,8 @@ fn config(blocks: u64) -> MkfsConfig {
         hash_key: [0x24; 16],
         label: [0; 64],
         integrity: Integrity::default(),
+        uid: 0,
+        gid: 0,
         time: Default::default(),
     }
 }
