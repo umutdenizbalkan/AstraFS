@@ -6,13 +6,13 @@
 //! page cache and around it.
 
 use crate::{
-    ASTRAFS, FSCK, MODES, Mounted, PLAIN, Rng, clean, format,
+    ASTRAFS, Checked, FSCK, MODES, Mounted, PLAIN, Rng, clean, format,
     recorder::{Fault, Op, Recorder},
     report,
     reports::lines,
     sessions::{free, until},
 };
-use astrafs_core::format2::layout::TailSlot;
+use astrafs_core::format2::{Context, anchor::Anchor, envelope::Generation, layout::TailSlot};
 use nix::{errno::Errno, libc::O_DIRECT};
 use std::{
     collections::BTreeMap,
@@ -32,7 +32,56 @@ const FAR: u64 = 1 << 20;
 /// The number of a file, its block there and the block of the image.
 type Place = (usize, u64, u64);
 
-const NAMES: [&str; 4] = ["inline", "tree", "sparse", "healthy"];
+const NAMES: [&str; 5] = ["inline", "tree", "sparse", "healthy", "far"];
+/// The last byte of each file is byte 100 of its last block.
+const TAIL: usize = 100;
+
+/// The mapping of a file in its stored inode record.
+#[derive(Debug, PartialEq, Eq)]
+enum Fork {
+    /// First file block and number of blocks of each item in the record itself.
+    Inline(Vec<(u64, u32)>),
+    Tree,
+}
+
+/// The forks in the inode leaf of an image at rest, by their offsets in `doc/format1.md`.
+fn forks(image: &[u8], checked: &Checked, digests: bool) -> BTreeMap<u64, Fork> {
+    let block = |at: u64| &image[at as usize * B..][..B];
+    let word = |b: &[u8], at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+    let half = |b: &[u8], at: usize| usize::from(u16::from_le_bytes([b[at], b[at + 1]]));
+    let ctx = Context::new(checked.choice.decoded(), 1).unwrap();
+    let group = &checked.groups[0];
+    let newest = Generation::AtMost(group.newest);
+    let anchor = block(ctx.group.start()).try_into().unwrap();
+    let anchor = Anchor::decode(anchor, newest, &ctx).unwrap();
+    // A small volume has one leaf.
+    assert_eq!(anchor.inode_root_level, 0);
+    let leaf = block(anchor.inode_root);
+    assert_eq!(&leaf[..8], b"AFS2INOD");
+    assert_eq!(half(leaf, 38) as u64, group.inodes);
+    let records = leaf[64..].chunks(256).take(half(leaf, 38));
+    let fork = |r: &[u8]| {
+        let items = &r[136..136 + half(r, 122)];
+        match r[18] {
+            1 => {
+                let (mut at, mut all) = (0, Vec::new());
+                while at < items.len() {
+                    let count = u32::from_le_bytes(items[at + 16..at + 20].try_into().unwrap());
+                    assert_eq!(items[at + 20], 1, "a written item");
+                    all.push((word(items, at), count));
+                    at += 40 + if digests { 8 * count as usize } else { 0 };
+                }
+                assert_eq!(at, items.len());
+                Some(Fork::Inline(all))
+            }
+            2 => Some(Fork::Tree),
+            _ => None,
+        }
+    };
+    records
+        .filter_map(|r| Some((word(r, 0), fork(r)?)))
+        .collect()
+}
 
 struct Volume {
     dir: TempDir,
@@ -74,31 +123,33 @@ impl Volume {
         let mut rng = Rng::new(31);
         let mut files = Vec::new();
         let mounted = Mounted::start(&image, &root, &QUIET);
-        // Every second block of the tree file is written twice, so it has an item each.
-        let writes: [Vec<(u64, u64)>; 4] = [
-            vec![(0, 4)],
-            std::iter::once((0, 24))
-                .chain((0..12).map(|i| (2 * i, 1)))
+        // Bytes of one call have one item. A file with an inline mapping takes one call, its
+        // tail included: a second transaction makes a second item, and with digests two items
+        // for five blocks need 120 bytes of the 112. Every second block of the tree file is
+        // written twice, so it has an item each.
+        let tail = |at| vec![(at, 0, TAIL)];
+        let writes: [Vec<(u64, usize, usize)>; 5] = [
+            vec![(0, 3, TAIL)],
+            std::iter::once((0, 24, 0))
+                .chain((0..12).map(|i| (2 * i, 1, 0)))
+                .chain(tail(24))
                 .collect(),
-            vec![(0, 1), (FAR - 1, 2)],
-            vec![(0, 30)],
+            vec![(0, 1, 0), (FAR - 1, 2, 0), (FAR + 1, 0, TAIL)],
+            vec![(0, 30, 0), (30, 0, TAIL)],
+            vec![(FAR - 1, 2, TAIL)],
         ];
         for (name, writes) in NAMES.iter().zip(writes) {
             let file = File::create_new(root.join(name)).unwrap();
             let mut blocks = BTreeMap::new();
-            for (at, count) in writes {
-                let bytes = rng.bytes(count as usize * B);
+            for (at, count, rest) in writes {
+                let mut bytes = rng.bytes(count * B + rest);
                 file.write_all_at(&bytes, at * B as u64).unwrap();
+                // Zeros behind the end of the file.
+                bytes.resize(bytes.len().next_multiple_of(B), 0);
                 blocks.extend((at..).zip(bytes.chunks(B).map(<[u8]>::to_vec)));
             }
-            // A written tail of 100 bytes.
-            let last = *blocks.keys().last().unwrap() + 1;
-            let bytes = rng.bytes(100);
-            file.write_all_at(&bytes, last * B as u64).unwrap();
-            let mut block = vec![0; B];
-            block[..100].copy_from_slice(&bytes);
-            blocks.insert(last, block);
-            files.push((blocks, last * B as u64 + 100));
+            let last = *blocks.keys().last().unwrap();
+            files.push((blocks, last * B as u64 + TAIL as u64));
         }
         let target = "t".repeat(300);
         symlink(&target, root.join("link")).unwrap();
@@ -106,8 +157,16 @@ impl Volume {
         let inodes = NAMES.map(inode).to_vec();
         let link = inode("link");
         mounted.finish();
-        clean(&image);
+        let checked = clean(&image);
         let bytes = fs::read(&image).unwrap();
+        // The names say what is stored, or a test would damage another form than it claims.
+        let digests = mode != PLAIN;
+        let forks = forks(&bytes, &checked, digests);
+        let form = |i: usize| &forks[&inodes[i]];
+        assert_eq!(*form(0), Fork::Inline(vec![(0, 4)]), "{mode:?}");
+        assert_eq!(*form(1), Fork::Tree, "{mode:?}");
+        assert_eq!(*form(2), Fork::Tree, "{mode:?}");
+        assert_eq!(*form(4), Fork::Inline(vec![(FAR - 1, 3)]), "{mode:?}");
         Self {
             dir,
             image,
@@ -129,14 +188,19 @@ impl Volume {
         (file, at, block as u64)
     }
 
-    /// Read every block alone, and then across the bad ones.
-    fn reads(&self, bad: &[Place], direct: bool, digests: bool) {
+    /// Read every block alone, and then across the bad ones. `image` is what the device has.
+    /// Without digests these bytes come back as they are, up to the end of the file.
+    fn reads(&self, bad: &[Place], image: &[u8], direct: bool, digests: bool) {
         for (i, (blocks, size)) in self.files.iter().enumerate() {
-            let hit = |at: u64| digests && bad.iter().any(|b| (b.0, b.1) == (i, at));
-            let harmed = |at: u64| bad.iter().any(|b| (b.0, b.1) == (i, at));
+            let harmed = |at: u64| bad.iter().find(|b| (b.0, b.1) == (i, at));
             let file = open(&self.root.join(NAMES[i]), direct);
             let expected = |at: u64| {
-                let block = blocks.get(&at).cloned().unwrap_or(vec![0; B]);
+                let zeros = [0; B];
+                let block = match (harmed(at), blocks.get(&at)) {
+                    (Some((_, _, block)), _) => &image[*block as usize * B..][..B],
+                    (None, Some(block)) => block,
+                    (None, None) => &zeros,
+                };
                 block[..B.min((size - at * B as u64) as usize)].to_vec()
             };
             // From the bad block itself, before any other request. Every time.
@@ -146,8 +210,7 @@ impl Volume {
                     if digests {
                         is_eio(found);
                     } else {
-                        // Its tail is behind the end of the file, or it is wrong.
-                        assert_eq!(found.unwrap().len(), expected(*at).len());
+                        assert!(found.unwrap() == expected(*at), "{i} {at}");
                     }
                 }
             }
@@ -157,10 +220,10 @@ impl Volume {
                 .flat_map(|at| [at.saturating_sub(1), *at, at + 1]);
             for at in near.filter(|at| at * (B as u64) < *size) {
                 let found = pread(&file, at * B as u64, B);
-                match (hit(at), harmed(at)) {
-                    (true, _) => is_eio(found),
-                    (false, true) => {}
-                    (false, false) => assert!(found.unwrap() == expected(at), "{i} {at}"),
+                if digests && harmed(at).is_some() {
+                    is_eio(found);
+                } else {
+                    assert!(found.unwrap() == expected(at), "{i} {at}");
                 }
             }
             // One long call. An earlier part may arrive, and nothing after the bad block.
@@ -183,6 +246,9 @@ impl Volume {
                     let found = found.unwrap();
                     let end = (*size - start * B as u64).min(length as u64);
                     assert_eq!(found.len() as u64, end);
+                    for (at, page) in (start..).zip(found.chunks(B)) {
+                        assert!(page == expected(at), "{i} {at}");
+                    }
                 }
             }
         }
@@ -248,7 +314,7 @@ impl Volume {
         self.checked(bad, false, digests);
         for direct in [false, true] {
             let mounted = Mounted::start(&self.image, &self.root, &QUIET);
-            self.reads(bad, direct, digests);
+            self.reads(bad, &bytes, direct, digests);
             assert_eq!(
                 fs::read_link(self.root.join("link")).unwrap().to_str(),
                 Some(&*self.target)
@@ -289,12 +355,15 @@ fn a_wrong_block_is_an_error_at_its_place() {
         for bad in [
             vec![],
             vec![place(0, 0)],
+            vec![place(0, 1)],
             vec![place(0, 2)],
             vec![place(1, 0)],
             vec![place(1, 11)],
             vec![place(1, 23)],
             vec![place(2, FAR - 1)],
             vec![place(2, FAR)],
+            vec![place(4, FAR - 1)],
+            vec![place(4, FAR)],
             vec![
                 place(0, 1),
                 place(1, 5),
@@ -305,9 +374,15 @@ fn a_wrong_block_is_an_error_at_its_place() {
         ] {
             volume.judge(&bad, digests, |b| b[1_234] ^= 8);
         }
-        // Behind the last byte of each file.
-        let tails = [place(0, 4), place(1, 24), place(2, FAR + 1)];
+        // The last block of each file: a byte that it has, and one behind its end.
+        let tails = [
+            place(0, 3),
+            place(1, 24),
+            place(2, FAR + 1),
+            place(4, FAR + 1),
+        ];
         for tail in tails {
+            volume.judge(&[tail], digests, |b| b[TAIL - 1] ^= 1);
             volume.judge(&[tail], digests, |b| b[4_000] ^= 1);
         }
         // A lost write: the block still has what another file had there.
@@ -318,7 +393,7 @@ fn a_wrong_block_is_an_error_at_its_place() {
         // More than the check shows of one kind.
         let many: Vec<_> = (0..24).map(|at| place(1, at)).collect();
         volume.judge(&many, digests, |b| b[0] ^= 1);
-        println!("MOUNTED,{mode:?},images=15");
+        println!("MOUNTED,{mode:?},images=23");
     }
 }
 

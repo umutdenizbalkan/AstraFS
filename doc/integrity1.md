@@ -82,9 +82,10 @@ again. A filesystem below the image counts the writes, so the tests know that th
 
 | Test | What it shows |
 | --- | --- |
-| `a_wrong_block_is_an_error_at_its_place` | 15 images for each mode: first, middle and last block of both forms, both sides of 4 GiB, a byte past the end, several, and old contents. Buffered and with `O_DIRECT`. A `pread` at the bad block is `EIO` and never a short answer, its neighbors and other files are right. Without digests the wrong bytes come back |
+| `a_wrong_block_is_an_error_at_its_place` | 23 images for each mode: first, middle and last block of a mapping in the inode and of one in a tree, both sides of 4 GiB in both forms, the last byte and a byte past the end of each file, several blocks, and old contents. The test first reads the stored form of each file from its inode record. Buffered and with `O_DIRECT`. A `pread` at the bad block is `EIO` and never a short answer, its neighbors and other files are right. Without digests exactly the bytes of the changed image come back, up to the end of the file |
 | `writes_and_links_over_damage` | A partial write needs the old bytes and fails. A whole block replaces them. A damaged long symlink fails in `readlink` |
 | `an_open_file_without_a_name_is_guarded` | An open unlinked file, and the check of what a kill leaves |
+| `a_failed_read_gives_no_report` | A tail, the ring, an anchor and file data of each of two groups cannot be read. The commands exit with 32 and 8, name the block, and print no part of a report. The next check is good |
 | `each_kind_of_failure_has_its_own_line` | Wrong contents, an unreadable device and damaged metadata |
 
 A `read` that needs several requests can return the good bytes before the damage. The next one, exactly at the bad block, is `EIO`.
