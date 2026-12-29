@@ -207,7 +207,7 @@ impl Volume {
         let (code, text) = ask(&[]);
         assert_eq!(code, 0, "{text}");
         let line = format!(
-            "data=not_read written_blocks={written} compared_blocks=0 mismatched_blocks=0\n"
+            "data=not_requested written_blocks={written} compared_blocks=0 mismatched_blocks=0\n"
         );
         assert!(
             text.starts_with("status=clean ") && text.contains(&line),

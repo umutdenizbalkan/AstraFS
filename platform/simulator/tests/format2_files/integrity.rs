@@ -209,7 +209,7 @@ impl Volume {
         let (report, found) = all(image);
         // The structure is sound, and the plain check does not claim more.
         let (plain, _) = check(image);
-        assert_eq!((plain.contents, plain.digests), (Contents::NotRead, 0));
+        assert_eq!((plain.contents, plain.digests), (Contents::NotRequested, 0));
         assert_eq!(plain.written, written.len() as u64);
         assert_eq!(report.written, written.len() as u64);
         if self.mode == PLAIN {

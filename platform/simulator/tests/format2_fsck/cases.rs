@@ -281,7 +281,7 @@ impl Edit {
     }
 
     /// The descriptors of the live transactions, by position.
-    fn live(&self) -> Vec<u64> {
+    pub fn live(&self) -> Vec<u64> {
         let tail = selected(&self.image, &self.ctx);
         let mut at = tail.next;
         let mut all = Vec::new();

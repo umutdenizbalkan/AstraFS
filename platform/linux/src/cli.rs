@@ -55,8 +55,9 @@ const COMMANDS: &[(&str, &str)] = &[
         "check",
         "astrafs check IMAGE [--data]
     Check every group offline, read-only. Never replay or repair.
-    --data also reads every file block and compares its digest, for format 2 only.
-    The line data= says how much of the contents that has verified.",
+    --data also compares each written file block with its digest, for format 2 only.
+    An image without digests has nothing to compare. The line data= says how far this went.
+    Data of pending one-flush commits is verified with and without it: finding=journal_data.",
     ),
     (
         "repair",

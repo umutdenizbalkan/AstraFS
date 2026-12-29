@@ -82,7 +82,8 @@ finding=link_count group=1 inode=3 stored=4 found=3
 
 At most 8 findings of one rule in one group are shown. `omitted_findings` then counts
 the rest, and one `count` line for each rule gives the totals. The status rests on
-all of them. `--data` also reads each written file block and compares its digest.
+all of them. `--data` also compares each written file block with its digest. An image without digests has nothing to compare, and
+then no file block is read.
 It exits with 64 on an image of an older format. `fsck.astrafs` has no such option.
 
 A digest finding also names the block in the file, here block 7 of inode 3:
@@ -91,7 +92,7 @@ A digest finding also names the block in the file, here block 7 of inode 3:
 finding=digest group=1 block=1319 inode=3 logical=7 cause=…
 ```
 
-**What the check says about contents** is one line after that of the volume:
+**What `--data` did** is one line after that of the volume:
 
 ```text
 data=compared written_blocks=17 compared_blocks=17 mismatched_blocks=0
@@ -99,10 +100,19 @@ data=compared written_blocks=17 compared_blocks=17 mismatched_blocks=0
 
 | `data=` | Meaning |
 | --- | --- |
-| `not_read` | The check ran without `--data`. It says nothing about contents |
+| `not_requested` | The check ran without `--data`, so the mapped blocks were not compared |
 | `unverifiable` | The image has no digests, so there is nothing to compare with. `status=clean` covers the structure only |
 | `incomplete` | Something hid a mapping, memory ran out, or a journal was not usable. The counts cover what was reached |
 | `compared` | Every written block of every file and long symlink was read and compared. `mismatched_blocks` counts the wrong ones, also those whose findings are omitted |
+
+**The scan of the journal is separate and always runs.** Recovery has to know whether the data of a pending `DATA_CHECK` commit is
+there, so every check reads and verifies those blocks, with and without `--data`. A block that is wrong although its transaction
+stays is `finding=journal_data`, and it is in none of the three counts. So `data=not_requested` can stand next to `journal_data`:
+the damage is real, and the rest of the contents was not looked at. With `--data` a block that is still mapped is read again, and has
+a `digest` finding too. If the newest transaction is the damaged one and no durable floor covers it, recovery would discard it: that
+is neither finding, and `--data` compares the blocks of the state before it. The tests
+[count the reads](../platform/simulator/tests/format2_fsck/scrub.rs) and
+[compare the lines](../platform/linux/tests/format2_check.rs).
 
 The exit codes are the same as before. A wrong block is `corrupt`, 4. An image without digests can only be `clean` in its
 structure, so scripts that need the contents have to look for `data=compared`. The [scrub](integrity1.md#offline-scrub) has
@@ -237,10 +247,10 @@ a short check reports is in the full report too. The fuzz target asserts the sam
 | --- | --- |
 | Four tails | Twice |
 | Ring | Once, all of it: 508 blocks at J = 512 |
-| External data of accepted `DATA_CHECK` transactions | Once |
+| External data of pending `DATA_CHECK` transactions | Once, always |
 | Anchor, bitmap, summaries, directory, mapping and orphan trees | Once |
 | Inode tree | Twice |
-| File data | Never, or once with `--data` |
+| File data that is mapped | Once with `--data` and digests, otherwise never |
 
 A pinned home is taken from memory and not read. **Bounds on hostile images.** There is
 no recursion. A tree block that passes its checks is entered once in a pass, because

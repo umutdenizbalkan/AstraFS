@@ -109,7 +109,7 @@ fn volume(out: &mut impl Write, checked: &Checked) -> io::Result<()> {
 /// What the check knows about file contents. The status does not say it.
 fn contents(out: &mut impl Write, report: &Report) -> io::Result<()> {
     let state = match report.contents {
-        Contents::NotRead => "not_read",
+        Contents::NotRequested => "not_requested",
         Contents::NoDigests => "unverifiable",
         Contents::Incomplete => "incomplete",
         Contents::Complete => "compared",

@@ -109,7 +109,7 @@ images of the journal in memory, and compares every written block of every file,
 
 | Line | Meaning |
 | --- | --- |
-| `data=not_read` | Without `--data` |
+| `data=not_requested` | Without `--data`. The journal is verified all the same, and has [findings of its own](format2-fsck.md#results) |
 | `data=unverifiable` | No digests: only the structure was checked |
 | `data=incomplete` | Something hid a part. The counts are what was reached |
 | `data=compared written_blocks=N compared_blocks=N mismatched_blocks=M` | All of them. M counts also the findings that are not shown |

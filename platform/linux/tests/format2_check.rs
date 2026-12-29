@@ -168,6 +168,81 @@ fn each_rule_has_its_line_and_exit_code() {
     }
 }
 
+/// What the scan of the journal finds is not what `--data` finds, and the line `data=` is
+/// only about the latter.
+#[test]
+fn journal_damage_is_not_a_scrub() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("image");
+    // The third of four pending transactions writes this block, and it stays mapped.
+    let damaged = |base, cut: bool| {
+        let mut edit = Edit::new(base);
+        let g = edit.ctx.group;
+        let is = |n: &u64| peek(&edit.image, *n).starts_with(b"AstraFS golden block 100\n");
+        let block = (g.data_start()..g.end()).find(is).unwrap();
+        edit.image = poke(&edit.image, block, |b| b[0] ^= 1);
+        if cut {
+            let newest = *edit.live().last().unwrap();
+            edit.image = poke(&edit.image, newest, |b| b.fill(0));
+        }
+        fs::write(&path, bytes(&edit.image)).unwrap();
+        block
+    };
+    let ask = |options: &[&str], status: Status, wanted: [&str; 2], data: &str| {
+        let (code, out, err) = astrafs(&path, "check", options);
+        let (word, native, _) = exit(status);
+        assert_eq!((code, &*err), (native, ""), "{out}");
+        assert!(out.starts_with(&format!("status={word} format=2\n")));
+        let line = out.lines().find(|l| l.starts_with("data=")).unwrap();
+        assert_eq!(line, data);
+        let found: Vec<_> = out
+            .lines()
+            .filter(|l| l.starts_with("finding=") && value(l, "finding") != Some("free_count"))
+            .collect();
+        let wanted: Vec<_> = wanted.into_iter().filter(|w| !w.is_empty()).collect();
+        assert_eq!(found.len(), wanted.len(), "{out}");
+        for (line, start) in found.iter().zip(&wanted) {
+            assert!(line.starts_with(start), "{line} {start}");
+        }
+    };
+    let quiet = "data=not_requested written_blocks=18 compared_blocks=0 mismatched_blocks=0";
+    let whole = "data=compared written_blocks=18 compared_blocks=18 mismatched_blocks=";
+
+    let block = damaged("pending-data-check", false);
+    let journal = format!("finding=journal_data group=1 block={block} inode=5 logical=3");
+    let digest = format!("finding=digest group=1 block={block} inode=5 logical=3 cause=");
+    ask(&[], Status::Corrupt, [&journal, ""], quiet);
+    let one = format!("{whole}1");
+    ask(&["--data"], Status::Corrupt, [&journal, &digest], &one);
+
+    // Without the fourth it is the newest, and recovery would discard it.
+    damaged("pending-data-check", true);
+    let replay = Status::ReplayRequired;
+    ask(
+        &[],
+        replay,
+        ["", ""],
+        "data=not_requested written_blocks=17 compared_blocks=0 mismatched_blocks=0",
+    );
+    ask(
+        &["--data"],
+        replay,
+        ["", ""],
+        "data=compared written_blocks=17 compared_blocks=17 mismatched_blocks=0",
+    );
+
+    // Two flushes: nobody looks before the scrub does.
+    damaged("pending-digests", false);
+    ask(&[], replay, ["", ""], quiet);
+    ask(&["--data"], Status::Corrupt, [&digest, ""], &one);
+
+    // No digest, no answer.
+    damaged("pending-plain", false);
+    ask(&[], replay, ["", ""], quiet);
+    let none = "data=unverifiable written_blocks=18 compared_blocks=0 mismatched_blocks=0";
+    ask(&["--data"], replay, ["", ""], none);
+}
+
 /// The real commands with a refused allocation. The image is sparse and claims 4 TiB,
 /// so the table of owners needs 128 MiB, and the process may take half of that. Only
 /// what the check reads before is written. A broken rule still gives `corrupt`.

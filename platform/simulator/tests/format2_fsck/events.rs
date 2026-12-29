@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Debug, Clone, PartialEq)]
 enum Event {
     Finding(Finding),
-    Group(GroupReport),
+    Group(Box<GroupReport>),
 }
 
 /// Keeps every call in its order, whatever the check returns.
@@ -36,7 +36,7 @@ impl Sink for Recording {
         self.0.push(Event::Finding(*finding));
     }
     fn group(&mut self, report: &GroupReport) {
-        self.0.push(Event::Group(*report));
+        self.0.push(Event::Group(Box::new(*report)));
     }
 }
 
@@ -48,11 +48,13 @@ struct Seen {
 
 impl Seen {
     fn groups(&self) -> Vec<&GroupReport> {
-        let group = |e| match e {
-            &Event::Group(ref report) => Some(report),
-            Event::Finding(_) => None,
-        };
-        self.events.iter().filter_map(group).collect()
+        let mut all = Vec::new();
+        for event in &self.events {
+            if let Event::Group(report) = event {
+                all.push(&**report);
+            }
+        }
+        all
     }
 }
 

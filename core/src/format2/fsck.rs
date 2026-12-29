@@ -140,7 +140,8 @@ pub fn needs(choice: &HeaderChoice) -> (Reservation, u64) {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Options {
-    /// Also read every written file block and check its digest.
+    /// Also compare each written block of each file with its digest. A volume without digests
+    /// has nothing to compare, and no block is read for it. [`Contents`] says how far this went.
     pub data: bool,
     /// How many findings of one [`Code`] in one group reach the sink. The rest
     /// is counted.
@@ -508,17 +509,23 @@ impl GroupReport {
     }
 }
 
-/// How much a check knows about the contents of files. It is no part of [`Status`]: a
-/// volume without digests can be clean, and its contents are still unverified.
+/// How far the optional pass over the mapped blocks of all files came, see [`Options::data`].
+/// It is no part of [`Status`]: a volume without digests can be clean, and its contents are
+/// still unverified.
+///
+/// The scan of the journal is another matter. In every check it verifies the blocks that
+/// accepted one-flush transactions have written, as recovery does, and reports them as
+/// [`Code::JournalData`]. Such a block counts neither here nor in [`Report::digests`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Contents {
-    /// Nobody asked. The mappings were checked, and no file block was read.
-    NotRead,
-    /// The volume has no digests, so nothing can tell a wrong block from a right one.
+    /// The pass was not asked for. The mappings were checked, and no block for them was read.
+    NotRequested,
+    /// The volume has no digests, so nothing can tell a wrong block from a right one. The
+    /// pass reads no block.
     NoDigests,
     /// A part of the files could not be reached. Findings name it.
     Incomplete,
-    /// Every written block of every file was read and compared. Findings name those
+    /// Every written block that a file maps was read and compared. Findings name those
     /// that differ.
     Complete,
 }
@@ -652,7 +659,7 @@ pub fn check<D: ReadBlocks, P: Pages + ?Sized>(
         tally.sink.group(&report);
     }
     let contents = match (options.data, decoded.header.features.integrity()) {
-        (false, _) => Contents::NotRead,
+        (false, _) => Contents::NotRequested,
         (true, false) => Contents::NoDigests,
         (true, true) if complete => Contents::Complete,
         (true, true) => Contents::Incomplete,

@@ -56,5 +56,7 @@ mod golden;
 mod hostile;
 #[path = "format2_fsck/pack.rs"]
 mod pack;
+#[path = "format2_fsck/scrub.rs"]
+mod scrub;
 #[path = "format2_fsck/summaries.rs"]
 mod summaries;
