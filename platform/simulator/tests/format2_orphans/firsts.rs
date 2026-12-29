@@ -645,6 +645,10 @@ fn a_second_answer_is_a_second_reference() {
         let id = l.alive(|l, plan| {
             let id = create(l, plan, &ctx, b"new");
             l.commit(plan).unwrap();
+            // A handle keeps the group that it was asked with.
+            let elsewhere = InodeId { group: 2, ..id };
+            refused(can(l, &ctx, plan, elsewhere), "the group of the number");
+            refused(open(l, plan, elsewhere), "the group of the number");
             let all = [0; 2].map(|_| open(l, plan, id).unwrap());
             l.handles.insert(id.number, all.into());
             id
@@ -653,4 +657,97 @@ fn a_second_answer_is_a_second_reference() {
         assert_eq!(l.opens.len(), 1);
         ends_well(l, &ctx, id.number, "new");
     });
+}
+
+/// Two copies of one image have the same volume, group and epoch, which nothing can tell
+/// apart. If they mix, at least no entry gets the reference of another generation.
+#[test]
+fn a_copy_of_the_image_does_not_take_over_an_entry() {
+    for mode in MODES {
+        let (image, [ctx, _]) = volume(mode, 1);
+        lab(&image, &ctx, mode, |a| {
+            let number = first(a, &ctx, "own");
+            lab(&image, &ctx, mode, |b| {
+                advance(b, &ctx, 0o700);
+                b.alive(|b, plan| {
+                    let id = create(b, plan, &ctx, b"foreign");
+                    assert_eq!(id.number, number);
+                    refused(can(a, &ctx, plan, id), "a copy");
+                    b.commit(plan).unwrap();
+                    assert_ne!(a.handles[&number][0].generation(), plan.sequence());
+                    let mixed = a.opens.open_new(&*b.b.w.writer, plan, id);
+                    refused(mixed, "a copy");
+                });
+            });
+            ends_well(a, &ctx, number, "own");
+        });
+    }
+}
+
+/// A ring that is full asks for a checkpoint in the middle of an attempt. The plan of that
+/// attempt never opens anything, also when the next one has made the same number with the
+/// same sequence, and each file has the one reference of the attempt that has committed.
+#[test]
+fn an_attempt_that_needs_a_checkpoint_leaves_nothing() {
+    for mode in MODES {
+        let (image, [ctx, _]) = volume(mode, 1);
+        let ((), image) = lab_with(&image, &ctx, mode, 300, |l| {
+            let mut retries = 0;
+            let mut files = Vec::new();
+            for i in 0..250 {
+                let (mut one, mut two) = (Sheets::new(250, 64), Sheets::new(250, 64));
+                let name = format!("f{i}").into_bytes();
+                let make = |l: &mut L<'_, '_, '_, '_, '_, '_>, plan: &mut Plan<'_, Heap>| {
+                    on(l, false, |names| {
+                        let new = NewInode::File;
+                        names.create(plan, root(1), &name, new, &attributes(3), at(3))
+                    })
+                };
+                let full =
+                    |error: &PlanError<SimError>| matches!(error, PlanError::CheckpointRequired(_));
+                let mut plan = begin(l, &mut one);
+                let next = plan.anchor().next_inode;
+                let id = InodeId {
+                    group: 1,
+                    number: next,
+                };
+                let done = match make(l, &mut plan) {
+                    Ok(_) => {
+                        assert_eq!(can(l, &ctx, &plan, id), Ok(()));
+                        l.commit(&mut plan)
+                    }
+                    Err(NameError::Plan(error)) => Err(error),
+                    Err(error) => panic!("{error:?}"),
+                };
+                let handle = match done {
+                    Ok(()) => open(l, &plan, id).unwrap(),
+                    Err(error) => {
+                        assert!(full(&error), "{error:?}");
+                        retries += 1;
+                        refused(open(l, &plan, id), "before the checkpoint");
+                        l.b.w.checkpoint();
+                        let mut again = begin(l, &mut two);
+                        assert_eq!(make(l, &mut again).unwrap().number, next);
+                        l.commit(&mut again).unwrap();
+                        assert_eq!(again.sequence(), plan.sequence());
+                        refused(open(l, &plan, id), "the attempt that is lost");
+                        assert_eq!(l.opens.len(), files.len());
+                        let handle = open(l, &again, id).unwrap();
+                        l.b.w.ledger.abort(again);
+                        handle
+                    }
+                };
+                l.b.w.ledger.abort(plan);
+                files.push(handle);
+                assert_eq!(l.opens.len(), files.len());
+            }
+            println!("FIRST,{mode:?},attempts lost to a full ring={retries}");
+            assert!(retries > 1);
+            for handle in files {
+                assert!(l.opens.close(handle), "one reference each");
+            }
+            assert!(l.opens.is_empty());
+        });
+        assert_eq!(recovered(&image, &ctx).0.inodes.len(), 251);
+    }
 }
