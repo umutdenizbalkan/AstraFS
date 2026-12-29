@@ -135,6 +135,16 @@ struct Case {
     run: fn(&Engine<'_>, Option<u64>) -> Result<Reply>,
 }
 
+/// What a run has seen right before its request. The image is at rest there.
+struct Before {
+    /// The record of the inode of the case, by the decoder that knows the bytes alone.
+    old: Option<raw::Raw>,
+    /// The sequence of the next transaction.
+    next: u64,
+    /// The clock of the kernel that the engine asks.
+    from: (i64, i64),
+}
+
 /// The attributes, and an open reference that the request has made.
 type Reply = (FileAttr, Option<u64>);
 
@@ -240,6 +250,9 @@ fn cases() -> Vec<Case> {
 type Calls = Vec<(Call, u64)>;
 
 struct Seen {
+    before: Before,
+    /// The clock right after the request.
+    until: (i64, i64),
     result: Result<FileAttr>,
     /// Of the request alone.
     calls: Calls,
@@ -258,12 +271,17 @@ fn request(image: &Path, case: &Case, fail: Option<usize>) -> Seen {
             engine.unlink(1, name.as_bytes(), false).unwrap();
             engine.checkpoint().unwrap();
         }
+        // Reads and writes of this file are none of the image.
+        let old = raw::records(image).remove(0).remove(&case.number);
+        let next = engine.state.read().unwrap().writer.newest() + 1;
         let before = engine.stats();
         watch();
+        let from = seconds(SystemTime::now());
         if let Some(nth) = fail {
             fail_after(nth);
         }
         let result = (case.run)(engine, fh);
+        let until = seconds(SystemTime::now());
         let made = result.ok().and_then(|(_, fh)| fh);
         let result = result.map(|(attr, _)| attr);
         let failed = !has_not_failed() && fail.is_some();
@@ -289,6 +307,8 @@ fn request(image: &Path, case: &Case, fail: Option<usize>) -> Seen {
             assert!(!matches!(state.handles.get(fh), Some(Open::Inode(_))));
         }
         Seen {
+            before: Before { old, next, from },
+            until,
             result,
             calls,
             failed,
@@ -429,9 +449,135 @@ fn a_durable_change_has_its_reply() {
     assert!(late.is_empty(), "reads behind the commit: {late:?}");
 }
 
+/// The one record that a case may leave, from the one before and the request alone. The
+/// clock is asked once for each request, so all times that come from it are `now`.
+/// `blocks` is the count of a truncate that needs more than one step.
+fn asked_for(name: &str, before: &Before, now: (i64, i64), blocks: u64) -> raw::Raw {
+    let fixed = |r: raw::Raw| raw::Raw {
+        uid: 70_000,
+        gid: 70_001,
+        mode: 0o104_711,
+        times: [(-1, 500_000_000), (4_102_444_800, 999_999_999), now],
+        ..r
+    };
+    if let Some(old) = &before.old {
+        let old = raw::Raw {
+            change: old.change + 1,
+            times: [old.times[0], old.times[1], now],
+            ..old.clone()
+        };
+        return match name {
+            "chmod" => raw::Raw {
+                mode: 0o104_711,
+                ..old
+            },
+            "chmod without a name" => fixed(old),
+            "ftruncate with attributes" | "truncate with attributes" => raw::Raw {
+                size: 5_000,
+                blocks: 2 * 8,
+                ..fixed(old)
+            },
+            "long truncate" => raw::Raw {
+                size: 5,
+                blocks,
+                ..fixed(old)
+            },
+            "link" => raw::Raw {
+                links: old.links + 1,
+                ..old
+            },
+            _ => unreachable!("{name}"),
+        };
+    }
+    let me = Engine::me();
+    let (mode, size) = match name {
+        "create" => (0o100_700, 0),
+        "long symlink" => (0o120_700, 900),
+        _ => unreachable!("{name}"),
+    };
+    raw::Raw {
+        mode,
+        links: 1,
+        uid: me.owner.uid,
+        gid: me.owner.gid,
+        size,
+        blocks: 8 * u64::from(size != 0),
+        times: [now; 3],
+        birth: now,
+        device: (0, 0),
+        change: 1,
+        generation: before.next,
+    }
+}
+
+/// What a recovery has found, against the two states that a request allows. Each field of
+/// the record counts, the one of `ctime` with the bounds of this very request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum State {
+    Old,
+    New,
+    Neither,
+}
+
+fn judge(name: &str, seen: &Seen, blocks: u64, stored: Option<&raw::Raw>) -> State {
+    if stored == seen.before.old.as_ref() {
+        return State::Old;
+    }
+    let Some(stored) = stored else {
+        return State::Neither;
+    };
+    let now = stored.times[2];
+    let in_time = seen.before.from <= now && now <= seen.until;
+    if in_time && *stored == asked_for(name, &seen.before, now, blocks) {
+        return State::New;
+    }
+    State::Neither
+}
+
+/// Records that are neither state, each with one field of the other one or a stale one.
+fn mixtures(old: &raw::Raw, new: &raw::Raw) -> Vec<(&'static str, raw::Raw)> {
+    let with = |f: &dyn Fn(&mut raw::Raw)| {
+        let mut r = old.clone();
+        f(&mut r);
+        r
+    };
+    let but = |f: &dyn Fn(&mut raw::Raw)| {
+        let mut r = new.clone();
+        f(&mut r);
+        r
+    };
+    vec![
+        ("the UID alone", with(&|r| r.uid = new.uid)),
+        ("the GID alone", with(&|r| r.gid = new.gid)),
+        ("the mode alone", with(&|r| r.mode = new.mode)),
+        ("the counter alone", with(&|r| r.change = new.change)),
+        ("atime alone", with(&|r| r.times[0] = new.times[0])),
+        ("mtime alone", with(&|r| r.times[1] = new.times[1])),
+        ("ctime alone", with(&|r| r.times[2] = new.times[2])),
+        (
+            "the seconds of mtime",
+            with(&|r| r.times[1].0 = new.times[1].0),
+        ),
+        ("all but the UID", but(&|r| r.uid = old.uid)),
+        ("a stale counter", but(&|r| r.change = old.change)),
+        ("a counter too far", but(&|r| r.change += 1)),
+        (
+            "the old nanoseconds of mtime",
+            but(&|r| r.times[1].1 = old.times[1].1),
+        ),
+        ("the old atime", but(&|r| r.times[0] = old.times[0])),
+        ("the old ctime", but(&|r| r.times[2] = old.times[2])),
+        ("a later ctime", but(&|r| r.times[2].0 += 1)),
+        ("another birth", but(&|r| r.birth.1 ^= 1)),
+        ("another generation", but(&|r| r.generation += 1)),
+        ("a block less", but(&|r| r.blocks -= 8)),
+        ("a link", but(&|r| r.links += 1)),
+    ]
+}
+
 /// Each call of a request fails once. Before the first write nothing is written.
-/// Later the group has stopped, and a recovery finds the record of before or the one that
-/// was asked for. In no case is there a reply. Without a failure there is one.
+/// Later the group has stopped, and a recovery finds the exact record of before or the one
+/// that was asked for. In no case is there a reply. Without a failure there is one.
 fn each_call_fails_once(integrity: Integrity) {
     let dir = tempdir().unwrap();
     let image = dir.path().join("image");
@@ -453,10 +599,31 @@ fn each_call_fails_once(integrity: Integrity) {
         fs::write(&image, &base).unwrap();
         let sound = request(&image, case, None);
         let reply = sound.result.unwrap();
-        let new = wanted(&reply);
+        // How far the first step of a long truncate comes is the work of the core tests.
+        let blocks = reply.blocks;
+        let new = recovered(&image, case.number).unwrap();
+        assert_eq!(
+            judge(name, &sound, blocks, Some(&new)),
+            State::New,
+            "{name}: {new:?}"
+        );
+        assert_eq!(told(&reply), plain(new.clone()), "{name}");
+        if case.unnamed {
+            let old = sound.before.old.clone().unwrap();
+            assert_eq!((old.links, new.links), (0, 0));
+            assert_eq!(judge(name, &sound, blocks, Some(&old)), State::Old);
+            assert_eq!(judge(name, &sound, blocks, None), State::Neither);
+            // The former question took a record for the old one if these three agreed.
+            let former = |r: &raw::Raw| (r.mode, r.size, r.links) == (old.mode, old.size, 0);
+            let passed = mixtures(&old, &new).iter().filter(|m| former(&m.1)).count();
+            println!("MIXED,{integrity:?},former question passes {passed}");
+            assert!(former(&mixtures(&old, &new)[0].1), "the UID alone");
+            for (what, mixed) in mixtures(&old, &new) {
+                let state = judge(name, &sound, blocks, Some(&mixed));
+                assert_eq!(state, State::Neither, "{what}: {mixed:?}");
+            }
+        }
         let first = sound.calls.iter().position(|c| !is_read(c)).unwrap();
-        // An inode without a name is another one than at rest.
-        let old = raw::records(&image).remove(0).remove(&case.number);
         let (mut refused, mut stopped, mut both) = (0, 0, [0; 2]);
         for (nth, (call, _)) in sound.calls.iter().enumerate() {
             fs::write(&image, &base).unwrap();
@@ -472,16 +639,13 @@ fn each_call_fails_once(integrity: Integrity) {
                 stopped += 1;
             }
             let stored = recovered(&image, case.number);
-            let is_new = stored.as_ref().is_some_and(|r| wanted_of(r) == new);
-            let is_old = match (&old, &stored) {
-                (Some(old), Some(stored)) if case.unnamed => {
-                    stored.mode == old.mode && stored.size == old.size && stored.links == 0
-                }
-                (old, stored) => old == stored,
-            };
-            assert!(is_new != is_old, "{name}, {nth}: {stored:?}");
-            assert!(is_old || nth >= first, "{name}, {nth}: {stored:?}");
-            both[usize::from(is_new)] += 1;
+            let state = judge(name, &failed, blocks, stored.as_ref());
+            assert_ne!(state, State::Neither, "{name}, {nth}: {stored:?}");
+            assert!(
+                state == State::Old || nth >= first,
+                "{name}, {nth}: {stored:?}"
+            );
+            both[usize::from(state == State::New)] += 1;
         }
         println!(
             "FAILED,{integrity:?},{name},refused={refused},stopped={stopped},recovered old={},new={}",
@@ -504,28 +668,6 @@ fn a_request_that_fails_has_no_reply_with_digests() {
 #[test]
 fn a_request_that_fails_has_no_reply_with_data_check() {
     each_call_fails_once(MODES[2]);
-}
-
-/// Everything in a record but the times of the request, which no other run has.
-fn wanted(attr: &FileAttr) -> raw::Raw {
-    wanted_of(&told(attr))
-}
-
-fn wanted_of(record: &raw::Raw) -> raw::Raw {
-    // Explicit times are far away from the clock.
-    let own = seconds(SystemTime::now()).0;
-    let mark = |t: (i64, i64)| {
-        if (own - t.0).abs() < 3_600 {
-            (0, -1)
-        } else {
-            t
-        }
-    };
-    raw::Raw {
-        times: record.times.map(mark),
-        birth: mark(record.birth),
-        ..plain(record.clone())
-    }
 }
 
 /// Requests one after the other in a small ring, where some need a checkpoint first. Each
@@ -565,6 +707,9 @@ fn every_reply_is_the_newest_state() {
                 }
             }
             engine.release(fh).unwrap();
+            // Of the files of this loop no reference is left, also not of an attempt that
+            // needed a checkpoint first.
+            assert!(engine.state.read().unwrap().opens.is_empty());
             let stats = engine.stats();
             println!(
                 "NEWEST,{integrity:?},commits={},checkpoints={}",
