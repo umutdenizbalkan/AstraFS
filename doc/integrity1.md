@@ -185,10 +185,34 @@ time below is **exploratory** and decides no gate. Nothing else ran beside the t
 | What | Command | Rows |
 | --- | --- | --- |
 | XXH64 | `cargo run --release -p astrafs-simulator --example metaperf digest`, three runs of 31 rounds | [digest](integrity1-digest.csv) |
-| Mounts | `MATCHED_CPU=1 MATCHED_SMALL=1 MATCHED_MORE=1 bash platform/linux/examples/matched/run.sh WORK 6`. Each path is once at each place, and every second trial runs backwards | [matched](integrity1-matched.csv), [mounts](integrity1-mounts.csv) |
+| Mounts | `MATCHED_CPU=1 MATCHED_SMALL=1 MATCHED_MORE=1 bash platform/linux/examples/matched/run.sh WORK 6`, in the [older order of the runs](#order-of-the-runs) | [matched](integrity1-matched.csv), [mounts](integrity1-mounts.csv) |
 | Limits | `COST_ROUNDS=1000 cargo test --release -p astrafs-simulator --test format2_crash costs:: -- --nocapture` | Below |
 | Traffic | `cargo test --release -p astrafs-linux --test format2_mount -- --ignored integrity::traffic --nocapture` | Below |
 | Replay | `INTEGRITY1_RINGS=DIR cargo test --release -p astrafs-simulator --test format2_files replay:: -- --nocapture` makes the images. Each was copied, dropped from the page cache and mounted, 6 times in rotating order | [replay](integrity1-replay.csv) |
+
+### Order of the runs
+
+**The rows of the mounts below come from an order that is not balanced.** An earlier version of this page said that each path was once at
+each place. That was wrong: the script rotated the paths and also turned every second trial around, so each path kept to every second
+place. Its places in the six trials, from the [rows](integrity1-mounts.csv):
+
+| Path | Places in trials 1 to 6 |
+| --- | --- |
+| Version 3 | 5, 5, 3, 3, 1, 1 |
+| Off | 4, 6, 2, 4, 6, 2 |
+| Digests | 3, 1, 1, 5, 5, 3 |
+| `DATA_CHECK` | 2, 2, 6, 6, 4, 4 |
+| ext4 | 1, 3, 5, 1, 3, 5 |
+| XFS | 6, 4, 4, 2, 2, 6 |
+
+`DATA_CHECK` ran before *digests* in two trials and after it in four, and only 12 of the 30 possible direct neighbors occur. The ratios
+are computed correctly from the rows, but an effect of the place, of the time or of the run before is not balanced out of them. This is one
+more reason why they are exploratory. They stay as they are. [A second run](#the-pairs-again-in-a-balanced-order) has the new order.
+
+The script now takes the row 0, 1, 5, 2, 4, 3 and adds one to each number, modulo six, for each further trial. Over six trials each path is at
+each place once, each of two paths is before the other three times, and each path follows each other one directly once. With a second
+build each goes first in half of the trials of a path. `run.sh --order` prints the order without a mount, and
+[a test](../platform/linux/tests/matched_order.rs) counts all of this in what it prints.
 
 ## XXH64
 
@@ -207,7 +231,7 @@ faster variant and no dependency.
 
 ## Mounts
 
-Six trials, medians. *Off* and *digests* commit with two flushes. *In the inode* is a file of one block. *In a tree* is one of 64
+Six trials in the [older order](#order-of-the-runs), medians. *Off* and *digests* commit with two flushes. *In the inode* is a file of one block. *In a tree* is one of 64
 blocks that begins with an extent for each. Version 3 cannot hold the fragmented and the small files.
 
 | Operations a second | Version 3 | Off | Digests | `DATA_CHECK` | ext4 | XFS |
@@ -295,7 +319,30 @@ Processor time of the server for one operation, then the median and the 99th per
 | 4 KiB, mapping in a tree, `fsync` | 1.02 | 1.01 | 0.83 | 0.96 | 1.06 | 0.81 | **0.99** | 3 of 6 |
 | 4 KiB, mapping in a tree, `fdatasync` | 1.13 | 1.13 | 1.21 | 1.16 | 0.95 | 0.97 | **1.13** | 4 of 6 |
 
-**Beside the timed limits**, which count only on the registered machines. Ratio to version 3 and in how many of six trials it was faster, and
+#### The pairs again in a balanced order
+
+The same command in the new order, six trials, alone on the machine. The virtual machine had moved to **another processor** (Intel Xeon, 2.8 GHz), so
+these rows ([matched](integrity1-matched-balanced.csv), [mounts](integrity1-mounts-balanced.csv)) stand beside the others and are
+not pooled with them:
+
+| `DATA_CHECK` / two flushes with digests | Trial 1 | Trial 2 | Trial 3 | Trial 4 | Trial 5 | Trial 6 | Median | Faster in |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 KiB overwrite, `fsync` | 1.11 | 1.44 | 1.13 | 0.88 | 0.91 | 1.23 | **1.12** | 4 of 6 |
+| 4 KiB overwrite, `fdatasync` | 0.86 | 1.36 | 1.14 | 1.03 | 0.93 | 1.43 | **1.09** | 4 of 6 |
+| 4 KiB, mapping in the inode, `fsync` | 1.03 | 1.24 | 1.05 | 1.03 | 0.96 | 0.95 | **1.03** | 4 of 6 |
+| 4 KiB, mapping in the inode, `fdatasync` | 1.05 | 1.44 | 0.92 | 1.03 | 1.51 | 1.32 | **1.19** | 5 of 6 |
+| 4 KiB, mapping in a tree, `fsync` | 0.96 | 1.22 | 0.90 | 0.79 | 1.04 | 0.79 | **0.93** | 2 of 6 |
+| 4 KiB, mapping in a tree, `fdatasync` | 0.75 | 1.00 | 0.80 | 0.83 | 1.03 | 0.80 | **0.82** | 2 of 6 |
+| 128 KiB, fragmented, `fsync` | 0.76 | 0.70 | 0.65 | 0.71 | 0.88 | 0.69 | **0.70** | 0 of 6 |
+| 128 KiB, fragmented, `fdatasync` | 0.67 | 0.72 | 0.68 | 0.71 | 0.80 | 0.68 | **0.70** | 0 of 6 |
+
+Neither row of the rule reaches five of six, as before. The fragmented files are slower with one flush in all 12 pairs again. For the other rows the
+two runs do not agree with each other, and *digests* against *off*, which cannot be faster, is at 1.02 and 1.12 for the two rows
+of the rule. No verdict changes.
+
+#### Against version 3 and XFS
+
+The first run beside the timed limits, which count only on the registered machines. Ratio to version 3 and in how many of six trials it was faster, and
 the median lead of XFS:
 
 | Against version 3 | Limit | Off | Digests | `DATA_CHECK` | XFS / off | XFS / digests | XFS / `DATA_CHECK` |
@@ -397,7 +444,7 @@ The [rules](format1.md#performance-guardrails) as they are registered, with no t
 | Deterministic limits, `DATA_CHECK` | **Missed** at the same row |
 | Crash matrix and data-check cases | Pass in both orders |
 | Timed limits, both orders | **Open.** They count only on the PERF1 guest or PERF5 hardware |
-| `DATA_CHECK` faster at 4 KiB `fsync` and `fdatasync`, median and five of six pairs | **Open** for the same reason. Exploratory: 1.00 with 3 of 6, and 1.05 with 5 of 6. That would [not be enough](#mounts) |
+| `DATA_CHECK` faster at 4 KiB `fsync` and `fdatasync`, median and five of six pairs | **Open** for the same reason. Exploratory: 1.00 with 3 of 6, and 1.05 with 5 of 6. In a [balanced order](#the-pairs-again-in-a-balanced-order): 1.12 and 1.09, 4 of 6 each. Neither would be enough |
 | Peak memory with 1,000 and 1,000,000 files | **Open.** Not run here |
 | Replay of a full ring in both orders, with and without damage | Reported [above](#replay-of-a-full-ring) |
 

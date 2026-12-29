@@ -6,6 +6,7 @@
 # each as its own mount on the same disk. Needs root, loop devices and FUSE.
 #
 #   bash run.sh WORK [TRIALS]
+#   bash run.sh --order [TRIALS]    # Print the order of the runs, and do nothing.
 #
 # WORK is an empty directory on the disk to test. The rows go to WORK/matched.csv and
 # WORK/mounts.csv. Build first:
@@ -21,6 +22,37 @@
 # MATCHED_SMALL=1 the 4 KiB overwrites with a mapping in the inode and in a tree.
 
 set -euo pipefail
+
+# The order of all runs: the trial, the path and the build, one line for each run. Six
+# trials are a square: each path is once at each place, each of two paths is before the
+# other in three trials, and each path follows each other one directly in one trial.
+# ../../tests/matched_order.rs checks what this prints.
+paths=(v3 format2 format2-digests format2-data-check ext4 xfs)
+row=(0 1 5 2 4 3)
+order() {
+	local n=${#paths[@]} t i k builds build
+	for ((t = 0; t < $1; t++)); do
+		for ((i = 0; i < n; i++)); do
+			k=$(((row[i] + t) % n))
+			builds=own
+			case ${paths[$k]} in
+			ext4 | xfs) ;;
+			*) if [ -n "${ASTRAFS_BASE-}" ]; then
+				# Each build goes first in three of six trials of a path. The next six
+				# trials have the other order at each place.
+				builds="own base"
+				[ $(((t + k + t / n) % 2)) -eq 0 ] || builds="base own"
+			fi ;;
+			esac
+			for build in $builds; do echo "$((t + 1)) ${paths[$k]} $build"; done
+		done
+	done
+}
+if [ "$1" = --order ]; then
+	order "${2:-6}"
+	exit
+fi
+
 here=$(cd "$(dirname "$0")" && pwd)
 own=${ASTRAFS_TARGET:-$here/../../../../target}/release
 base=${ASTRAFS_BASE:+$ASTRAFS_BASE/release}
@@ -167,32 +199,15 @@ more() {
 	check "$path"
 }
 
-paths=(v3 format2 format2-digests format2-data-check ext4 xfs)
-for ((t = 1; t <= trials; t++)); do
-	# Each path is at each place once in six trials, and every second trial runs
-	# backwards.
-	for ((i = 0; i < ${#paths[@]}; i++)); do
-		k=$(((i + t) % ${#paths[@]}))
-		[ $((t % 2)) -eq 0 ] || k=$((${#paths[@]} - 1 - k))
-		path=${paths[$k]}
-		builds=(own)
-		case $path in
-		ext4 | xfs) ;;
-		*) if [ -n "$base" ]; then
-			# Each build goes first in half of the trials of a path.
-			builds=(own base)
-			[ $(((t / 2 + k) % 2)) -eq 0 ] || builds=(base own)
-		fi ;;
-		esac
-		for build in "${builds[@]}"; do
-			sync
-			if [ "$build" = base ]; then
-				bin=$base
-				trial "$path@base" "$t" "$path"
-			else
-				bin=$own
-				trial "$path" "$t" "$path"
-			fi
-		done
-	done
+mapfile -t runs < <(order "$trials")
+for run in "${runs[@]}"; do
+	read -r t path build <<< "$run"
+	sync
+	if [ "$build" = base ]; then
+		bin=$base
+		trial "$path@base" "$t" "$path"
+	else
+		bin=$own
+		trial "$path" "$t" "$path"
+	fi
 done

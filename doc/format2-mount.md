@@ -1474,7 +1474,8 @@ busier than for the baseline. The times in the file are therefore not a comparis
 
 [`matched`](../platform/linux/examples/matched/run.sh) mounts each file system in turn on the same
 disk and gives each the same calls, without counters. 12 trials on 2026-12-26, on a quiet virtual
-machine with 4 processors and Linux 6.18. Each path had each place in the order. A trial creates a
+machine with 4 processors and Linux 6.18. The order rotated, but gave each path
+only [every second place](integrity1.md#order-of-the-runs). A trial creates a
 new 1 GiB image. ext4 and XFS run in the kernel on a loop device. The rows are in
 [format2-matched.csv](format2-matched.csv) and [format2-mounts.csv](format2-mounts.csv).
 
