@@ -57,6 +57,11 @@ A second review found one more fault, in the harness of the mounted tests:
 | --- | --- | --- | --- | --- |
 | **T4** | Defect in the test harness | The server writes a warning before it answers the failed request, and the harness read its pipe only after the end. With a small pipe both waited for each other | Reproduced with the real mount and a pipe of 8,192 bytes: the 64 places stopped after 55 answers, with a worker of the server waiting to write. The 65,536 bytes that Linux gives by default were enough | Standard error goes to a [temporary file](../platform/linux/tests/format2_mount/capture.rs) from the start. Tests with more than 1 MiB of warnings, a kill, an early end and a failed unmount |
 
+The full run for T4 also met an older race: `a_full_group_with_data_check` got `ENOSPC` when it wrote a file again after removing it. A process that
+another test starts has a copy of every open file until its own program begins. The removed file stayed open there and kept its blocks, so the server was
+right. On `5b0e109` it failed in 2 of 12 runs with such processes beside it, and in none of 12 without them. The two tests of a full group now run
+[in a process of their own](../platform/linux/tests/format2_mount/limits.rs), with the same assertions, and passed 18 of 18 times beside such processes.
+
 No behavior of a mount changed, and neither did a layout, a digest, recovery, a limit or a default.
 
 ## Options
