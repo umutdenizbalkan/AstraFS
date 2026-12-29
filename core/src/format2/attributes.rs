@@ -13,8 +13,10 @@ use super::{
     alloc::{Operation, Plan, Purpose},
     inode::{InodeRecord, Timestamp},
     journal::storage::Pages,
-    names::{InodeId, NameError, inode},
+    names::{InodeId, NameError, judge},
     namespace::{Namespace, check_time},
+    query::sound_inode,
+    reclaim::stored_with_orphan,
 };
 use crate::ReadBlocks;
 
@@ -70,6 +72,11 @@ impl<D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, '_, '_, '_, D, P> {
     /// new values are the old ones. An empty update changes nothing at all. Logs one
     /// block, the inode leaf, and takes no new one.
     ///
+    /// A record that contradicts itself is refused like in the operations on names and
+    /// files, before anything is promised: a new version of it would hide where the damage
+    /// came from. The number of a device is none of this and stays the business of whoever
+    /// asks for it.
+    ///
     /// Returns the record that this plan stores, or the one that stays if there is nothing
     /// to change. It is what a caller can tell about the inode after the commit, without a
     /// read that could fail then.
@@ -86,10 +93,19 @@ impl<D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, '_, '_, '_, D, P> {
         let is_open = self.is_open;
         let mut e = self.edit(plan)?;
         let number = e.here(id)?;
-        let found = e.look(|view, work| inode(view, number, &mut work.near))?;
-        let mut told = found
-            .filter(|r| r.links != 0 || is_open(number))
-            .ok_or(NameError::NotFound)?;
+        let mut told = e.look(|view, work| {
+            judge(view, |view| {
+                // The orphan tree is only read for an inode without a name.
+                let (record, _) = match stored_with_orphan(view, number, false, &mut work.near)? {
+                    Ok(pair) => pair,
+                    Err(error) => return Ok(Err(error)),
+                };
+                let record = record.filter(|r| r.links != 0 || is_open(number));
+                let record = record.ok_or(NameError::NotFound)?;
+                let (horizon, context) = (view.horizon(), *view.context());
+                Ok(sound_inode(&record, horizon, &context).map(|()| record))
+            })
+        })?;
         if update.is_empty() {
             return Ok(told);
         }

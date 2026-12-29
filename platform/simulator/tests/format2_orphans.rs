@@ -67,6 +67,8 @@ mod life;
 mod limits;
 #[path = "format2_orphans/random.rs"]
 mod random;
+#[path = "format2_orphans/records.rs"]
+mod records;
 #[path = "format2_orphans/shorter.rs"]
 mod shorter;
 #[path = "format2_orphans/space.rs"]

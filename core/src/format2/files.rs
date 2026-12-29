@@ -74,13 +74,13 @@ use super::{
         MAX_ITEM_BLOCKS, MAX_LOGICAL, State,
     },
     mutate::{Add, Editor, Gone, Pool, Workspace},
-    names::{Judged, NameError, agrees, inode, record_error, recount, sound_directory},
+    names::{Judged, NameError, agrees, inode, record_error, recount},
     namespace::{check_time, slots_for},
     opens::Opens,
     orphan::{OrphanKind, OrphanRecord},
     query::{
         self, BLOCK, FileData, FileError, Intent, Mapping, OpenFile, load, map, read, sound_file,
-        stored_file,
+        sound_inode, stored_file,
     },
     reclaim::{Reclaimed, Reclaimer, Search},
     tree::{
@@ -481,18 +481,6 @@ fn item_at<'x>(
             .ok()?
             .item(index, context),
     }
-}
-
-/// Whether the record of an inode with an orphan record agrees with itself. A directory
-/// has lost its two links, and nothing else.
-fn sound_orphan(record: &InodeRecord, horizon: u64, context: &Context) -> Judged<()> {
-    if record.file_type() == Some(FileType::Directory) {
-        return sound_directory(&InodeRecord {
-            links: 2,
-            ..*record
-        });
-    }
-    sound_file(record, horizon, context)
 }
 
 /// Hold the blocks of a file against its mapping, as far as a recount goes.
@@ -1030,12 +1018,12 @@ where
     /// without a step through its mapping would take the contradiction with it.
     fn check_record(&mut self) -> Outcome<(), D> {
         let number = self.record.number;
-        let sound = sound_orphan(&self.record, self.e.plan.sequence(), &self.context);
+        let sound = sound_inode(&self.record, self.e.plan.sequence(), &self.context);
         sound.map_err(|error| {
             let ask = |view: &mut View<'_, D>, work: &mut Workspace| {
                 let record = inode(view, number, &mut work.near)?.ok_or(NameError::NotFound)?;
                 let (horizon, context) = (view.horizon(), *view.context());
-                Ok(sound_orphan(&record, horizon, &context))
+                Ok(sound_inode(&record, horizon, &context))
             };
             self.e.damaged(error, ask).into()
         })
