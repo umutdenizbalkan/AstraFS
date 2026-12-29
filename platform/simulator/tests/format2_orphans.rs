@@ -53,6 +53,8 @@ mod counts;
 mod crash;
 #[path = "format2_orphans/damage.rs"]
 mod damage;
+#[path = "format2_orphans/firsts.rs"]
+mod firsts;
 #[path = "format2_orphans/full.rs"]
 mod full;
 #[path = "format2_orphans/homes.rs"]

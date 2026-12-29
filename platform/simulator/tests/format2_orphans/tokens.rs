@@ -34,7 +34,7 @@ use astrafs_simulator::{Image, SimError, Simulator};
 type L<'x, 'b, 'w, 'a, 'l, 'o> = Lab<'x, 'b, 'w, 'a, 'l, 'o, Simulator>;
 
 /// Volumes with two empty groups each.
-fn volume(mode: Mode, id: u8) -> (Image, [Context; 2]) {
+pub fn volume(mode: Mode, id: u8) -> (Image, [Context; 2]) {
     let integrity = match mode.order {
         CommitOrder::DataCheck => Integrity::Experimental { data_check: true },
         CommitOrder::TwoFlush => mode.integrity,
