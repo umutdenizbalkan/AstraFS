@@ -962,6 +962,10 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   [records that contradict themselves](../platform/simulator/tests/format2_orphans/records.rs), and the tests of failing devices
   [expect states made before the failure](../platform/simulator/tests/format2_names/verdicts.rs). The causes of the
   [fstests failures](posix1.md#the-21-restrictions) are reviewed one by one.
+- [x] Correct what the second review of POSIX1 found. The first reference to a new file [asks the committed
+  plan](posix1.md#what-the-second-pass-found) and not a record ([tests](../platform/simulator/tests/format2_orphans/firsts.rs)),
+  and the recovery of an inode without a name is held against [exact records](../platform/linux/src/format2/engine/replies.rs).
+  Excludes two mounted copies of one image, which nothing can tell apart.
 - [ ] Hold the block count of a *file* against its mapping in `link`, `rename` and `unlink` too. They check
   directories only, so they store a new version of a record like the ones that [other operations
   refuse](../platform/simulator/tests/format2_orphans/records.rs). Found on 2026-12-29, and so before POSIX1.

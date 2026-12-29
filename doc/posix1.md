@@ -218,7 +218,9 @@ another group in a request and the transfer of an older root need the superuser,
 | The reply to a change: no call after its last write or flush, equal to a later `getattr` and to the independently decoded record after recovery | R `a_durable_change_has_its_reply`, `every_reply_is_the_newest_state` |
 | Every call of a request fails once: `EIO`, nothing after it, one of two states | R `a_request_that_fails_has_no_reply`, in all modes |
 | Records that contradict themselves, committed at home or pinned, in the plan, and with failing reads | [D](../platform/simulator/tests/format2_orphans/records.rs) `a_committed_contradiction_is_not_edited`, `a_contradiction_of_the_plan_ends_only_the_call`, `a_failed_read_decides_nothing`, `sound_inodes_change_with_one_block` |
-| The first reference to a new file without a read | [O](../platform/simulator/tests/format2_orphans/tokens.rs) `a_new_file_is_open_without_a_read` |
+| The first reference to a new file: without a read, only for a name at the end of the plan, and every number of 60 plans held against the committed trees | [O](../platform/simulator/tests/format2_orphans/firsts.rs) `a_plan_can_remove_what_it_has_made`, `every_number_of_a_plan` |
+| Plans of another group, volume, admission or copy, that have not committed, or are older than the newest transaction | O `a_plan_is_for_one_group_of_one_volume`, `a_plan_that_has_not_committed_opens_nothing`, `a_later_commit_ends_the_offer`, `a_failed_commit_opens_nothing`, `a_copy_of_the_image_does_not_take_over_an_entry` |
+| A full table, several references, both orders of closing, a checkpoint in the middle | O `the_last_place_of_the_table`, `a_second_answer_is_a_second_reference`, `an_attempt_that_needs_a_checkpoint_leaves_nothing` |
 | Several operations in one plan | N `the_counter_counts_operations` |
 | Umask 0022, 0027, 0077, modes 0000 and with execute bits, stored and shown | M `modes_of_new_inodes` |
 | Set-group-ID directories | M `a_directory_with_a_group_of_its_own`, U `a_directory_hands_its_group_on` |
@@ -292,7 +294,8 @@ The correction pass of 2026-12-29 has its own copies. They ran with the unit tes
 | No check of the record, or none for directories | 3 tests in D |
 | The rule for live directories also holds for open ones without a name | 3 tests |
 | Damage of the plan counts as committed, or committed damage as the plan's | 1 and 2 tests in D |
-| A new file is opened with an older record | O `a_new_file_is_open_without_a_read` |
+| A new file is opened with an older record | A test that the second pass has replaced, with the interface |
+| Second pass: `open_new` ignores the link count, whether the inode is still there, the commit, later commits, the admission, the group of the number, the generation of an entry, or a full table, asks for any inode of a staged leaf, or counts twice | 10 of 10 by O |
 
 One more came from the older tests. Two of them mount images that the core or the simulator made, with files of 0:0. As the superuser they passed. As an ordinary user they
 got `EACCES`, because stored owners count now. The images belong to the user of the test since then.
@@ -308,6 +311,32 @@ At `8726f9a`, on an image at rest that was mounted again without a cache:
   went through. Now all are refused before the first write.
 - **Two tests took `ctime` and block counts from the result that they judged.** They now expect states that a model with the injected clock made before the failure. In each mode the 40 runs with attributes end as: 4 first
   attempts, 12 retries, 12 refusals, 12 unresolved, of which recovery finds the old state 10 times and the new one twice. With a size it is 4, 16, 16 and 16, 14 old and 2 new.
+
+### What the second pass found
+
+At `f1033d9`. The tests that show it ran on the unchanged code and are in the history of the branch, right before the correction.
+
+**A record is no proof of a new file.** `Opens::open_new` of the core took the record that `create` had returned, and compared its generation, its links and the table with the writer. Two real records passed:
+
+| | Before | Now |
+| --- | --- | --- |
+| A plan creates a file and removes its name again, then commits. The inode is gone | A handle, and one entry in the table, for nothing | Refused, no entry |
+| Group or volume A holds inode 2 of generation 2 once and is at transaction 3. B has made its inode 2 in transaction 3 | A's count goes from 1 to 2. The handle has generation 3, so `get` finds nothing and `close` gives nothing back. A's own close is not the last one, and the unlinked inode is never reclaimed | Refused, the count stays 1. A's close is the last one, the inode goes and its place is used again |
+
+This is a flaw of the public interface of the core. **The mount could not get there:** it makes one file in a plan, opens it with its own record under the same lock, and has a writer and a table for each group.
+
+- **The committed plan is the proof now.** `open_new(writer, plan, id)` wants the plan itself. Its stamp names volume, group and admission, its commit has to have succeeded, and nothing else may have committed since. Whether the inode is
+  still there and has a name comes from the *images of the plan*. A new record is always in one of them, a leaf that leaves the tree is dropped from them, and they do not change after the commit. So this is the final
+  state, in memory, and at most a look at the images of one transaction.
+- **Not chosen:** a token from `create`. It knows nothing of what the plan does later. One that ends with each later change of the plan would also refuse a file that was only renamed.
+- **`can_open_new` asks the same before the commit.** The mount does that in the plan, after its check for a free handle. So a full table refuses while nothing has been written. The reference begins after the commit and
+  before the plan ends, so an attempt that fails or needs a checkpoint has none to give back.
+- No entry counts a reference of another generation, whoever asks. Two copies of one image are still [the same group](format2-fix3.md) to the core. There this rule is all that helps.
+- **Costs:** the same device calls, images and flushes. Nothing more is kept in memory.
+
+**A mixed record passed as the old one.** The test that lets each call of a request fail compared an inode without a name by mode, size and links only. A record with only its UID changed passed, as did 6 of 18 other mixtures. No such record was ever seen
+on an image. Both states are complete now: the old one is decoded right before the request, with its `ctime` and counter, and the new one follows from that and the request. The `ctime` of a new state has to lie within the time of the
+request itself. All 19 mixtures are refused, and the runs end as before: for this case 12 old and 1 new in each mode.
 
 ## fstests
 
@@ -378,7 +407,7 @@ five handle cases and 003. All 27 had the outcome of the full run. Controls ran 
 - **This is the first obstacle of each test.** Whether it would pass without the restriction is not known.
 - 003 does not run: the helper refuses `relatime`, and the mount is always `noatime`.
 - No case is left provisional. [The summarizer](../platform/linux/fstests/summarize.py) has the reviewed cases by name with the output that each review is for. **Any other failure with such
-  an output is `provisional`**, checked by [a test](../platform/linux/fstests/test_summarize.py). In the CSV only class, milestone and evidence of these 26 rows are new. All
+  an output is `provisional`**, checked by [a test](../platform/linux/fstests/test_summarize.py). In the CSV **only the evidence** of these 26 of 801 rows is new. Class, milestone and all
   outcomes, durations and the other 775 rows are those of the full run.
 
 #### Handles
