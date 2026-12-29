@@ -239,8 +239,8 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
     operations](format2-crash.md) with the new tails. The [opt-in
     mount](format2-mount.md) of META2c.7 uses the format;
   - the owner's review of [POSIX1](posix1.md): owners, modes, times and all file types are
-    implemented and tested on the opt-in mount, without a change of the layout. Its
-    [open points](posix1.md#for-the-owner) include roots of older images;
+    implemented and tested on the opt-in mount, without a change of the layout. The rule for
+    [roots of older images](posix1.md#roots-and-older-images) is decided;
   - the owner's decision to freeze, after these.
 
   Xattrs, quotas (POSIX2) and [hybrid
@@ -924,10 +924,11 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   substitutes it with a test-only preload today.
   Format 2 [knows its mounts by their source](format2-mount.md#which-mount-is-ours), so there it needs another
   mark first, such as the number of the connection that recent kernels show for an open `/dev/fuse`.
-- [ ] Decide whether file handles must open after the kernel drops an
-  inode or after a remount, and whether one image may be mounted twice.
-  Both fail today: generic/467, 477 and 777 get `ESTALE`, and generic/732
-  cannot mount its image a second time ([fstests1.csv](fstests1.csv)).
+- [ ] **Persistent file handles** — Design handles that open after the kernel has dropped the inode, within one mount
+  and across remounts. Deferred to a design of its own by the owner on 2026-12-29. Today they are `ESTALE`:
+  generic/426, 467 and 756 [without any remount](posix1.md#handles), 477 and 777 after one. Number and generation stay
+  valid, and the server offers no lookup by them.
+- [ ] Decide whether one image may be mounted twice. Today generic/732 cannot do it ([fstests1.csv](fstests1.csv)).
 - [ ] Finish fstests' write-heavy tests within their time limit.
   generic/069, generic/551, generic/694 and generic/701 [timed out](fstests1.md#timeouts)
   at 900 seconds in write-through mode. On format 2 generic/074 and generic/750 [do too](posix1.md#fstests).
@@ -935,7 +936,9 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   [137 of 801 pass](posix1.md#fstests), against 98 before POSIX1 and 80 on version 3, with [one row
   for each test](posix1-fstests.csv). All 98 pass again and no image was damaged. Excludes a new run of ext4.
 - [ ] Rerun the [fstests baseline](fstests1.md) in writeback mode, and report changes per test.
-- [ ] Decide about read-only mounts of format 2. generic/294, 306 and 452 [need `ro`](posix1.md#what-fails-now).
+- [ ] **AFS-RO1** — Mount format 2 read-only, also for a rescue. It must cause **no write and no flush of the image**, which
+  includes the journal: an image that needs a replay has to be shown without one, or refused. Required by the owner on
+  2026-12-29 as work of its own. Today every mount recovers first. generic/294, 306 and 452 [need `ro`](posix1.md#what-fails-now).
 - [x] **AFS-POSIX1** — [Persist owners, modes and timestamps](posix1.md). Verify access
   decisions and failed updates across restart. Follow the
   [FORMAT1 inode layout](format1.md#inodes). On the opt-in mount of format 2:
@@ -947,10 +950,21 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   mounts](../platform/linux/tests/format2_mount/attributes.rs) with an independent decoder.
   Excludes the older formats, xattrs, ACLs, quotas, `allow_other`, several users on
   one mount and physical power loss.
-- [ ] Decide how an ordinary user takes over the root of a format 2 image from before POSIX1.
-  [Today](posix1.md#roots-and-older-images) only a superuser can, with one `chown` on a mount.
-- [ ] Decide whether an inode whose device number is out of range can be removed. The core can, but
-  [through the mount](posix1.md#file-types) Linux looks it up first, which is `EIO`.
+- [x] Decide how an ordinary user takes over the root of a format 2 image from before POSIX1. Decided by the owner on
+  2026-12-29: a superuser [transfers it once](posix1.md#roots-and-older-images), for one group of a trusted experimental image.
+  Verifies the [procedure](../platform/linux/tests/format2_mount/handover.rs) with late, failed and foreign mounts. Excludes
+  recursive changes, automatic mapping and an offline command.
+- [x] Decide whether an inode whose device number is out of range can be removed. Accepted by the owner on 2026-12-29: it
+  is [`EIO` for this inode](posix1.md#file-types), also for its removal through the mount. The neighbors stay usable, and FSCK reports it.
+  Excludes a repair.
+- [x] Correct what the first review of POSIX1 found. A durable change [has its reply without a
+  read](posix1.md#changes-of-attributes) ([tests](../platform/linux/src/format2/engine/replies.rs)), a change of attributes refuses
+  [records that contradict themselves](../platform/simulator/tests/format2_orphans/records.rs), and the tests of failing devices
+  [expect states made before the failure](../platform/simulator/tests/format2_names/verdicts.rs). The causes of the
+  [fstests failures](posix1.md#the-21-restrictions) are reviewed one by one.
+- [ ] Hold the block count of a *file* against its mapping in `link`, `rename` and `unlink` too. They check
+  directories only, so they store a new version of a record like the ones that [other operations
+  refuse](../platform/simulator/tests/format2_orphans/records.rs). Found on 2026-12-29, and so before POSIX1.
 - [ ] **AFS-POSIX2** — Implement xattrs, ACLs and quotas. Verify authorization,
   accounting, rollback and recovery. Stay within the
   [FORMAT1 reservations](format1.md#attribute-fork-reservation).

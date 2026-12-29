@@ -62,9 +62,9 @@ rename and recovery, and goes to the kernel with each entry instead of a constan
 with each change, nor the generation of an open handle, which exists in memory only. A number is never used
 again, so number and generation together name one inode for good.
 
-**A removed inode** goes on as long as a file is open: `fstat`, `fchmod`, `futimens` and `ftruncate` work, with 0 links.
-After the last close its number is `ESTALE`. The mount remembers a removed directory, FIFO or socket for `fstat` only. It
-never changes such a memory or writes it back, so a change of it is `ESTALE`, too.
+**A removed inode that is open** goes on, a file and a directory alike: `fstat`, `fchmod`, `futimens` and for files `ftruncate` work, with 0 links. The change is stored, like any other.
+**After the last close** there is only a memory of its last attributes, for a kernel that still asks for them. It answers `fstat` and nothing else. It is never changed or written back, so a
+change is `ESTALE`. FIFOs and sockets are never open at the server, so for them this begins with the removal.
 
 ## Roots and older images
 
@@ -76,17 +76,42 @@ takes such a root over nor says anything different. So an ordinary user can moun
 change in the root is `EACCES`. Before this change the same mount allowed it, because it showed the root as the mounter's. Files that a
 former version made for them have stored owner and modes 0600 and 0700, which were right all along.
 
-The way that works, tested by `an_old_image_keeps_its_owner`:
+**Decided on 2026-12-29: the superuser may hand over the root of one selected group, once, on an experimental image that they trust.** Nothing else:
+no recursive change, no takeover at a mount, no mapping of owners and no offline command. Without the superuser an old image stays readable only, or is
+formatted again.
 
-```sh
-sudo astrafs mount IMAGE ROOT --experimental-format2 &
-sudo chown USER:GROUP ROOT
-sudo fusermount3 -u ROOT
-```
+There is no short command for this. **`astrafs mount … &` and then `chown ROOT` is wrong:** the mount can come late or not at all, and then `chown`
+changes the directory of the host. Neither a pause nor `mountpoint` helps, because they do not say whose mount it is. The steps, all by the superuser:
 
-After that the image file must belong to the user again, if the superuser created it. **Without the superuser there is no supported
-way.** The owner of an image file could be given a command that hands over the roots offline. This is
-[left for a decision](#for-the-owner).
+1. **A mount namespace of its own**, with private propagation (`unshare --mount --propagation private`). Everything below runs there. So nobody
+   else can mount something at the directory in between.
+2. **An empty directory that belongs to the superuser**, and not the one of the user: whoever mounts has to own it. Nothing is mounted there. Open
+   it and keep it open. It shows later which mount is below.
+3. **Start the server** for the one group: `astrafs mount IMAGE DIRECTORY --group N --experimental-format2`. Keep its process.
+4. **Wait for the mount, not for a time.** Open the directory again and compare the number of its mount (`mnt_id` in `/proc/self/fdinfo/FD`) with that of step 2.
+   While it is the same, close it and look again. If the server has ended, stop.
+5. **Wait for the admission.** Ask the *new* open directory for its attributes. The server answers this only after the [admission of all
+   groups](format2-mount.md#start-of-the-groups), and an error means that there was none.
+6. **Verify, on this descriptor.** `/proc/self/mountinfo` has exactly one line for the directory, and it has the `mnt_id` and the device of the descriptor. The root of that
+   mount is `/`, its type `fuse` and its source `astrafs-RANDOM-N`, with the number of the group. The descriptor is a directory with inode number 1 and owner 0:0. The server still runs.
+7. **`fchown` this descriptor.** Not the path. If the server ends now, the call fails and cannot reach the directory below.
+8. **Close it. Open the directory once more**, compare the `mnt_id` with that of step 6, close it, and run `fusermount3 -u DIRECTORY`. Wait until the server has ended with 0.
+
+**If any step fails or is in doubt, stop.** Change nothing and unmount nothing that is not known to be this mount. The namespace goes with its last process, and
+its mounts with it. The image file has to be readable and writable for the user afterwards. This procedure does not change its owner.
+
+These steps are code in [`handover.rs`](../platform/linux/tests/format2_mount/handover.rs), which runs them on one image from the first refusal to the first new file:
+
+| Who | What | Result |
+| --- | --- | --- |
+| Superuser | Makes the image with two groups and roots of 0:0, and files of 0:0 and of the user in both | |
+| User 65534 | Mounts group 1, reads its file, creates one, takes the root, unmounts | The root shows 0:0. The last two are `EACCES` and `EPERM`. The records are as before |
+| Superuser | The procedure with a server that fails, with another file system at the directory, and with group 2 in place of 1 | It stops each time. Directories, image records and the other file system are as before |
+| Superuser | The procedure with a server that begins only after 100 looks | The owner of the root changes, with its `ctime` and counter. No other record and no directory of the host |
+| User 65534 | Mounts, creates a file and a directory, unmounts | Done. Old files have their numbers, owners, modes and data, and group 2 is as before |
+
+The roots of 0:0 come from today's formatter, which gives the same bytes as the former one for the same input. `nobody` is the user because it exists everywhere. The superuser runs the procedure in a
+process of its own, and every step of the user runs in processes with that user's IDs.
 
 ## Changes of attributes
 
@@ -100,8 +125,17 @@ modification time. Two operations take one:
 Everything is checked before anything changes: permission bits, nanoseconds, the inode, the size. A refusal changes nothing, and
 earlier operations of the plan stay as they are. Type, links, contents, digests, blocks and generation are never touched.
 
+**A record that contradicts itself is refused**, by the same rules as in the operations on files and names: links and blocks of a directory without entries, and blocks of a file
+or symlink against its mapping, as far as the record alone tells. An open directory without a name has 0 links, which is right for it. If the committed record is
+wrong, the group takes no more changes, nothing has been written and the evidence stays. If only the plan made it wrong, the call fails and the earlier work of the plan stays. A bad device
+number is none of these rules: it stays the problem of [its inode](#file-types).
+
 The mount turns one `setattr` request into one transaction. One **system call** can be several requests. A `write` to a file with
 set-ID bits is two: the mode goes first, then the bytes. A crash between them leaves the bits cleared and the file as it was.
+
+**The reply is made before the commit**, from the record that the plan stores, and goes out only after the commit has succeeded. Nothing is read in between. So no change that is durable
+gets an error because a read for its reply has failed. This holds for every reply with attributes: create, `mkdir`, `mknod`, `symlink`, `link` and `setattr`. The reply of an attempt that did not commit is
+dropped with it.
 
 | Request | Result |
 | --- | --- |
@@ -123,7 +157,8 @@ At both ends of the seconds Linux itself sets the nanoseconds to 0 before the se
 
 Checked by `times_of_each_operation` on the mount, and with given times by `times_of_changes_to_contents` and the crash model in the simulator.
 "All" at a new inode means access, modification, change and birth time, all equal. `+` means that the change counter of an inode moves,
-which it does together with its `ctime`, once for each transaction.
+which it does together with its `ctime`, once for each **operation** of the core that changes the inode. A create and a change of attributes in one plan are one transaction and two steps of the counter. The mount
+puts one request into one transaction, but a long `write` can take several, and the counter moves in each.
 
 | Operation | Inode | Parent | Set-ID bits | No-op |
 | --- | --- | --- | --- | --- |
@@ -143,7 +178,10 @@ which it does together with its `ctime`, once for each transaction.
 
 - `truncate(path, 0)` on an empty file moves the times. Linux sends the same request for it as for `O_TRUNC`, which has to move them.
 - Birth time never changes.
-- Errors are those of the [mount](format2-mount.md#errors). An operation that fails changes no time.
+- Errors are those of the [mount](format2-mount.md#errors). What an error says about the times:
+  - **Refused before the first write**, also after a failed read: nothing has changed, and no time.
+  - **Failed at a write or flush of the commit: uncertain.** The group has stopped. The next recovery finds the state before or the whole new one, with its times. Never a mixture.
+  - **A system call of several requests** can fail after an earlier one was durable. A `write` that finds no space can have cleared set-ID bits, with a new `ctime`. A long `write` can have written a part.
 
 ## File types
 
@@ -168,14 +206,20 @@ The mounted tests are in [`format2_mount/attributes.rs`](../platform/linux/tests
 simulator tests in [`format2_names/attributes.rs`](../platform/simulator/tests/format2_names/attributes.rs) (N),
 [`format2_orphans/attributes.rs`](../platform/simulator/tests/format2_orphans/attributes.rs) (O) and
 [`format2_crash`](format2-crash.md#attributes) (C), and the unit tests of the adapter in
-[`attributes.rs`](../platform/linux/src/format2/attributes.rs) and [`running.rs`](../platform/linux/src/format2/running.rs) (U).
+[`attributes.rs`](../platform/linux/src/format2/attributes.rs) and [`running.rs`](../platform/linux/src/format2/running.rs) (U) and
+[`replies.rs`](../platform/linux/src/format2/engine/replies.rs) (R).
 The mounted tests ran here as the superuser and as an ordinary user. CI does both too. Device nodes, files of others,
-another group in a request and the remedy for older images need the superuser, and as an ordinary user these parts are skipped.
+another group in a request and the transfer of an older root need the superuser, and as an ordinary user these parts are skipped.
 
 | Requirement | Test |
 | --- | --- |
 | Formatter, mount, a file at each root, unmount, kill and recovery, three times | M `a_new_image_belongs_to_its_maker` |
-| Older images keep their owner, and the remedy | M `an_old_image_keeps_its_owner` |
+| Older images keep their owner, and the one-time transfer | M `an_old_image_keeps_its_owner`, [H](../platform/linux/tests/format2_mount/handover.rs) `an_old_root_changes_hands_once`, superuser only |
+| The reply to a change: no call after its last write or flush, equal to a later `getattr` and to the independently decoded record after recovery | R `a_durable_change_has_its_reply`, `every_reply_is_the_newest_state` |
+| Every call of a request fails once: `EIO`, nothing after it, one of two states | R `a_request_that_fails_has_no_reply`, in all modes |
+| Records that contradict themselves, committed at home or pinned, in the plan, and with failing reads | [D](../platform/simulator/tests/format2_orphans/records.rs) `a_committed_contradiction_is_not_edited`, `a_contradiction_of_the_plan_ends_only_the_call`, `a_failed_read_decides_nothing`, `sound_inodes_change_with_one_block` |
+| The first reference to a new file without a read | [O](../platform/simulator/tests/format2_orphans/tokens.rs) `a_new_file_is_open_without_a_read` |
+| Several operations in one plan | N `the_counter_counts_operations` |
 | Umask 0022, 0027, 0077, modes 0000 and with execute bits, stored and shown | M `modes_of_new_inodes` |
 | Set-group-ID directories | M `a_directory_with_a_group_of_its_own`, U `a_directory_hands_its_group_on` |
 | Traversal, read-only files, open descriptors against new opens, another hard link, refused owners, exact errors, unchanged state | M `permissions_decide` |
@@ -236,8 +280,34 @@ each test. Broken copies of the new code say more. The control, an unbroken copy
 One of them led to a change of the tests: the owner of the server went unnoticed on a mount, so `the_request_names_the_owner` came for the group. For the user, `fuser` refuses
 every other one before the server sees it.
 
+The correction pass of 2026-12-29 has its own copies. They ran with the unit tests of the adapter and the simulator tests of names and orphans. The control passes.
+
+| Broken on purpose | Noticed by |
+| --- | --- |
+| The reply is read after the commit | R `a_durable_change_has_its_reply` |
+| The reply of `setattr`, a truncate or `link` is the record from before | 13, 6 and 2 tests, in each case both of `a_durable_change_has_its_reply` and `every_reply_is_the_newest_state` in R |
+| **A retry after a failure answers with the first attempt**, with attributes alone and with a size | `a_failing_device`, `a_combined_request_on_a_failing_device`. No other test sees it |
+| `ctime` is one second off, with attributes alone and with a size | 11 and 3 tests, among them the same two |
+| A combined truncate counts its blocks wrong | 5 tests, among them `a_combined_request_on_a_failing_device` |
+| No check of the record, or none for directories | 3 tests in D |
+| The rule for live directories also holds for open ones without a name | 3 tests |
+| Damage of the plan counts as committed, or committed damage as the plan's | 1 and 2 tests in D |
+| A new file is opened with an older record | O `a_new_file_is_open_without_a_read` |
+
 One more came from the older tests. Two of them mount images that the core or the simulator made, with files of 0:0. As the superuser they passed. As an ordinary user they
 got `EACCES`, because stored owners count now. The images belong to the user of the test since then.
+
+### What the correction pass found
+
+At `8726f9a`, on an image at rest that was mounted again without a cache:
+
+- **The reply was read after the commit.** `chmod` made 9 reads, 2 writes and 1 flush, and *then* 2 more reads, the first of them of the anchor. With that one read failing, the caller got `EIO`, and recovery
+  found the new mode. The same happened with explicit times, with a size and attributes together, by handle and by path, and in create, `mkdir`, `mknod`, `symlink` and `link`. Now it is 9 reads, 2 writes,
+  1 flush and nothing after it. This path came with the first format 2 mount and not with this milestone, except for `setattr` and `mknod`.
+- **Records that contradict themselves were stored again** with a good checksum: a directory without entries and with 3 links, the root among them, and a file without a mapping and with 1 block. All 156 combinations of damage, place and change
+  went through. Now all are refused before the first write.
+- **Two tests took `ctime` and block counts from the result that they judged.** They now expect states that a model with the injected clock made before the failure. In each mode the 40 runs with attributes end as: 4 first
+  attempts, 12 retries, 12 refusals, 12 unresolved, of which recovery finds the old state 10 times and the new one twice. With a size it is 4, 16, 16 and 16, 14 old and 2 new.
 
 ## fstests
 
@@ -277,8 +347,8 @@ So 23 more tests run than before, and 5 of these pass. Every change is in a test
 
 | Cause | Tests | |
 | --- | ---: | --- |
-| Restrictions of the mount, kept on purpose | 21 | Another user is needed (`allow_other`), a program or executable mapping on the mount (`noexec`), a device node (`nodev`) or access times on reads (`noatime`) |
-| File handles after a remount | 5 | 426, 467, 477, 756, 777. `open_by_handle_at` gives `ESTALE`. As before |
+| Restrictions of the mount, kept on purpose | 21 | [One by one](#the-21-restrictions) |
+| Files opened by handle after the kernel has dropped the inode | 5 | 426, 467, 756 within one mount, 477 and 777 after a remount. [`ESTALE`](#handles). As before |
 | Read-only mount | 3 | 294, 306, 452. The helper refuses the option `ro` |
 | Exchange and other flags of `renameat2` | 2 | 025, 078 |
 | A second mount of the same image | 1 | 732 |
@@ -288,8 +358,45 @@ So 23 more tests run than before, and 5 of these pass. Every change is in a test
 Of the 47 cases with the label that still do not run, 11 need inode flags, 10 are refused by fstests for any FUSE filesystem, 10 need extended attributes, ACLs or quotas, 13 other operations
 that the mount lacks, 2 a tool of the environment and 1 access times on reads. 577 other cases do not run for the reasons in the CSV, which did not change.
 
-**Limits.** The ext4 column is the one from the format 2 run. ext4 did not run again. Tests and builds ran beside most of the run, so its durations say nothing. New rules in
-[the summarizer](../platform/linux/fstests/summarize.py) name the restrictions of the mount as such. They change the class and not the outcome.
+#### The 21 restrictions
+
+An output like `Permission denied`, `returns -1` or `delta1` does not say why. So each case was read, and **ran again on 2026-12-29** with the code of the correction pass, with its output kept, together with the
+five handle cases and 003. All 27 had the outcome of the full run. Controls ran on ext4 in the same place:
+
+| Needs | Tests, generic/ | Why it is this restriction |
+| --- | --- | --- |
+| An executable mapping (`noexec`) | 080, 141, 215, 446 | `xfs_io mmap` asks for `PROT_EXEC`. **ext4 with `noexec` gives the same output** |
+| To run a program from the mount (`noexec`) | 120 | The same output on ext4 with `noexec`. The access times that it is about would come next |
+| To open a device node (`nodev`) | 184, 434 | The same output on ext4 with `nodev` |
+| Access times that move with a read (`noatime`) | 192 | `delta1` is the access time after a read less the one before. fstests refuses this test itself if it sees `noatime`, as on ext4. It cannot see fixed options |
+| Another user, through `su` to `fsgqa` | 125, 193, 314, 355, 597, 598, 680, 684 | The step that fails runs as `fsgqa`. In 597 all three lines with an error come from that user, and in 598 all six |
+| Another effective user in the program | 087, 088, 126 | They print only `FAIL` or `-1`. `strace` shows `EACCES` right after `setresuid` to 99, 12 and 500 |
+| Another user through a user namespace | 317 | `touch` runs as the mapped `fsgqa` |
+| Another group | 696 | Creates as group 10000. Its second part needs the mount option `noacl`, which the helper refuses |
+
+- The 13 cases with another user or group, 120 and 192 **pass on ordinary ext4** in the same directories, so the harness is not what refuses.
+- **This is the first obstacle of each test.** Whether it would pass without the restriction is not known.
+- 003 does not run: the helper refuses `relatime`, and the mount is always `noatime`.
+- No case is left provisional. [The summarizer](../platform/linux/fstests/summarize.py) has the reviewed cases by name with the output that each review is for. **Any other failure with such
+  an output is `provisional`**, checked by [a test](../platform/linux/fstests/test_summarize.py). In the CSV only class, milestone and evidence of these 26 rows are new. All
+  outcomes, durations and the other 775 rows are those of the full run.
+
+#### Handles
+
+`open_by_handle_at` gives `ESTALE` in all five, but not for one reason. What `open_by_handle` of fstests did on one image:
+
+| Step | Result |
+| --- | --- |
+| Handles taken and opened, same mount, nothing dropped | Opens all |
+| The same after `echo 3 > /proc/sys/vm/drop_caches`, **without a remount** | `ESTALE` |
+| Handles stored, then a remount, nothing dropped by hand | `ESTALE` |
+| The same after the remount, but each file is looked up by its name first | **Opens all** |
+
+So the cause is always that the kernel has no inode in memory and the server offers no way to ask for one. A remount is one way to get there. The numbers and generations in the handles stay valid.
+426, 467 and 756 drop the caches and never remount. 477 and 777 remount, and drop the caches as well. Handles that last need [a design of their own](TODO.md).
+
+**Limits.** The ext4 column of the CSV is the one from the format 2 run of 2026-12-26 and did not run again, but for the controls above. The 801 cases ran once, before the correction pass.
+Tests and builds ran beside most of that run, so its durations say nothing.
 
 ```sh
 # Built and set up as in doc/fstests1.md, with both format 2 programs of this change.
@@ -310,7 +417,7 @@ background are part of it, so the numbers are not whole.
 | Overwrite of 4 KiB | 5.12, 2.03 | 5.12, 2.03 |
 | `rename` | 4.49, 1.01 | 4.48, 1.01 |
 | `ftruncate`, shorter and longer in turn | 2.08, 1.01 | 2.10, 1.01 |
-| `ftruncate` past the end | 2.02, 1.01 | 2.02, 1.01 |
+| `ftruncate`, alternating sparse resize | 2.02, 1.01 | 2.02, 1.01 |
 | `unlink` | 4.33, 1.01 | 4.33, 1.01 |
 | `chmod`, `chown`, `utimensat` | Refused | **2.02 to 2.08, 1.01** |
 | `mkfifo` | Refused | 5.25, 1.03 |
@@ -327,18 +434,25 @@ them. The image was a file on a virtual disk, so these say what changed, and not
 | Overwrite of 4 KiB | 764 (659–850) | 669 (612–891) |
 | `rename` | 1,364 (1,236–1,563) | 1,219 (1,149–1,371) |
 | `ftruncate`, shorter and longer in turn | 435 (394–533) | 409 (398–468) |
-| `ftruncate` past the end | 422 (404–583) | 417 (382–444) |
+| `ftruncate`, alternating sparse resize | 422 (404–583) | 417 (382–444) |
 | `unlink` | 934 (842–1,084) | 857 (817–904) |
 | `chmod`, `fchmod` | Refused | 597 (575–690), 410 (372–466) |
 | `chown` | Refused | 681 (631–751) |
 | `utimensat` | Refused | 605 (590–646) |
 | `mkfifo` | Refused | 893 (847–968) |
 
+**The two rows of `ftruncate`** are no workloads that grow. The first one begins with the size that the file has. Then it shrinks to 32 and grows to 64 blocks in turn: 99 calls grow and 100 shrink of 200, 749 and
+750 of 1,500. The second one was called "past the end". It begins at 32 blocks, grows to 100, and then goes to 150 and back in a hole: 101 grow and 99 shrink of 200, 751 and 749 of 1,500. A workload that only grows was not measured.
+
+**After the correction pass** the device calls were counted again, with the same results within 0.06 for each row. The replies need no more writes, flushes or images. They save reads if the cache has not got the blocks. The times and the
+memory of the server are those of `8726f9a` and were not measured again.
+
 Nothing got slower. The lower medians are no gain to rely on: the ranges overlap and the calls do the same I/O.
 
 - **Memory:** the server peaks at 8,876 to 8,940 KiB in these runs, against 8,808 to 8,816 KiB before.
 - **Stack** of the core in the simulator's measurement, Rust 1.101: file operations 14,112 to 14,166 bytes, 14,058 to 14,112 before. Orphans and FSCK are the
-  same, 14,544 to 14,598 and 13,869 to 13,878, and names stay at 15 KiB.
+  same, 14,544 to 14,598 and 13,869 to 13,878, and names stay at 15 KiB. The correction pass left these numbers and the ceilings as they were: the record goes to the caller through a reference and not
+  through each frame.
 - **The stack test measured too coarsely.** It took the difference of two whole KiB, so 13.8 KiB came out as 13 or 14, depending on the machine. The first CI run of
   this milestone failed that way, and the unchanged base does the same if the thread starts 128 bytes lower. It counts bytes now, and the
   [ceilings](../platform/simulator/tests/format2/stack.rs) are closer than the former ones.
@@ -351,9 +465,13 @@ Nothing got slower. The lower medians are no gain to rely on: the ranges overlap
   A mount for several users would need its own review.
 - The kernel decides from attributes that it may have cached, as with every `default_permissions` mount. Nothing but this mount changes them.
 - The checks ran on Linux 6.18. Which requests a system call becomes depends on the kernel. Birth time needs `FUSE_STATX`, Linux 6.6 or later.
+- `link`, `rename` and `unlink` of a file check directories, and not whether the block count of the *file* agrees with its mapping. This was so before POSIX1 and is [open](TODO.md).
+- There is no read-only mount, and no handle that outlives the inode in the memory of the kernel. Both are [separate work](TODO.md).
 - An unlinked FIFO or socket that only the kernel holds shows its last attributes, and changing them is `ESTALE`.
 - `atime` never moves by itself. The mount is `noatime`.
 - Xattrs, ACLs, quotas, inode flags (`chattr`), exchange rename and `O_TMPFILE` are not here.
+- AArch64 runs the tests of the core and the simulator, the replies and the mounted suite in CI. **RISC-V runs the tests of the core, and `format2`, `format2_orphans` and a part of `format2_files` of the simulator.** So D, O and the combined
+  requests ran there, and `format2_names` with N, the adapter and every mount did not.
 - Power cuts were simulated below the file system. No physical device was involved.
 - An `fdatasync` that has to write 20 KiB instead of 16 is [as before](format2-crash.md#deterministic-limits), and nothing here tried to save the inode's block.
 
@@ -363,8 +481,11 @@ Nothing here freezes the format. What a later review could look at:
 
 - **Evidence.** The layout of the record did not change, and every field but project ID, flags and the attribute fork is now written, read back by a decoder of its own,
   shown and crashed.
-- **Older images.** Is the superuser's `chown` enough for roots of 0:0, or should there be an offline command for the owner of the image file? Images are experimental, so
-  formatting again is a third way.
-- **A bad device number** cannot be removed through the mount. Only damage or another program can make one.
+
+Decided on 2026-12-29: the superuser [hands over the root of an older image](#roots-and-older-images) once, and nothing does it by itself. An inode with **a bad device number** stays `EIO` in this mount, also
+for its removal. Nothing repairs it or invents a number.
+
+Still open or a matter of taste:
+
 - **`chown(-1, -1)`** changes nothing here and `ctime` on ext4. Both follow POSIX.
 - **`truncate(path, 0)`** on an empty file moves the times, because Linux does not say which call it was.
