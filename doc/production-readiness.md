@@ -163,7 +163,8 @@ system. A kernel module depends on `64BIT`.
   configuration. [FSTESTS1](fstests1.md) sets the FUSE baseline, with
   the likely cause of every result that did not pass. This gate stays
   open until each supported mount path has a current summary. Explain
-  every not-applicable result.
+  every not-applicable result. The experimental format 2 mount has [one
+  too](posix1.md#fstests), with 137 of 801 tests passing.
 - [ ] Validate the supported operation and permission model, including
   partial writes across commits, namespace persistence, error delivery,
   mount lifecycle and resource exhaustion. [LINUX2](linux2.md#durability-calls)

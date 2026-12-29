@@ -930,9 +930,12 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   cannot mount its image a second time ([fstests1.csv](fstests1.csv)).
 - [ ] Finish fstests' write-heavy tests within their time limit.
   generic/069, generic/551, generic/694 and generic/701 [timed out](fstests1.md#timeouts)
-  at 900 seconds in write-through mode.
-- [ ] Rerun the [fstests baseline](fstests1.md) in writeback mode, and
-  after META2 and POSIX1 land. Report changes against FSTESTS1 per test.
+  at 900 seconds in write-through mode. On format 2 generic/074 and generic/750 [do too](posix1.md#fstests).
+- [x] Rerun the [fstests baseline](fstests1.md) after META2c.7 and POSIX1 on the format 2 mount.
+  [137 of 801 pass](posix1.md#fstests), against 98 before POSIX1 and 80 on version 3, with [one row
+  for each test](posix1-fstests.csv). All 98 pass again and no image was damaged. Excludes a new run of ext4.
+- [ ] Rerun the [fstests baseline](fstests1.md) in writeback mode, and report changes per test.
+- [ ] Decide about read-only mounts of format 2. generic/294, 306 and 452 [need `ro`](posix1.md#what-fails-now).
 - [x] **AFS-POSIX1** — [Persist owners, modes and timestamps](posix1.md). Verify access
   decisions and failed updates across restart. Follow the
   [FORMAT1 inode layout](format1.md#inodes). On the opt-in mount of format 2:

@@ -11,7 +11,7 @@ you need.** The mount of the older formats has not changed.
   review found [two more](#corrections-after-the-merge): zeros in place of damaged data, and silent
   losses in recovery.
 - **Durability:** every change is flushed before its reply, as on the older mount.
-- **fstests:** 98 pass, against 80 on version 3. Nothing that passed there fails here, but one test
+- **fstests:** 98 pass, against 80 on version 3, and [137 since AFS-POSIX1](posix1.md#fstests). Nothing that passed there fails here, but one test
   passed there and ran out of time here. No crash and no FSCK damage.
 - **Timings: every timed guardrail is missed** on the test machine, at 0.36 to 0.87 of version 3.
   The time goes into checksums and bitmaps, not into flushes. [Below](#timings).

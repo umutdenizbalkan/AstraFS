@@ -624,6 +624,17 @@ jobs:
             -- $TESTS --ignored --nocapture | tee mount.log
           # A filter that matches nothing must not pass.
           for name in $TESTS; do grep -q "^test $name" mount.log; done
+      - name: Test attributes as the superuser too, with device nodes and files of others
+        if: matrix.part == 'attributes'
+        shell: bash
+        run: |
+          set -o pipefail
+          program=$(cargo test --locked --release -p astrafs-linux --test format2_mount --no-run --message-format json |
+            jq -r 'select(.executable != null and .target.name == "format2_mount") | .executable')
+          test -x "$program"
+          cd platform/linux
+          sudo "$program" attributes:: --ignored | tee ../../superuser.log
+          grep -q "^test attributes::the_request_names_the_owner ... ok" ../../superuser.log
       - name: Test the read requests of the kernel, failed starts and a refused chunk
         if: matrix.part == 'sessions'
         shell: bash

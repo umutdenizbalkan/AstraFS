@@ -169,7 +169,8 @@ simulator tests in [`format2_names/attributes.rs`](../platform/simulator/tests/f
 [`format2_orphans/attributes.rs`](../platform/simulator/tests/format2_orphans/attributes.rs) (O) and
 [`format2_crash`](format2-crash.md#attributes) (C), and the unit tests of the adapter in
 [`attributes.rs`](../platform/linux/src/format2/attributes.rs) and [`running.rs`](../platform/linux/src/format2/running.rs) (U).
-Each mounted test holds for the superuser and for an ordinary user, and ran as both here.
+The mounted tests ran here as the superuser and as an ordinary user. CI does both too. Device nodes, files of others,
+another group in a request and the remedy for older images need the superuser, and as an ordinary user these parts are skipped.
 
 | Requirement | Test |
 | --- | --- |
@@ -211,8 +212,8 @@ The fuzz targets ran as in CI, 4,096 inputs each, and `format2_crash` with 2,048
 
 ### Do the tests notice?
 
-On an unchanged copy of the base all mounted tests of this milestone but one fail (17 of 17 that existed when this was tried; the test
-of the damaged group came later). Many of them end at the first call that the base refuses, so this alone says little about the rest of
+On an unchanged copy of the base the mounted tests of this milestone fail: 17 of 17 that existed when this was tried. The tests of the
+damaged group and of the owner in the request came later and did not run there. Many of them end at the first call that the base refuses, so this alone says little about the rest of
 each test. Broken copies of the new code say more. The control, an unbroken copy, passes all.
 
 | Broken on purpose | Noticed by |
@@ -234,6 +235,9 @@ each test. Broken copies of the new code say more. The control, an unbroken copy
 
 One of them led to a change of the tests: the owner of the server went unnoticed on a mount, so `the_request_names_the_owner` came for the group. For the user, `fuser` refuses
 every other one before the server sees it.
+
+One more came from the older tests. Two of them mount images that the core or the simulator made, with files of 0:0. As the superuser they passed. As an ordinary user they
+got `EACCES`, because stored owners count now. The images belong to the user of the test since then.
 
 ## fstests
 
@@ -314,7 +318,27 @@ background are part of it, so the numbers are not whole.
 A change of attributes is one descriptor, one image and one flush. All of these calls read from the cache, at most 0.07 blocks a call. The budgets are as
 before: 1 image for attributes, 54 for a create of any kind, 56 and a data block for a long symlink, 98 for a write and 195 for a step of a truncate.
 
-@@TIMES@@
+Times on the same machine, 1,500 calls a run, medians in microseconds. Six runs of each build in the order base, new, new, base, with nothing beside
+them. The image was a file on a virtual disk, so these say what changed, and not how fast a device is.
+
+| Call | Base: median of the runs (range) | Now |
+| --- | ---: | ---: |
+| Create | 1,171 (1,114–1,240) | 1,090 (1,011–1,147) |
+| Overwrite of 4 KiB | 764 (659–850) | 669 (612–891) |
+| `rename` | 1,364 (1,236–1,563) | 1,219 (1,149–1,371) |
+| `ftruncate`, shorter and longer in turn | 435 (394–533) | 409 (398–468) |
+| `ftruncate` past the end | 422 (404–583) | 417 (382–444) |
+| `unlink` | 934 (842–1,084) | 857 (817–904) |
+| `chmod`, `fchmod` | Refused | 597 (575–690), 410 (372–466) |
+| `chown` | Refused | 681 (631–751) |
+| `utimensat` | Refused | 605 (590–646) |
+| `mkfifo` | Refused | 893 (847–968) |
+
+Nothing got slower. The lower medians are no gain to rely on: the ranges overlap and the calls do the same I/O.
+
+- **Memory:** the server peaks at 8,876 to 8,940 KiB in these runs, against 8,808 to 8,816 KiB before.
+- **Stack** of the core in the simulator's measurement: 13, 15 and 14 KiB for names, files and orphans, and 13 KiB for FSCK, the same as before. The ceiling stays.
+- The [20 KiB against 16 KiB `fdatasync` question](format2-crash.md#deterministic-limits) is as open as before. Nothing here was done to improve it.
 
 ## Limits
 
