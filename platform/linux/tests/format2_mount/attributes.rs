@@ -7,7 +7,7 @@
 
 use crate::{
     DIGESTS, MODES, Mounted, PLAIN, Rng, clean, format,
-    raw::{Raw, all_shown, records, same, shown},
+    raw::{Raw, all_shown, place_of, records, same, shown},
     recorder::{Fault, Recorder},
     seeds, sound,
 };
@@ -105,6 +105,68 @@ fn umask() -> u32 {
     let status = fs::read_to_string("/proc/self/status").unwrap();
     let line = status.lines().find_map(|l| l.strip_prefix("Umask:"));
     u32::from_str_radix(line.unwrap().trim(), 8).unwrap()
+}
+
+/// Damage in the inodes of one group. Those of the other change as before.
+#[test]
+#[ignore = "requires FUSE"]
+fn a_damaged_group_and_a_healthy_one() {
+    let dir = tempdir().unwrap();
+    let image = dir.path().join("image");
+    let roots = ["one", "two"].map(|n| dir.path().join(n));
+    roots.iter().for_each(|r| fs::create_dir(r).unwrap());
+    format(&image, 6_000, &["--groups", "2"]);
+    let pairs = [(1, &*roots[0]), (2, &*roots[1])];
+    let name = |i: u32| format!("f{i}");
+    let mounted = Mounted::groups(&image, &pairs, &[]);
+    for i in 0..40 {
+        roots
+            .iter()
+            .for_each(|r| drop(File::create(r.join(name(i))).unwrap()));
+    }
+    let last = shown(&roots[0].join(name(39))).0;
+    mounted.finish();
+    // The leaf of the root is another one, so the group can be mounted.
+    let (block, offset) = place_of(&image, last);
+    assert_ne!(block, place_of(&image, 1).0);
+    let file = OpenOptions::new().read(true).write(true).open(&image);
+    let file = file.unwrap();
+    let mut byte = [0];
+    let at = block * 4096 + offset as u64 + 24;
+    file.read_exact_at(&mut byte, at).unwrap();
+    file.write_all_at(&[byte[0] ^ 1], at).unwrap();
+    let before = bytes_of(&image, block);
+
+    let mounted = Mounted::groups(&image, &pairs, &[]);
+    assert_eq!(errno(chmod(&roots[0].join(name(39)), 0o600)), Errno::EIO);
+    for i in 0..40 {
+        let path = roots[1].join(name(i));
+        chmod(&path, 0o600 + i % 8).unwrap();
+        utimes(&path, at_second(i), OMIT).unwrap();
+        assert_eq!(mode(&path), 0o100_600 + i % 8);
+    }
+    mounted.kill();
+    // The damaged group never got another version of that leaf.
+    assert_eq!(bytes_of(&image, block), before);
+    let mounted = Mounted::groups(&image, &pairs[1..], &[]);
+    for i in 0..40 {
+        let r = shown(&roots[1].join(name(i))).1;
+        assert_eq!((r.mode, r.times[0]), (0o100_600 + i % 8, (i.into(), 7)));
+    }
+    mounted.finish();
+}
+
+fn at_second(i: u32) -> TimeSpec {
+    at(i.into(), 7)
+}
+
+fn bytes_of(image: &Path, block: u64) -> Vec<u8> {
+    let mut bytes = vec![0; 4096];
+    File::open(image)
+        .unwrap()
+        .read_exact_at(&mut bytes, block * 4096)
+        .unwrap();
+    bytes
 }
 
 /// The first case of all: whoever formats an image can use the root of each group.
