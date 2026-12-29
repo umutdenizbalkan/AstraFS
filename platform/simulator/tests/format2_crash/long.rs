@@ -3,12 +3,12 @@
 
 //! Random histories with fixed seeds. Every operation is judged when it is done, so
 //! the first failure ends the shortest failing prefix, and that is what a test prints.
-//! `CRASH_REPLAY=mode,blocks,rounds,acts,faults,seed,links` with the test `replay` runs one
+//! `CRASH_REPLAY=mode,blocks,rounds,acts,faults,seed,more` with the test `replay` runs one
 //! history again. The failed test prints the line.
 
 use crate::{
     bench::{MODES, Mode},
-    life::{Counts, Shape, history},
+    life::{Counts, MORE, More, Shape, history},
     play::brief,
     rig::Rng,
 };
@@ -41,7 +41,7 @@ fn run(shape: Shape, seed: u64) -> Counts {
                 shape.rounds,
                 shape.acts,
                 shape.faults,
-                u8::from(shape.links)
+                MORE.iter().position(|m| *m == shape.more).unwrap()
             );
             acts.iter().for_each(|a| println!("    {a}"));
             resume_unwind(cause);
@@ -56,7 +56,7 @@ fn label(shape: &Shape) -> &'static str {
 /// Small groups are full most of the time, and all of them have the smallest ring.
 const SIZES: [u64; 3] = [90, 300, 900];
 
-fn set(mode: Mode, seeds: std::ops::Range<u64>, rounds: usize, faults: usize, links: bool) {
+fn set(mode: Mode, seeds: std::ops::Range<u64>, rounds: usize, faults: usize, more: More) {
     let mut all = Counts::default();
     for seed in seeds {
         let shape = Shape {
@@ -65,12 +65,13 @@ fn set(mode: Mode, seeds: std::ops::Range<u64>, rounds: usize, faults: usize, li
             rounds,
             acts: 12,
             faults,
-            links,
+            more,
         };
-        let base = match (links, faults) {
-            (false, 0) => 0x2c60_1000,
-            (false, _) => 0x2c60_2000,
-            (true, _) => 0x2c70_1000,
+        let base = match (more, faults) {
+            (More::Nothing, 0) => 0x2c60_1000,
+            (More::Nothing, _) => 0x2c60_2000,
+            (More::Links, _) => 0x2c70_1000,
+            (More::Attributes, _) => 0x2c80_1000,
         };
         let c = run(shape, base + seed);
         all += c;
@@ -100,16 +101,16 @@ fn replay() {
         rounds: n[2] as usize,
         acts: n[3],
         faults: n[4] as usize,
-        links: n.get(6) == Some(&1),
+        more: MORE[n.get(6).map_or(0, |n| *n as usize)],
     };
     run(shape, n[5]);
 }
 
 macro_rules! runs {
-    ($($short:ident $long:ident $mode:literal $faults:literal $links:literal,)*) => { $(
+    ($($short:ident $long:ident $mode:literal $faults:literal $more:ident,)*) => { $(
         #[test]
         fn $short() {
-            set(MODES[$mode], 0..6, 40, $faults, $links);
+            set(MODES[$mode], 0..6, 40, $faults, More::$more);
         }
 
         #[test]
@@ -117,19 +118,22 @@ macro_rules! runs {
         fn $long() {
             // Those with faults take longer.
             let last = if $faults == 0 { 46 } else { 21 };
-            set(MODES[$mode], 6..last, 250, $faults * 2, $links);
+            set(MODES[$mode], 6..last, 250, $faults * 2, More::$more);
         }
     )* };
 }
 
 runs! {
-    histories_plain long_histories_plain 0 0 false,
-    histories_digests long_histories_digests 1 0 false,
-    histories_data_check long_histories_data_check 2 0 false,
-    faults_plain long_faults_plain 0 8 false,
-    faults_digests long_faults_digests 1 8 false,
-    faults_data_check long_faults_data_check 2 8 false,
-    symlinks_plain long_symlinks_plain 0 4 true,
-    symlinks_digests long_symlinks_digests 1 4 true,
-    symlinks_data_check long_symlinks_data_check 2 4 true,
+    histories_plain long_histories_plain 0 0 Nothing,
+    histories_digests long_histories_digests 1 0 Nothing,
+    histories_data_check long_histories_data_check 2 0 Nothing,
+    faults_plain long_faults_plain 0 8 Nothing,
+    faults_digests long_faults_digests 1 8 Nothing,
+    faults_data_check long_faults_data_check 2 8 Nothing,
+    symlinks_plain long_symlinks_plain 0 4 Links,
+    symlinks_digests long_symlinks_digests 1 4 Links,
+    symlinks_data_check long_symlinks_data_check 2 4 Links,
+    attributes_plain long_attributes_plain 0 4 Attributes,
+    attributes_digests long_attributes_digests 1 4 Attributes,
+    attributes_data_check long_attributes_data_check 2 4 Attributes,
 }

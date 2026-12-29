@@ -596,6 +596,8 @@ jobs:
             tests: "kill:: power:: faults::"
           - part: limits
             tests: "limits:: space::"
+          - part: attributes
+            tests: "attributes:: capture::"
     name: format2-mount (${{ matrix.part }})
     steps:
       - uses: actions/checkout@v6

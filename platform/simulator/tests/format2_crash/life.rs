@@ -18,7 +18,10 @@ use astrafs_core::{
     Block,
     format2::{
         Context,
+        attributes::AttributeUpdate,
+        inode::{Device, Timestamp},
         journal::{recover::RecoverError, scan::ScanError},
+        namespace::NewInode,
     },
 };
 use astrafs_simulator::Image;
@@ -39,9 +42,20 @@ pub struct Shape {
     pub acts: u64,
     /// How many damaged copies of an image to try. 0 for histories without faults.
     pub faults: usize,
-    /// Also create symlinks. Without it the seeds of META2c.6 keep their histories.
-    pub links: bool,
+    pub more: More,
 }
+
+/// What an eighth or a third of the choices are. Without it the seeds of META2c.6 keep
+/// their histories.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum More {
+    Nothing,
+    Links,
+    /// Attributes, also with a new size, and inodes without contents.
+    Attributes,
+}
+
+pub const MORE: [More; 3] = [More::Nothing, More::Links, More::Attributes];
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Counts {
@@ -181,8 +195,63 @@ fn target(pick: Pick) -> Vec<u8> {
     vec![b'a' + pick(26) as u8; length]
 }
 
-fn chosen(truth: &Truth, state: &State, links: bool, pick: Pick) -> Option<Act> {
-    if links && pick(8) == 0 {
+/// Any fields, with values at the limits among them.
+fn update(pick: Pick) -> AttributeUpdate {
+    let fields = pick(32);
+    let owner = |pick: Pick| [0, 1, 1_000, u32::MAX - 1][pick(4) as usize];
+    let time = |pick: Pick| Timestamp {
+        // Never the seconds of the clock of a history.
+        seconds: [0, -1, i64::MIN, i64::MAX, 1 << 32][pick(5) as usize],
+        nanoseconds: [0, 1, 999_999_999][pick(3) as usize],
+    };
+    AttributeUpdate {
+        permissions: (fields & 1 != 0).then(|| pick(0o10_000) as u16),
+        uid: (fields & 2 != 0).then(|| owner(pick)),
+        gid: (fields & 4 != 0).then(|| owner(pick)),
+        atime: (fields & 8 != 0).then(|| time(pick)),
+        mtime: (fields & 16 != 0).then(|| time(pick)),
+    }
+}
+
+/// A change of attributes, or a FIFO, a socket or a device.
+fn attribute_op(truth: &Truth, state: &State, pick: Pick) -> Option<Act> {
+    let some = |update: AttributeUpdate| (!update.is_empty()).then_some(update);
+    match pick(8) {
+        0 | 1 => {
+            let (dir, name) = (one(&truth.directories(), pick)?, name(pick));
+            if truth.names.names.contains_key(&(dir, name.clone())) {
+                return None;
+            }
+            let (major, minor) = (pick(4_096) as u32, pick(1 << 20) as u32);
+            let device = Device::new(major, minor)?;
+            let word = u64::from(major) | u64::from(minor) << 32;
+            let (new, word) = match pick(4) {
+                0 => (NewInode::Fifo, 0),
+                1 => (NewInode::Socket, 0),
+                2 => (NewInode::CharDevice(device), word),
+                _ => (NewInode::BlockDevice(device), word),
+            };
+            Some(Act::Special(dir, name, new, word))
+        }
+        2 | 3 => {
+            let ready = |n: &u64| state.pending(*n).is_none();
+            let open: Vec<_> = truth.open.keys().copied().filter(ready).collect();
+            let size = pick(90) * BLOCK / 3;
+            Some(Act::Size(one(&open, pick)?, size, some(update(pick))?))
+        }
+        _ => {
+            let mut all: Vec<_> = truth.names.inodes.keys().copied().collect();
+            all.extend(truth.open.keys().filter(|n| truth.links_of(**n) == 0));
+            Some(Act::Set(one(&all, pick)?, some(update(pick))?))
+        }
+    }
+}
+
+fn chosen(truth: &Truth, state: &State, more: More, pick: Pick) -> Option<Act> {
+    if more == More::Attributes && pick(3) == 0 {
+        return attribute_op(truth, state, pick);
+    }
+    if more == More::Links && pick(8) == 0 {
         let (dir, name) = (one(&truth.directories(), pick)?, name(pick));
         let free = !truth.names.names.contains_key(&(dir, name.clone()));
         return free.then(|| Act::Symlink(dir, name, target(pick)));
@@ -210,8 +279,8 @@ fn chosen(truth: &Truth, state: &State, links: bool, pick: Pick) -> Option<Act> 
     }
 }
 
-fn next(truth: &Truth, state: &State, links: bool, pick: Pick) -> Act {
-    let some = (0..12).find_map(|_| chosen(truth, state, links, pick));
+fn next(truth: &Truth, state: &State, more: More, pick: Pick) -> Act {
+    let some = (0..12).find_map(|_| chosen(truth, state, more, pick));
     some.unwrap_or(Act::Checkpoint)
 }
 
@@ -491,7 +560,7 @@ pub fn history(shape: &Shape, seen: &mut dyn FnMut(&Act), pick: Pick) -> Counts 
         let slots = [22, 40, 128][pick(3) as usize];
         let tape = live(&line.cut, &ctx, mode, slots, &mut |truth, state| {
             left = left.checked_sub(1)?;
-            let act = next(truth, state, shape.links, pick);
+            let act = next(truth, state, shape.more, pick);
             seen(&act);
             Some(act)
         });
