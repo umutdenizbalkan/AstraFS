@@ -106,7 +106,9 @@ data=compared written_blocks=17 compared_blocks=17 mismatched_blocks=0
 | `compared` | Every written block of every file and long symlink was read and compared. `mismatched_blocks` counts the wrong ones, also those whose findings are omitted |
 
 **The scan of the journal is separate and always runs.** Recovery has to know whether the data of a pending `DATA_CHECK` commit is
-there, so every check reads and verifies those blocks, with and without `--data`. A block that is wrong although its transaction
+there, so every check looks at those blocks, with and without `--data`. If the transaction has to stay, because a valid one
+follows or a durable floor covers it, all of its blocks are read and compared, unless a read fails or memory runs out. If it is the newest and neither holds, the scan stops at the
+first block that does not match, because that already discards it. The rest of its blocks need not be read. A block that is wrong although its transaction
 stays is `finding=journal_data`, and it is in none of the three counts. So `data=not_requested` can stand next to `journal_data`:
 the damage is real, and the rest of the contents was not looked at. With `--data` a block that is still mapped is read again, and has
 a `digest` finding too. If the newest transaction is the damaged one and no durable floor covers it, recovery would discard it: that
@@ -247,10 +249,10 @@ a short check reports is in the full report too. The fuzz target asserts the sam
 | --- | --- |
 | Four tails | Twice |
 | Ring | Once, all of it: 508 blocks at J = 512 |
-| External data of pending `DATA_CHECK` transactions | Once, always |
+| External data of pending `DATA_CHECK` transactions | At most once, with and without `--data`: all of it if the transaction is followed or covered, otherwise up to the first block that does not match |
 | Anchor, bitmap, summaries, directory, mapping and orphan trees | Once |
 | Inode tree | Twice |
-| File data that is mapped | Once with `--data` and digests, otherwise never |
+| File data that is mapped after this selection | Once with `--data` and digests, otherwise never |
 
 A pinned home is taken from memory and not read. **Bounds on hostile images.** There is
 no recursion. A tree block that passes its checks is entered once in a pass, because
