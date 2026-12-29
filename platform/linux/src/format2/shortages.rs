@@ -158,7 +158,7 @@ pub(super) fn pending_in(
         for (group, files) in ready.iter().zip(files) {
             for i in 0..*files {
                 let engine: &Engine<'_> = &group.engine;
-                let (attr, fh) = engine.create(1, format!("f{i}").as_bytes()).unwrap();
+                let (attr, fh) = engine.file(1, format!("f{i}").as_bytes()).unwrap();
                 let bytes = [group.engine.group as u8; 100];
                 engine.write(attr.ino.0, fh, 0, &bytes).unwrap();
                 engine.release(fh).unwrap();
@@ -393,7 +393,8 @@ fn every_request_for_memory_can_be_refused() {
                     let attr = group
                         .engine
                         .lookup(&mut reader, 1, name.as_bytes())
-                        .unwrap();
+                        .unwrap()
+                        .attr;
                     assert_eq!(attr.size, 100);
                     let id = group.engine.group;
                     let fh = group.engine.open(attr.ino.0).unwrap();

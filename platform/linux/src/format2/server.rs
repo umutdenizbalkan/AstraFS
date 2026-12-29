@@ -5,17 +5,18 @@
 //! Worker threads run them on the [`Engine`] and send the replies.
 
 use super::{
+    attributes::{Creator, Wish, special},
     engine::{Engine, Reader, Result, Space},
     memory::MAX_WRITE,
     place::Place,
     start::Start,
 };
-use astrafs_core::BLOCK_SIZE;
+use astrafs_core::{BLOCK_SIZE, format2::namespace::NewInode};
 use fuser::{
     BsdFileFlags, Errno, FileHandle, Filesystem, FopenFlags, Generation, INodeNo, KernelConfig,
     LockOwner, OpenFlags, Owner, RenameFlags, ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory,
-    ReplyEmpty, ReplyEntry, ReplyLseek, ReplyOpen, ReplyStatfs, ReplyWrite, Request, TimeOrNow,
-    WriteFlags,
+    ReplyEmpty, ReplyEntry, ReplyLseek, ReplyOpen, ReplyStatfs, ReplyStatx, ReplyWrite, Request,
+    StatxAttr, StatxAttributes, StatxMask, TimeOrNow, WriteFlags,
 };
 use nix::{fcntl::FallocateFlags, libc};
 use std::{
@@ -44,8 +45,6 @@ macro_rules! get {
 /// Nothing changes behind the kernel's back but the attributes of other names.
 /// As on the older mount it asks again each time.
 const TTL: Duration = Duration::ZERO;
-/// Inode numbers are never used again.
-const GENERATION: Generation = Generation(1);
 
 /// A request with its reply. It owns its arguments.
 pub(super) type Job = Box<dyn FnOnce(&Engine<'_>, &mut Reader) + Send>;
@@ -171,8 +170,8 @@ impl Filesystem for Server {
     fn lookup(&self, _: &Request, INodeNo(parent): INodeNo, child: &OsStr, reply: ReplyEntry) {
         let child = get!(reply, name(child));
         self.run(move |engine, reader| {
-            let attr = get!(reply, engine.lookup(reader, parent, &child));
-            reply.entry(&TTL, &attr, GENERATION);
+            let entry = get!(reply, engine.lookup(reader, parent, &child));
+            reply.entry(&TTL, &entry.attr, Generation(entry.generation));
         });
     }
 
@@ -190,6 +189,28 @@ impl Filesystem for Server {
         });
     }
 
+    /// The only request that can carry a birth time. Kernels before 6.6 never send it.
+    fn statx(
+        &self,
+        _: &Request,
+        INodeNo(ino): INodeNo,
+        _: Option<FileHandle>,
+        _: u32,
+        _: StatxMask,
+        reply: ReplyStatx,
+    ) {
+        self.run(move |engine, reader| {
+            let attr = get!(reply, engine.getattr(reader, ino));
+            let attr = StatxAttr {
+                attr,
+                btime: Some(attr.crtime),
+                attributes: StatxAttributes::empty(),
+                attributes_mask: StatxAttributes::empty(),
+            };
+            reply.statx(&TTL, &attr);
+        });
+    }
+
     fn setattr(
         &self,
         _: &Request,
@@ -198,26 +219,35 @@ impl Filesystem for Server {
         uid: Option<u32>,
         gid: Option<u32>,
         size: Option<u64>,
-        _atime: Option<TimeOrNow>,
-        _mtime: Option<TimeOrNow>,
-        _ctime: Option<SystemTime>,
+        atime: Option<TimeOrNow>,
+        mtime: Option<TimeOrNow>,
+        ctime: Option<SystemTime>,
         fh: Option<FileHandle>,
         _: Option<SystemTime>,
         _: Option<SystemTime>,
         _: Option<SystemTime>,
         flags: Option<BsdFileFlags>,
-        _: bool,
+        kill_suid_gid: bool,
         reply: ReplyAttr,
     ) {
-        // Owners, permissions and set times are POSIX1.
-        let size = match size {
-            Some(size) if mode.is_none() && uid.is_none() && gid.is_none() && flags.is_none() => {
-                size
-            }
-            _ => return reply.error(Errno::EOPNOTSUPP),
+        // The kernel sends a change time only with a writeback cache, and the last one only
+        // after `init` has asked for it. Neither may get lost if that changes.
+        if ctime.is_some() || flags.is_some() || kill_suid_gid {
+            return reply.error(Errno::EOPNOTSUPP);
+        }
+        let wish = Wish {
+            mode,
+            uid,
+            gid,
+            atime,
+            mtime,
         };
         self.run(move |engine, _| {
-            let attr = get!(reply, engine.resize(ino, fh.map(|h| h.0), size));
+            let done = match size {
+                Some(size) => engine.resize(ino, fh.map(|h| h.0), size, &wish),
+                None => engine.set(ino, &wish),
+            };
+            let attr = get!(reply, done);
             reply.attr(&TTL, &attr);
         });
     }
@@ -232,15 +262,23 @@ impl Filesystem for Server {
     fn mknod(
         &self,
         _: &Request,
-        _: INodeNo,
-        _: &OsStr,
+        INodeNo(parent): INodeNo,
+        child: &OsStr,
+        mode: u32,
         _: u32,
-        _: u32,
-        _: u32,
-        _: Owner,
+        rdev: u32,
+        owner: Owner,
         reply: ReplyEntry,
     ) {
-        reply.error(Errno::EOPNOTSUPP);
+        let child = get!(reply, name(child));
+        let new = get!(reply, special(mode, rdev));
+        self.run(move |engine, _| {
+            let entry = get!(
+                reply,
+                engine.add(parent, &child, new, Creator { owner, mode })
+            );
+            reply.entry(&TTL, &entry.attr, Generation(entry.generation));
+        });
     }
 
     fn mkdir(
@@ -248,15 +286,16 @@ impl Filesystem for Server {
         _: &Request,
         INodeNo(parent): INodeNo,
         child: &OsStr,
+        mode: u32,
         _: u32,
-        _: u32,
-        _: Owner,
+        owner: Owner,
         reply: ReplyEntry,
     ) {
         let child = get!(reply, name(child));
+        let by = Creator { owner, mode };
         self.run(move |engine, _| {
-            let attr = get!(reply, engine.mkdir(parent, &child));
-            reply.entry(&TTL, &attr, GENERATION);
+            let entry = get!(reply, engine.add(parent, &child, NewInode::Directory, by));
+            reply.entry(&TTL, &entry.attr, Generation(entry.generation));
         });
     }
 
@@ -282,15 +321,16 @@ impl Filesystem for Server {
         INodeNo(parent): INodeNo,
         child: &OsStr,
         target: &Path,
-        _: Owner,
+        owner: Owner,
         reply: ReplyEntry,
     ) {
         let child = get!(reply, name(child));
         let target = target.as_os_str().as_bytes();
         let target = get!(reply, copy(target, BLOCK_SIZE, libc::ENAMETOOLONG));
         self.run(move |engine, _| {
-            let attr = get!(reply, engine.symlink(parent, &child, &target));
-            reply.entry(&TTL, &attr, GENERATION);
+            let by = Creator { owner, mode: 0o777 };
+            let entry = get!(reply, engine.symlink(parent, &child, &target, by));
+            reply.entry(&TTL, &entry.attr, Generation(entry.generation));
         });
     }
 
@@ -326,8 +366,8 @@ impl Filesystem for Server {
     ) {
         let child = get!(reply, name(child));
         self.run(move |engine, _| {
-            let attr = get!(reply, engine.link(ino, parent, &child));
-            reply.entry(&TTL, &attr, GENERATION);
+            let entry = get!(reply, engine.link(ino, parent, &child));
+            reply.entry(&TTL, &entry.attr, Generation(entry.generation));
         });
     }
 
@@ -336,17 +376,27 @@ impl Filesystem for Server {
         _: &Request,
         INodeNo(parent): INodeNo,
         child: &OsStr,
-        _: u32,
+        mode: u32,
+        // The kernel has applied it to the mode.
         _: u32,
         _: i32,
         _: bool,
-        _: Owner,
+        owner: Owner,
         reply: ReplyCreate,
     ) {
         let child = get!(reply, name(child));
         self.run(move |engine, _| {
-            let (attr, fh) = get!(reply, engine.create(parent, &child));
-            reply.created(&TTL, &attr, GENERATION, FileHandle(fh), FopenFlags::empty());
+            let (entry, fh) = get!(
+                reply,
+                engine.create(parent, &child, Creator { owner, mode })
+            );
+            reply.created(
+                &TTL,
+                &entry.attr,
+                Generation(entry.generation),
+                FileHandle(fh),
+                FopenFlags::empty(),
+            );
         });
     }
 

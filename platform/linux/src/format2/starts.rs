@@ -347,7 +347,7 @@ impl Volume {
         // Blocks that only reclamation frees, in each group.
         shortages::mounted(&image, &ids, |ready| {
             for group in ready {
-                let (attr, fh) = group.engine.create(1, b"gone").unwrap();
+                let (attr, fh) = group.engine.file(1, b"gone").unwrap();
                 group
                     .engine
                     .write(attr.ino.0, fh, 0, &[9; 100_000])

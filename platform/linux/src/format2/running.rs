@@ -5,6 +5,7 @@
 //! refusal leaves behind, and the two limits of the tables.
 
 use super::{
+    attributes::Wish,
     engine::{Engine, Reader, ReaderMemory},
     shortages::{
         LIMITS, asked, live, mounted, pending, pending_in, refusals, refuse, refuse_from,
@@ -12,8 +13,18 @@ use super::{
     },
 };
 use crate::image::tests::{Call, calls, watch};
-use astrafs_core::{BLOCK_SIZE, format2::mkfs::Integrity};
-use nix::libc::{EBADF, ENFILE, ENOENT, ENOMEM, ESTALE};
+use astrafs_core::{
+    BLOCK_SIZE, Block,
+    format2::{
+        envelope::canonical,
+        fsck::{Code, Options},
+        inode::{Device, record_crc},
+        mkfs::Integrity,
+        namespace::NewInode,
+    },
+};
+use fuser::FileType;
+use nix::libc::{EBADF, EINVAL, EIO, ENFILE, ENOENT, ENOMEM, ESTALE};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -38,11 +49,11 @@ fn on_group(path: &Path, then: impl FnOnce(&Engine<'_>, &mut Reader)) {
 
 fn number(engine: &Engine<'_>, reader: &mut Reader, name: &str) -> Result<u64, i32> {
     let found = engine.lookup(reader, 1, name.as_bytes());
-    found.map(|attr| attr.ino.0)
+    found.map(|found| found.attr.ino.0)
 }
 
 /// Every name of the root with its size and its links.
-fn names(engine: &Engine<'_>, reader: &mut Reader) -> BTreeMap<String, (u64, u32)> {
+fn names(engine: &Engine<'_>, reader: &mut Reader) -> BTreeMap<String, (u64, u32, u16)> {
     let fh = engine.open_directory(1).unwrap();
     let mut all = Vec::new();
     let mut each = |_, _, name: &[u8], _| {
@@ -53,27 +64,48 @@ fn names(engine: &Engine<'_>, reader: &mut Reader) -> BTreeMap<String, (u64, u32
     engine.release(fh).unwrap();
     let mut found = BTreeMap::new();
     for name in all.into_iter().filter(|name| !name.starts_with('.')) {
-        let attr = engine.lookup(reader, 1, name.as_bytes()).unwrap();
-        found.insert(name, (attr.size, attr.nlink));
+        let attr = engine.lookup(reader, 1, name.as_bytes()).unwrap().attr;
+        found.insert(name, (attr.size, attr.nlink, attr.perm));
     }
     found
 }
 
+const MODE: Wish = Wish {
+    mode: Some(0o4711),
+    uid: None,
+    gid: None,
+    atime: None,
+    mtime: None,
+};
+
 type Change = fn(&Engine<'_>, &mut Reader) -> Result<(), i32>;
 
 /// Changes that need new pages in a group that has just been mounted.
-const CHANGES: [(&str, Change); 6] = [
+const CHANGES: [(&str, Change); 9] = [
     ("create", |e, _| {
-        let (_, fh) = e.create(1, b"new")?;
+        let (_, fh) = e.file(1, b"new")?;
         e.release(fh)
     }),
     ("mkdir", |e, _| e.mkdir(1, b"new").map(drop)),
-    ("symlink", |e, _| e.symlink(1, b"new", b"to").map(drop)),
+    ("symlink", |e, _| {
+        e.symlink(1, b"new", b"to", Engine::SOMEBODY).map(drop)
+    }),
     ("unlink", |e, _| e.unlink(1, b"f0", false)),
     ("rename", |e, _| e.rename(1, b"f0", 1, b"f1", true)),
     ("resize", |e, r| {
         let file = number(e, r, "f0")?;
-        e.resize(file, None, 10).map(drop)
+        e.resize(file, None, 10, &Wish::default()).map(drop)
+    }),
+    ("mknod", |e, _| {
+        e.add(1, b"new", NewInode::Fifo, Engine::SOMEBODY).map(drop)
+    }),
+    ("chmod", |e, r| {
+        let file = number(e, r, "f0")?;
+        e.set(file, &MODE).map(drop)
+    }),
+    ("resize and chmod", |e, r| {
+        let file = number(e, r, "f0")?;
+        e.resize(file, None, 10, &MODE).map(drop)
     }),
 ];
 
@@ -460,7 +492,7 @@ fn the_background_thread_outlives_a_shortage() {
     let path = dir.path().join("image");
     pending(&path, 512, &[1], Integrity::Off);
     on_group(&path, |engine, _| {
-        let (attr, fh) = engine.create(1, b"new").unwrap();
+        let (attr, fh) = engine.file(1, b"new").unwrap();
         engine.write(attr.ino.0, fh, 0, &[3; 50_000]).unwrap();
         engine.release(fh).unwrap();
         engine.unlink(1, b"new", false).unwrap();
@@ -514,14 +546,20 @@ fn a_full_table_refuses_before_the_change() {
                 .map(|_| engine.open(file).unwrap())
                 .collect();
             let (before, commits) = (names_by_lookup(engine, reader), engine.stats().commits);
-            assert_eq!(engine.create(1, b"new").err(), Some(ENFILE));
+            assert_eq!(engine.file(1, b"new").err(), Some(ENFILE));
             assert_eq!(engine.open(file), Err(ENFILE));
             assert_eq!(engine.stats().commits, commits);
             assert_eq!(names_by_lookup(engine, reader), before);
             // Twice, because the one place more has to come back.
             for size in [50, 100] {
                 let other = number(engine, reader, "f1").unwrap();
-                assert_eq!(engine.resize(other, None, size).unwrap().size, size);
+                assert_eq!(
+                    engine
+                        .resize(other, None, size, &Wish::default())
+                        .unwrap()
+                        .size,
+                    size
+                );
             }
             // The limit is about references of the kernel only.
             engine.mkdir(1, b"dir").unwrap();
@@ -532,7 +570,7 @@ fn a_full_table_refuses_before_the_change() {
             }
             assert_eq!(asked(), []);
         }
-        let (_, fh) = engine.create(1, b"new").unwrap();
+        let (_, fh) = engine.file(1, b"new").unwrap();
         engine.release(fh).unwrap();
         fill(engine, reader);
     });
@@ -552,7 +590,7 @@ fn without_numbers_a_create_is_refused_before_the_change() {
             number(engine, reader, "f0").unwrap(),
             number(engine, reader, "f1").unwrap(),
         );
-        let (_, made) = engine.create(1, b"made").unwrap();
+        let (_, made) = engine.file(1, b"made").unwrap();
         let held = engine.open(file).unwrap();
         for step in 0..3 {
             match step {
@@ -562,7 +600,7 @@ fn without_numbers_a_create_is_refused_before_the_change() {
             }
             let (before, commits) = (names_by_lookup(engine, reader), engine.stats().commits);
             watch();
-            assert_eq!(engine.create(1, b"new").err(), Some(ENFILE), "{step}");
+            assert_eq!(engine.file(1, b"new").err(), Some(ENFILE), "{step}");
             assert!(calls().iter().all(|(call, _)| *call == Call::Read));
             assert_eq!(engine.open(file), Err(ENFILE));
             assert_eq!(engine.open_directory(1), Err(ENFILE));
@@ -576,9 +614,18 @@ fn without_numbers_a_create_is_refused_before_the_change() {
         }
         // The last number is for a truncate by name. After it that is refused as well, and
         // before its transaction.
-        assert_eq!(engine.resize(other, None, 50).unwrap().size, 50);
+        assert_eq!(
+            engine
+                .resize(other, None, 50, &Wish::default())
+                .unwrap()
+                .size,
+            50
+        );
         let commits = engine.stats().commits;
-        assert_eq!(engine.resize(other, None, 60).err(), Some(ENFILE));
+        assert_eq!(
+            engine.resize(other, None, 60, &Wish::default()).err(),
+            Some(ENFILE)
+        );
         assert_eq!(engine.stats().commits, commits);
         assert_eq!(engine.getattr(reader, other).unwrap().size, 50);
         // What needs no open reference goes on, and no inode is held by a lost one.
@@ -671,5 +718,162 @@ fn what_is_removed_stays_known_up_to_the_limit() {
             ["f1", "f2"]
         );
         fill(engine, reader);
+    });
+}
+
+/// Write into the record of inode `number` of an image at rest with one leaf of inodes, and
+/// give all sums their new values.
+fn plant(path: &Path, number: u64, at: usize, bytes: &[u8]) {
+    let mut image = fs::read(path).unwrap();
+    let word = |b: &[u8], at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+    let anchor = &image[2 * BLOCK_SIZE..][..BLOCK_SIZE];
+    assert_eq!((&anchor[..8], anchor[72]), (&b"AFS2ANCH"[..], 0));
+    let home = word(anchor, 64) as usize * BLOCK_SIZE;
+    let leaf: &mut Block = (&mut image[home..home + BLOCK_SIZE]).try_into().unwrap();
+    let mut slots = leaf[64..].chunks_mut(256);
+    let record = slots.find(|r| r[..8] == number.to_le_bytes()).unwrap();
+    record[at..at + bytes.len()].copy_from_slice(bytes);
+    let sum = record_crc((&*record).try_into().unwrap());
+    record[252..].copy_from_slice(&sum.to_le_bytes());
+    let sum = canonical(leaf);
+    leaf[4092..].copy_from_slice(&sum.to_le_bytes());
+    fs::write(path, image).unwrap();
+}
+
+/// A device number that Linux cannot have fails what shows it, before any change. All the
+/// other inodes of the same leaf work.
+#[test]
+fn a_bad_device_number_fails_one_inode() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("image");
+    pending(&path, 512, &[2], Integrity::Off);
+    let mut number = 0;
+    on_group(&path, |engine, _| {
+        let new = NewInode::CharDevice(Device::new(1, 3).unwrap());
+        let made = engine.add(1, b"null", new, Engine::SOMEBODY).unwrap();
+        assert_eq!(made.attr.rdev, 0x103);
+        number = made.attr.ino.0;
+        engine.sync().unwrap();
+        engine.checkpoint().unwrap();
+    });
+    // A group that was not unmounted has old totals, which is no damage.
+    let codes = || -> Vec<_> {
+        let checked = super::check(&path, Options::default()).unwrap().unwrap();
+        let codes = checked.findings.iter().map(|f| f.code);
+        codes.filter(|c| *c != Code::FreeCount).collect()
+    };
+    assert_eq!(codes(), []);
+    plant(&path, number, 112, &4_096u32.to_le_bytes());
+    assert_eq!(codes(), [Code::DeviceNumber]);
+    on_group(&path, |engine, reader| {
+        let commits = engine.stats().commits;
+        assert_eq!(engine.lookup(reader, 1, b"null").err(), Some(EIO));
+        assert_eq!(engine.getattr(reader, number).err(), Some(EIO));
+        assert_eq!(engine.set(number, &MODE).err(), Some(EIO));
+        assert_eq!(engine.link(number, 1, b"other").err(), Some(EIO));
+        assert_eq!(engine.stats().commits, commits);
+        let mut all = Vec::new();
+        let fh = engine.open_directory(1).unwrap();
+        let mut each = |inode, kind, name: &[u8], _| {
+            all.push((name.to_vec(), inode, kind));
+            true
+        };
+        engine.readdir(reader, 1, fh, 0, &mut each).unwrap();
+        engine.release(fh).unwrap();
+        assert!(all.contains(&(b"null".to_vec(), number, FileType::CharDevice)));
+        let file = number_of(engine, reader, "f0");
+        assert_eq!(engine.set(file, &MODE).unwrap().perm, 0o4711);
+        // It can go. That needs no device number, and the change is no error.
+        engine.unlink(1, b"null", false).unwrap();
+        assert_eq!(engine.getattr(reader, number).err(), Some(ESTALE));
+    });
+    assert_eq!(codes(), []);
+}
+
+fn number_of(engine: &Engine<'_>, reader: &mut Reader, name: &str) -> u64 {
+    number(engine, reader, name).unwrap()
+}
+
+/// The generation of an inode is the same in each answer, whatever changes and after a
+/// restart. No other inode has the pair of number and generation.
+#[test]
+fn an_entry_has_the_generation_of_its_inode() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("image");
+    pending(&path, 512, &[0], Integrity::Off);
+    let mut made = Vec::new();
+    on_group(&path, |engine, _| {
+        for name in [b"a", b"b"] {
+            let (entry, fh) = engine.create(1, name, Engine::SOMEBODY).unwrap();
+            engine.release(fh).unwrap();
+            made.push((entry.attr.ino.0, entry.generation));
+        }
+        let dir = engine.add(1, b"d", NewInode::Directory, Engine::SOMEBODY);
+        let dir = dir.unwrap();
+        let link = engine.symlink(1, b"l", b"to", Engine::SOMEBODY).unwrap();
+        made.push((dir.attr.ino.0, dir.generation));
+        made.push((link.attr.ino.0, link.generation));
+        let mut generations: Vec<_> = made.iter().map(|m| m.1).collect();
+        generations.dedup();
+        assert_eq!(generations.len(), 4, "each has a transaction of its own");
+        let a = made[0];
+        engine.set(a.0, &MODE).unwrap();
+        engine.resize(a.0, None, 5_000, &MODE).unwrap();
+        let linked = engine.link(a.0, dir.attr.ino.0, b"a2").unwrap();
+        assert_eq!((linked.attr.ino.0, linked.generation), a);
+        engine.rename(1, b"a", 1, b"b", true).unwrap();
+    });
+    on_group(&path, |engine, reader| {
+        let found = |r: &mut Reader, dir, name: &[u8]| {
+            let entry = engine.lookup(r, dir, name).unwrap();
+            (entry.attr.ino.0, entry.generation)
+        };
+        assert_eq!(found(reader, 1, b"b"), made[0]);
+        assert_eq!(found(reader, made[2].0, b"a2"), made[0]);
+        assert_eq!(found(reader, 1, b"d"), made[2]);
+        assert_eq!(found(reader, 1, b"l"), made[3]);
+        // The number of the replaced file does not come back.
+        let (new, fh) = engine.create(1, b"new", Engine::SOMEBODY).unwrap();
+        engine.release(fh).unwrap();
+        assert!(made.iter().all(|m| m.0 < new.attr.ino.0));
+        assert!(made.iter().all(|m| m.1 < new.generation));
+    });
+}
+
+/// What the table of removed inodes knows is for `getattr`. A change of such an inode is
+/// refused, and nothing brings it back.
+#[test]
+fn a_removed_inode_cannot_change() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("image");
+    pending(&path, 512, &[2], Integrity::Off);
+    on_group(&path, |engine, reader| {
+        let gone = number_of(engine, reader, "f0");
+        let fifo = engine.add(1, b"p", NewInode::Fifo, Engine::SOMEBODY);
+        let fifo = fifo.unwrap().attr.ino.0;
+        for name in [&b"f0"[..], b"p"] {
+            engine.unlink(1, name, false).unwrap();
+        }
+        engine.sync().unwrap();
+        for number in [gone, fifo] {
+            let old = engine.getattr(reader, number).unwrap();
+            assert_eq!((old.nlink, old.blocks), (0, 0));
+            let commits = engine.stats().commits;
+            assert_eq!(engine.set(number, &MODE).err(), Some(ESTALE));
+            assert!(engine.resize(number, None, 0, &MODE).is_err());
+            assert!(engine.link(number, 1, b"back").is_err());
+            assert_eq!(engine.stats().commits, commits);
+            assert_eq!(engine.getattr(reader, number).unwrap(), old);
+        }
+        let file = number_of(engine, reader, "f1");
+        // A refused part refuses the whole request.
+        let before = engine.getattr(reader, file).unwrap();
+        let wrong = Wish {
+            gid: Some(u32::MAX),
+            ..MODE
+        };
+        assert_eq!(engine.set(file, &wrong).err(), Some(EINVAL));
+        assert_eq!(engine.resize(file, None, 1, &wrong).err(), Some(EINVAL));
+        assert_eq!(engine.getattr(reader, file).unwrap(), before);
     });
 }

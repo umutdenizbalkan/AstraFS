@@ -4,6 +4,7 @@
 //! The provisional format 2 on image files: the check and the repair of summary
 //! blocks, and behind an explicit opt-in the formatter and the mount.
 
+mod attributes;
 mod disk;
 mod engine;
 mod failure;
