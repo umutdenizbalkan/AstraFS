@@ -153,9 +153,11 @@ system. A kernel module depends on `64BIT`.
 - [ ] Persist POSIX metadata: owners, modes with file type, link counts,
   sizes, nanosecond access, modification, change and birth times, and
   inode generations. Support symlinks, FIFOs, sockets and device nodes.
-  Today modes are fixed, owners are the daemon's and every time is the
-  epoch. [FORMAT1](format1.md#inodes) proposes the layout. POSIX1
-  implements it.
+  The mount of the older formats has fixed modes, the daemon's owner and the
+  epoch for every time. The experimental format 2 mount [does all
+  of it](posix1.md) since AFS-POSIX1, with tests for restarts, crashes and
+  refusals. The gate stays open: that format is not frozen and not
+  supported for production, and other users do not reach the mount.
 - [ ] Publish an fstests summary for each supported mount path with pass,
   fail and not-applicable results, the kernel, fstests revision and
   configuration. [FSTESTS1](fstests1.md) sets the FUSE baseline, with

@@ -229,7 +229,7 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   and implemented, so two of the
   [freeze conditions](format1.md#implementation-plan) hold. The owner
   [decided](format1.md#decisions-of-2026-12-25) that the freeze comes no earlier
-  than META2c.6, META2c.7 and a tested POSIX1. The first two are done. What still
+  than META2c.6, META2c.7 and a tested POSIX1. All three have their tests now. What still
   blocks it:
   - the first condition, evidence for the layout: META2a's codecs and vectors,
     including the [tail
@@ -238,7 +238,9 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
     whole volumes. META2c.6 [crashed real metadata
     operations](format2-crash.md) with the new tails. The [opt-in
     mount](format2-mount.md) of META2c.7 uses the format;
-  - POSIX1: owners, modes and times, implemented and tested;
+  - the owner's review of [POSIX1](posix1.md): owners, modes, times and all file types are
+    implemented and tested on the opt-in mount, without a change of the layout. Its
+    [open points](posix1.md#for-the-owner) include roots of older images;
   - the owner's decision to freeze, after these.
 
   Xattrs, quotas (POSIX2) and [hybrid
@@ -931,9 +933,21 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   at 900 seconds in write-through mode.
 - [ ] Rerun the [fstests baseline](fstests1.md) in writeback mode, and
   after META2 and POSIX1 land. Report changes against FSTESTS1 per test.
-- [ ] **AFS-POSIX1** — Persist owners, modes and timestamps. Verify access
+- [x] **AFS-POSIX1** — [Persist owners, modes and timestamps](posix1.md). Verify access
   decisions and failed updates across restart. Follow the
-  [FORMAT1 inode layout](format1.md#inodes).
+  [FORMAT1 inode layout](format1.md#inodes). On the opt-in mount of format 2:
+  `chmod`, `chown`, times and [all file types](posix1.md#file-types), atomic with a new size
+  ([core](../core/src/format2/attributes.rs), [adapter](../platform/linux/src/format2/attributes.rs)).
+  Verifies [costs, refusals and faults](../platform/simulator/tests/format2_names/attributes.rs),
+  [changes with a size](../platform/simulator/tests/format2_orphans/attributes.rs),
+  [crashes in all modes](format2-crash.md#attributes), and [real
+  mounts](../platform/linux/tests/format2_mount/attributes.rs) with an independent decoder.
+  Excludes the older formats, xattrs, ACLs, quotas, `allow_other`, several users on
+  one mount and physical power loss.
+- [ ] Decide how an ordinary user takes over the root of a format 2 image from before POSIX1.
+  [Today](posix1.md#roots-and-older-images) only a superuser can, with one `chown` on a mount.
+- [ ] Decide whether an inode whose device number is out of range can be removed. The core can, but
+  [through the mount](posix1.md#file-types) Linux looks it up first, which is `EIO`.
 - [ ] **AFS-POSIX2** — Implement xattrs, ACLs and quotas. Verify authorization,
   accounting, rollback and recovery. Stay within the
   [FORMAT1 reservations](format1.md#attribute-fork-reservation).

@@ -117,15 +117,17 @@ commit nor another operation. Nothing is visible before the commit.
 | Operation | Changes |
 | --- | --- |
 | Create, mkdir | A new inode with the anchor's `next_inode`, the entry, the parent's record, the anchor |
+| FIFO, socket, device ([AFS-POSIX1](posix1.md#file-types)) | The same as for a file |
 | [Symlink](#symlinks) | The same, and for a long target one new data block |
 | Link | The entry, the file's and the parent's record |
 | Unlink, rmdir | The entry, the parent's record, the file's record or its removal with the anchor |
 | Rename, with or without replacing | New entry, old entry, both parents, the moved inode, the replaced one |
+| [Change of attributes](posix1.md#changes-of-attributes) | The inode's record |
 
 - `next_inode` only rises, so a committed number never returns. Number
   2^56 - 1 is issued once and then `InodeNumbers` follows. An aborted plan
   issues nothing.
-- A new inode's generation is the sequence of its transaction.
+- A new inode's generation is the sequence of its transaction. No later operation changes it.
 - Times come from the caller. A name change sets the parent's modification
   and change time, and any record change sets the change time and adds one
   to the change counter.

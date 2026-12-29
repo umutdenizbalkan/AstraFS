@@ -57,7 +57,8 @@ returns the bytes done, and the caller repeats it for the rest.
   caller keeps it. A change sets the modification and change time and adds one
   to the change counter. A call that changes nothing leaves the inode and the
   plan as they were. That includes a truncate to the present size, unless it
-  frees blocks beyond it.
+  frees blocks beyond it, or attributes come with it: [`truncate_with`](posix1.md#changes-of-attributes)
+  puts both into the first transaction.
 - **Reads** give zeros for holes and unwritten blocks without a device read.
   With integrity each written block is checked against its digest before its
   bytes reach the caller. `read` returns the good bytes before a bad block, and the

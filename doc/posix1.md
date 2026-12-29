@@ -162,3 +162,102 @@ A device number has 12 bits of major and 20 of minor, as in Linux. A larger one 
 larger, only this inode fails, with `EIO`. The others in its leaf stay readable, and `astrafs check` reports
 [`device_number`](format2-fsck.md). Through the mount such an inode cannot be removed, because Linux looks it up first. The core can remove it.
 
+## Requirements and tests
+
+The mounted tests are in [`format2_mount/attributes.rs`](../platform/linux/tests/format2_mount/attributes.rs) (M), the
+simulator tests in [`format2_names/attributes.rs`](../platform/simulator/tests/format2_names/attributes.rs) (N),
+[`format2_orphans/attributes.rs`](../platform/simulator/tests/format2_orphans/attributes.rs) (O) and
+[`format2_crash`](format2-crash.md#attributes) (C), and the unit tests of the adapter in
+[`attributes.rs`](../platform/linux/src/format2/attributes.rs) and [`running.rs`](../platform/linux/src/format2/running.rs) (U).
+Each mounted test holds for the superuser and for an ordinary user, and ran as both here.
+
+| Requirement | Test |
+| --- | --- |
+| Formatter, mount, a file at each root, unmount, kill and recovery, three times | M `a_new_image_belongs_to_its_maker` |
+| Older images keep their owner, and the remedy | M `an_old_image_keeps_its_owner` |
+| Umask 0022, 0027, 0077, modes 0000 and with execute bits, stored and shown | M `modes_of_new_inodes` |
+| Set-group-ID directories | M `a_directory_with_a_group_of_its_own`, U `a_directory_hands_its_group_on` |
+| Traversal, read-only files, open descriptors against new opens, another hard link, refused owners, exact errors, unchanged state | M `permissions_decide` |
+| The owner-only mount against the inode's permissions, files of others, sticky directories | M `nobody_else_reaches_the_mount`, superuser only |
+| Set-ID bits after write, truncate and `chown` | M `set_id_bits_go_with_changes` |
+| Stored against shown: every field, with a decoder that has no code of the core, after a checkpoint, a kill and a remount | [`raw.rs`](../platform/linux/tests/format2_mount/raw.rs), used by most of M |
+| Nanoseconds, `NOW`, `OMIT`, epoch, before 1970, after 2038, backwards, both ends | M `times_as_they_were_given`, N `every_time_of_the_record`, U `times_keep_every_nanosecond` |
+| The table of times | M `times_of_each_operation`, O `times_of_changes_to_contents` |
+| Equal values, empty updates, the end of the counter | N `an_equal_value_is_a_change_and_an_empty_update_is_not`, `the_change_counter_wraps` |
+| One block for a change, at heights 2, 4 and 8, counted in the commit | N `an_attribute_change_logs_one_block` |
+| A full group, without a data block | O `a_full_group_changes_attributes` |
+| Refusal before any change, and the plan goes on | N `a_refusal_changes_nothing_and_keeps_the_plan`, U `a_wish_is_whole_or_an_error` |
+| Size and attributes together, also in a long truncate | O `a_size_and_attributes_are_one_change` |
+| Failing reads, writes and flushes: no write before a refusal, one of two states after | N `a_failing_device`, O `a_combined_request_on_a_failing_device`, M `a_failed_commit_of_attributes` |
+| A healthy group beside a damaged one | M `a_damaged_group_and_a_healthy_one` |
+| Generation through changes, links, names and recovery, and to the kernel | N `the_generation_stays`, U `an_entry_has_the_generation_of_its_inode` |
+| Open files without a name, removed inodes | M `a_file_without_a_name`, O `an_inode_without_a_name`, U `a_removed_inode_cannot_change` |
+| FIFO, socket, devices: use, type, `d_type`, numbers at the limits | M `special_files`, U `device_numbers_keep_every_bit` |
+| Budgets of special files | N `special_files_cost_what_a_file_costs` |
+| A bad stored device number, its neighbours and FSCK | N `a_bad_device_number_is_the_problem_of_one_inode`, U `a_bad_device_number_fails_one_inode` |
+| Symlinks: targets, loops, own attributes, replacement | M `symlinks_have_attributes_of_their_own` |
+| Names that differ in case only | M `case_matters` |
+| Equal and new sizes, partial writes, `msync`, a file across 4 GiB, with digests | M `contents_and_attributes_together`, in all modes |
+| Crashes between commit, checkpoint and recovery | C, all modes |
+| Kills and power cuts below the mount | M `kills_between_changes`, seeds 1300 to 1302, `power_cuts_between_changes`, seeds 1400 to 1402 |
+
+### Crashes
+
+@@CRASH@@
+
+### Do the tests notice?
+
+On an unchanged copy of the base all mounted tests of this milestone but one fail (17 of 17 that existed when this was tried; the test
+of the damaged group came later). Many of them end at the first call that the base refuses, so this alone says little about the rest of
+each test. Broken copies of the new code say more. The control, an unbroken copy, passes all.
+
+@@MUTANTS@@
+
+## fstests
+
+@@FSTESTS@@
+
+## Costs
+
+[`tools/posix1_costs.py`](../tools/posix1_costs.py), 200 calls each on a new image of 1 GiB, integrity off, device calls of the server for one call. Checkpoints in the
+background are part of it, so the numbers are not whole.
+
+| Call | Base: writes, flushes | Now |
+| --- | ---: | ---: |
+| Create | 5.24, 1.03 | 5.24, 1.03 |
+| Overwrite of 4 KiB | 5.12, 2.03 | 5.12, 2.03 |
+| `rename` | 4.49, 1.01 | 4.48, 1.01 |
+| `ftruncate`, shorter and longer in turn | 2.08, 1.01 | 2.10, 1.01 |
+| `ftruncate` past the end | 2.02, 1.01 | 2.02, 1.01 |
+| `unlink` | 4.33, 1.01 | 4.33, 1.01 |
+| `chmod`, `chown`, `utimensat` | Refused | **2.02 to 2.08, 1.01** |
+| `mkfifo` | Refused | 5.25, 1.03 |
+
+A change of attributes is one descriptor, one image and one flush. All of these calls read from the cache, at most 0.07 blocks a call. The budgets are as
+before: 1 image for attributes, 54 for a create of any kind, 56 and a data block for a long symlink, 98 for a write and 195 for a step of a truncate.
+
+@@TIMES@@
+
+## Limits
+
+- **One user.** Only the mounting user reaches a mount. Decisions between users were tested where the superuser mounts files of others, and in the core.
+  A mount for several users would need its own review.
+- The kernel decides from attributes that it may have cached, as with every `default_permissions` mount. Nothing but this mount changes them.
+- The checks ran on Linux 6.18. Which requests a system call becomes depends on the kernel. Birth time needs `FUSE_STATX`, Linux 6.6 or later.
+- An unlinked FIFO or socket that only the kernel holds shows its last attributes, and changing them is `ESTALE`.
+- `atime` never moves by itself. The mount is `noatime`.
+- Xattrs, ACLs, quotas, inode flags (`chattr`), exchange rename and `O_TMPFILE` are not here.
+- Power cuts were simulated below the file system. No physical device was involved.
+- An `fdatasync` that has to write 20 KiB instead of 16 is [as before](format2-crash.md#deterministic-limits), and nothing here tried to save the inode's block.
+
+## For the owner
+
+Nothing here freezes the format. What a later review could look at:
+
+- **Evidence.** The layout of the record did not change, and every field but project ID, flags and the attribute fork is now written, read back by a decoder of its own,
+  shown and crashed.
+- **Older images.** Is the superuser's `chown` enough for roots of 0:0, or should there be an offline command for the owner of the image file? Images are experimental, so
+  formatting again is a third way.
+- **A bad device number** cannot be removed through the mount. Only damage or another program can make one.
+- **`chown(-1, -1)`** changes nothing here and `ctime` on ext4. Both follow POSIX.
+- **`truncate(path, 0)`** on an empty file moves the times, because Linux does not say which call it was.

@@ -66,8 +66,9 @@ images](format2-fsck.md). META2c.6 [crashed the real
 operations](format2-crash.md) in every mode. META2c.7 added the [creation
 of symlinks](format2-namespace.md#symlinks) and an [opt-in Linux
 mount](format2-mount.md) with end-to-end tests. The mount runs one checkpoint
-after 5 idle seconds and returns `EIO` for `Chunk`. The freeze waits for
-a tested POSIX1 ([decisions of
+after 5 idle seconds and returns `EIO` for `Chunk`. AFS-POSIX1 adds [owners,
+modes, times and all file types](posix1.md) to it. The freeze waits for
+the owner ([decisions of
 2026-12-25](format1.md#decisions-of-2026-12-25)). The owner accepted the
 [checksum coverage correction](format1.md#checksum-coverage) and [amendment
 A1](format1.md#a1-review-follow-up) on 2026-12-21 and chose R2 and F1 ([A1
@@ -120,7 +121,7 @@ have recovery evidence.
 
 | Order | Milestone | Evidence to collect |
 | ---: | --- | --- |
-| 9 | AFS-POSIX1 | Implement the [FORMAT1 inode attributes](format1.md#inodes). Persist ownership, modes and timestamps. Test authorization, failed updates and restart before widening the current single-user access model. |
+| 9 | AFS-POSIX1 | [Done](posix1.md) on the format 2 mount. Implement the [FORMAT1 inode attributes](format1.md#inodes). Persist ownership, modes and timestamps. Test authorization, failed updates and restart before widening the current single-user access model. |
 | 10 | AFS-CONC4 | Qualify mounted readers and writers under saturation, cancellation, stalled I/O and shutdown. Verify ordering, one reply, safe reuse, error reporting and progress under stated service assumptions. Repeat crash checks for any change to publication or acknowledgement. |
 | 11 | AFS-POSIX2 | Add extended attributes, ACLs and quotas with bounded storage. Verify permission checks, accounting, rollback, space exhaustion and recovery. |
 | 12 | AFS-SOAK1 | Run reproducible long mixed workloads larger than RAM. Exercise near-full volumes, fragmentation, reclaim, repeated remounts and interrupted recovery. Compare bytes and accounting with an independent model and retain failing seeds. |
@@ -164,10 +165,11 @@ changed since.
   at most 32 data blocks.
 - Linux mounts regular-file images through FUSE with `fuser` 0.20.0.
   Write-through is the default and writeback is experimental.
-- Only regular files and directories exist. Modes are fixed at 0o700 and
+- With the older formats, only regular files and directories exist. Modes are fixed at 0o700 and
   0o600, owners are the daemon's and every timestamp is the epoch. The
   mount refuses `chmod`, `chown` and `fallocate`, and has no symlinks,
-  device nodes, FIFOs, sockets or extended attributes.
+  device nodes, FIFOs, sockets or extended attributes. The opt-in mount of
+  format 2 [stores owners, modes and times](posix1.md) and has all file types.
 - CRC32C covers metadata and redo payloads only. File data has no
   checksum after checkpoint.
 - `astrafs`, `mkfs.astrafs` and `fsck.astrafs` format, check and repair
@@ -250,9 +252,9 @@ These observations date from 2026-12-17.
    [Q6 policy](format1.md#journal-damage-after-acknowledgement) and the
    [tail fallback](format1.md#tail-fallback) were decided on 2026-12-25
    ([record](q6-q7-outcome.md)). The
-   [freeze conditions](format1.md#implementation-plan) name what remains: the
-   freeze comes no earlier than a tested POSIX1, now that
-   [META2c.6](format2-crash.md) and [META2c.7](format2-mount.md) are done. Until
+   [freeze conditions](format1.md#implementation-plan) name what remains.
+   [META2c.6](format2-crash.md), [META2c.7](format2-mount.md) and a tested
+   [POSIX1](posix1.md) are there, and the owner decides. Until
    then no public command formats a version 2 volume without an explicit
    experimental option. Xattrs, quotas and hybrid images may change behind their
    feature bits until first use

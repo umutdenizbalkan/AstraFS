@@ -68,7 +68,7 @@ pub fn records(image: &Path) -> Vec<BTreeMap<u64, Raw>> {
 /// Where the first group keeps the record of an inode: the block and the offset in it.
 pub fn place_of(image: &Path, number: u64) -> (u64, usize) {
     let bytes = fs::read(image).unwrap();
-    let blocks = bytes.chunks_exact(B).enumerate();
+    let blocks = bytes.as_chunks::<B>().0.iter().map(|b| &b[..]).enumerate();
     let mut leaves =
         blocks.filter(|(at, b)| &b[..8] == b"AFS2INOD" && word(b, 8) == *at as u64 && b[36] == 0);
     let found = leaves.find_map(|(at, b)| {

@@ -119,6 +119,25 @@ FAIL = [
 ]
 
 
+# Format 2 stores owners, modes and times since POSIX1, so there these reasons mean
+# something else. Tried before the rules above, for rows of the mode format2.
+RESTRICTED = ("mount restrictions", "kept")
+NOTRUN_FORMAT2 = [
+    (r"chattr|lsattr", ("inode flags", "untracked")),
+    (r"relatime", RESTRICTED),
+    (r"timestamp bounds", FUSE),
+]
+FAIL_FORMAT2 = [
+    (r"returned 116", unsupported("untracked")),
+    (r"unsupported option ro", unsupported("untracked")),
+    (r"(?:regu|symb|dire|tree|none|char)/\w+ +-> Operation not supported",
+     unsupported("untracked")),
+    # Only the mounting user reaches a mount, and it is nodev, noexec and noatime.
+    (r"mmap: Operation not permitted|Permission denied|user/group.*FAIL|"
+     r"returns -1|delta1", RESTRICTED),
+]
+
+
 # Failures whose saved output names no cause, classified by reproducing them.
 REVIEWED = {
     "generic/074": (META2, "reproduced: fstest -F, a 512-byte pwrite into a "
@@ -177,8 +196,10 @@ def classify(row, control, evidence):
             and control["outcome"] not in ("pass", "notrun")):
         return (*ENVIRONMENT, f"ext4 control: {control['outcome']}")
     path = folder(evidence, row["test"])
+    is_format2 = row.get("mode") == "format2"
     if outcome == "notrun":
-        cls, line = first_match(NOTRUN, row["reason"])
+        rules = (NOTRUN_FORMAT2 if is_format2 else []) + NOTRUN
+        cls, line = first_match(rules, row["reason"])
     elif outcome == "timeout":
         # Each write-through request commits; see doc/fstests1.md#timeouts.
         return "slow synchronous writes", "untracked", row["reason"]
@@ -186,7 +207,7 @@ def classify(row, control, evidence):
         cls, line = REVIEWED[row["test"]]
     else:
         cls, line = first_match(
-            FAIL,
+            (FAIL_FORMAT2 if is_format2 else []) + FAIL,
             text_of(path, ["*.out.bad", "check.log"]),
             text_of(path, ["*.full"]),
         )
