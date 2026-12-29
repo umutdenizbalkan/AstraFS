@@ -337,7 +337,11 @@ them. The image was a file on a virtual disk, so these say what changed, and not
 Nothing got slower. The lower medians are no gain to rely on: the ranges overlap and the calls do the same I/O.
 
 - **Memory:** the server peaks at 8,876 to 8,940 KiB in these runs, against 8,808 to 8,816 KiB before.
-- **Stack** of the core in the simulator's measurement: 13, 15 and 14 KiB for names, files and orphans, and 13 KiB for FSCK, the same as before. The ceiling stays.
+- **Stack** of the core in the simulator's measurement, Rust 1.101: file operations 14,112 to 14,166 bytes, 14,058 to 14,112 before. Orphans and FSCK are the
+  same, 14,544 to 14,598 and 13,869 to 13,878, and names stay at 15 KiB.
+- **The stack test measured too coarsely.** It took the difference of two whole KiB, so 13.8 KiB came out as 13 or 14, depending on the machine. The first CI run of
+  this milestone failed that way, and the unchanged base does the same if the thread starts 128 bytes lower. It counts bytes now, and the
+  [ceilings](../platform/simulator/tests/format2/stack.rs) are closer than the former ones.
 - The [20 KiB against 16 KiB `fdatasync` question](format2-crash.md#deterministic-limits) is as open as before. Nothing here was done to improve it.
 
 ## Limits

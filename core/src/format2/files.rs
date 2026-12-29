@@ -447,8 +447,9 @@ where
     /// Where the last run ended.
     goal: u64,
     changed: bool,
-    /// Attributes that change with the contents, in the same record.
-    update: AttributeUpdate,
+    /// Attributes that change with the contents, in the same record. Only a truncate has
+    /// some, so the others do not carry them on the stack.
+    update: Option<&'j AttributeUpdate>,
 }
 
 fn records<E>(limit: usize, needed: usize) -> FileError<E> {
@@ -1845,14 +1846,14 @@ where
         self.e.plan.settle();
         let size = if done { size } else { self.record.size };
         let contents = self.changed || size != self.record.size || self.after != self.orphan;
-        if contents || (done && !self.update.is_empty()) {
+        if contents || (done && self.update.is_some()) {
             file.change();
             let mut record = self.record;
             record.size = size;
             record.stamp(now, contents);
-            if done {
+            if done && let Some(update) = self.update {
                 // The explicit times come last.
-                self.update.apply(&mut record);
+                update.apply(&mut record);
             }
             let stored = self.store(record);
             self.e.finish(&self.mark, stored)?;
@@ -2400,7 +2401,7 @@ where
             needs: (0, 0, 0),
             goal: 0,
             changed: false,
-            update: AttributeUpdate::default(),
+            update: None,
         })
     }
 
@@ -2591,7 +2592,7 @@ where
             return Err(NameError::Attributes.into());
         }
         let mut job = self.start(plan, file, now)?;
-        job.update = *update;
+        job.update = Some(update).filter(|u| !u.is_empty());
         if size > MAX_SIZE {
             return Err(FileError::TooLarge);
         }

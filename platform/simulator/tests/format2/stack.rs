@@ -12,7 +12,7 @@ const THREAD: usize = 512 * 1024;
 /// Take at least `bytes` of the stack, then call `f`.
 #[inline(never)]
 fn sink(bytes: usize, f: &mut dyn FnMut()) {
-    let page = std::hint::black_box([1u8; 240]);
+    let page = std::hint::black_box([1u8; 16]);
     if bytes > 0 {
         let here = std::ptr::from_ref(&page).addr();
         sink_from(here, bytes, f);
@@ -25,7 +25,7 @@ fn sink(bytes: usize, f: &mut dyn FnMut()) {
 /// Descend until the stack has grown by `bytes` since `top`.
 #[inline(never)]
 fn sink_from(top: usize, bytes: usize, f: &mut dyn FnMut()) {
-    let page = std::hint::black_box([1u8; 240]);
+    let page = std::hint::black_box([1u8; 16]);
     if top.abs_diff(std::ptr::from_ref(&page).addr()) < bytes {
         sink_from(top, bytes, f);
     } else {
@@ -34,22 +34,25 @@ fn sink_from(top: usize, bytes: usize, f: &mut dyn FnMut()) {
     std::hint::black_box(&page);
 }
 
-/// The most ballast, in KiB, with which the test `child` still succeeds on a stack of
+/// How finely the ballast is searched, in bytes. [`sink_from`] adds a frame of its own.
+const STEP: usize = 16;
+
+/// The most ballast, in bytes, with which the test `child` still succeeds on a stack of
 /// [`THREAD`] bytes.
 fn most_ballast(child: &str, idle: bool) -> usize {
     let works = |size: usize| {
         let mut command = std::process::Command::new(std::env::current_exe().unwrap());
         command.args(["--exact", child, "--test-threads=1"]);
-        command.env(BALLAST, (size * 1024).to_string());
+        command.env(BALLAST, size.to_string());
         if idle {
             command.env(IDLE, "1");
         }
         command.output().unwrap().status.success()
     };
     // A C library may round the requested size up, so start well above it.
-    let (mut low, mut high) = (0, THREAD / 1024 + 64);
+    let (mut low, mut high) = (0, THREAD + 64 * 1024);
     assert!(works(low) && !works(high));
-    while high - low > 1 {
+    while high - low > STEP {
         let middle = usize::midpoint(low, high);
         if works(middle) {
             low = middle;
@@ -60,8 +63,9 @@ fn most_ballast(child: &str, idle: bool) -> usize {
     low
 }
 
-/// What the operations of the test `child` take, in KiB: the difference between the
-/// ballast with and without them.
+/// What the operations of the test `child` take, in bytes: the difference between the
+/// ballast with and without them. The system takes a part of each stack that is not the
+/// same everywhere. Two values in whole KiB would give a difference that depends on it.
 pub fn measure(child: &str) -> usize {
     let used = most_ballast(child, true) - most_ballast(child, false);
     let build = if cfg!(debug_assertions) {
@@ -69,7 +73,7 @@ pub fn measure(child: &str) -> usize {
     } else {
         "release"
     };
-    println!("STACK,{child},{build},KiB={used}");
+    println!("STACK,{child},{build},bytes={used}");
     used
 }
 
@@ -94,11 +98,19 @@ pub fn on_thread(mut act: impl FnMut() + Send) {
     });
 }
 
-/// The ceilings of a release build, in KiB. They are the values measured when
-/// META2c.5 was written, so any growth fails. A new compiler can also move them: then
-/// measure the old code with it before you change a value. A debug build only has to stay
-/// below 128 KiB.
+/// The ceilings of a release build, in bytes. They are what AFS-POSIX1 measured with Rust
+/// 1.97 and 1.101 and less than 100 bytes more, because a result moves by up to 54 with the
+/// size of the frames of [`sink_from`]. So any real growth fails. A new compiler can also
+/// move them: then measure the old code with it before you change a value. A debug build
+/// only has to stay below 128 KiB.
 pub fn assert_within(used: usize, release: usize) {
-    let ceiling = if cfg!(debug_assertions) { 128 } else { release };
-    assert!(used <= ceiling, "{used} KiB of stack, more than {ceiling}");
+    let ceiling = if cfg!(debug_assertions) {
+        128 * 1024
+    } else {
+        release
+    };
+    assert!(
+        used <= ceiling,
+        "{used} bytes of stack, more than {ceiling}"
+    );
 }
