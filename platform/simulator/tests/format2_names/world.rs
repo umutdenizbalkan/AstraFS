@@ -18,7 +18,7 @@ use astrafs_core::{
     format2::{
         Context,
         alloc::{Allocator, Need, Plan, PlanError, Purpose, Stats},
-        inode::Timestamp,
+        inode::{InodeRecord, Timestamp},
         journal::writer::{Checkpoint, Clean, CommitOrder, Trigger},
         mkfs::Integrity,
         mutate::Workspace,
@@ -125,7 +125,7 @@ pub fn apply_in<D: ReadBlocks>(
         }
         Op::Link(file, dir, name) => ns
             .link(plan, id(*file), id(*dir), name, now)
-            .map(|()| Done::Changed),
+            .map(|_| Done::Changed),
         Op::Unlink(dir, name) => ns.unlink(plan, id(*dir), name, now).map(|()| Done::Changed),
         Op::Rmdir(dir, name) => ns.rmdir(plan, id(*dir), name, now).map(|()| Done::Changed),
         Op::Rename(from, old, to, new, replace) => ns
@@ -411,6 +411,24 @@ pub struct Rec {
 }
 
 impl Rec {
+    /// Whether `told` says the same: an operation returned it, and this was read from the
+    /// device and the pins by the offsets of the format.
+    #[allow(dead_code)]
+    pub fn check(&self, told: &InodeRecord) {
+        let times = [told.atime, told.mtime, told.ctime, told.birth];
+        let told = (
+            (told.generation, told.mode, told.links, told.uid, told.gid),
+            (told.size, told.blocks, told.change, told.type_word),
+            times.map(|t| (t.seconds, t.nanoseconds)),
+        );
+        let stored = (
+            (self.generation, self.mode, self.links, self.uid, self.gid),
+            (self.size, self.blocks, self.change, self.parent),
+            self.times,
+        );
+        assert_eq!(told, stored);
+    }
+
     pub const fn is_dir(&self) -> bool {
         self.mode & 0o170_000 == 0o040_000
     }

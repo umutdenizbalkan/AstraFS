@@ -450,6 +450,8 @@ where
     /// Attributes that change with the contents, in the same record. Only a truncate has
     /// some, so the others do not carry them on the stack.
     update: Option<&'j AttributeUpdate>,
+    /// Where a truncate wants the record that the plan has in the end.
+    told: Option<&'j mut InodeRecord>,
 }
 
 fn records<E>(limit: usize, needed: usize) -> FileError<E> {
@@ -1855,9 +1857,15 @@ where
                 // The explicit times come last.
                 update.apply(&mut record);
             }
+            if let Some(told) = &mut self.told {
+                **told = record;
+            }
             let stored = self.store(record);
             self.e.finish(&self.mark, stored)?;
         } else {
+            if let Some(told) = &mut self.told {
+                **told = self.record;
+            }
             self.e.ledger.rewind(self.e.writer, self.e.plan, &self.mark);
         }
         if done {
@@ -2402,6 +2410,7 @@ where
             goal: 0,
             changed: false,
             update: None,
+            told: None,
         })
     }
 
@@ -2575,11 +2584,15 @@ where
         size: u64,
         now: Timestamp,
     ) -> Outcome<Truncated, D> {
-        self.truncate_with(plan, file, size, &AttributeUpdate::default(), now)
+        self.shorten(plan, file, size, (&AttributeUpdate::default(), None), now)
     }
 
     /// The same, and `update` with it. One record has the new size and the new attributes
     /// in the first transaction, also if more have to follow. A refusal changes neither.
+    ///
+    /// Returns the record that this plan stores too, or the one that stays if there is
+    /// nothing to change. It is what a caller can tell about the file after the commit,
+    /// without a read that could fail then.
     pub fn truncate_with<Q: Pages + ?Sized>(
         &mut self,
         plan: &mut Plan<'_, Q>,
@@ -2587,12 +2600,28 @@ where
         size: u64,
         update: &AttributeUpdate,
         now: Timestamp,
+    ) -> Outcome<(Truncated, InodeRecord), D> {
+        let mut told = InodeRecord::default();
+        let done = self.shorten(plan, file, size, (update, Some(&mut told)), now)?;
+        Ok((done, told))
+    }
+
+    /// Both. The record goes to its place only here, so that the other operations carry
+    /// none on their stack.
+    fn shorten<Q: Pages + ?Sized>(
+        &mut self,
+        plan: &mut Plan<'_, Q>,
+        file: &mut OpenFile,
+        size: u64,
+        (update, told): (&AttributeUpdate, Option<&mut InodeRecord>),
+        now: Timestamp,
     ) -> Outcome<Truncated, D> {
         if !update.is_valid() {
             return Err(NameError::Attributes.into());
         }
         let mut job = self.start(plan, file, now)?;
         job.update = Some(update).filter(|u| !u.is_empty());
+        job.told = told;
         if size > MAX_SIZE {
             return Err(FileError::TooLarge);
         }

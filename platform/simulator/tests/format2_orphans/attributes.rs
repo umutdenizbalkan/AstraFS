@@ -10,13 +10,14 @@ use crate::{
     lab::{Lab, lab, lab_with, names, unlink},
     model::{BLOCK, FileOp},
     rig::mutations,
-    world::{Op, Rec, at, attributes, name, recovered},
+    verdicts::{End, Expected, Tally},
+    world::{Mapped, Op, Rec, State, at, attributes, name, recovered},
 };
 use astrafs_core::format2::{
     alloc::{Operation, PlanError},
     attributes::AttributeUpdate,
     files::Truncated,
-    inode::Timestamp,
+    inode::{InodeRecord, Timestamp},
     names::{InodeId, NameError},
     namespace::NewInode,
     query::FileError,
@@ -61,19 +62,22 @@ fn set(
         group: 1,
         number: n,
     };
-    l.b.plan(|files, plan, _| {
+    let told = l.b.plan(|files, plan, _| {
         let is_open = |n| opens.is_open(n);
         Ok(names(files, &is_open).set_attributes(plan, id, update, at(now))?)
-    })
+    })?;
+    l.state().inodes[&n].check(&told);
+    Ok(())
 }
 
-fn size(
+/// A size and attributes, and what the operation tells about the file.
+fn both(
     l: &mut L<'_, '_, '_, '_, '_, '_>,
     number: u64,
     size: u64,
     update: &AttributeUpdate,
     now: i64,
-) -> Result<Truncated> {
+) -> Result<(Truncated, InodeRecord)> {
     let handle = &l.handles[&number][0];
     let opens = &mut l.opens;
     let done = l.b.plan(|files, plan, _| {
@@ -83,6 +87,18 @@ fn size(
     l.opens.settle();
     l.worker.wake();
     done
+}
+
+fn size(
+    l: &mut L<'_, '_, '_, '_, '_, '_>,
+    number: u64,
+    size: u64,
+    update: &AttributeUpdate,
+    now: i64,
+) -> Result<Truncated> {
+    let (done, told) = both(l, number, size, update, now)?;
+    l.state().inodes[&number].check(&told);
+    Ok(done)
 }
 
 /// `ALL` in a record that a change at `now` has reached.
@@ -311,59 +327,163 @@ fn a_full_group_changes_attributes() {
     }
 }
 
-/// Each device call of a combined request fails once. The file is as before or as asked
-/// for, never something between, and only a failure before the first write lets the group
-/// go on.
+/// `state` after a truncate of file 2 to 5,000 bytes with `ALL` at `now`. The file has a
+/// block at each even place, so only the first one stays, and its map fits in the inode.
+fn after_both(old: &State, now: i64) -> State {
+    let mut state = old.clone();
+    let file = state.files.get_mut(&2).unwrap();
+    let kept: Vec<_> = file.items.iter().filter(|i| i.0 < 2).copied().collect();
+    assert_eq!((kept.len(), kept[0].0, kept[0].2), (1, 0, 1));
+    for item in file.items.iter().filter(|i| i.0 >= 2) {
+        assert!((item.1..item.1 + u64::from(item.2)).all(|b| state.used.remove(&b)));
+    }
+    assert_eq!(file.tree_blocks, file.leaf_blocks.len() as u64);
+    assert!(file.leaf_blocks.iter().all(|b| state.used.remove(b)));
+    *file = Mapped {
+        cells: file
+            .cells
+            .range(..2)
+            .map(|(b, c)| (*b, c.clone()))
+            .collect(),
+        items: kept,
+        ..Mapped::default()
+    };
+    let r = state.inodes.get_mut(&2).unwrap();
+    *r = changed(r, 5_000, now);
+    (r.blocks, r.tree) = (1, None);
+    state
+}
+
+/// Each device call of a combined request fails once, before or after its effect. The file
+/// is as before or as asked for, never something between, and only a failure before the
+/// first write lets the group go on. Then the same request works later. What is expected
+/// is worked out from the state at rest: record, map, contents and used blocks.
 #[test]
 fn a_combined_request_on_a_failing_device() {
     for mode in MODES {
         let (image, ctx) = started(600, mode, 0);
-        let ((), image) = lab(&image, &ctx, mode, |l| {
+        let (old, image) = lab(&image, &ctx, mode, |l| {
             let a = l.make("a");
             l.open(a);
             for i in 0..9 {
                 l.run(a, &FileOp::Write(2 * i * BLOCK, vec![3; 4096]));
             }
             l.b.w.checkpoint();
+            l.state()
         });
-        let mut ends = [0; 2];
-        for nth in 0.. {
-            let mut old = None;
-            let mut done = false;
-            let ((), left) = lab(&image, &ctx, mode, |l| {
-                l.open(2);
-                old = Some(l.state().inodes[&2].clone());
-                let from = l.b.w.device.trace().len();
-                l.b.w
-                    .device
-                    .inject_at(from + nth, Fault::Io(Edge::Before))
-                    .unwrap();
-                let result = size(l, 2, 5_000, &ALL, 500);
-                done = l.b.w.device.trace().len() <= from + nth;
-                let wrote = mutations(&l.b.w.device.trace()[from..]) > 0;
-                assert_eq!(result.is_ok(), done, "{result:?}");
-                assert_eq!(l.b.w.writer.is_stopped(), !done && wrote, "{result:?}");
-                if done {
-                    return;
+        assert_eq!(old.used.len(), 2 + 9 + old.files[&2].tree_blocks as usize);
+        assert!(old.files[&2].tree_blocks > 0);
+        let expected = Expected {
+            first: after_both(&old, 500),
+            retry: after_both(&old, 501),
+            old,
+        };
+        let edit = |state: &State, f: &dyn Fn(&mut State)| {
+            let mut state = state.clone();
+            f(&mut state);
+            state
+        };
+        let lost = *expected
+            .old
+            .used
+            .difference(&expected.first.used)
+            .next()
+            .unwrap();
+        expected.check(&[
+            (
+                "the size alone",
+                edit(&expected.old, &|s| {
+                    s.inodes.get_mut(&2).unwrap().size = 5_000;
+                }),
+            ),
+            (
+                "the attributes alone",
+                edit(&expected.old, &|s| {
+                    let r = s.inodes.get_mut(&2).unwrap();
+                    *r = changed(r, r.size, 500);
+                }),
+            ),
+            (
+                "the time of nothing",
+                edit(&expected.first, &|s| {
+                    s.inodes.get_mut(&2).unwrap().times[2].0 = 499;
+                }),
+            ),
+            (
+                "a block too many",
+                edit(&expected.first, &|s| {
+                    s.inodes.get_mut(&2).unwrap().blocks = 2;
+                }),
+            ),
+            (
+                "a block of nobody",
+                edit(&expected.first, &|s| {
+                    s.used.insert(lost);
+                }),
+            ),
+            (
+                "the old map",
+                edit(&expected.first, &|s| {
+                    s.files.insert(2, expected.old.files[&2].clone());
+                }),
+            ),
+        ]);
+        let mut tally = Tally::default();
+        for edge in [Edge::Before, Edge::After] {
+            for nth in 0.. {
+                let what = format!("{mode:?} {edge:?} {nth}");
+                let mut last = End::First;
+                for again in [true, false] {
+                    let (end, left) = lab(&image, &ctx, mode, |l| {
+                        l.open(2);
+                        let from = l.b.w.device.trace().len();
+                        l.b.w.device.inject_at(from + nth, Fault::Io(edge)).unwrap();
+                        let result = both(l, 2, 5_000, &ALL, 500);
+                        let hit = l.b.w.device.trace().len() > from + nth;
+                        let wrote = mutations(&l.b.w.device.trace()[from..]) > 0;
+                        assert_eq!(result.is_err(), hit, "{what}: {result:?}");
+                        assert_eq!(l.b.w.writer.is_stopped(), hit && wrote, "{what}");
+                        let done = |told: Result<(Truncated, InodeRecord)>, want: &State| {
+                            let (done, told) = told.unwrap();
+                            assert_eq!(done, Truncated::Done);
+                            want.inodes[&2].check(&told);
+                        };
+                        if !hit {
+                            done(result, &expected.first);
+                            return End::First;
+                        }
+                        if wrote {
+                            return End::Unresolved;
+                        }
+                        assert!(l.state() == expected.old, "{what}");
+                        if !again {
+                            return End::Refused;
+                        }
+                        done(both(l, 2, 5_000, &ALL, 501), &expected.retry);
+                        assert!(l.state() == expected.retry, "{what}");
+                        End::Retry
+                    });
+                    let (found, left) = recovered(&left, &ctx);
+                    expected.judge(end, &found, &mut tally, &what);
+                    // The same bytes through the operation that reads files.
+                    lab(&left, &ctx, mode, |l| {
+                        l.try_open(2).unwrap();
+                        let is_old = found == expected.old;
+                        let mut want = vec![3; 4096];
+                        want.resize(if is_old { 8_192 } else { 5_000 }, 0);
+                        assert_eq!(l.read(2, 0, 0, 8_192).unwrap(), want, "{what}");
+                    });
+                    last = end;
                 }
-                ends[usize::from(wrote)] += 1;
-                if !wrote {
-                    assert_eq!(l.state().inodes[&2], *old.as_ref().unwrap());
-                    assert_eq!(size(l, 2, 5_000, &ALL, 500), Ok(Truncated::Done));
+                if last == End::First {
+                    break;
                 }
-            });
-            let old = old.unwrap();
-            let r = recovered(&left, &ctx).0.inodes[&2].clone();
-            let mut new = changed(&old, 5_000, 500);
-            (new.blocks, new.tree) = (r.blocks, r.tree);
-            assert!(r == old || r == new, "{mode:?} {nth}: {r:?}");
-            if done {
-                assert_eq!(r, new);
-                break;
             }
         }
-        println!("COMBINED FAULTS,{mode:?},refused,stopped={ends:?}");
-        assert!(ends[0] > 0 && ends[1] > 2);
+        println!("COMBINED FAULTS,{mode:?},{tally:?}");
+        assert!(tally.retry > 0 && tally.retry == tally.refused);
+        assert_eq!((tally.first, tally.kept), (4, 2));
+        assert!(tally.lost > 4);
     }
 }
 

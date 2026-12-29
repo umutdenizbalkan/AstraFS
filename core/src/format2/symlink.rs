@@ -36,7 +36,7 @@ where
     P: Pages + ?Sized,
     S: Pages + ?Sized,
 {
-    /// Create a symbolic link to `target` and return its number. A plan that has
+    /// Create a symbolic link to `target` and return its record. A plan that has
     /// one with a long target needs the same `data` until its commit.
     ///
     /// All of it is there after a crash, or nothing. A refusal leaves the plan and
@@ -50,7 +50,7 @@ where
         target: &[u8],
         attributes: &Attributes,
         now: Timestamp,
-    ) -> Result<InodeId, NameError<D::Error>> {
+    ) -> Result<InodeRecord, NameError<D::Error>> {
         check_target(target).map_err(NameError::Target)?;
         self.ledger.ready(self.writer, plan)?;
         self.data.bind(plan.key());

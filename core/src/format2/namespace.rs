@@ -362,7 +362,7 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editing<'_, '_, '_, '_
         name: &[u8],
         new: &New<'_>,
         fill: impl FnOnce(&mut Self, &mut InodeRecord, u64) -> Outcome<(), D>,
-    ) -> Outcome<InodeId, D> {
+    ) -> Outcome<InodeRecord, D> {
         let e = self;
         checked_name(name)?;
         let (attributes, now) = (new.attributes, new.now);
@@ -422,10 +422,7 @@ impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editing<'_, '_, '_, '_
             })
         })();
         e.finish(&mark, result)?;
-        Ok(InodeId {
-            group: e.writer.context().group.id(),
-            number,
-        })
+        Ok(record)
     }
 
     /// Promise an operation and allocate the blocks of its two insertions, and
@@ -678,7 +675,7 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
         })
     }
 
-    /// Create an inode without contents and return its number. The inode
+    /// Create an inode without contents and return its record. The inode
     /// generation is the sequence of the transaction.
     pub fn create<Q: Pages + ?Sized>(
         &mut self,
@@ -688,7 +685,7 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
         new: NewInode,
         attributes: &Attributes,
         now: Timestamp,
-    ) -> Outcome<InodeId, D> {
+    ) -> Outcome<InodeRecord, D> {
         let new = New {
             kind: new.file_type(),
             device: new.device(),
@@ -700,7 +697,7 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
             .create(parent, name, &new, |_, _, _| Ok(()))
     }
 
-    /// Give a file another name.
+    /// Give a file another name. Returns its record with the new link.
     pub fn link<Q: Pages + ?Sized>(
         &mut self,
         plan: &mut Plan<'_, Q>,
@@ -708,7 +705,7 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
         parent: InodeId,
         name: &[u8],
         now: Timestamp,
-    ) -> Outcome<(), D> {
+    ) -> Outcome<InodeRecord, D> {
         checked_name(name)?;
         if !check_time(now) {
             return Err(NameError::Attributes);
@@ -739,11 +736,13 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
         let goal = ready.path.leaf().map_or(near, |l| l.envelope.address);
         let wanted = [(0, 0), (ready.fresh, goal)];
         let (mark, mut pools) = e.reserve(Operation::Link, Purpose::Ordinary, 0, wanted, 0)?;
+        let mut linked = InodeRecord::default();
         let result = (|| {
             let named = e.insert(1, &root, &ready, key, payload.get(), &mut pools[1])?;
             e.update(file, None, |r| {
                 r.links += 1;
                 r.stamp(now, false);
+                linked = *r;
                 Ok(())
             })?;
             e.update(parent, None, |dir| {
@@ -751,7 +750,8 @@ impl<'a, 's, 'l, D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, 'a, 's, 'l, D, 
                 dir.follow(&named)
             })
         })();
-        e.finish(&mark, result)
+        e.finish(&mark, result)?;
+        Ok(linked)
     }
 
     /// Create an empty file without a name, for `O_TMPFILE`. It has an orphan record

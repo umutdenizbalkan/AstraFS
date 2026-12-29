@@ -69,13 +69,17 @@ impl<D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, '_, '_, '_, D, P> {
     /// `now` becomes the change time, and the change counter goes on by one, also if the
     /// new values are the old ones. An empty update changes nothing at all. Logs one
     /// block, the inode leaf, and takes no new one.
+    ///
+    /// Returns the record that this plan stores, or the one that stays if there is nothing
+    /// to change. It is what a caller can tell about the inode after the commit, without a
+    /// read that could fail then.
     pub fn set_attributes<Q: Pages + ?Sized>(
         &mut self,
         plan: &mut Plan<'_, Q>,
         id: InodeId,
         update: &AttributeUpdate,
         now: Timestamp,
-    ) -> Result<(), NameError<D::Error>> {
+    ) -> Result<InodeRecord, NameError<D::Error>> {
         if !update.is_valid() || !check_time(now) {
             return Err(NameError::Attributes);
         }
@@ -83,19 +87,21 @@ impl<D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, '_, '_, '_, D, P> {
         let mut e = self.edit(plan)?;
         let number = e.here(id)?;
         let found = e.look(|view, work| inode(view, number, &mut work.near))?;
-        found
+        let mut told = found
             .filter(|r| r.links != 0 || is_open(number))
             .ok_or(NameError::NotFound)?;
         if update.is_empty() {
-            return Ok(());
+            return Ok(told);
         }
         let none = [(0, 0); 2];
         let (mark, _) = e.reserve(Operation::AttributeChange, Purpose::Deletion, 0, none, 0)?;
         let result = e.update(number, None, |record| {
             record.stamp(now, false);
             update.apply(record);
+            told = *record;
             Ok(())
         });
-        e.finish(&mark, result)
+        e.finish(&mark, result)?;
+        Ok(told)
     }
 }

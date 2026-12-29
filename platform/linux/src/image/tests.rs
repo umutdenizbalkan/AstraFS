@@ -18,6 +18,8 @@ std::thread_local! {
     /// test wants to know.
     static CALLS: std::cell::RefCell<Option<Vec<(Call, u64)>>> =
         const { std::cell::RefCell::new(None) };
+    /// The call that fails once, counted from now.
+    static FAIL: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
 /// Note every call of this thread from now on.
@@ -30,12 +32,32 @@ pub(crate) fn calls() -> Vec<(Call, u64)> {
     CALLS.take().unwrap_or_default()
 }
 
-pub(super) fn note(call: Call, offset: u64) {
+/// Fail the call after `skip` others of this thread, once, before it does anything.
+pub(crate) fn fail_after(skip: usize) {
+    FAIL.set(Some(skip));
+}
+
+/// Whether that call has not come. It cannot come any more.
+pub(crate) fn has_not_failed() -> bool {
+    FAIL.take().is_some()
+}
+
+pub(super) fn note(call: Call, offset: u64) -> Result<()> {
     CALLS.with_borrow_mut(|calls| {
         if let Some(calls) = calls {
             calls.push((call, offset / BLOCK_SIZE as u64));
         }
     });
+    match FAIL.get() {
+        Some(0) => {
+            FAIL.set(None);
+            Err(io::Error::from_raw_os_error(libc::EIO))
+        }
+        more => {
+            FAIL.set(more.map(|n| n - 1));
+            Ok(())
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

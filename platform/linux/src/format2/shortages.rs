@@ -117,6 +117,15 @@ pub(super) fn mounted<R>(
     ids: &[u32],
     then: impl FnOnce(&mut Vec<Ready<'_>>) -> R,
 ) -> io::Result<R> {
+    mounted_with(path, ids, &LIMITS, then)
+}
+
+pub(super) fn mounted_with<R>(
+    path: &Path,
+    ids: &[u32],
+    limits: &MountLimits,
+    then: impl FnOnce(&mut Vec<Ready<'_>>) -> R,
+) -> io::Result<R> {
     let mut image = Image::open(path)?;
     let choice = open_writable(&mut image).unwrap();
     let contexts: Vec<_> = ids
@@ -127,7 +136,7 @@ pub(super) fn mounted<R>(
     OBSERVED.take();
     ASKED.take();
     let mut memory = Vec::new();
-    let mut ready = recover(path, &image, &contexts, &LIMITS, &mut memory)?;
+    let mut ready = recover(path, &image, &contexts, limits, &mut memory)?;
     Ok(then(&mut ready))
 }
 

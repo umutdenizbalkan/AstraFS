@@ -47,6 +47,8 @@ mod review;
 mod scale;
 #[path = "format2_names/shared.rs"]
 mod shared;
+#[path = "format2_names/verdicts.rs"]
+mod verdicts;
 #[path = "format2_names/volume.rs"]
 mod volume;
 #[path = "format2_names/world.rs"]

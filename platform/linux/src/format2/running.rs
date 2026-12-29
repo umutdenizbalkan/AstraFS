@@ -865,6 +865,20 @@ fn a_removed_inode_cannot_change() {
             assert_eq!(engine.stats().commits, commits);
             assert_eq!(engine.getattr(reader, number).unwrap(), old);
         }
+        // A directory is the same after its last close. Until then it changes as ever.
+        let made = engine.add(1, b"d", NewInode::Directory, Engine::me());
+        let dir = made.unwrap().attr.ino.0;
+        let open = engine.open_directory(dir).unwrap();
+        engine.unlink(1, b"d", true).unwrap();
+        let changed = engine.set(dir, &MODE).unwrap();
+        assert_eq!(
+            (changed.nlink, changed.perm),
+            (0, MODE.mode.unwrap() as u16)
+        );
+        assert_eq!(engine.getattr(reader, dir).unwrap(), changed);
+        engine.release(open).unwrap();
+        assert_eq!(engine.set(dir, &MODE).err(), Some(ESTALE));
+        assert_eq!(engine.getattr(reader, dir).unwrap(), changed);
         let file = number_of(engine, reader, "f1");
         // A refused part refuses the whole request.
         let before = engine.getattr(reader, file).unwrap();

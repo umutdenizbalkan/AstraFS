@@ -9,7 +9,7 @@
 use crate::{
     bench::{MODES, Mode},
     desk::Sheets,
-    lab::{Lab, lab, names, unlink},
+    lab::{Lab, lab, lab_with, names, table, unlink},
     model::FileOp,
     rig::{Heap, config},
     world::{at, attributes, check::verdict, recovered},
@@ -19,12 +19,13 @@ use astrafs_core::format2::{
     alloc::{Plan, PlanError},
     error::{Field, Structure},
     fsck::Status,
+    inode::InodeRecord,
     journal::writer::CommitOrder,
     mkfs::{Integrity, format},
     mutate::Workspace,
-    names::NameError,
-    namespace::Namespace,
-    opens::Unnamed,
+    names::{InodeId, NameError},
+    namespace::{Namespace, NewInode},
+    opens::{Opens, Unnamed},
     query::FileError,
     reclaim::Reclaimed,
 };
@@ -513,4 +514,59 @@ fn a_staged_anchor_cannot_hide_the_last_unnamed_inode() {
             assert_eq!(verdict(&image).0, Status::Clean);
         }
     }
+}
+
+/// The first reference to a file that has just been made needs no read. Only the newest
+/// transaction counts, only a file with a name, and only a table of the same admission.
+#[test]
+fn a_new_file_is_open_without_a_read() {
+    let mode = MODES[0];
+    let (image, contexts) = volume(mode, 1);
+    let (other_image, other) = volume(mode, 2);
+    let places = 2;
+    let id = |number| InodeId { group: 1, number };
+    let make = |l: &mut L<'_, '_, '_, '_, '_, '_>, name: &[u8]| -> InodeRecord {
+        l.b.w
+            .plan(|ns, plan| {
+                let new = NewInode::File;
+                ns.create(plan, id(1), name, new, &attributes(3), at(3))
+            })
+            .unwrap()
+    };
+    lab_with(&image, &contexts[0], mode, places, |l| {
+        let old = make(l, b"old");
+        // Another transaction has come since.
+        let new = make(l, b"new");
+        let trace = l.b.w.device.trace().len();
+        let refused = |l: &mut L<'_, '_, '_, '_, '_, '_>, record: &InodeRecord| {
+            let refused = l.opens.open_new::<SimError>(&*l.b.w.writer, record);
+            assert!(matches!(refused, Err(NameError::NotFound)));
+        };
+        refused(l, &old);
+        refused(l, &InodeRecord { links: 0, ..new });
+        assert!(!l.opens.is_open(old.number) && !l.opens.is_open(new.number));
+        // The same number and generation in another volume.
+        let mut entries = table(places);
+        lab_with(&other_image, &other[0], mode, places, |o| {
+            let mut foreign = Opens::new(&*o.b.w.writer, &mut entries);
+            let refused = foreign.open_new::<SimError>(&*l.b.w.writer, &new);
+            assert!(matches!(refused, Err(NameError::NotFound)));
+        });
+        let first = l.opens.open_new::<SimError>(&*l.b.w.writer, &new).unwrap();
+        assert!(l.opens.is_open(new.number));
+        assert_eq!(l.b.w.device.trace().len(), trace, "no read");
+        // It counts with the references that begin by a name, and keeps the file.
+        l.open(new.number);
+        assert!(!l.opens.close(first));
+        l.name(&unlink("new")).unwrap();
+        assert!(l.state().inodes.contains_key(&new.number));
+        // A full table is the only refusal of a good record.
+        make(l, b"a");
+        l.open(old.number);
+        assert!(l.opens.is_full());
+        let last = make(l, b"b");
+        let full = l.opens.open_new::<SimError>(&*l.b.w.writer, &last);
+        assert!(matches!(full, Err(NameError::TooManyOpen)), "{full:?}");
+        assert!(!l.opens.is_open(last.number));
+    });
 }

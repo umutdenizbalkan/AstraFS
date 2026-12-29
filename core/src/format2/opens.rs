@@ -34,6 +34,7 @@
 
 use super::{
     alloc::Plan,
+    inode::InodeRecord,
     journal::{storage::Pages, writer::GroupWriter},
     names::{InodeId, NameError, judge},
     query::OpenFile,
@@ -179,6 +180,28 @@ impl<'o> Opens<'o> {
         })?;
         let found = pair.0.filter(|r| r.links != 0);
         let record = found.ok_or(NameError::NotFound)?;
+        self.take(id, record.generation)
+    }
+
+    /// Open the inode that the newest transaction has made. `record` is what
+    /// [`Namespace::create`](super::namespace::Namespace::create) returned for its plan,
+    /// and nothing else has been committed since. Reads nothing, so after the commit only
+    /// a full table can refuse it: ask [`Self::is_full`] before.
+    ///
+    /// Any other record is refused as [`NameError::NotFound`]. Then the table is as it was.
+    pub fn open_new<E>(
+        &mut self,
+        base: &dyn Committed,
+        record: &InodeRecord,
+    ) -> Result<Handle, NameError<E>> {
+        let newest = record.generation == base.newest();
+        if !newest || record.links == 0 || !self.is_of(base) {
+            return Err(NameError::NotFound);
+        }
+        let id = InodeId {
+            group: base.context().group.id(),
+            number: record.number,
+        };
         self.take(id, record.generation)
     }
 

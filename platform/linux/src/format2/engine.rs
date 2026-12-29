@@ -51,6 +51,8 @@ use std::{
 };
 
 #[cfg(test)]
+mod replies;
+#[cfg(test)]
 mod study;
 
 pub(super) type Result<T> = std::result::Result<T, i32>;
@@ -342,6 +344,10 @@ impl<'a> State<'a> {
 
     /// Run `f` in a plan and commit it. Every checkpoint that this needs happens
     /// here.
+    ///
+    /// The value comes from the attempt that has been committed. A reply to the kernel is
+    /// made in `f`, from the record that the plan stores. After the commit nothing may
+    /// fail any more: the change is durable, and an error would deny it.
     fn transact<R>(
         &mut self,
         keeper: &Mutex<Keeper>,
@@ -486,13 +492,9 @@ impl<'a> State<'a> {
         inode(&mut view, number, page).map_err(|e| name_errno(&e))
     }
 
-    /// An inode that has just changed. What only [`Removed`] knows does not count.
-    fn entry(&mut self, number: u64) -> Result<Entry> {
-        entry(&self.record(number)?.ok_or(libc::ESTALE)?)
-    }
-
     /// The answer to a change has the attributes of the inode. If they cannot be shown, say
-    /// so before the change. Whether there is such an inode is for the change to find out.
+    /// so before the change: no change makes one that can be shown into one that cannot.
+    /// Whether there is such an inode is for the change to find out.
     fn can_show(&mut self, number: u64) -> Result<()> {
         self.record(number)?
             .map_or(Ok(()), |r| attributes(&r).map(drop))
@@ -989,19 +991,21 @@ impl<'a> Engine<'a> {
             let new_attributes = creator.attributes(dir.as_ref(), new == NewInode::Directory);
             let parent = state.id(parent);
             let now = now()?;
-            let id = state.transact(keeper, |step| {
+            let (reply, made) = state.transact(keeper, |step| {
                 step.names(|names, plan| {
-                    names.create(plan, parent, name, new, &new_attributes, now)
+                    let made = names.create(plan, parent, name, new, &new_attributes, now)?;
+                    Ok((entry(&made), made))
                 })
             })?;
-            let entry = state.entry(id.number)?;
             let handle = if open {
-                let handle = state.open(id.number)?;
+                // `room` has been there, and nobody else could take it.
+                let handle = state.opens.open_new::<io::Error>(&state.writer, &made);
+                let handle = handle.map_err(|e| name_errno(&e))?;
                 state.add_handle(Open::Inode(handle), keeper)?
             } else {
                 0
             };
-            Ok((entry, handle))
+            Ok((reply?, handle))
         })
     }
 
@@ -1026,13 +1030,13 @@ impl<'a> Engine<'a> {
             let new = creator.attributes(dir.as_ref(), false);
             let parent = state.id(parent);
             let now = now()?;
-            let id = state.transact(keeper, |step| {
+            let reply = state.transact(keeper, |step| {
                 let made = step
                     .files
                     .symlink(&mut step.plan, parent, name, target, &new, now);
-                made.map_err(FileError::Inode)
+                made.map(|made| entry(&made)).map_err(FileError::Inode)
             })?;
-            Ok(state.entry(id.number)?)
+            Ok(reply?)
         })
     }
 
@@ -1042,13 +1046,15 @@ impl<'a> Engine<'a> {
             state.can_show(number)?;
             let (file, parent) = (state.id(number), state.id(parent));
             let linked = state.transact(keeper, |step| {
-                step.names(|names, plan| names.link(plan, file, parent, name, now))
+                step.names(|names, plan| {
+                    let linked = names.link(plan, file, parent, name, now)?;
+                    Ok(entry(&linked))
+                })
             });
             match linked {
-                Err(Stop::Errno(libc::EISDIR)) => return Err(libc::EPERM.into()),
-                other => other?,
+                Err(Stop::Errno(libc::EISDIR)) => Err(libc::EPERM.into()),
+                reply => Ok(reply??),
             }
-            Ok(state.entry(number)?)
         })
     }
 
@@ -1136,14 +1142,16 @@ impl<'a> Engine<'a> {
             let update = wish.update(now)?;
             state.can_show(number)?;
             let done = state.transact(keeper, |step| {
-                step.names(|names, plan| names.set_attributes(plan, id, &update, now))
+                step.names(|names, plan| {
+                    let changed = names.set_attributes(plan, id, &update, now)?;
+                    Ok(attributes(&changed))
+                })
             });
             match done {
                 // The kernel had it, so it is gone.
-                Err(Stop::Errno(libc::ENOENT)) => return Err(libc::ESTALE.into()),
-                other => other?,
+                Err(Stop::Errno(libc::ENOENT)) => Err(libc::ESTALE.into()),
+                reply => Ok(reply??),
             }
-            Ok(state.entry(number)?.attr)
         })
     }
 
@@ -1168,16 +1176,20 @@ impl<'a> Engine<'a> {
             };
             let fh = own.or(fh).unwrap_or(0);
             let done = state.on_file(number, fh, keeper, |files, plan, file| {
-                files.truncate_with(plan, file, size, &update, now)
+                let (done, changed) = files.truncate_with(plan, file, size, &update, now)?;
+                Ok((done, attributes(&changed)))
             });
             if let Some(Open::Inode(handle)) = own.and_then(|fh| state.handles.remove(fh)) {
-                state.close(handle, keeper);
+                // The file had a name when this reference began, under the same lock. So
+                // its end leaves nothing to reclaim, and nothing has to be read for it.
+                state.opens.close(handle);
             }
-            if done? == Truncated::Pending {
+            let (done, reply) = done?;
+            if done == Truncated::Pending {
                 state.reclaimer.wake();
                 lock(keeper).reclaim = true;
             }
-            Ok(state.entry(number)?.attr)
+            Ok(reply?)
         })
     }
 

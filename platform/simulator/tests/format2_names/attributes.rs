@@ -9,13 +9,15 @@ use crate::{
     model::Model,
     review::{check_stopped, check_usable, edit_inode},
     rig::mutations,
-    world::{ORDERS, Op, World, at, attributes, fresh, name, on, recovered, state_of},
+    verdicts::{End, Expected, Tally},
+    world::{ORDERS, Op, Rec, State, World, at, attributes, fresh, name, on, recovered, state_of},
 };
 use astrafs_core::format2::{
     alloc::{Operation, PlanError},
     attributes::AttributeUpdate,
     dir::entry_key,
     inode::{Device, Timestamp},
+    journal::writer::WriteError,
     names::{InodeId, NameError, inode},
     namespace::{Attributes, NewInode},
 };
@@ -56,7 +58,9 @@ const NONE: AttributeUpdate = AttributeUpdate {
 };
 
 fn set(w: &mut W<'_, '_, '_>, number: u64, update: &AttributeUpdate, now: i64) -> Done0 {
-    w.plan(|ns, plan| ns.set_attributes(plan, id(number), update, at(now)))
+    let told = w.plan(|ns, plan| ns.set_attributes(plan, id(number), update, at(now)))?;
+    w.state().inodes[&number].check(&told);
+    Ok(())
 }
 
 /// One image, whatever the height of the tree and whichever inode it is. The count is that
@@ -233,6 +237,33 @@ fn an_equal_value_is_a_change_and_an_empty_update_is_not() {
     recovered(&image, &ctx);
 }
 
+/// The counter counts operations and not transactions. A plan that makes a file and changes
+/// it at once is one commit, and the parent changes once.
+#[test]
+fn the_counter_counts_operations() {
+    let (image, ctx) = fresh(400, ORDERS[0]);
+    let ((file, made), image) = on(&image, &ctx, ORDERS[0], |w| {
+        let root = w.state().inodes[&1].change;
+        let newest = w.writer.newest();
+        let made = w.plan(|ns, plan| {
+            let given = attributes(60);
+            let made = ns.create(plan, id(1), b"new", NewInode::File, &given, at(60))?;
+            let id = id(made.number);
+            ns.set_attributes(plan, id, &ALL, at(61))?;
+            Ok(made)
+        });
+        let made = made.unwrap();
+        assert_eq!(w.writer.newest(), newest + 1, "one transaction");
+        let state = w.state();
+        assert_eq!(state.inodes[&1].change, root + 1);
+        assert_eq!(state.inodes[&made.number].change, made.change + 1);
+        (made.number, made)
+    });
+    let r = &recovered(&image, &ctx).0.inodes[&file];
+    assert_eq!((r.change, r.times[2]), (made.change + 1, (61, 5)));
+    assert_eq!(r.generation, made.generation);
+}
+
 /// The counter tells one state from the next one. At its end it starts again at 0.
 #[test]
 fn the_change_counter_wraps() {
@@ -297,6 +328,7 @@ fn a_refusal_changes_nothing_and_keeps_the_plan() {
         let given = attributes(80);
         w.plan(|ns, plan| {
             let made = ns.create(plan, id(1), b"kept", NewInode::Fifo, &given, at(80))?;
+            let made = id(made.number);
             let images = plan.images();
             let refused = ns.set_attributes(plan, made, &bad[0], at(80));
             assert_eq!(refused, Err(NameError::Attributes));
@@ -311,68 +343,128 @@ fn a_refusal_changes_nothing_and_keeps_the_plan() {
     });
 }
 
-/// A device that fails at any call of the change. A refusal before the first write leaves
-/// the group usable. After it the group stops, and a recovery finds one of the two states.
+/// The record 30 as `ALL` leaves it at `now`, in a state with nothing else changed.
+fn after_all(old: &State, now: i64) -> State {
+    let mut state = old.clone();
+    let r = state.inodes.get_mut(&30).unwrap();
+    r.mode = 0o107_421;
+    (r.uid, r.gid) = (70_000, u32::MAX - 1);
+    r.times[0] = (-1, 500_000_000);
+    r.times[1] = (1 << 40, 999_999_999);
+    r.times[2] = (now, 5);
+    r.change += 1;
+    state
+}
+
+/// A device that fails at any call of the change, before or after the effect. A refusal
+/// before the first write leaves the group usable, and the same change works later. After
+/// it the group stops, and a recovery finds one of the two states. Every other state is
+/// wrong, and after a success also the old one.
 #[test]
 fn a_failing_device() {
     for order in ORDERS {
         let (image, ctx) = fresh(400, order);
-        let ((), image) = on(&image, &ctx, order, |w| {
+        let (old, image) = on(&image, &ctx, order, |w| {
             for i in 0..40 {
                 w.make(Op::Create(1, name(i, 9)));
             }
             w.checkpoint();
+            w.state()
         });
-        let mut ends = [0; 3];
-        for nth in 0.. {
-            let mut done = false;
-            let mut old = None;
-            let ((), left) = on(&image, &ctx, order, |w| {
-                old = Some(w.state());
-                let from = w.device.trace().len();
-                w.device
-                    .inject_at(from + nth, Fault::Io(Edge::Before))
-                    .unwrap();
-                let result = set(w, 30, &ALL, 90);
-                let trace = &w.device.trace()[from..];
-                let wrote = !trace.iter().all(is_read);
-                done = trace.len() <= nth;
-                match result {
-                    Ok(()) => assert!(done),
-                    Err(error) if !wrote => {
-                        assert!(matches!(error, NameError::View(_)), "{error:?}");
-                        ends[0] += 1;
-                        check_usable(w, &Op::Create(1, b"next".to_vec()), "after a read error");
-                        set(w, 30, &ALL, 91).unwrap();
+        let expected = Expected {
+            first: after_all(&old, 90),
+            retry: after_all(&old, 91),
+            old,
+        };
+        let edit = |state: &State, f: &dyn Fn(&mut Rec)| {
+            let mut state = state.clone();
+            f(state.inodes.get_mut(&30).unwrap());
+            state
+        };
+        expected.check(&[
+            (
+                "a mixed record",
+                edit(&expected.old, &|r| r.mode = 0o107_421),
+            ),
+            (
+                "the time of nothing",
+                edit(&expected.first, &|r| r.times[2].0 = 89),
+            ),
+            (
+                "no new time",
+                edit(&expected.first, &|r| {
+                    r.times[2] = expected.old.inodes[&30].times[2]
+                }),
+            ),
+            ("counted twice", edit(&expected.first, &|r| r.change += 1)),
+        ]);
+        let mut tally = Tally::default();
+        for edge in [Edge::Before, Edge::After] {
+            for nth in 0.. {
+                let what = format!("{order:?} {edge:?} {nth}");
+                // Whether the caller tries again, or the power goes.
+                let mut ends = vec![];
+                for again in [true, false] {
+                    let (end, left) = on(&image, &ctx, order, |w| {
+                        let from = w.device.trace().len();
+                        w.device.inject_at(from + nth, Fault::Io(edge)).unwrap();
+                        let update = |w: &mut W<'_, '_, '_>, now| {
+                            w.plan(|ns, plan| ns.set_attributes(plan, id(30), &ALL, at(now)))
+                        };
+                        let result = update(w, 90);
+                        let trace = &w.device.trace()[from..];
+                        let wrote = !trace.iter().all(is_read);
+                        let hit = trace.len() > nth;
+                        assert_eq!(result.is_err(), hit, "{what}: {result:?}");
+                        match result {
+                            Ok(told) => {
+                                expected.first.inodes[&30].check(&told);
+                                End::First
+                            }
+                            Err(error) if !wrote => {
+                                assert!(matches!(error, NameError::View(_)), "{error:?}");
+                                assert!(!w.writer.is_stopped());
+                                if !again {
+                                    return End::Refused;
+                                }
+                                let told = update(w, 91).unwrap();
+                                expected.retry.inodes[&30].check(&told);
+                                assert!(w.state() == expected.retry, "{what}");
+                                End::Retry
+                            }
+                            Err(error) => {
+                                assert!(
+                                    matches!(
+                                        error,
+                                        NameError::Plan(PlanError::Write(WriteError::Io { .. }))
+                                    ),
+                                    "{what}: {error:?}"
+                                );
+                                check_stopped(w, "after a write error");
+                                End::Unresolved
+                            }
+                        }
+                    });
+                    let (found, left) = recovered(&left, &ctx);
+                    expected.judge(end, &found, &mut tally, &what);
+                    if end == End::Retry {
+                        // The group is as good as before.
+                        on(&left, &ctx, order, |w| {
+                            check_usable(w, &Op::Create(1, b"next".to_vec()), &what);
+                        });
                     }
-                    Err(error) => {
-                        assert!(
-                            matches!(error, NameError::Plan(PlanError::Write(_))),
-                            "{error:?}"
-                        );
-                        ends[1] += 1;
-                        check_stopped(w, "after a write error");
-                    }
+                    ends.push(end);
                 }
-            });
-            let old = old.unwrap();
-            let (state, _) = recovered(&left, &ctx);
-            let r = &state.inodes[&30];
-            let mut new = old.inodes[&30].clone();
-            new.mode = 0o107_421;
-            (new.uid, new.gid) = (70_000, u32::MAX - 1);
-            new.times[..2].copy_from_slice(&[(-1, 500_000_000), (1 << 40, 999_999_999)]);
-            new.times[2] = r.times[2];
-            new.change += 1;
-            assert!(*r == new || *r == old.inodes[&30], "a mixed record: {r:?}");
-            if done {
-                assert_eq!(*r, new);
-                ends[2] += 1;
-                break;
+                if ends[0] == End::First {
+                    break;
+                }
             }
         }
-        println!("ATTRIBUTE FAULTS,{order:?},refused,stopped,done={ends:?}");
-        assert!(ends[0] > 0 && ends[1] == 3 && ends[2] == 1);
+        println!("ATTRIBUTE FAULTS,{order:?},{tally:?}");
+        assert!(tally.retry > 0 && tally.retry == tally.refused);
+        // Twice for each edge. Two writes and a flush, of which only the flush that comes
+        // back with an error can have been one.
+        assert_eq!((tally.first, tally.lost, tally.kept), (4, 10, 2));
     }
 }
 
