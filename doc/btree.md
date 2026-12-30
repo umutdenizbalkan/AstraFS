@@ -1,6 +1,10 @@
 # AFS-CORE3 ordered metadata indexes
 
-[The B+ tree](../core/src/btree.rs) maps ordered, copyable keys to 64-bit
+> **Retired on 2026-12-30.** [AFS-KCORE1c.1](kcore1.md#kcore1c1-format-2-alone) removed the engine that this page
+> describes. The page is kept as a record, and what it says in the present tense was true at the [last revision that
+> has this engine](https://github.com/umutdenizbalkan/AstraFS/tree/f8af307d37038dbf377583c4e2ee0487c0fe2b6a). Source links go there, and its commands and examples work only there.
+
+[The B+ tree](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/btree.rs) maps ordered, copyable keys to 64-bit
 values. It borrows a fixed pool of pages, works without a heap or OS and
 requires exclusive access for mutations. The pool is volatile. Creating a tree
 initializes an empty root and discards any previous contents.
@@ -57,7 +61,7 @@ factor of two. No recursive traversal is needed in the core.
 
 ## Free-space views
 
-[FreeSpace::index](../core/src/allocator/index.rs) builds two read-only trees
+[FreeSpace::index](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/allocator/index.rs) builds two read-only trees
 from one shared borrow of the [CORE2 map](allocator.md). The address index
 stores start to exclusive end. The size index stores (length, start) to end.
 If either pool fills, the caller receives no partial view and can reuse both
@@ -98,11 +102,11 @@ let _ = view.containing(2);
 
 ## Verification and limits
 
-[Structural tests](../core/src/btree/tests.rs) check parent minima, occupancy,
+[Structural tests](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/btree/tests.rs) check parent minima, occupancy,
 leaf depth and order, sibling links, root collapse and the complete partition
 of live and free pages. They exercise a three-level default tree with 65,536
 records and compare 50,000 mixed operations with Rust's `BTreeMap`.
-[Public API tests](../core/tests/btree.rs) cover range boundaries, pool
+[Public API tests](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/tests/btree.rs) cover range boundaries, pool
 exhaustion, duplicate sizes and comparisons with linear CORE2 queries.
 
 CORE3 does not change the [v0 header](v0.md). Durable page encoding, coordinated

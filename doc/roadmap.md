@@ -43,10 +43,10 @@ reclamation](format2-orphans.md). META2c.5 adds an [offline checker and golden
 images](format2-fsck.md). See the [mainline track](#mainline-track) for its
 place in the order.
 
-[AFS-TOOLS1 · #28](https://github.com/umutdenizbalkan/AstraFS/pull/28) adds the [unified image CLI](management.md). It shares the
-Linux operations with `astrafs-linux` and preserves the legacy command grammar.
+[AFS-TOOLS1 · #28](https://github.com/umutdenizbalkan/AstraFS/pull/28) added the [unified image CLI](management.md) beside `astrafs-linux`.
+The older command and the formats before format 2 were [retired](kcore1.md#kcore1c1-format-2-alone) on 2026-12-30.
 
-[AFS-TOOLS2 · #29](https://github.com/umutdenizbalkan/AstraFS/pull/29) adds [Linux helpers](management.md#compatibility-gate)
+[AFS-TOOLS2 · #29](https://github.com/umutdenizbalkan/AstraFS/pull/29) adds [Linux helpers](management.md#the-linux-helpers)
 for private images. It tests real dispatcher behavior, generator discovery
 and refusal of a regular file by systemd-fsck. Device and live boot checks
 depend on MEDIA1. Reuse the [restart contract](crash-contract.md) before
@@ -106,8 +106,8 @@ gate in POWER1.
 | Order | Milestone | Evidence to collect |
 | ---: | --- | --- |
 | 6 | AFS-INTEGRITY1 | Implement the [FORMAT1 integrity design](format1.md#file-data-integrity). Test persistent checksums bound to file, range and version, atomic data and checksum updates, corruption detection, read errors and offline scrubbing. Implement the XXH64 data digests that [A1](format1.md#a1-review-follow-up) specifies in safe Rust, usable without `std`, after a dependency review, and measure them. The faster CRC32C for metadata came with [METAPERF1](metaperf1.md#crc32c). Add `mkfs --no-integrity`. Measure CPU and write amplification, and time both commit orders to [choose the default](format1.md#choosing-the-commit-order). Specify the separate threat model for authentication. [Partly done](integrity1.md): the tests and the scrub exist, one byte limit is missed, and the timed trials on the registered machines are open. The defaults did not change. |
-| 7 | AFS-META1 | Accept the [FORMAT1 layout](format1.md) with its recorded [decisions](format1.md#decisions), and freeze it under the [freeze conditions](format1.md#implementation-plan): codecs, golden vectors and golden images confirm it. The Q6 mechanism and the tail-fallback policy are [decided and tested](q6-q7-outcome.md). It specifies versioned dynamic metadata, durable roots, block ownership, space reservations, bounded traversal, integrity records, compatibility, refusal, crash states and migration from existing layouts. |
-| 8 | AFS-META2 | Implement [FORMAT1 stages 1–3](format1.md#implementation-plan): growth beyond the fixed catalog within a group. Test exhaustion, interrupted root publication, recovery, delayed reclamation, stale page reuse and independent offline ownership checks. Verify old formats against the META1 contract. |
+| 7 | AFS-META1 | Accept the [FORMAT1 layout](format1.md) with its recorded [decisions](format1.md#decisions), and freeze it under the [freeze conditions](format1.md#implementation-plan): codecs, golden vectors and golden images confirm it. The Q6 mechanism and the tail-fallback policy are [decided and tested](q6-q7-outcome.md). It specifies versioned dynamic metadata, durable roots, block ownership, space reservations, bounded traversal, integrity records, compatibility, refusal and crash states. Migration is [cancelled](format1.md#o6-legacy-cutover). |
+| 8 | AFS-META2 | Implement [FORMAT1 stages 1–3](format1.md#implementation-plan): growth beyond the fixed catalog within a group. Test exhaustion, interrupted root publication, recovery, delayed reclamation, stale page reuse and independent offline ownership checks. Older formats are [retired](format1.md#o6-legacy-cutover). |
 
 FORMAT1 places the integrity records and dynamic metadata in one
 layout. A checksum mismatch can establish damage. Repair still requires
@@ -147,37 +147,24 @@ untrusted media safely."
 
 ### Where the code stands
 
-These points were checked against the code on `main` after LINUX2. The CRC32C has
-changed since.
+Checked against the code when [AFS-KCORE1c.1](kcore1.md#kcore1c1-format-2-alone) made format 2 the only engine. What this list said about the older
+formats is in the [records](README.md#records-of-the-retired-formats).
 
 - The [portable core](../core/src/lib.rs) is `no_std` and forbids unsafe
   code. It uses 4 KiB blocks and a CRC32C from tables, with [16 bytes for each
   step](metaperf1.md#crc32c).
-- Images use header version 0, or version 1 for up to 64 groups. Catalogs
-  are compact 1, paged 2, incremental 3 or grouped 4, each with its own
-  journal record version. A transaction carries at most 251 block images.
-- Each group's metadata is a fixed catalog of at most four pages, which
-  holds at most 335 inodes. Mounting loads the whole namespace into
-  memory. The [Linux tables](../platform/linux/src/workspace.rs) admit
-  512 inodes and 256 open files.
-- File data passes through the redo journal. Each transaction takes four
-  flushes before the caller's sync. One Linux write transaction carries
-  at most 32 data blocks.
-- Linux mounts regular-file images through FUSE with `fuser` 0.20.0.
-  Write-through is the default and writeback is experimental.
-- With the older formats, only regular files and directories exist. Modes are fixed at 0o700 and
-  0o600, owners are the daemon's and every timestamp is the epoch. The
-  mount refuses `chmod`, `chown` and `fallocate`, and has no symlinks,
-  device nodes, FIFOs, sockets or extended attributes. The opt-in mount of
-  format 2 [stores owners, modes and times](posix1.md) and has all file types.
-- CRC32C covers metadata and redo payloads only. File data has no
-  checksum after checkpoint.
-- `astrafs`, `mkfs.astrafs` and `fsck.astrafs` format, check and repair
-  private images offline. Six fuzz targets cover the legacy structures.
+- Images use header version 2 and journal version 5, with up to 64 groups. The layout is provisional.
+- Metadata is in trees that are read on demand. File data stays out of the journal. A commit with data takes two flushes,
+  or one with the experimental `DATA_CHECK`.
+- Linux mounts regular-file images through FUSE with `fuser` 0.20.0, [behind an option](format2-mount.md#use). There is no writeback cache.
+  Owners, modes, times and all file types [are stored](posix1.md). Extended attributes are missing.
+- CRC32C covers metadata. File data has a digest only if the image was made with them, and the default is without.
+- `astrafs`, `mkfs.astrafs` and `fsck.astrafs` format, check and mount
+  private images. The only repair is that of summaries. Fifteen fuzz targets cover format 2.
 - No kernel code or device admission exists yet. The
-  [FSTESTS1 baseline](fstests1.md) of 2026-12-18 passed 80 of 801 generic
-  `auto` tests on the FUSE mount, with no crash or image damage.
-- On the emulated guest, synced operations are 8–10× slower than XFS,
+  format 2 mount [passes 137](posix1.md#fstests) of 801 generic
+  `auto` tests, with no crash or image damage.
+- On the emulated guest, synced operations of version 3 were 8–10× slower than XFS,
   mostly in flushes ([XFS review](xfs-review.md)).
 
 ### Context

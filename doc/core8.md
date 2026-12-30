@@ -1,5 +1,9 @@
 # AFS-CORE8 paged catalog
 
+> **Retired on 2026-12-30.** [AFS-KCORE1c.1](kcore1.md#kcore1c1-format-2-alone) removed the engine that this page
+> describes. The page is kept as a record, and what it says in the present tense was true at the [last revision that
+> has this engine](https://github.com/umutdenizbalkan/AstraFS/tree/f8af307d37038dbf377583c4e2ee0487c0fe2b6a). Source links go there, and its commands and examples work only there.
+
 This page describes full snapshots. See [CORE9](core9.md) for version 3
 incremental writes and the rules for inheriting earlier page generations.
 
@@ -110,13 +114,13 @@ The reader checks the entire root before issuing any clean page reads.
 Concatenating the used bodies gives the version 1 inode, name, mapping and
 free-run records in the same order, without the compact header, trailer
 or padding. Any field may cross a page. The declared records must consume
-exactly the declared bytes. The [reader](../core/src/metadata/recovery.rs)
+exactly the declared bytes. The [reader](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/metadata/recovery.rs)
 decodes across borrowed slices and keeps the original images intact for replay.
 
 ## Bounds and recovery
 
 The maximum record budget grows from 3,996 to 16,112 bytes. Limits apply
-to the whole snapshot. [RecoveryLimits::default](../core/src/metadata/recovery/limits.rs)
+to the whole snapshot. [RecoveryLimits::default](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/metadata/recovery/limits.rs)
 uses the paged maxima. Compact decoding still enforces its original
 physical limits. `RecoveryLimits::V0` remains available as a stricter
 policy. The independent paged maxima are 335 inodes, 895 entries, 16,112
@@ -145,7 +149,7 @@ Sharing space and semantic checks reduce the attainable combinations.
 
 ## Verification
 
-The [simulator suite](../platform/simulator/tests/paged.rs) compares
+The [simulator suite](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/paged.rs) compares
 independently encoded bytes, fills all four pages, reuses an inactive
 tail, exercises an unlinked open file and tests 301 links, a 100-level
 path and 128 sparse mappings. It rejects resealed invalid records, wrong
@@ -161,8 +165,8 @@ Checksums do not authenticate an image. Keep using private disposable
 images. Physical power-loss qualification remains open.
 
 The [Linux image test](../platform/linux/tests/images.rs) exercises a
-misaligned 128 KiB write with four active pages. The [mounted test](../platform/linux/tests/mounted.rs)
+misaligned 128 KiB write with four active pages. The [mounted test](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/mounted.rs)
 grows and shrinks the namespace across cache modes. The
-[paged property test](../fuzz/fuzz_targets/paged.rs) varies name length
+[paged property test](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/fuzz/fuzz_targets/paged.rs) varies name length
 and cuts around the publish flush. Run the [HARDEN3 commands](harden3.md#evidence)
 with `paged` added to the target list.

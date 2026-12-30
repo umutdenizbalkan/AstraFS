@@ -1,5 +1,9 @@
 # AFS-PERF3 · First reads and independently arriving writes
 
+> **Retired on 2026-12-30.** [AFS-KCORE1c.1](kcore1.md#kcore1c1-format-2-alone) removed the engine that this page
+> describes. The page is kept as a record, and what it says in the present tense was true at the [last revision that
+> has this engine](https://github.com/umutdenizbalkan/AstraFS/tree/f8af307d37038dbf377583c4e2ee0487c0fe2b6a). Source links go there, and its commands and examples work only there.
+
 PERF3 keeps the tree, disk format, journal barriers and mounted write
 protocol unchanged. Only the measurement example can create the queue.
 See the [review sequence](roadmap.md).
@@ -76,7 +80,7 @@ costs across clients and layouts before changing dispatch.
 
 ## Read measurements
 
-[reads3](../platform/linux/examples/perf/targets/read_profile.rs) creates a
+[reads3](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/examples/perf/targets/read_profile.rs) creates a
 private 16 MiB v3 regular image per condition. A single client reads all
 1,024 blocks of a dense 4 MiB stream in a seeded random order twice.
 Use the same order for four cases per trial. Rotate the starting case.
@@ -108,7 +112,7 @@ See [ownership and ordering](harden4.md).
 
 ## Queue contract
 
-[queue3](../platform/linux/examples/perf/targets/queue/bench.rs) compares
+[queue3](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/examples/perf/targets/queue/bench.rs) compares
 width one with width four on the same opt-in v3 publisher. Four producer
 threads offer 128 distinct mapped 4 KiB overwrites to one file. They
 follow staggered schedules without waiting for each completion. Aggregate
@@ -116,7 +120,7 @@ spacing is 1,200 µs for spaced traffic and 25 µs under pressure. Mixed
 traffic uses 25 µs and requests sync on every eighth planned write.
 Alternate width order, rotate workloads and reuse offsets across controls.
 
-- The [queue](../platform/linux/examples/perf/targets/queue.rs) admits
+- The [queue](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/examples/perf/targets/queue.rs) admits
   eight waiting blocks plus one active batch. A blocked producer retains
   its own block. FIFO starts at admission. Scheduling and producer wakeup
   order can differ from planned arrival order. Fairness is unproven.
@@ -151,7 +155,7 @@ accounting and all reopened bytes outside timing.
 
 ## Crash and concurrency checks
 
-[Queue tests](../platform/linux/examples/perf/targets/queue/tests.rs)
+[Queue tests](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/examples/perf/targets/queue/tests.rs)
 exercise full admission, expiration, cancellation racing with sealing,
 repeat offsets, receiver loss, closure and error delivery. A separate
 reopen check verifies that cancelled and expired writes are absent and

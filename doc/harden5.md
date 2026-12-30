@@ -1,5 +1,9 @@
 # AFS-HARDEN5 · Linux cache, cancellation and recovery limits
 
+> **Retired on 2026-12-30.** [AFS-KCORE1c.1](kcore1.md#kcore1c1-format-2-alone) removed the engine that this page
+> describes. The page is kept as a record, and what it says in the present tense was true at the [last revision that
+> has this engine](https://github.com/umutdenizbalkan/AstraFS/tree/f8af307d37038dbf377583c4e2ee0487c0fe2b6a). Source links go there, and its commands and examples work only there.
+
 This milestone covers private regular images in write-through and experimental
 writeback mode. The disk format and journal ordering are unchanged. The
 [management roadmap](management.md) keeps direct USB access and Linux
@@ -7,7 +11,7 @@ boot integration separate from these image tests.
 
 ## Mapped bytes and invalidation
 
-The [mounted regression](../platform/linux/tests/mounted/sparse.rs) holds a
+The [mounted regression](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/mounted/sparse.rs) holds a
 shared mapping across twelve shrink and regrow cycles per mode. It first
 faults a nonzero tail into the original mapping. A second thread establishes
 an overlapping mapping before the resizer starts. The two stores use
@@ -24,7 +28,7 @@ It does not prove eviction of a particular page or progress under every
 reclaim schedule. Normal CI runs the same tests without imposing the guest
 memory policy.
 
-The [adapter](../platform/linux/src/mount/callbacks.rs) explicitly returns
+The [adapter](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/src/mount/callbacks.rs) explicitly returns
 `EOPNOTSUPP` for fallocate, including hole punching. A failed aligned punch
 over a dirty mapped byte and an unaligned punch over synced data must keep
 size and contents across remount. Precise mounted sparse seeks stay disabled.
@@ -33,7 +37,7 @@ kernel and daemon agree on dirty ranges.
 
 ## Read cancellation
 
-Each mount tracks at most six [read replies](../platform/linux/src/mount/callbacks/pending.rs).
+Each mount tracks at most six [read replies](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/src/mount/callbacks/pending.rs).
 Four workers can hold reads. One command can wait at the dispatcher and
 one at the event loop. Register before handing off. A read completion and
 a delivered interrupt compete to take the sole reply. The winner sends
@@ -41,9 +45,9 @@ bytes, an error or `EINTR` outside the registry mutex. A cancelled ticket
 retains its slot until the command drains. A late completion cannot use a
 new request's reply, including after ID reuse.
 
-[Race tests](../platform/linux/src/mount/callbacks/pending.rs) check single
+[Race tests](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/src/mount/callbacks/pending.rs) check single
 ownership, saturation, repeated cancellation and ID reuse. The [backing
-fixture](../platform/linux/tests/mounted/backing.rs) withholds four distinct
+fixture](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/mounted/backing.rs) withholds four distinct
 reads, kills one waiting client and requires its exit before returning any
 backing bytes. The other three reads complete with the correct contents.
 A later truncate, sync, unmount and offline check must succeed.
@@ -57,7 +61,7 @@ See the [ownership audit](harden4.md#ownership-and-cleanup).
 
 ## Recovery admission
 
-Two fields extend [RecoveryLimits](../core/src/metadata/recovery/limits.rs).
+Two fields extend [RecoveryLimits](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/metadata/recovery/limits.rs).
 Callers using exhaustive Rust literals must supply them or use
 `..RecoveryLimits::default()`. The defaults accept existing formats.
 
@@ -66,10 +70,10 @@ Callers using exhaustive Rust literals must supply them or use
 | `scan_groups` | 64 | After header validation, before visiting any journal or delivering a partial report in volume inspection, diagnosis or repair. A legacy volume counts as one. An explicitly selected single journal does not scan siblings. |
 | `catalog_pages` | 4 | Per snapshot after parsing the root, before reading dependent home pages or installing redo. Compact snapshots have zero record pages. The separate redo budget bounds log payloads already loaded. |
 
-The [paged](../platform/simulator/tests/paged.rs), [grouped](../platform/simulator/tests/paged/groups.rs)
-and [Linux](../platform/linux/tests/images/groups.rs) tests exercise exact
+The [paged](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/paged.rs), [grouped](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/paged/groups.rs)
+and [Linux](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/images/groups.rs) tests exercise exact
 limits, one-below refusal and successful retry, including inherited pages
-and pending publications. The [group repair property](../fuzz/fuzz_targets/group_repair.rs)
+and pending publications. The [group repair property](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/fuzz/fuzz_targets/group_repair.rs)
 varies group, damage position, evidence, budgets and fault timing. It compares
 preview with application, requires read-only refusal, reopens durable bytes
 after interruption and checks whole-image equality and repeat behavior.
@@ -78,7 +82,7 @@ not qualify arbitrary hostile images or correlated media damage.
 
 ## Large files
 
-The [dense stream test](../platform/linux/tests/large_file.rs) writes an
+The [dense stream test](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/large_file.rs) writes an
 offset-dependent pattern in bounded chunks to a new incremental image.
 It syncs, drops the session, checks allocation offline, reopens and compares
 every byte, including EOF. A local release run verified 6,442,450,961 bytes

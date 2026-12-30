@@ -3,7 +3,7 @@
 **Seventh part of stage 3 of the [implementation plan](format1.md#implementation-plan),
 experimental.** `astrafs` can create and mount format 2 images behind an explicit option. The
 layout is not frozen. **A later version may refuse an image of today, so keep nothing in it that
-you need.** The mount of the older formats has not changed.
+you need.** Since 2026-12-30 it is [the only mount](kcore1.md#kcore1c1-format-2-alone). Version 3 and "the older mount" below are the retired one.
 
 ## Results in short
 
@@ -29,9 +29,8 @@ fusermount3 -u mnt                                   # in another terminal
 astrafs check demo.afs
 ```
 
-Both commands print a warning first. Without the option, `format` writes the older formats as
-before, and `mount` refuses a format 2 image and names the option. With it, `mount` refuses the
-older formats. The version in the header decides, never a guess.
+Both commands print a warning first. **The option is required.** Without it, `format`, `mkfs.astrafs` and `mount` are usage errors that
+touch nothing. `mount` refuses every image that is [not a volume of format 2](management.md#images-that-are-not-format-2), before a replay, a write or a mount.
 
 | Option of `format` | Meaning |
 | --- | --- |
@@ -96,8 +95,8 @@ private regular files only, one writer, and no path is ever overwritten.
 
 ## Durability
 
-The [mount of the older formats](linux.md) commits and checkpoints each change before it replies.
-Its `fsync`, `fdatasync` and `fsyncdir` add a barrier for the whole group.
+The [mount of the older formats](linux.md) committed and checkpointed each change before it replied.
+Its `fsync`, `fdatasync` and `fsyncdir` added a barrier for the whole group.
 
 **The format 2 mount promises no less.** Each change is at least one transaction, and its commit
 is flushed before the reply. A large write or punch can take several. So a completed `write`,
@@ -419,7 +418,7 @@ kernel has no call that unmounts only under a condition, so this remains:
 - **Mountpoints are for this mount alone, and nobody may move, cover or replace them or the directories above while it starts or stops.** Changes in this time are
   not supported.
 
-The mount of the older formats uses the same library and still unmounts by path. That is [open](TODO.md).
+The mount of the older formats unmounted by path. It is gone.
 
 ### What a start can end with
 
@@ -554,7 +553,9 @@ crash.
 | [Starts](../platform/linux/src/format2/starts.rs) | A start that fails at each thread, mount, session, reservation and unmount, early requests, and a session that ends later |
 | [Running](../platform/linux/src/format2/running.rs) | Full tables, used up numbers and refused pages in a mounted group, also after a first commit. Needs no FUSE |
 | [Limits](../platform/linux/tests/format2_mount/limits.rs) | A full group, 6,000 inodes in one directory, a file above 4 GiB, several groups, the limit of open files, memory |
-| [Refusals](../platform/linux/tests/format2_mount/refusals.rs) | Missing and wrong options, a refused recovery byte for byte, the image lock, unsupported calls |
+| [Refusals](../platform/linux/tests/format2_mount/refusals.rs) | Missing and wrong options, [every image that is no volume of format 2](management.md#images-that-are-not-format-2), a refused recovery byte for byte, the image lock, unsupported calls |
+| [Shared](../platform/linux/tests/format2_mount/shared.rs) | What only the suites of the older mount had tested, in the terms of this one: appends of two writers, names taken once, a change of the image from outside, a failed device under two groups, late write errors, a full device, a failed last checkpoint, reads side by side with answers in reverse order, a killed reader, a cancelled check, a long dense stream with a partial end |
+| [Mapped](../platform/linux/tests/format2_mount/mapped.rs) | Shared mappings of sparse files against a byte oracle: sparse copies, truncates inside a page, punches, a full volume under dirty pages, memory pressure, remounts |
 
 One run on 2026-12-26: 72 kills with about 4,400 acknowledged steps, and 432 restarts from cuts in
 logs of 2,000 to 2,300 events each. `ASTRAFS_MOUNT_SEED` and `ASTRAFS_MOUNT_ROUNDS` give other and
@@ -1521,6 +1522,26 @@ version 3 in the same trial:
   follows it and finds long extents.
 - The reads vary most: from 0.62 to 1.01 of version 3 between trials.
 
+### The reference v3
+
+The registered [limits](format1.md#timed-limits) are ratios to version 3, whose engine is [no longer in the source](kcore1.md#kcore1c1-format-2-alone).
+A comparison needs a build of the last revision that has it, `f8af307d37038dbf377583c4e2ee0487c0fe2b6a`:
+
+```sh
+git worktree add --detach DIR f8af307d37038dbf377583c4e2ee0487c0fe2b6a
+(cd DIR && cargo build --release --locked -p astrafs-linux --bins)
+ASTRAFS_V3_BIN=DIR/target/release/astrafs bash platform/linux/examples/matched/run.sh --v3 WORK 12
+```
+
+- **Without `--v3`** the script runs format 2, ext4 and XFS alone, and needs no old program.
+- **With `--v3`** every call for v3 goes to `ASTRAFS_V3_BIN`, and no other call does. `ASTRAFS_BASE` still names an older build of format 2 and never v3.
+- Before it writes anything, the script requires that the program is set and runs, lies in a checkout of exactly that revision without changes, is not the program
+  under test, and makes an image with the incremental catalog. Each failure has its own message. `WORK/v3.txt` records the revision and the SHA-256.
+- During the runs, the pinned program has to recognize each v3 image as one, and the process that serves the mount has to be that program. Otherwise the script stops before it measures.
+- It cannot prove that the program was built from the checkout that it lies in. The last test is what a build of the present source cannot pass, because it has no such format.
+- The rows, the thresholds and the pairs of trials are as before. v3 lost its `v3@base` pair, since it no longer changes. The commands in [METAPERF1](metaperf1.md) and
+  [INTEGRITY1](integrity1.md) need `--v3` to give all of their rows.
+
 ### Where the time goes
 
 The two slowest against version 3 are 128 KiB and 4 KiB overwrites with a sync. A preloaded library
@@ -1577,6 +1598,9 @@ before](format2-crash.md#deterministic-limits). The limit is 16 KiB.
   this machine is mostly the checks of that block. It would meet the limit on written
   bytes. The decision is open.
 - **Recovery that writes only the newest version** of each block, as a checkpoint does.
+- **A killed process can stay until the device answers.** The kernel closes its files, each close is a request, and that needs a free thread. If all
+  threads wait for the device, the process ends with the first answer. The mount has no way to give up a read. The older mount answered an interrupted
+  read at once. `a_killed_reader_leaves_its_neighbors_alone` holds both cases.
 
 These are entries of the [work checklist](TODO.md). Owners, permissions, times and special files came with [AFS-POSIX1](posix1.md).
-Migration, kernel code and io_uring are out of scope.
+Kernel code and io_uring are out of scope. Migration is [cancelled](format1.md#o6-legacy-cutover).

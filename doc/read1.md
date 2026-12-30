@@ -1,8 +1,12 @@
 # AFS-READ1 · Linux FUSE read handoff
 
+> **Retired on 2026-12-30.** [AFS-KCORE1c.1](kcore1.md#kcore1c1-format-2-alone) removed the engine that this page
+> describes. The page is kept as a record, and what it says in the present tense was true at the [last revision that
+> has this engine](https://github.com/umutdenizbalkan/AstraFS/tree/f8af307d37038dbf377583c4e2ee0487c0fe2b6a). Source links go there, and its commands and examples work only there.
+
 READ1 asks how much the mounted read handoff costs once instrumentation,
 backing residency, layout, contention and storage groups are separated.
-It adds a [measurement example](../platform/linux/examples/read1/main.rs)
+It adds a [measurement example](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/examples/read1/main.rs)
 and one opt-in library feature, `deferred-admission`, which is off by
 default. Mounted defaults, worker count, write protocol, disk format,
 recovery, trees and allocation are unchanged. See the [review sequence](roadmap.md).
@@ -42,7 +46,7 @@ before any further run.
 
 ### What changed
 
-[`Dispatcher::submit`](../platform/linux/src/mount/readers.rs) still hands
+[`Dispatcher::submit`](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/src/mount/readers.rs) still hands
 each read to an idle worker through the zero-capacity channel. With
 `deferred-admission`, it keeps that job's acknowledgement receiver instead
 of waiting on it, then returns for the next command. Each handoff discards
@@ -514,9 +518,9 @@ same workload, validation, timing and release profile. Unavailable
 counters are written as `NA`. `identity` names the build and its features.
 
 The example reuses the original 4 KiB seeded shuffle and data pattern from
-the [PERF workload](../platform/linux/examples/perf/plan.rs). A test pins
+the [PERF workload](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/examples/perf/plan.rs). A test pins
 the original plans and contents. Cache conditioning is
-[shared](../platform/linux/examples/perf/cache.rs) with `reads3`.
+[shared](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/examples/perf/cache.rs) with `reads3`.
 
 ### Matrix
 
@@ -605,13 +609,13 @@ from the base build.
   pairing of any two builds, nearest-rank tails and a mounted run of three
   saturated and grouped cases. A failing workload and a refused mount still
   unmount and join, leaving the image unchanged.
-- [Dispatcher tests](../platform/linux/src/mount/readers/tests.rs) cover
+- [Dispatcher tests](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/src/mount/readers/tests.rs) cover
   the candidate. A writer collects every deferred admission before its
   guard. Pending confirmations stay bounded and survive loss of the
   dispatcher. A pending admission in one group never holds back another
   group's reads or writer. In both builds, a refused admission still
   confirms and its error stays sticky.
-- A [reply test](../platform/linux/src/mount/callbacks/tests.rs) uses the
+- A [reply test](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/src/mount/callbacks/tests.rs) uses the
   real ticket table. While admissions are pending, a read is interrupted,
   its request ID is reused and another client disappears. Each request
   gets at most one reply, the writer still waits for all three, and

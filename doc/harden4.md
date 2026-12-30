@@ -6,6 +6,11 @@ paths in the locked dependencies. It makes no change to on-disk bytes,
 commit order or the [sparse seek policy](harden2.md#sparse-copy-correctness).
 Keep using private disposable images.
 
+> **Updated on 2026-12-30.** [AFS-KCORE1c.1](kcore1.md#kcore1c1-format-2-alone) removed the mount of the older formats, its readers, its registry of
+> interrupts and its writeback mode, and the examples PERF1 to PERF4, CONC3 and READ1. Their part of this audit is [in the last revision that
+> has them](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/doc/harden4.md). The dependencies, their versions and their features have not changed, and no unsafe code, FFI or lint exception was added.
+> The five mapping operations moved to the tests of the format 2 mount without a change.
+
 ## Findings and changes
 
 ### Receiving a request
@@ -25,8 +30,8 @@ which uses `as_mut_ptr()` and the supplied length. The descriptor is
 borrowed for the call. The request parser sees only bytes actually received.
 
 The new FUSE trait requires a thread-safe, `'static` server. The
-[server](../platform/linux/src/mount/callbacks.rs) holds configuration and
-a channel sender plus a bounded read reply registry. A scoped dispatcher borrows the adapter. No lifetime
+[server](../platform/linux/src/format2/server.rs) holds configuration and
+a channel sender. Scoped threads borrow the group that they serve. No lifetime
 extension, leaked session or raw session pointer is needed.
 
 ### Dependency scope
@@ -53,77 +58,8 @@ harness installs it only in disposable test environments, never with the
 image CLI. [Linux CI](../.github/workflows/linux.yml) checks its syntax and
 header. Any product fix belongs in the mount's own source option.
 
-The [PERF1 example](../platform/linux/examples/perf/main.rs) uses safe nix
-wrappers for filesystem type and cache advice on a borrowed file. Its
-dev-only rustix 1.1.6 dependency adds the time feature for a process CPU
-clock. The call returns a value and retains no application memory.
-The optional counters hold integers, timestamps and up to 1,024 phase
-samples by default. Under `commit-experiments`, [PERF4](perf4.md)
-bounds the trace at 5,120 entries to check all barriers in a 1,024-write
-trial. One process measures one image at a time. The queue stores
-admission counts on owned tickets and collects timing values after
-replies. Its decision runs under the existing mutex with no new I/O,
-FFI, unsafe operations, borrowed buffers or changes to reply ownership. [PERF2](perf2.md) takes the sample lock after the device flush
-returns. The mapping timer owns no buffer and ends before backing I/O.
-The worker timer travels in the existing owned job. The experimental
-publisher retains immutable input and exclusive journal access until drain
-or abandonment. The mount never calls it. No new FFI is involved.
-[PERF6](perf6.md) adds `fdatasync` through the standard library's safe
-`File::sync_data`. It adds no dependency, FFI or unsafe operation.
-
-[PERF3](perf3.md) moves a counter guard through the existing read closure.
-Only the winner of the original ticket can time a reply. The counter
-guard carries no reply, reference or data buffer. It drops after reply
-timing or when work is discarded. The sampler waits outside service code.
-The writer admission handshake and worker guard lifetime are unchanged.
-The example runs util-linux fincore on its private image with explicit
-arguments outside timing. Queue requests own their blocks. One scoped
-server borrows the session through drain. Cancellation can remove only a
-queued block and disconnected receivers cannot revoke active work.
-No new unsafe code, pinning, FFI or dependencies were introduced.
-
-[CONC3](conc3.md) keeps a blocked write with its producer. Only a shared
-registration with order, deadline and one terminal error enters the waiter
-list. The cancellation key borrows the queue and cannot outlive it.
-Withdrawal, admission and sealing use the same mutex. No raw pointer,
-FFI, dependency or unsafe exception was added. The worker keeps both
-completion senders until the sealed work completes, even across shutdown.
-A [held install test](../platform/linux/examples/perf/targets/queue/tests/fair.rs)
-checks that the queue remains accessible during device I/O.
-
-[READ1](read1.md) adds a separate example and one opt-in library feature.
-Default builds keep worker admission, guard lifetime, reply ownership and
-buffer lifetimes exactly as audited above. With `deferred-admission`, the
-[dispatcher](../platform/linux/src/mount/readers.rs) keeps each read's
-admission receiver instead of waiting on it. It holds at most one per
-worker in capacity reserved at start. It collects them all, with no session
-guard held, before it asks for the exclusive guard. Workers still take
-their guard before confirming, confirm even when refused, and keep guard
-and buffers through the single reply attempt. Dropping the dispatcher drops
-uncollected receivers. The scoped joins still drain every admitted read
-before the final sync. The feature adds no FFI, dependency, unsafe code or
-lint exception. [Dispatcher](../platform/linux/src/mount/readers/tests.rs)
-and [reply](../platform/linux/src/mount/callbacks/tests.rs) tests cover
-writers behind pending admissions, interruption, client and dispatcher
-loss, refused admission, group isolation and teardown. The candidate was
-[rejected](read1.md#decision) and stays off by default.
-
-The READ1 example forbids unsafe code and adds no FFI or dependency.
-It shares the PERF cache conditioning and access plans by module path,
-so `reads3` keeps its contract. It uses the existing nix advice
-wrapper, the rustix process CPU clock and util-linux fincore with explicit
-arguments outside timing. Mounts go through the public `mount` and
-`mount_groups` entry points. Each mounted case disables recursive cleanup,
-requests unmount and joins the daemon on every path. [Tests](../platform/linux/examples/read1/run.rs)
-inject a failing workload and a refused mount and then verify the image.
-Counters remain process-wide. The example samples them only after
-`await_replies` and never resets them per group.
-
-The timed callback owns the original command and still passes its owned
-bytes through the same channel. The example creates its own temporary directory, disables
-recursive cleanup while a mount might be live, requests unmount and joins
-the server before offline checking. No portable dependency, descriptor
-ownership transfer or unsafe exception was added.
+The [`matched` example](../platform/linux/examples/matched/main.rs) forbids unsafe code. It uses the safe wrappers of nix for cache advice and
+of rustix for the processor clock, whose `time` feature is a dependency of the examples and tests only. It gives the same calls to each mounted file system and shares no memory with a server.
 
 The portable core has no external dependencies. The Linux build also trusts
 libc bindings, platform synchronization, generated decoding code, build
@@ -144,27 +80,8 @@ and owns the locked image. Both drop before reporting. A blocked read
 must finish before cancellation is observed. The helper never hands a
 writable device to the checker.
 
-The unit test raises signals on its own masked thread. The [mounted
-test](../platform/linux/tests/mounted/backing.rs) uses the safe nix
-`kill` wrapper only on its own unreaped child during a held read.
-The dependency version, five test-only mapping exceptions, portable
-core and mount signal policy are unchanged. Linux CI checks the updated
-feature list and both new executable unsafe bans.
-
-### Reserving lookup pins
-
-A successful create needs a user open and an independent lookup pin. With
-one free core slot in a deliberately saturated test, the old adapter returned
-`EMFILE` after advancing the journal sequence from 2 to 3. The normal
-[workspace](../platform/linux/src/workspace.rs) has headroom for 256 opens,
-512 pins and one temporary handle. This test consumed that headroom directly.
-
-The [capacity check](../core/src/fs.rs) now covers both available slots and
-remaining serial numbers before create. The adapter keeps exclusive access
-through publication and both opens. For a hard link it first checks either
-the existing lookup count for overflow or room for a new lookup and pin.
-[Tests](../platform/linux/src/mount/tests.rs) require unchanged journal state
-and namespace on refusal, then successful reuse when capacity returns.
+The unit test raises signals on its own masked thread. The dependency version, five test-only mapping exceptions, portable
+core and mount signal policy are unchanged. Linux CI checks the feature list and the unsafe bans of both executables.
 
 ## Ownership and cleanup
 
@@ -172,28 +89,13 @@ and namespace on refusal, then successful reuse when capacity returns.
 | --- | --- | --- |
 | [Image descriptors](../platform/linux/src/image.rs) | An owned `O_PATH` descriptor pins the checked regular inode while procfs reopens it. The raw descriptor number is used only while that file lives. New images use exclusive creation. | The opened file holds the shared inspection or exclusive writer lock. Drop attempts unlock, then closes the descriptor. Earlier failures drop local files. Locks are advisory. |
 | Image transfers | Positional reads borrow a whole initialized block exclusively. Writes borrow immutable bytes. The last local writer refreshes the stamp if the write counter still matches. | Exact transfers finish before returning. Discard output on error. A failed shared read latches failure. A later success cannot clear it. A failed sync may have persisted bytes. |
-| Names and writes | The event loop copies raw names and payloads before returning to fuser. It checks lengths before reserving storage. Checked offset conversion precedes dispatch. | One event loop hands owned commands to one dispatcher through a zero-capacity channel. A waiting sender may own the next command. The negotiated write cap is at most 128 KiB. Allocation failure in these copies returns `ENOMEM`. |
-| [Reads](../platform/linux/src/mount/readers.rs) | Four workers each own 4096 scratch bytes and at most 1 MiB of logical output. No request slice crosses the handoff. Each read takes a shared guard before admission. With the opt-in `deferred-admission` feature, the dispatcher collects those admissions before its next exclusive guard instead of after each handoff. | Only the successful byte count is exposed. The guard pins the handle, mapping and physical blocks through the reply attempt. EOF, short reads and errors cannot return leftover bytes. |
-| [Pins and handles](../platform/linux/src/mount.rs) | Open handles are checked against inode and kind. Forget drops the last lookup pin independently of release. Directory snapshots own names and cookies. | Temporary truncate opens are closed even on a failed truncate attempt. A poisoned session rejects further filesystem use. Remaining session storage is discarded on teardown. |
-| Delayed writes | Kernel-marked cache writes use the target inode pin. Ordinary writes require the matching handle. Writeback may use the pin for a partial-page read through a write-only open. | A missing pin fails with `ESTALE`. Guessed handles cannot redirect the operation. |
+| Names and writes | The session thread copies raw names, targets and payloads before it returns to fuser. It checks lengths before it reserves storage. | An owned job goes to a fixed number of threads through a channel without capacity. If the copy gets no memory, the answer is `ENOMEM`. |
+| [Reads](../platform/linux/src/format2/server.rs) | Each thread owns one buffer. A read fills it under the shared lock of the group. No slice of a request or of the cache leaves the lock. | The reply borrows the buffer of its thread and goes out before the next job. A short read or an error gives no left-over bytes. |
+| Lookups and open files | The [tables](../platform/linux/src/format2/engine.rs) count the kernel's references and open files, each up to [its limit](format2-mount.md#use). | A create reserves its place before it changes the volume. A handle that is unknown gives `EBADF`. |
 | [Replies](https://docs.rs/crate/fuser/0.20.0/source/src/reply.rs) | The original request ID and one consuming reply travel together. The channel retains the device through a shared owner. Linux sends borrowed buffers synchronously through `writev`. | Dropping an unsent reply attempts `EIO`. A send error is logged inside fuser. The adapter cannot infer delivery or roll back a commit. Forget requires no reply. |
-| Shutdown | The server owns the sole command sender. The dispatcher owns the read sender. No session guard is held while waiting for channel input. | On normal exit or transport error the dispatcher finishes accepted work, then scoped workers drain before the backing image is dropped. Only normal exit attempts the final sync. |
+| Shutdown | Joining the threads drains accepted jobs before the last checkpoint, and the image closes after that. | [Start and end](format2-mount.md#what-a-start-can-end-with) have their own rules for a part that fails. |
 
-[CONC2](conc2.md) shares an owned descriptor across group writers.
-A permit borrows the volume and each live session borrows its permit
-exclusively. The backing object holds the advisory lock until its last
-owner drops. Each group has separate storage, handles, reply channels
-and scoped workers. No request or reply is redirected between roots.
-The [multi-root launcher](../platform/linux/src/mount/groups.rs) splits
-the existing fuser mount call into session creation and event processing
-so all handshakes precede dispatch. Dropping a staged session releases
-its mount. In-flight operations complete before their permits are freed.
-[Shared errors](conc2.md#durability-and-shared-errors) stop peer access,
-including cached directory reads. No new dependency, raw descriptor
-operation or unsafe exception was introduced.
-
-The opt-in [format 2 mount](format2-mount.md) has a server of its own and
-shares only the image descriptor with the older mount. The
+The [format 2 mount](format2-mount.md) shares an owned image descriptor across its groups. The
 [callbacks](../platform/linux/src/format2/server.rs) copy names, targets and
 write payloads, with their lengths checked first, before they hand an owned
 job to a zero-capacity channel. A fixed number of scoped threads take the
@@ -225,14 +127,7 @@ behind `--`. Its [tests](../platform/linux/tests/format2_mount/recorder.rs)
 serve the file below an image with fuser's safe interface.
 
 There is no registered DMA buffer or asynchronous storage operation in this
-path. [PERF1](perf1.md) measures command handoff and the allocation and
-copy of the write buffer together. [HARDEN5](harden5.md#read-cancellation) lets an interrupt take
-one pending read reply by request ID under a per-mount mutex. The worker
-keeps a slot ticket until it drains. The mutex is released before sending
-or dropping the reply. No borrowed buffer enters this registry. There is
-no interrupt rollback for a mutation. A lost reply can
-leave a reference until teardown if no release or forget follows. An
-indefinitely blocked syscall can still stall shutdown.
+path. The mount does not act on FUSE interrupts: a request that began runs to its end, also if [its caller is killed](format2-mount.md#open). A lost reply can leave a reference until the unmount. A blocked system call can still stall the end.
 
 ## Five test-only operations
 
@@ -261,10 +156,6 @@ thread. Every store, sync and tail read finishes before a resize starts.
 See [mmap and munmap](https://man7.org/linux/man-pages/man2/mmap.2.html)
 and [msync](https://man7.org/linux/man-pages/man2/msync.2.html). Do not reuse
 this fixture for a concurrent truncate that can remove the page being touched.
-The mounted cancellation fixture also uses the existing safe nix wrapper
-for random-access advice and a child process that reads a private file.
-The punch test uses nix's borrowed-descriptor fallocate wrapper. The locked
-dependencies and features are unchanged.
 
 ## Enforcement and evidence
 
@@ -280,28 +171,16 @@ compiler enforces the lints on compiled code. The dependency check covers
 the listed Linux configuration. It does not certify external macros,
 transitive crates, the compiler, the kernel or the mount helper.
 
-- [Group writer tests](conc2.md#verification) cover reservation, independent
-  unmount, shared failure and late completion. CI also runs the concurrent
-  [library example](conc2.md#library-example).
-- [Callback tests](../platform/linux/src/mount/callbacks/tests.rs) reuse the
-  input buffer before a blocked command proceeds, verify raw names and size
-  limits, then check ordered read, truncate and cleanup after a serving error.
-- [Mapping tests](../platform/linux/tests/mounted/sparse.rs) reject incorrect
-  lengths and read-only descriptors, check the mapping across writer close
-  and verify its removal through procfs after an early error. The [LINUX2
-  lower fixture](../platform/linux/tests/mounted/lower.rs) stops its session
-  before removing its directory. Each test unmounts AstraFS and waits for
-  the daemon before checking its exit status.
-- [Mounted tests](../platform/linux/tests/mounted.rs) exercise both cache
-  modes, sparse copies, delayed and ambiguous sync errors, daemon loss and
-  reversed backing replies. The [backing fixture](../platform/linux/tests/mounted/backing.rs)
-  explicitly unmounts and joins the test session, checking the result.
+- [Mapping tests](../platform/linux/tests/format2_mount/mapped.rs) compare stores through shared mappings, truncation, regrowth and `msync` with a byte
+  oracle, across a remount. The guard rejects wrong lengths and descriptors without write access.
+- [Mounted tests](../platform/linux/tests/format2_mount.rs) exercise late errors, a failed device, kills, limits and the end of a mount. Each one unmounts AstraFS
+  and waits for the process before it looks at the exit status.
 - In a separate working copy, removing the core ban, weakening the package
   lint, adding a test override, removing an expectation and enabling libfuse
   each failed the policy check. The compiler rejected an unsafe declaration
   in the core, a simulator test and the mounted test outside the guard.
 
-On Linux with Rust 1.100.1, 183 workspace tests passed in each of debug
+The first version of this audit: on Linux with Rust 1.100.1, 183 workspace tests passed in each of debug
 and release, plus ten guide tests. All 16 mounted tests passed separately
 as UID 1000 on Linux 6.12.117 with a disposable ext4 backing filesystem in
 a four-vCPU guest. The core built for bare-metal x86-64, AArch64 and
@@ -311,7 +190,7 @@ Run the [workspace checks](README.md#verification), then on Linux with FUSE 3
 and procfs run the mounted suite and inspect the locked feature graph.
 
 ```sh
-cargo test --locked -p astrafs-linux --test mounted -- --ignored --test-threads=1
+cargo test --locked -p astrafs-linux --test format2_mount -- --ignored --test-threads=2
 cargo tree --locked -p astrafs-linux -e normal,build -f '{p} {f}'
 ```
 

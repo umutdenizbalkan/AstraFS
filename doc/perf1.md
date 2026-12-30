@@ -1,5 +1,10 @@
 # AFS-PERF1 results
 
+> **Retired on 2026-12-30.** [AFS-KCORE1c.1](kcore1.md#kcore1c1-format-2-alone) removed the engine that this page
+> describes. The page is kept as a record, and what it says in the present tense was true at the [last revision that
+> has this engine](https://github.com/umutdenizbalkan/AstraFS/tree/f8af307d37038dbf377583c4e2ee0487c0fe2b6a). Source links go there, and its commands and examples work only there.
+> Its figures stay as evidence, and so do the [thresholds](format1.md#timed-limits) that refer to version 3.
+
 **AstraFS spent 84.1% of its mounted 4 KiB overwrite time in backing
 flushes.** With one sync after each overwrite, it completed 89.8 operations
 per second. The same workload reached 484.5 on ext4, 718.0 on XFS and
@@ -117,7 +122,7 @@ include sustained pressure, device telemetry, contention and other copies.
 
 ## What ran
 
-The [release example](../platform/linux/examples/perf/main.rs) runs one path
+The [release example](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/examples/perf/main.rs) runs one path
 and one positive trial number per process. Source is the Linux subtree
 `f0f8406c837beeebb2721ca9f4594a5718fa3e6a` in the commit adding this
 report, based on [HARDEN5](https://github.com/umutdenizbalkan/AstraFS/commit/15458b179b7c7f6882dba36b4c8fb8a8e19ee12b).
@@ -165,7 +170,7 @@ supplies block counts only.
 
 ### Trace and checking
 
-The [workload](../platform/linux/examples/perf/workload.rs) fills a dense
+The [workload](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/examples/perf/workload.rs) fills a dense
 4 MiB file and creates one empty file to rename. It syncs the file and
 parent, closes the handles and requests `POSIX_FADV_DONTNEED` on the
 native file or underlying image. API reopen and FUSE mount can read
@@ -203,7 +208,7 @@ minimum number of barriers without enforcing speed thresholds.
 ### Reading the counters
 
 The [CSV](perf1.csv) has one row per path, trial, workload and client count.
-The [stats code](../platform/linux/examples/perf/stats.rs) uses monotonic
+The [stats code](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/examples/perf/stats.rs) uses monotonic
 wall time. Rates use completed application operations per elapsed second.
 MiB/s uses logical file bytes only. Process CPU includes all client and
 in-process daemon threads, including charged system time. It excludes
@@ -218,7 +223,7 @@ joins. Data creation, open, mount, verification, sorting and cleanup are
 outside the timed work. Percentiles do not add. With fewer than 1,000
 operations p99.9 is the sample maximum. Even the read tails are noisy.
 
-[Linux counters](../platform/linux/src/perf.rs) reset between phases.
+[Linux counters](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/src/perf.rs) reset between phases.
 Block counts represent 4 KiB image requests. `io_ns` includes adapter
 checks and block reads and writes. `flush_ns` includes barrier acquisition
 and backing sync. `lock_ns` sums acquisition times for session locks and

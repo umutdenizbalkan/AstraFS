@@ -6,9 +6,9 @@ open and record the remaining part explicitly. Track broader release gates
 in the [production readiness checklist](production-readiness.md).
 See the [update rule](AI_AGENT_RULES.md#work-checklist).
 
-The [Linux guide](linux.md) describes the first working mount. See
-[Linux integration](#linux-integration) for remaining checks and the
-[pre-Linux review](pre-linux1-review.md) for baseline device traffic.
+**Entries that name v0 to v4, `astrafs-linux`, `inspect`, writeback mode, the older mount or the PERF1 to PERF4, CONC3 and READ1
+examples are history.** Those formats [were retired](kcore1.md#kcore1c1-format-2-alone) on 2026-12-30. Checked entries stay for
+review, and their links go to the last revision that has the code. Open entries that only made sense there are marked as cancelled, without a check.
 
 ## Milestone order after HARDEN5
 
@@ -31,7 +31,7 @@ Review the [Linux boundary audit](harden4.md) whenever its assumptions change.
 - [x] **AFS-TOOLS1** — Unify [image management](management.md) and
   preserve `astrafs-linux`. Keep device access and helper installation
   out of the image CLI.
-- [x] **AFS-TOOLS2** — Stage [Linux helpers](management.md#compatibility-gate)
+- [x] **AFS-TOOLS2** — Stage [Linux helpers](management.md#the-linux-helpers)
   for private images. Keep repair explicit and boot checking disabled.
 - [x] **AFS-PERF4** — Measure [ready-only grouping](perf4.md) and
   [producer delays](perf4.md#fairness-before-admission) on hosted Linux.
@@ -286,8 +286,13 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
     architectures' release stacks and any kernel run.
   - [ ] Define what happens when the [counter](kcore1.md#decisions-of-2026-12-30) of lookups and instances runs out.
     It wraps now. Until then uniqueness is an assumption.
-  - [ ] 1c: build format 2 without the older formats. The one dependency left is
-    [`flush_for`](kcore1.md#residual-dependencies-on-older-formats). Build with edition 2024 and the
+  - [x] **AFS-KCORE1c.1**: [format 2 alone](kcore1.md#kcore1c1-format-2-alone). The engine of header versions 0 and 1, journals 1 to 4 and
+    catalogs 1 to 4 left the [core](../core/src/lib.rs), the simulator, the Linux commands and mount, fuzzing and CI, with `flush_for`. Every other version
+    is [refused by the header selector](../core/tests/format2/versions.rs), and [each command](../platform/linux/tests/images/refusals.rs) and
+    [the mount](../platform/linux/tests/format2_mount/refusals.rs) refuse it without a change. The [comparison with v3](format2-mount.md#the-reference-v3) needs a pinned
+    external build. Verifies equal images, reports, traffic and exit codes for format 2 against the last revision before it, and the shared
+    properties that only old suites had. Excludes a build with the kernel's flags, a format freeze, timed gates and any device.
+  - [ ] 1c.2: qualify this build with the kernel. Build with edition 2024 and the
     [recorded flags](kcore1.md#decisions-of-2026-12-30), leave the kernel tree's own edition alone, and run
     the probe on that build.
   - [ ] 1e: less stack for recovery and reclamation, and a failure at every
@@ -310,6 +315,8 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
     that fits a kernel thread and test it.
   - [x] Stop growth: CI fails if a release build on x86-64 takes more than [today's
     values](format2-fsck.md#stack-ceilings). This reduces nothing.
+- **Cancelled, 2026-12-30:** stage 6 of FORMAT1, `astrafs migrate` with its compare mode, `format2_migrate`, the release in which old images stay
+  writable, and the read-only period ([decision](format1.md#o6-legacy-cutover)). No other stage waits for it.
 - [ ] **AFS-FUSEIOMAP1** — Serve format-2 mappings through fuse-iomap
   where the kernel offers it. Compare it with classic FUSE. Verifies the
   data path, mapping invalidation and the [integrity gap](format1.md#risks),
@@ -344,9 +351,9 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
 - [x] **AFS-CORE2** — Implement the [in-memory extent allocator](allocator.md).
   Protect both superblocks and compare free-space operations with a bitmap.
 - [x] **AFS-CORE3** — Build the [in-memory B+ tree](btree.md) for ordered
-  metadata and [check read-only address and size queries](../core/tests/btree.rs)
+  metadata and [check read-only address and size queries](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/tests/btree.rs)
   against CORE2.
-- [ ] Replace linear free-space searches and extent-table shifts with coordinated
+- **Cancelled, 2026-12-30, with the [older formats](kcore1.md#kcore1c1-format-2-alone). Not done:** Replace linear free-space searches and extent-table shifts with coordinated
   address and size indexes. Preserve alignment, accounting, coalescing and
   failure semantics. Compare actual allocation decisions with CORE2.
 - [ ] Track allocation ownership and reuse generations. Reject stale releases
@@ -359,19 +366,19 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   map without inferring free space from geometry.
 - [x] **AFS-CORE8** — Add an opt-in [durable root and up to four
   checksummed pages](core8.md). Verify full-snapshot publication, bounded
-  recovery, stale page reuse and [commit and replay cuts](../platform/simulator/tests/paged.rs).
+  recovery, stale page reuse and [commit and replay cuts](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/paged.rs).
   Keep version 1 readable and writable.
 - [x] **AFS-CORE9** — Add [incremental publication](core9.md) in opt-in
   version 3. Bind the journal sequence to a root generation and exact
   page set. Preserve unchanged pages and omit the catalog on data-only
-  writes. Verify [commit and replay cuts](../platform/simulator/tests/paged/incremental.rs)
-  and [failed syncs](../platform/linux/tests/mounted/backing.rs) for
+  writes. Verify [commit and replay cuts](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/paged/incremental.rs)
+  and [failed syncs](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/mounted/backing.rs) for
   one exclusive session. Versions 1 and 2 retain full snapshots.
 - [x] **AFS-GROUP1** — Add [opt-in fixed storage groups](group1.md) with
   stable identities, disjoint ranges, separate free maps, journals and
   namespace roots. Preserve v1–v3. Check ownership across the whole image
-  in FSCK. Verify [recovery, isolation and shared flush failures](../platform/simulator/tests/paged/groups.rs)
-  and [Linux selection](../platform/linux/tests/images/groups.rs). Specify
+  in FSCK. Verify [recovery, isolation and shared flush failures](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/paged/groups.rs)
+  and [Linux selection](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/images/groups.rs). Specify
   [future integrity metadata](group1.md#file-data-integrity-remains-open).
   Each mount selects one root. This milestone exercised one writer at a time.
 - [ ] **AFS-META1** — Define [dynamic metadata](roadmap.md#integrity-and-metadata),
@@ -399,7 +406,7 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   fixtures. An [independent checker](../tools/format2_vectors.py) rebuilds
   35 blocks and 36 further cases outside the Rust dependency graph, and nine
   [fuzz targets](format2-codecs.md#fuzzing) run in CI. The existing probe
-  still [refuses version 2](../core/tests/format2/legacy.rs). These codecs
+  still [refuses version 2](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/tests/format2/legacy.rs). These codecs
   are provisional until the format freezes. They exclude `mkfs`, replay,
   commits, checkpoints, tree traversal, FSCK, migration, hybrid enablement
   and performance, and establish no crash safety or durability.
@@ -761,9 +768,9 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
     of fuser, or another way to receive requests. Decide this before anyone runs the mount with
     tight memory limits.
   - [ ] The job of each request and what the library allocates for a reply cannot fail.
-- [ ] The mount of the [older formats](../platform/linux/src/mount/groups.rs) still lets the FUSE library unmount by path, so
-  a mount of somebody else at that path can go with it ([finding](format2-mount.md#which-mount-is-ours)). Move it
-  to the same code, or remove it with the older formats.
+- [x] The mount of the older formats let the FUSE library unmount by path, so
+  a mount of somebody else at that path could go with it ([finding](format2-mount.md#which-mount-is-ours)). Closed on 2026-12-30: that mount
+  [is gone](kcore1.md#kcore1c1-format-2-alone).
 - [ ] Close the time between the last look at a format 2 mount and its unmount ([limits](format2-mount.md#which-mount-is-ours)).
   The owner [accepts it](format2-mount.md#source-and-children) for experimental use with mountpoints that nobody else changes. It
   [blocks production use](production-readiness.md#platform-boundaries), and needs an unmount under a condition or another library.
@@ -796,57 +803,57 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   fstests qualification. It reads a mode argument that callers without `O_CREAT` do not pass.
 - [ ] Quote paths in the advice of the mount to run `fusermount3 -u` ([place](../platform/linux/src/format2/place.rs)). With a
   space in the path the command as shown does not work.
-- [x] **AFS-CORE4** — Implement [volatile inode records](../core/src/metadata.rs),
+- [x] **AFS-CORE4** — Implement [volatile inode records](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/metadata.rs),
   nonzero 64-bit identities and B+ tree lookup. Evaluate fixed and variable
   records in the [metadata guide](metadata.md#representation-choices).
-- [x] Map logical byte offsets to [physical extents](../core/src/metadata/extent.rs).
+- [x] Map logical byte offsets to [physical extents](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/metadata/extent.rs).
   Verify sparse growth, hidden tails, truncation and reclamation against a
-  [block model](../core/tests/metadata_model.rs) and exercise initialization
-  failures in the [simulator](../platform/simulator/tests/metadata.rs).
-- [x] Implement [directory entries](../core/src/metadata/directory.rs), ordered
-  lookup, hard links and updates. [Test](../core/tests/metadata.rs) cycle
+  [block model](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/tests/metadata_model.rs) and exercise initialization
+  failures in the [simulator](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/metadata.rs).
+- [x] Implement [directory entries](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/metadata/directory.rs), ordered
+  lookup, hard links and updates. [Test](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/tests/metadata.rs) cycle
   prevention and capacity failures. Evaluate inline storage and hashing.
-- [ ] Measure compact inline directories, variable records and indexed or
+- **Cancelled, 2026-12-30, with the [older formats](kcore1.md#kcore1c1-format-2-alone). Not done:** Measure compact inline directories, variable records and indexed or
   hashed name lookup against CORE4's sorted tables. Include adversarial
   collisions, memory cost, update cost and ordered scans.
 
 ## Transactions, recovery and operations
 
 - [x] **AFS-CORE5** — Implement [transaction states and commit order](journal.md)
-  and a bounded [single-group journal](../core/src/journal.rs). Commit a
+  and a bounded [single-group journal](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/journal.rs). Commit a
   declared set of data and metadata blocks atomically under the simulator
-  fault model. Test [block replay and repeated interruption](../platform/simulator/tests/journal_crash.rs).
+  fault model. Test [block replay and repeated interruption](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/journal_crash.rs).
 - [x] **AFS-CORE6** — [Recover a live namespace](recovery.md). Verify inode
   identities, names, links, mappings and the complete free/allocated partition
-  in [private storage](../core/src/metadata/recovery.rs) before publication.
-  Test [corruption and repeated recovery](../platform/simulator/tests/recovery.rs)
-  and [interrupted installation](../platform/simulator/tests/journal_crash.rs).
+  in [private storage](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/metadata/recovery.rs) before publication.
+  Test [corruption and repeated recovery](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/recovery.rs)
+  and [interrupted installation](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/journal_crash.rs).
 - [x] [Repair a degraded header explicitly](recovery.md#explicit-repair).
-  Keep probe read-only and [exercise both copies](../platform/simulator/tests/header_repair.rs)
+  Keep probe read-only and [exercise both copies](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/header_repair.rs)
   under torn writes, power loss and I/O errors.
 - [x] **AFS-CORE7** — Implement [file and directory operations](files.md)
   in one exclusive session. Serialize mutations and limit each core
   mutation to one transaction. Support open handles across rename and
   unlink, and explicit group synchronization.
-  [Read and write](../core/src/fs/io.rs) sparse files, initialize recycled
+  [Read and write](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/fs/io.rs) sparse files, initialize recycled
   storage and update clipped tails in place. Versions 1 and 2 include the
-  catalog on data-only overwrites. Verify [file semantics](../platform/simulator/tests/files.rs)
-  and [crash outcomes](../platform/simulator/tests/files/crash.rs).
+  catalog on data-only overwrites. Verify [file semantics](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/files.rs)
+  and [crash outcomes](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/files/crash.rs).
 - [ ] Support writes larger than a single journal transaction. Define short
   write and error semantics before splitting a request across commits.
   FORMAT1 proposes [atomic chunks](format1.md#data-writes).
 - [x] **AFS-CONC1** — Support [concurrent readers](conc1.md) with independent
   buffers and a serialized writer in one group. Specify consistent views,
   physical block lifetime, transaction reservation and [lock order](conc1.md#admission-and-lock-order).
-  Check [late failures and block pins](../platform/simulator/tests/files/concurrent.rs).
+  Check [late failures and block pins](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/files/concurrent.rs).
   [Stress lookup, cross-directory rename, truncate, allocation, reclamation
-  and commit](../platform/linux/tests/concurrent.rs) with bounded progress
-  checks. Exercise [worker saturation, abandoned replies and shutdown](../platform/linux/src/mount/readers/tests.rs).
+  and commit](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/concurrent.rs) with bounded progress
+  checks. Exercise [worker saturation, abandoned replies and shutdown](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/src/mount/readers/tests.rs).
 - [x] **AFS-CONC2** — Run [independent group writers](conc2.md) on one
   locked Linux image. Reserve stable IDs together in increasing order
-  before taking local locks. Test [contention and reclamation](../platform/linux/tests/group_writers.rs),
-  [stalled transfers, shared barriers and late failures](../platform/linux/src/image/groups/tests.rs).
-  Serve [separate mounted roots](../platform/linux/src/mount/groups.rs).
+  before taking local locks. Test [contention and reclamation](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/group_writers.rs),
+  [stalled transfers, shared barriers and late failures](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/src/image/groups/tests.rs).
+  Serve [separate mounted roots](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/src/mount/groups.rs).
   Reject cross-root link and rename. One writer per group and one
   device-wide sync at a time. Cross-group transactions remain disabled.
 - [ ] **AFS-CONC4** — Qualify mounted concurrency under prolonged contention,
@@ -861,7 +868,7 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
 - [x] **AFS-LINUX1** — Mount disposable regular files through
   [Linux FUSE](linux.md) with a single-user adapter, write-through
   and opt-in writeback. Concurrent applications can queue requests.
-  [Test both modes](../platform/linux/tests/mounted.rs) using a real Linux
+  [Test both modes](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/mounted.rs) using a real Linux
   kernel, including unmount, remount, space exhaustion and daemon loss.
 - [x] **AFS-HARDEN1** — Check Linux limits before replay, stop on observed
   image changes and test partial persistence. Scope covers injected
@@ -877,7 +884,7 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
 - [x] Implement the [regular-file device](../platform/linux/src/image.rs).
   Check signed offsets, geometry, size changes, locking and fresh creation.
   Use positional whole-block transfers and durable flushes. Reject device nodes.
-- [x] Separate [read-only inspection](../core/src/journal.rs) from replay and
+- [x] Separate [read-only inspection](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/journal.rs) from replay and
   repair. Report pending recovery. Verify clean, degraded, unsupported,
   corrupt and interrupted images without writing or flushing.
 - [x] [Compare image bytes with the simulator](../platform/linux/tests/images.rs)
@@ -887,7 +894,7 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   Verify replacement and space ownership after reopening at each barrier.
 - [x] Check [journal capacity and logical file sizes](hardening.md#image-admission)
   before replay. Preserve read-only inspection of incompatible snapshots.
-- [x] [Exercise delayed backing errors through Linux writeback](../platform/linux/tests/mounted/backing.rs).
+- [x] [Exercise delayed backing errors through Linux writeback](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/mounted/backing.rs).
   A second FUSE mount controls the fault. Test identical sync errors with
   both lost and retained commit descriptors. Verify failure reporting and
   reopen from the surviving bytes.
@@ -902,7 +909,7 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   and a pending catalog, including recomputed checksums. Check bounded reads
   and zero installation on rejected transactions in the [image tests](../platform/linux/tests/images.rs).
 - [x] Stop on visible external edits and [verify EIO at file and directory
-  sync and failed shutdown](../platform/linux/tests/mounted.rs) in both modes.
+  sync and failed shutdown](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/mounted.rs) in both modes.
 - [x] **AFS-HARDEN3** — Bound v0 inspection and recovery with
   [seven admission limits](harden3.md#admission-limits). Test clean and
   pending snapshots, rejection before installation and retry.
@@ -913,20 +920,22 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   Define isolation for same-size edits during writes and timestamp collisions
   before accepting untrusted inputs.
 - [x] Recheck [aggregate bounds](core8.md#bounds-and-recovery) and exercise
-  [page crossings](../fuzz/fuzz_targets/paged.rs) on paged images. Check
-  [publication clocks and bytes](../fuzz/fuzz_targets/publication.rs) on version 3.
+  [page crossings](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/fuzz/fuzz_targets/paged.rs) on paged images. Check
+  [publication clocks and bytes](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/fuzz/fuzz_targets/publication.rs) on version 3.
 - [x] Map Linux inode IDs, attributes, offsets and access modes in the
-  [adapter](../platform/linux/src/mount.rs). Track lookup references, open
+  [adapter](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/src/mount.rs). Track lookup references, open
   files and directory snapshots separately. Serialize changes, reserve
   final-close capacity and test unlink, replacement, dup and daemon loss.
-- [x] Verify [overlapping reads on a real mount](../platform/linux/tests/mounted/backing.rs)
+- [x] Verify [overlapping reads on a real mount](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/mounted/backing.rs)
   and reversed replies in both cache modes. Keep pin changes exclusive.
 - [x] Negotiate a safe request size for misalignment and all catalog slots.
-  Test both sides of the [limit](../platform/linux/src/mount/tests.rs),
+  Test both sides of the [limit](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/src/mount/tests.rs),
   sparse writes, partial pages and full volumes.
 - [x] Specify [persistence and error behavior](linux.md#durability-and-request-limits).
   Verify file, data-only and directory sync, two-parent rename, clean
   shutdown and remount. Separate flush, release and durability requests.
+- [ ] Decide whether a killed reader may end before the device answers. On format 2 it [waits for a free
+  thread](format2-mount.md#open). Found on 2026-12-30, when the shared properties of the older mount were ported.
 - [ ] Test interrupted Linux requests during cross-parent replacement,
   lost replies, forced unmount under load and lookup/forget races.
 
@@ -958,7 +967,7 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
 - [ ] Exercise repeated signals during handoff, forced teardown with blocked
   storage, prolonged reclaim and mixed dirty-range races across operations.
 - [x] [Test exclusive creation, competing small appends, no-replace rename
-  and unsupported exchange](../platform/linux/tests/mounted.rs). Test
+  and unsupported exchange](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/mounted.rs). Test
   conservative mounted seeks before sync, after sync and after remount.
   Keep precise [portable extent queries](files.md#byte-io) in the core.
 - [ ] Test larger appends across request boundaries, symlinks and loops,
@@ -982,7 +991,7 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
 - [x] Rerun the [fstests baseline](fstests1.md) after META2c.7 and POSIX1 on the format 2 mount.
   [137 of 801 pass](posix1.md#fstests), against 98 before POSIX1 and 80 on version 3, with [one row
   for each test](posix1-fstests.csv). All 98 pass again and no image was damaged. Excludes a new run of ext4.
-- [ ] Rerun the [fstests baseline](fstests1.md) in writeback mode, and report changes per test.
+- **Cancelled, 2026-12-30, with the [older formats](kcore1.md#kcore1c1-format-2-alone). Not done:** Rerun the [fstests baseline](fstests1.md) in writeback mode, and report changes per test.
 - [ ] **AFS-RO1** — Mount format 2 read-only, also for a rescue. It must cause **no write and no flush of the image**, which
   includes the journal: an image that needs a replay has to be shown without one, or refused. Required by the owner on
   2026-12-29 as work of its own. Today every mount recovers first. generic/294, 306 and 452 [need `ro`](posix1.md#what-fails-now).
@@ -1025,9 +1034,9 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
 - [x] **AFS-HARDEN4** — [Audit the current Linux boundary](harden4.md).
   Isolate the original four test-only mapping operations and enforce the unsafe
   policy and reviewed Linux dependencies in [CI](../.github/workflows/linux.yml).
-  Verify [owned callbacks and drainage](../platform/linux/src/mount/callbacks/tests.rs),
-  [pin preflight and read buffers](../platform/linux/src/mount/tests.rs)
-  and [mapping cleanup](../platform/linux/tests/mounted/sparse.rs).
+  Verify [owned callbacks and drainage](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/src/mount/callbacks/tests.rs),
+  [pin preflight and read buffers](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/src/mount/tests.rs)
+  and [mapping cleanup](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/mounted/sparse.rs).
 - [ ] Recheck changed dependencies and ownership contracts before untrusted
   image use or kernel integration. Qualify resource cleanup after lost
   open and lookup replies. Audit registered buffers before async I/O.
@@ -1056,17 +1065,17 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   image adapter and sparse high offsets through FUSE in both cache modes.
 - [x] Make [`astrafs` the primary CLI](management.md) for format, inspect,
   read-only check, explicit repair and mounts. Compare [image bytes and
-  refusals](../platform/linux/tests/images/cli.rs) and [live mount behavior](../platform/linux/tests/mounted/cli.rs).
+  refusals](../platform/linux/tests/images/cli.rs) and [live mount behavior](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/mounted/cli.rs).
 - [x] Share formatting and diagnosis with `mkfs.astrafs` and `fsck.astrafs`.
   Test [util-linux dispatch, status bits and systemd discovery](../platform/linux/tests/images/helpers.rs)
-  on private images and [checker cancellation](../platform/linux/tests/mounted/backing.rs).
+  on private images and [checker cancellation](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/mounted/backing.rs).
 - [ ] After device admission, qualify packaged paths and exercise actual
   systemd service flags, cancellation, exit handling and boot outcomes
   in disposable guests. Keep automatic repair disabled.
 - [x] Check [predicted restart states](crash-contract.md) against both
   native commands and the Linux checker for ordinary v3 and grouped
   overwrite barriers. Include refusal on reversed control tears.
-- [ ] Revisit availability after a non-prefix checkpoint tear before
+- **Cancelled, 2026-12-30, with the [older formats](kcore1.md#kcore1c1-format-2-alone). Not done:** Revisit availability after a non-prefix checkpoint tear before
   device qualification. Require evidence before permitting any recovery
   from contradictory controls, including after group acknowledgement.
 - [ ] **AFS-MEDIA1** — Qualify safe device admission, failure handling,
@@ -1076,7 +1085,7 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   Deferred until FORMAT1 lands.
 - [ ] Defer resize, subvolumes and tuning until correctness and concurrency
   gates pass. [Separate online settings and persistent properties](management.md#deferred-management-features).
-- [x] Provide the [AFS-PERF1 benchmark tools](../platform/linux/examples/perf/main.rs).
+- [x] Provide the [AFS-PERF1 benchmark tools](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/examples/perf/main.rs).
 - [x] Test [reordered block and sector persistence](hardening.md#interrupted-flushes)
   at log, commit, home and checkpoint flushes, including repeated interruption
   of the same recovery. Check atomicity, space ownership and safe refusal.
@@ -1138,7 +1147,7 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
 - [x] [Measure each journal phase and caller barrier](perf2.md#five-barriers)
   for overwrites and renames. Test the checkpoint-only caller, publication
   before drain and groups of up to four mapped v3 overwrites. Preserve
-  [failure witnesses for each required barrier](../platform/simulator/tests/paged/perf2.rs).
+  [failure witnesses for each required barrier](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/paged/perf2.rs).
 - [x] Profile [first reads](perf2.md#first-4-kib-random-reads) through the
   dispatcher, worker queue, mapping lookup, image checks and backing read.
 - [x] Measure [FUSE handoff, backing reads and replies](perf3.md#first-and-repeat-reads)
@@ -1148,27 +1157,27 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   absent and enabled in twelve balanced pairs on a hosted VM. Cover a
   larger dense file, [256 verified extents](read1.md#layouts-and-lookup),
   one, four and eight clients and two active group roots. Check every byte,
-  residency and request accounting. See the [harness](../platform/linux/examples/read1/main.rs),
+  residency and request accounting. See the [harness](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/examples/read1/main.rs),
   [trial rows](read1.csv) and [paired summary](read1-pairs.csv).
 - [x] Calibrate the dispatcher's [wake and admission handshake](read1-wake.csv)
   per host and [retain the dispatcher](read1.md#decision) pending dedicated
   hardware. Record the [candidate and acceptance criteria](https://github.com/umutdenizbalkan/AstraFS/blob/384495cec3645537a2c5fa666b3aa12d266923e5/doc/read1.md#candidate-for-dedicated-hardware) first.
 - [x] Build the [deferred-admission candidate](read1.md#candidate-comparison)
-  behind an opt-in feature with [dispatcher](../platform/linux/src/mount/readers/tests.rs)
-  and [reply](../platform/linux/src/mount/callbacks/tests.rs) tests. Compare
+  behind an opt-in feature with [dispatcher](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/src/mount/readers/tests.rs)
+  and [reply](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/src/mount/callbacks/tests.rs) tests. Compare
   it in twelve balanced pairs on the hosted VM. It passed throughput,
   accounting and safety but failed the registered guardrail, so it is
   [rejected](read1.md#decision) and stays off by default.
-- [ ] Register a [revised guardrail and a mixed workload](read1.md#before-another-comparison)
+- **Cancelled, 2026-12-30, with the [older formats](kcore1.md#kcore1c1-format-2-alone). Not done:** Register a [revised guardrail and a mixed workload](read1.md#before-another-comparison)
   before comparing the candidate again.
-- [ ] Repeat READ1 on dedicated hardware with counters off and on. Compare
+- **Cancelled, 2026-12-30, with the [older formats](kcore1.md#kcore1c1-format-2-alone). Not done:** Repeat READ1 on dedicated hardware with counters off and on. Compare
   the candidate only if the unchanged path meets its entry conditions.
-- [ ] Exercise larger inode trees and many files per root. READ1 streams
+- **Cancelled, 2026-12-30, with the [older formats](kcore1.md#kcore1c1-format-2-alone). Not done:** Exercise larger inode trees and many files per root. READ1 streams
   share one tree leaf with two other inodes.
 - [x] [Audit the PERF1–3 comparisons against XFS](xfs-review.md). Keep
   first-pass and cache-hit reads separate from the independent queue trials.
 - [x] Exercise [ready-only dispatch](perf4.md) at widths one through four,
-  including [interruption and refusal checks](../platform/linux/examples/perf/targets/queue/tests.rs)
+  including [interruption and refusal checks](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/examples/perf/targets/queue/tests.rs)
   and ordered caller syncs. Keep it confined to the measurement example.
 - [x] Compare [single, fixed and ready-only dispatch](perf4.md#findings-on-hosted-linux)
   in twelve matched trials each for idle, spaced, burst, sustained and
@@ -1176,12 +1185,12 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   deadline handling, sync boundaries and low-load latency.
 - [x] Add an opt-in [FIFO for capacity waiters](conc3.md) and a bounded
   wait only after two compatible writes arrive. Test retirement, graceful
-  close, shutdown during install and [all group widths](../platform/linux/examples/perf/targets/queue/tests/fair.rs).
+  close, shutdown during install and [all group widths](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/examples/perf/targets/queue/tests/fair.rs).
 - [x] Compare [ordered admission](conc3.md#who-waited-for-capacity) with
   PERF4 and Single in [twelve matched trials](conc3.csv) per load. Check
   [producer delays and overtakes](conc3-producers.csv) and exercise
   unequal producer counts, expiry and cancellation in the simulator.
-- [ ] Measure asymmetric rates and repeated service stalls on dedicated
+- **Cancelled, 2026-12-30, with the [older formats](kcore1.md#kcore1c1-format-2-alone). Not done:** Measure asymmetric rates and repeated service stalls on dedicated
   hardware. Recheck head-of-line delays, scheduler slip and CPU per write
   before any mounted experiment.
 - [x] **AFS-PERF6** — Measure [`fdatasync` next to `fsync`](perf6.md) for
@@ -1255,7 +1264,7 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   - [ ] `format2_trees`, `format2_names`, `format2_files`, `format2_fsck` with its golden images, and `format2_check` of
     the Linux adapter.
   - [ ] Mounted tests. The runner has `/dev/fuse` for all users but no `fusermount3`, so the job has to install FUSE 3.
-  - [ ] The long crash cases, fuzz targets and suites of format 1.
+  - [ ] The long crash cases and fuzz targets.
 - [ ] Reuse the portable core in a YARM userspace filesystem server. Validate
   native mount and I/O. Booting YARM from AstraFS on NVMe and eventually
   developing YARM there remain long-term goals.

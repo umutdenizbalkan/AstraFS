@@ -1,5 +1,9 @@
 # AFS-PERF2 · Journal barriers and first reads
 
+> **Retired on 2026-12-30.** [AFS-KCORE1c.1](kcore1.md#kcore1c1-format-2-alone) removed the engine that this page
+> describes. The page is kept as a record, and what it says in the present tense was true at the [last revision that
+> has this engine](https://github.com/umutdenizbalkan/AstraFS/tree/f8af307d37038dbf377583c4e2ee0487c0fe2b6a). Source links go there, and its commands and examples work only there.
+
 **Keep the existing mounted protocol.** Each of its four journal barriers
 prevents a specific failure in the current single-slot design. The caller's
 fifth flush used 3.1% of mounted 4 KiB overwrite time and 2.4% of rename time.
@@ -14,9 +18,9 @@ or change to disk format ships here.
 
 ## Five barriers
 
-The [journal](../core/src/journal.rs) labels each barrier at its call site.
+The [journal](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/journal.rs) labels each barrier at its call site.
 The [device contract](../core/src/device.rs) still requires a real flush.
-[Linux](../platform/linux/src/perf.rs) times from immediately before the
+[Linux](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/src/perf.rs) times from immediately before the
 backing flush through return, including lock acquisition, state checks and
 sync retries. Counts refer to barrier calls. Each measured control operation
 had four ordered journal barriers and one explicit caller barrier. A separate
@@ -60,7 +64,7 @@ of each call. Compare `sync_p50_ns` with `caller_p50_ns` in the [CSV](perf2.csv)
 
 ### Which barriers can move?
 
-The [negative controls](../platform/simulator/tests/paged/perf2.rs)
+The [negative controls](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/paged/perf2.rs)
 deliberately break one barrier at a time in a private test device and let
 the next write reach stable storage first. The ordinary simulator and Linux
 device always honor successful flushes.
@@ -117,10 +121,10 @@ cost of the fifth barrier. Do not attribute the entire difference between
 
 ### Safety boundary
 
-The [experimental API](../core/src/fs/group_commit.rs) requires the
+The [experimental API](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/fs/group_commit.rs) requires the
 `experimental-commit` core feature. The example additionally requires an
 explicit experiment mode. There is no mount flag. The ordinary path still
-calls the [same publisher and installer](../core/src/journal/transaction.rs)
+calls the [same publisher and installer](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/journal/transaction.rs)
 in one operation. The new entry point accepts one to four independent,
 aligned, fully mapped block overwrites in one unpartitioned v3 volume.
 It checks handle identity, write permission, live links, visible lengths,
@@ -155,8 +159,8 @@ read jobs. Request sizes seen by the daemon can differ from the application's.
 - Dispatch covers command boxing, channel transfer and dispatcher pickup.
   Worker handoff covers read job submission through worker receipt.
   They cost roughly 85 and 88 µs per mounted application read.
-- Mapping includes the [inode index](../core/src/metadata.rs) and
-  [extent search](../core/src/metadata/extent.rs). It consumed about 0.3%
+- Mapping includes the [inode index](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/metadata.rs) and
+  [extent search](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/metadata/extent.rs). It consumed about 0.3%
   of mounted elapsed time. The group check tests the image's optional
   group range. This single-volume run has no group table search.
 - Backing time includes positional reads and [image checks](../platform/linux/src/image.rs).
@@ -176,7 +180,7 @@ tree layout. Preserve cancellation, single replies and writer ordering.
 
 ## Verification and reproduction
 
-The [simulator suite](../platform/simulator/tests/paged/perf2.rs) exercises
+The [simulator suite](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/paged/perf2.rs) exercises
 eight traces. It covers single overwrites and renames with and without an
 explicit sync, plus experimental groups of one through four requests.
 Groups of three and four span two files. Each trace is also interrupted
@@ -198,7 +202,7 @@ during recovery of an already durable publication.
 
 Use the source in the commit adding this report, based on
 [PERF1](https://github.com/umutdenizbalkan/AstraFS/commit/e60a020d95770f4842b763b8bb9bcb7c69ff3c08).
-The [benchmark](../platform/linux/examples/perf/main.rs) used Rust 1.100.1
+The [benchmark](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/examples/perf/main.rs) used Rust 1.100.1
 in release mode on the [PERF1 guest](perf1.md#guest-and-storage), reusing
 its ext4 virtual disk across all trials. Linux 6.12.117, QEMU 10.0.13 TCG,
 four emulated CPUs, 1 GiB RAM, buffered write-through FUSE, a 16 MiB

@@ -1,6 +1,10 @@
 # AFS-CORE4 inodes, directories and file extents
 
-[Metadata](../core/src/metadata.rs) owns the live namespace, a CORE3 inode
+> **Retired on 2026-12-30.** [AFS-KCORE1c.1](kcore1.md#kcore1c1-format-2-alone) removed the engine that this page
+> describes. The page is kept as a record, and what it says in the present tense was true at the [last revision that
+> has this engine](https://github.com/umutdenizbalkan/AstraFS/tree/f8af307d37038dbf377583c4e2ee0487c0fe2b6a). Source links go there, and its commands and examples work only there.
+
+[Metadata](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/metadata.rs) owns the live namespace, a CORE3 inode
 index, file mappings and a single CORE2 free map. It borrows all storage,
 uses no heap and issues no device calls. Mutations need exclusive access.
 
@@ -72,7 +76,7 @@ fn main() -> Result<(), MetadataError> {
   Every directory has one incoming reference, implicit for the root. Only
   regular files accept multiple links. [Open handles](files.md) live in a
   separate session table.
-- [Directory entries](../core/src/metadata/directory.rs) are sorted by
+- [Directory entries](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/metadata/directory.rs) are sorted by
   parent ID and exact name bytes. Names are 1–255 bytes. Slash, NUL, `.` and
   `..` are rejected. No path parsing, Unicode normalization, case folding or
   synthetic dot entries occur. Listing seeks to one parent and returns its
@@ -85,7 +89,7 @@ fn main() -> Result<(), MetadataError> {
 
 ## Mapping and reclamation
 
-[File extents](../core/src/metadata/extent.rs) are sorted by inode and logical
+[File extents](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/metadata/extent.rs) are sorted by inode and logical
 start. `prepare_allocation(file, logical_block, blocks, alignment)` uses
 4096-byte blocks throughout. It checks the exclusive logical byte end,
 overlap and table capacity. The [allocator](allocator.md) selects a physical
@@ -164,12 +168,12 @@ thresholds. The current implementation makes no scaling claim.
 
 ## Verification
 
-- [Boundary cases](../core/tests/metadata.rs) cover capacity failures, cycles,
+- [Boundary cases](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/tests/metadata.rs) cover capacity failures, cycles,
   hard links, extreme offsets, bridging and atomic release on fragmentation.
-- [Reference models](../core/tests/metadata_model.rs) check 10,000 directory
+- [Reference models](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/tests/metadata_model.rs) check 10,000 directory
   steps against ordered maps and 20,000 file steps against per-block state
   and a free bitmap, including abandoned allocations.
-- [Simulator tests](../platform/simulator/tests/metadata.rs) exercise errors
+- [Simulator tests](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/metadata.rs) exercise errors
   before and after each of two writes and a flush. An error after flush can
   leave both raw blocks durable with no published mapping. A reuse test
   checks hidden tail bytes and complete reinitialization. Both headers

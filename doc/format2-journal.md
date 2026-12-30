@@ -130,7 +130,7 @@ Every row passed in release on 2026-12-25.
 | Unsupported read-only features, bits 0 and 63, on an empty and a live ring | `mkfs::open_refuses_before_journal_io` | Recovery refuses with the mask and zero operations. Both diagnostics still work |
 | A device failure caused by another user | `preflight` | Refused at entry, or before the fence when it appears at any read of phase 1. Zero writes and flushes. A failed read or fence keeps its error |
 | Interrupted, failing or misdirected format | `mkfs` | No accepted volume with an incomplete group |
-| Disposable image file, legacy tools unchanged | [images/format2.rs](../platform/linux/tests/images/format2.rs) | Bytes equal the simulator's; `inspect` refuses the image and leaves it unchanged |
+| Disposable image file, legacy tools unchanged | [images/format2.rs](../platform/linux/tests/images/format2.rs) | Bytes equal the simulator's. `inspect` refused the image, until it was [removed](kcore1.md#kcore1c1-format-2-alone) |
 | Flush order and costs of both orders | `writer::flush_order_and_costs` | [Costs](#costs) |
 | Exact fit, wrap, no space, data count, pins, held table | `writer` | An exactly full ring recovers with 508 reads |
 | No wrap of `k`, epoch or sequence | `writer::counters_never_wrap` | Refused before the fence, or before the commit |

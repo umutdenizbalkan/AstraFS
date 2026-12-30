@@ -74,8 +74,7 @@ No behavior of a mount changed, and neither did a layout, a digest, recovery, a 
 | `--experimental-digests` | set | clear | 2 | 2 |
 | `--experimental-data-check` | set | set | 2 | 1 |
 
-A second mode is a usage error in either order, also the same one twice, and so is a mode without the opt-in or with a legacy
-option. The refusal comes before the target is opened. [`images modes::`](../platform/linux/tests/images/modes.rs) runs both
+A second mode is a usage error in either order, also the same one twice, and so is a mode without the opt-in. The refusal comes before the target is opened. [`images modes::`](../platform/linux/tests/images/modes.rs) runs both
 commands, looks at the raw bytes of **both header copies** with a CRC32C of its own, and checks that a refused command neither
 makes a file nor changes an old one. The mode cannot be changed in place, hybrid images stay off, and `NOCOW` stays reserved.
 
@@ -228,7 +227,7 @@ time below is **exploratory** and decides no gate. Nothing else ran beside the t
 | What | Command | Rows |
 | --- | --- | --- |
 | XXH64 | `cargo run --release -p astrafs-simulator --example metaperf digest`, three runs of 31 rounds | [digest](integrity1-digest.csv) |
-| Mounts | `MATCHED_CPU=1 MATCHED_SMALL=1 MATCHED_MORE=1 bash platform/linux/examples/matched/run.sh WORK 6`, in the [older order of the runs](#order-of-the-runs) | [matched](integrity1-matched.csv), [mounts](integrity1-mounts.csv) |
+| Mounts | `MATCHED_CPU=1 MATCHED_SMALL=1 MATCHED_MORE=1 bash platform/linux/examples/matched/run.sh WORK 6`, at that time with [v3 built in](format2-mount.md#the-reference-v3), in the [older order of the runs](#order-of-the-runs) | [matched](integrity1-matched.csv), [mounts](integrity1-mounts.csv) |
 | Limits | `COST_ROUNDS=1000 cargo test --release -p astrafs-simulator --test format2_crash costs:: -- --nocapture` | Below |
 | Traffic | `cargo test --release -p astrafs-linux --test format2_mount -- --ignored integrity::traffic --nocapture` | Below |
 | Replay | `INTEGRITY1_RINGS=DIR cargo test --release -p astrafs-simulator --test format2_files replay:: -- --nocapture` makes the images. Each was copied, dropped from the page cache and mounted, 6 times in rotating order | [replay](integrity1-replay.csv) |

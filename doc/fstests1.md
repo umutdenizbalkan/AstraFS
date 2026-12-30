@@ -1,5 +1,9 @@
 # AFS-FSTESTS1 · fstests baseline on the FUSE mount
 
+> **The mount measured here was retired on 2026-12-30** ([AFS-KCORE1c.1](kcore1.md#kcore1c1-format-2-alone)). The results stay as the baseline. The mode `astrafs` of the
+> harness, which made version 3, is gone, so [Reproduce](#reproduce) needs a checkout of [`f8af307`](https://github.com/umutdenizbalkan/AstraFS/tree/f8af307d37038dbf377583c4e2ee0487c0fe2b6a). The harness
+> itself stays for format 2, with the modes `format2` and `ext4` ([results](posix1.md#fstests)).
+
 **The current FUSE mount passed 80 of the 801 generic tests in fstests'
 `auto` group.** fstests did not run 660 of them. Most of those need a
 feature AstraFS lacks, or fstests refuses them for any FUSE filesystem.

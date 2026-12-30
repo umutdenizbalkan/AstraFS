@@ -4,7 +4,7 @@ The same core should serve the simulator, a Linux server in user space, a Linux 
 bytes it needs and what they mean. The host schedules, submits, waits, cancels and stores.
 
 **KCORE1a is the first step.** An exact lookup in a committed tree of format 2 can return to its host for each
-device read and go on later. The stacks of the other operations are measured in bytes. **[KCORE1b](#kcore1b-a-commit-without-lists)** takes the lists and the recursive sort out of a commit. **KCORE1 stays open.** Nothing here
+device read and go on later. The stacks of the other operations are measured in bytes. **[KCORE1b](#kcore1b-a-commit-without-lists)** takes the lists and the recursive sort out of a commit. **[KCORE1c.1](#kcore1c1-format-2-alone)** removes all formats before format 2. **KCORE1 stays open.** Nothing here
 is a kernel module, a stable interface or a C ABI. The format has not changed and is not frozen.
 
 - [What works now](#what-works-now)
@@ -17,6 +17,7 @@ is a kernel module, a stable interface or a C ABI. The format has not changed an
 - [Residual dependencies on older formats](#residual-dependencies-on-older-formats)
 - [Data digests against the kernel source](#data-digests-against-the-kernel-source)
 - [KCORE1b: a commit without lists](#kcore1b-a-commit-without-lists)
+- [KCORE1c.1: format 2 alone](#kcore1c1-format-2-alone)
 - [What comes next](#what-comes-next)
 - [Decisions of 2026-12-30](#decisions-of-2026-12-30)
 - [Corrections after the reviews](#corrections-after-the-reviews)
@@ -372,8 +373,8 @@ the order of functions and branches has no effect. A cycle without a base case n
 Format 2 builds without them. In a copy of the crate, all modules but `format2`, `device` and `checksum` were removed. One name was missing:
 `crate::journal::Phase`, a parameter of `BlockDevice::flush_for`. Only the older journal calls that method. With an empty enum in its place, the copy compiled.
 
-So a build for a kernel needs three steps: move `flush_for` into a trait of the older formats or behind a feature that is on by default, gate the older modules in the same way, and build both variants in CI. `Block`, the device
-traits and CRC32C stay shared. The userspace build stays as it is.
+**Superseded on 2026-12-30.** This page then proposed a Cargo feature for the older formats, on by default, and a build of both variants in CI. The owner
+decided to [retire those formats](format1.md#o6-legacy-cutover) instead. [KCORE1c.1](#kcore1c1-format-2-alone) removed them together with `flush_for`, so this dependency is gone.
 
 ## Data digests against the kernel source
 
@@ -568,6 +569,122 @@ The unchanged core makes the same 3 and 0. Three mistakes, with a control that p
 **Not covered.** The device tests are in memory, and no kernel ran this code. A bound for the stack does not exist. The `DATA_CHECK` survivors are samples, as the baseline's are. The stack ceilings hold for x86-64 release builds. The AArch64 and RISC-V jobs
 run the same tests with debug assertions, where the limit is 128 KiB.
 
+## KCORE1c.1: format 2 alone
+
+**The formats before format 2 are out of the source.** That is header versions 0 and 1, journal versions 1 to 4 and catalog versions 1 to 4, with their engine, commands, mount,
+experiments, fuzz targets and CI jobs. The owner [decided](format1.md#o6-legacy-cutover) this on 2026-12-30, because AstraFS is experimental and nobody relies on
+such an image. There is no compatibility crate, feature, conversion or read-only mount. **Format 2 did not change:** header version 2, journal version 5, features, limits, two flushes by default, integrity
+off by default. It stays experimental, unfrozen and an explicit choice.
+
+### The last revision with the older formats
+
+`f8af307d37038dbf377583c4e2ee0487c0fe2b6a`, [the merge of PR #62](https://github.com/umutdenizbalkan/AstraFS/tree/f8af307d37038dbf377583c4e2ee0487c0fe2b6a). It has no tag: the push of an annotated `legacy-formats-final` was refused with HTTP 403, so the
+full SHA is the reference. To build its tools, which are also the reference v3 of [timed comparisons](format2-mount.md#the-reference-v3):
+
+```sh
+git worktree add --detach DIR f8af307d37038dbf377583c4e2ee0487c0fe2b6a
+cd DIR
+cargo build --locked --release --workspace --bins      # astrafs, astrafs-linux, astrafs-mkfs, astrafs-fsck
+```
+
+It was built here with Rust 1.97.0 and its own `Cargo.lock`, whose contents are those of today. CI builds with the stable toolchain, 1.101.0 at the time.
+
+### What went and what covers it now
+
+Rust lines, with tests: core 43,870 to 35,239, simulator 66,388 to 59,601, Linux 40,031 to 26,775, fuzzing 4,957 to 4,123.
+
+| Removed | What it tested | On format 2 |
+| --- | --- | --- |
+| Core: `allocator`, `btree`, `metadata`, their models, `v0` (35 tests), unit tests of the tree (2) | Structures in memory and the older header | [Trees and allocator](format2-trees.md#tests), [names](format2-namespace.md#tests), [files](format2-mappings.md), and [header copies](../core/tests/format2/header.rs), each against a model or an independent reader |
+| Simulator: `journal`, `journal_crash`, `recovery`, `crash`, `header_repair`, `metadata`, `allocator` (47 tests) | Commit, replay and crashes of the redo journal | [Journal 5 and recovery](format2-journal.md), the [crash matrix](format2-crash.md). Header repair does not exist for format 2 and is an [open entry](TODO.md) |
+| Simulator: `files`, `paged` with incremental, groups, repair and PERF2 (about 70 tests) | File operations, catalogs, several groups | [Files](format2-mappings.md), [orphans](format2-orphans.md), [groups in the crash suite](format2-crash.md) and [FSCK](format2-fsck.md). Catalogs have no counterpart |
+| Five tests of `device` that used the older engine | A new device is fresh once | `only_a_new_device_is_fresh_and_only_once`. The other 12 tests of the simulator itself stay |
+| Linux: 27 tests of `images`, `group_writers`, `concurrent`, `large_file`, 30 unit tests of the older mount and its groups | Commands, locks, independent groups, streams above 4 GiB | [Commands and refusals](../platform/linux/tests/images.rs), [limits](../platform/linux/tests/format2_mount/limits.rs) with a file above 4 GiB, `a_long_dense_stream_has_a_partial_end` |
+| Linux: `mounted` (34 tests) | The older mount: appends, exclusive names, shared mappings, late errors, a failed device under two groups, overlapping reads, killed readers, cancelled checks | [`shared`](../platform/linux/tests/format2_mount/shared.rs) and [`mapped`](../platform/linux/tests/format2_mount/mapped.rs), **ported before the removal**, beside the [older suites of format 2](format2-mount.md#tests). Writeback mode and the interrupt of a running read have no counterpart |
+| Examples PERF1 to PERF4, CONC3 and READ1 with about 31 tests | Experiments with the older commit and its read dispatcher | Retired: their subject is gone. The records and rows stay. [`matched`](../platform/linux/examples/matched/run.sh) keeps the access plans and their test |
+| Fuzz targets `header`, `catalog`, `recovery`, `paged`, `publication`, `group_repair` | Decoders, replay, publication and repair of the older formats | `format2_header`, the seven decoders of blocks, `format2_replay`, `format2_journal`, `format2_tree_walk`, `format2_files`, `format2_crash` and `format2_fsck`. All 15 targets and their runs are as before |
+| Doc examples of six records, compiled by CI | Interfaces of the older engine | Nothing. The records link to the last revision |
+
+**Kept and shared:** `Block`, `Geometry`, the device traits, `FreshImage`, CRC32C, the simulator's device, the image layer with its locks and checks, and the pinned FUSE library.
+
+### Interfaces and commands
+
+- **Core.** The crate root exports `BLOCK_SIZE`, `Block`, `BlockDevice`, `FreshImage`, `Geometry`, `GeometryError`, `ReadBlocks`, `SharedReadBlocks` and `format2`. Gone are `fs`, `group`, `journal`, the types of the
+  allocator, tree, metadata, header and volume, `BlockDevice::flush_for`, `Geometry::data_range`, `format2::header::is_format2` and the feature `experimental-commit`. New is `CopiesError::OtherVersion { found }`.
+- **`flush_for`** told a device the phase of an older commit, for the statistics of the examples. Its default called `flush`, which is what format 2 always calls. `flush` has the same contract, and the simulator still stops at
+  and counts each of its boundaries. Phases for ordered writes belong to step 1h.
+- **Linux library.** `cli`, `format2`, `Image`, `ReadOnlyImage` and `FsckError` stay. The older mount, its workspace, repairs, counters and three features are gone.
+- **Commands.** `astrafs-linux`, `astrafs inspect`, `repair --header`, `--replay` and `--catalog`, and `--paged`, `--incremental` and `--writeback` are gone. `cargo run -p astrafs-linux` starts `astrafs`.
+  `format`, `mkfs.astrafs` and `mount` [need the opt-in](management.md#the-astrafs-command). All of these are usage errors before any path is opened.
+- **Changed answers.** `check`, `repair` and `fsck.astrafs` no longer fall back to the older checker. [One table](management.md#images-that-are-not-format-2) has the answers to all other images. For an old image, `check` said what was in it and now
+  exits with 8. A blank image had the cause `Journal(Volume(NoValidHeader(...)))` and now has `blank_image`, both with 4. Reports and exit codes for volumes of format 2 are the same.
+
+### Comparison with the revision before
+
+The base was built apart. Its own results were written first, with fixed identities, clocks and inputs. The 18 reference files of KCORE1b and the golden images are not touched.
+
+| Comparison | Result |
+| --- | --- |
+| A program compiled against both cores: a fresh group, a pending replay, pins before a checkpoint, a checkpoint, recovery from the bytes alone, refusals and errors, and two groups, in all three modes. Whole images, reports, each write and flush in order, reads | 75 files, all equal |
+| `check`, `check --data`, the preview of `repair --summaries` and `fsck.astrafs -n` on these images: output and exit code | 288, all equal |
+| One mount of each mode under `strace`: calls on the image | The same writes and flushes in the same order: 448 and 120, 455 and 120, 450 and 80. **Two reads fewer**, 534 for 536. The command used to read both headers to guess the format, and then the volume read them again. A [test](../platform/linux/tests/format2_mount/recovery.rs) now asks for exactly one read of each |
+
+### Refusals
+
+[34 small images](../platform/linux/tests/images/refusals.rs) hold both older header versions, all four layouts, a grouped image and pending older journals, unknown versions and features, blank and damaged copies, and a valid copy beside a foreign one in both orders. The old
+[headers and journals](../platform/simulator/tests/format2/other_versions.txt) were written by the tools of the last revision and are checked with a CRC32C of the test's own. No test needs an old program.
+
+| Where | What is checked |
+| --- | --- |
+| [Core](../core/tests/format2/versions.rs), [simulator](../platform/simulator/tests/format2/versions.rs) | The actual selector decides. Recovery ends after the read of the capacity and two blocks, with no write and no flush. A valid copy beside a blank or damaged one still opens as degraded |
+| [Commands](../platform/linux/tests/images/versions.rs) | Exit code, text, equal bytes, and 31 obsolete or incomplete command lines on absent, empty, foreign and valid paths |
+| [Mount](../platform/linux/tests/format2_mount/refusals.rs) | 102 refused mounts: no mount appears and no byte changes. A new volume then mounts, changes, syncs, unmounts and checks clean |
+
+### Resources
+
+| | Before | After |
+| --- | ---: | ---: |
+| Stacks of [KCORE1b](#results), 1.97 and 1.101 | 1,728 to 1,782 for a commit, 1,971 and 1,827 with inline extents | **All 14 values equal**, on both compilers. All ceilings are as they were |
+| `astrafs`, release, 1.97 | 2,966,664 bytes, 530 symbols of the older engine | 2,365,024 bytes, none |
+| `fsck.astrafs` | 848,160 bytes, 87 such symbols | 721,824 bytes, none |
+| Packages below `astrafs-linux`, features of fuser, nix and rustix | - | The same |
+
+The base of the sizes was built with the feature `perf-counters`, so a small part of the difference is that feature.
+
+### CI
+
+| | Before | After |
+| --- | ---: | ---: |
+| Linux checks | 23 | 18. `perf2`, `perf3`, `read1`, `perf4`, `conc3` and `mounted` went, and `format2-mount (shared)` came |
+| RISC-V checks | 2 | 2 |
+| Workspace tests, debug, with doc tests | 1,099 | 898 |
+| Ignored tests of `format2_mount`, all of which run in the matrix | 82 | 97 |
+
+Two new steps compare the lists of the matrix with what exists: the 15 fuzz targets, and the modules of the mount tests. The RISC-V pilot requires exactly the two suites that the core has, named tests of this step, and
+bitmap tests of format 2 in place of those of the older allocator. The branch rules of the repository name no check.
+
+### Sensitivity
+
+Each mistake alone, in a copy, with a control that passed.
+
+| Mistake | Noticed by |
+| --- | --- |
+| A valid copy beside another version is accepted, or named another version | 3 tests each |
+| Another version alone is reported as damage | 3 tests |
+| `format` and `mount` without the opt-in, or `mkfs.astrafs` with it in another place | 2 tests each |
+| A fuzz target or a mount suite is lost from the matrix | The two new steps |
+| A core suite is empty, lost, or empty before a doctest that passes. An older suite is back. A required test is missing or ignored | The checker of the RISC-V job, ten logs |
+| One of the checks of the v3 program is left out | `a_mislabeled_program_does_not_stand_for_v3`. **At first three of four were not noticed**, and this test is new |
+| Calls for v3 go to the candidate | One of them alone fails, since format 2 knows no such image. **All of them together, with the options of format 2, at first gave rows with the label v3.** Now the pinned program has to recognize the image, and the process of the mount has to be that program |
+
+### Limits
+
+- Nothing was built with the kernel's flags. That is step 1c.2.
+- No timed run was made and no timed gate is closed. The [matched workloads](format2-mount.md#the-reference-v3) ran once with and once without v3, to test the script.
+- `fstests` did not run again. Its helper changed only in the options that it passes, and its mode for version 3 is gone.
+- The limits of the mount are as they were: [aborts when the library gets no memory](production-readiness.md#platform-boundaries), the moment between the last look and an unmount, missed timed limits, and no test on a device.
+- The port found one difference that was not written down: [a killed reader can wait for the device](format2-mount.md#open).
+
 ## What comes next
 
 Each step is a PR of its own. The order can change when a number says so.
@@ -575,7 +692,8 @@ Each step is a PR of its own. The order can change when a number says so.
 | Step | Contents | It is done when |
 | --- | --- | --- |
 | **1b. Commit lists.** [Done](#kcore1b-a-commit-without-lists) | The two arrays of 4,000 bytes become one list of the caller, in home order without a recursive sort. No other change of the journal | The commit takes less than 2,048 bytes in this harness, with the same writes, flushes and crash results |
-| **1c. Format 2 alone** | A feature for the older formats, on by default. Edition 2024, with the flags [below](#decisions-of-2026-12-30). The probe in CI or as a documented manual run | A build without them compiles with the kernel's flags, and the userspace tests are unchanged |
+| **1c.1 Format 2 alone.** [Done](#kcore1c1-format-2-alone) | The older formats leave the source. This took the place of a feature that is on by default | Format 2 gives the same images, reports, traffic and exit codes, and the properties that only old suites tested are tested on format 2 |
+| **1c.2 The kernel's build** | Edition 2024 with the flags [below](#decisions-of-2026-12-30). The probe in CI or as a documented manual run | The core of 1c.1 compiles with the kernel's flags, and the report is on this page |
 | **1d. Paths and namespace** | No path by value. Large frames of the editor split. Buffers initialized in place | Each chain meets the [limits below](#decisions-of-2026-12-30), and no frame is above 2,048 bytes |
 | **1e. Recovery and reclamation** | Their tables go to caller storage. Failure of each reservation is tested | The same, plus a failure at each reservation leaves a state that is known |
 | **1f. More reads** | Seeks, scans, summaries and bitmaps return for each read, with this contract | The tests of this page for each of them, and the same traces as before |
@@ -601,7 +719,7 @@ The owner made these three for the next steps.
 
 **2. The core and the probe use Rust edition 2024.** With the kernel's flags and `--edition=2021`, rustc 1.101.0 reports 33 errors: 32 times "let chains are only allowed in Rust 2024 or later", and E0597, "`found` does not live long
 enough", once. With `--edition=2024` in its place, it compiles. The rest of the line was the same for both. The script takes it from the kernel's `.rust_minimal.o.cmd`, removes `--cfg MODULE`,
-`-Zcrate-attr=no_std` (the core says so itself), `-Dwarnings`, and the crates and outputs of the sample, and sets `RUSTC_BOOTSTRAP=1` as the kernel does. Step 1c has to build this way. The edition of the kernel's own crates stays as it is.
+`-Zcrate-attr=no_std` (the core says so itself), `-Dwarnings`, and the crates and outputs of the sample, and sets `RUSTC_BOOTSTRAP=1` as the kernel does. Step 1c.2 has to build this way. The edition of the kernel's own crates stays as it is.
 
 **3. Provisional limits for the stack.** The caller supplies the page, and a lookup that waits has no frame. FSCK is offline and has its own ceilings.
 

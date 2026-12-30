@@ -40,7 +40,7 @@ Timing, profiles, counts and correctness checks ran apart from each other. Timed
 | --- | --- | --- |
 | Functions | `cargo run --release -p astrafs-simulator --example metaperf crc`, and `library`. 31 rounds, the cases in rotating order | [micro](metaperf1-micro.csv) |
 | Short inputs, and C2 and C3 again | The same example with `short`, then `library`, 5 times each. Added in the review | [short](metaperf1-short.csv) |
-| Mounts, two builds in pairs | `ASTRAFS_BASE=OLD MATCHED_MORE=1 bash platform/linux/examples/matched/run.sh WORK 12` | [matched](metaperf1-matched.csv), [mounts](metaperf1-mounts.csv) |
+| Mounts, two builds in pairs | `ASTRAFS_BASE=OLD MATCHED_MORE=1 bash platform/linux/examples/matched/run.sh WORK 12`, at that time with [v3 built in](format2-mount.md#the-reference-v3) | [matched](metaperf1-matched.csv), [mounts](metaperf1-mounts.csv) |
 | Four builds and one variant | The same workloads on format 2, 5 trials, rotating and in every second trial reversed | [variants](metaperf1-variants.csv) |
 | More pairs of version 3 | Its six workloads, 40 pairs | [v3](metaperf1-v3.csv) |
 | Reclamation in the simulator | `format2_orphans costs::processor_time --exact --nocapture`, 5 times each, alternating | [reclaim](metaperf1-reclaim.csv) |

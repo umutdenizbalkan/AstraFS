@@ -1,5 +1,9 @@
 # AFS-GROUP1 · Persistent storage groups
 
+> **Retired on 2026-12-30.** [AFS-KCORE1c.1](kcore1.md#kcore1c1-format-2-alone) removed the engine that this page
+> describes. The page is kept as a record, and what it says in the present tense was true at the [last revision that
+> has this engine](https://github.com/umutdenizbalkan/AstraFS/tree/f8af307d37038dbf377583c4e2ee0487c0fe2b6a). Source links go there, and its commands and examples work only there.
+
 A grouped image has one volume ID, two shared headers and 2–64 fixed
 storage groups. Each group has its own root directory, inode numbers,
 free space, journal and checkpoint. The pair **(volume ID, group ID)**
@@ -71,7 +75,7 @@ endian. All locations are absolute 4096-byte block numbers on one device.
 | 4092 | 4 | CRC32C over bytes 0..4092 |
 
 Each row holds six u64 values in order. They are the ID, start, exclusive
-end, root block and two reserved zeros. The [decoder](../core/src/group.rs)
+end, root block and two reserved zeros. The [decoder](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/group.rs)
 recomputes every word. For `i` from 0 through N, the boundary is
 `2 + i * floor((B - 2) / N) + min(i, (B - 2) % N)`. Group g spans
 boundary(g − 1) through boundary(g) exclusive. Lowest IDs receive the
@@ -79,7 +83,7 @@ extra blocks. The ranges must cover every block after the headers exactly
 once. The decoder checks volume geometry and minimum size before deriving
 addresses. It retains only the validated parameters.
 
-[Discovery](../core/src/volume.rs) reads both copies. Only a blank or
+[Discovery](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/volume.rs) reads both copies. Only a blank or
 checksum-damaged copy permits degraded fallback. Conflicting IDs,
 geometries, tables and mixed formats fail. A checksum-valid unsupported
 format or invalid row also fails. An I/O error takes precedence over
@@ -106,11 +110,11 @@ and single-transaction write limits still apply.
 
 Version 4 uses [CORE9 publication](core9.md) with these changes.
 
-- The [control](../core/src/journal/record.rs) version at byte 8 is a
+- The [control](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/journal/record.rs) version at byte 8 is a
   u16 with value 4. Byte 10 identifies the logical checkpoint or commit
   role (2 or 3) at the group's physical control address. Controls still
   carry the whole volume size. The capacity must match the directory.
-- The [root and page](../core/src/metadata/pages.rs) magic values are
+- The [root and page](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/metadata/pages.rs) magic values are
   `AFSROOT4` and `AFSPAGE4`. Root offsets 80, 88 and 96 carry the data
   start, group end and root home. References and extent starts are absolute.
 - Controls at byte 40, roots at 120 and pages at 56 replace the v3 header
@@ -127,7 +131,7 @@ must cover exactly the group's data range. No per-volume bitmap is needed.
 
 ## Publication and restart
 
-1. [Format](../core/src/fs.rs) validates geometry and buffers before the
+1. [Format](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/fs.rs) validates geometry and buffers before the
    fresh claim. It initializes and flushes each group's controls, commits
    the empty namespace and finishes its checkpoint before moving on.
 2. Only after all roots are durable does format write header 0, flush,
@@ -179,14 +183,14 @@ A digest alone gives no trusted replacement for damaged data.
 
 ## Verification
 
-- [Simulator cases](../platform/simulator/tests/paged/groups.rs) check
+- [Simulator cases](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/paged/groups.rs) check
   golden directory bytes, ownership fields, the largest sparse geometry,
   interrupted format, commit and replay, sibling bytes and operation
   traces, both recovery orders and the ambiguous flush above. Resealed
   corruptions exercise foreign controls, destinations, pages and extents.
-- [Linux image tests](../platform/linux/tests/images/groups.rs) exercise
+- [Linux image tests](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/images/groups.rs) exercise
   CLI compatibility, local exhaustion and reuse, admission, aggregate
-  diagnosis and failure attribution. The [mounted test](../platform/linux/tests/mounted.rs)
+  diagnosis and failure attribution. The [mounted test](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/mounted.rs)
   checks explicit selection, exclusive locking and distinct contents under
   the same name across remounts in both cache modes.
 

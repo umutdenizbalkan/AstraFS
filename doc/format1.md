@@ -41,7 +41,7 @@ compatibility, decisions and then verification.
   configured caches and per-operation budgets. It does not depend on
   volume size, file count or directory size.
 - Remove the fixed per-mount tables. The Linux mount currently admits
-  [512 inodes and 256 open files](../platform/linux/src/workspace.rs).
+  [512 inodes and 256 open files](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/src/workspace.rs).
   A paged catalog holds at most 335 inodes.
 - Allow per-inode concurrency later. Name every structure that keeps a
   single writer and give the reason.
@@ -68,7 +68,7 @@ compatibility, decisions and then verification.
   resists forgery. fs-verity and dm-verity remain the route for authenticated data.
 - Block sizes other than 4 KiB, big-endian layouts and case-insensitive names.
 - Online resize, several devices and an external journal.
-- In-place conversion of legacy images. [Migration](#migration) copies.
+- Conversion or migration of images of the older formats. They are [retired](#o6-legacy-cutover).
 
 ## Kernel fit
 
@@ -302,7 +302,7 @@ file data, because its digest was CRC32C ([Q2](#open-review-items)).
 
 Legacy formats keep their own rules. Journal versions 2 to 4 already bind
 metadata images over `[0, 4092)` and compare the embedded CRC separately
-(`payload_crc` in [record.rs](../core/src/journal/record.rs)).
+(`payload_crc` in [record.rs](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/journal/record.rs)).
 [CORE8](core8.md) gives the reason: an outer checksum over the trailer
 gives every valid codeword the same residue. Format 2 applies the same rule
 to its own journal.
@@ -340,7 +340,7 @@ address and the CRC.
 ```text
 Offset  Size  Field                     Rule
 0       8     magic                     "ASTRAFS\0"
-8       4     version                   2. 0 and 1 go to the legacy decoders.
+8       4     version                   2. Everything else is refused.
                                         Above 2: refuse.
 12      4     block size                4096
 16      8     block count B             B * 4096 fits in u64; B <= device blocks;
@@ -2691,10 +2691,9 @@ them.
 | Tail records, descriptors, image checks, chains, replay selection and data-check verification | `format2_journal` |
 | Multi-block lookups, scans and parent walks | `format2_tree_walk` |
 | Attribute leaf and inline entries, reserved | `format2_xattr` |
-| Legacy images into the migration planner | `format2_migrate` |
 
-The existing targets in [fuzz](../fuzz/fuzz_targets) keep covering the
-legacy formats.
+The targets are in [fuzz](../fuzz/fuzz_targets). `format2_migrate` was planned here too and is
+[cancelled](#o6-legacy-cutover). The six targets of the older formats left with them.
 
 ## FSCK and repair
 
@@ -2759,11 +2758,16 @@ owner and generation fields make that salvage possible.
 
 ## Migration
 
+> **Cancelled by the owner on 2026-12-30**, together with [O6](#o6-legacy-cutover) as decided on 2026-12-18. AstraFS is experimental and no
+> images of the older formats have to be supported. There is no `astrafs migrate`, no read-only period and no legacy mount, and none is
+> planned. [AFS-KCORE1c.1](kcore1.md#kcore1c1-format-2-alone) removed the older engine. A header of version 0, 1 or 3 and above is
+> refused with its number, before any write or flush. The [rest of this section](#existing-versions) is the plan as it was, for the record.
+
 ### Existing versions
 
-This inventory follows the code in [header.rs](../core/src/header.rs),
-[group.rs](../core/src/group.rs), [record.rs](../core/src/journal/record.rs),
-[catalog.rs](../core/src/metadata/catalog.rs) and [pages.rs](../core/src/metadata/pages.rs).
+This inventory follows the code in [header.rs](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/header.rs),
+[group.rs](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/group.rs), [record.rs](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/journal/record.rs),
+[catalog.rs](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/metadata/catalog.rs) and [pages.rs](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/metadata/pages.rs).
 
 ```text
 Header v0: blocks 0 and 1, identical copies
@@ -3210,7 +3214,14 @@ the newest in its group ([risks](#risks)).
 
 ### O6 Legacy cutover
 
-**Decided 2026-12-18:** legacy images become read-only one release after
+**Decided 2026-12-30, in place of the decision below:** the older formats are retired at once. Header versions 0 and 1,
+journal versions 1 to 4, catalog versions 1 to 4, the fixed catalogs and their grouped variant leave the source, and so do all
+promises of migration and compatibility. AstraFS is experimental and has no older images that anybody relies on. There is no compatibility
+crate, feature switch, conversion, fallback or read-only mount, and the history is in Git. Format 2 stays experimental,
+unfrozen and an explicit choice for creation and mounting. Its header stays version 2 and its journal version 5, and all images of format 2 stay
+readable, also those whose roots are owned by 0:0. [Done](kcore1.md#kcore1c1-format-2-alone) in AFS-KCORE1c.1.
+
+**Superseded, decided 2026-12-18:** legacy images become read-only one release after
 `astrafs migrate` and META2 pass their gates. A kernel driver never
 supports legacy formats.
 
@@ -3677,7 +3688,7 @@ of 2026-12-21 extended it with the epoch, the install floor and tail faults
   to another inode, offset or allocation generation.
 - **Golden images.** Check in small images: fresh, populated, and each
   feature combination, including `DATA_CHECK` and `--no-integrity`. Record
-  expected block bytes and check output. Keep legacy images for migration.
+  expected block bytes and check output.
   A future kernel decoder must accept the same images.
 - **Coverage vectors.** META2a encodes every
   [reference fixture](format1-crc.md#fixtures) with the real codecs and
@@ -3722,7 +3733,7 @@ writes 24 KiB with 5 flushes. [PERF2](perf2.md#five-barriers) found that
 flushes take 82.9% of overwrite time and 69.2% of rename time.
 
 PERF1 did not measure `fdatasync`. The v3 FUSE mount ignores the
-`datasync` flag ([callbacks.rs](../platform/linux/src/mount/callbacks.rs)),
+`datasync` flag ([callbacks.rs](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/src/mount/callbacks.rs)),
 so its `fdatasync` takes the `fsync` path. This document assumes the v3
 `fdatasync` rate equals its `fsync` rate. [PERF6](perf6.md) measured both
 on another guest, whose syncs cost far less than PERF1's. There the v3
@@ -3886,9 +3897,7 @@ tests. No stage changes the default format until its guardrails pass.
    generations. Add symlinks, device nodes, FIFOs and sockets. Enforce
    permissions in the mount. The [record](posix1.md) gives the results and
    what is open.
-6. **Migration.** `astrafs migrate` with a compare mode. Legacy images
-   become read-only one release after migration and META2 pass their gates
-   ([O6](#o6-legacy-cutover)).
+6. **Migration.** [Cancelled](#o6-legacy-cutover) on 2026-12-30. Nothing waits for it.
 7. **POSIX2.** Extended attributes, ACLs and quotas within the
    reservations above.
 
@@ -3976,5 +3985,4 @@ stable pages and verification before up-to-date folios
   512 MiB with `DATA_CHECK`. How long those reads take on slow media is not
   measured.
 - **Scope.** This design replaces most of the on-disk code. The staged
-  plan keeps every stage reviewable, and legacy formats stay unchanged
-  until migration passes.
+  plan keeps every stage reviewable. The older formats are [gone](#o6-legacy-cutover) since 2026-12-30.
