@@ -375,9 +375,12 @@ above these values. CI runs it on x86-64 in a step of its own.
 | Release build | Limit | Measured, Rust 1.97 and 1.101 |
 | --- | ---: | ---: |
 | Names | 15 KiB | 15 KiB |
-| Files | 14,224 bytes | 14,058 to 14,166 |
-| Orphans and reclamation | 14,656 bytes | 14,544 to 14,598 |
-| Check and summary repair | 13,952 bytes | 13,824 to 13,878 |
+| Files | 14,224 bytes | 13,446 to 13,491 |
+| Orphans and reclamation | 14,656 bytes | 14,157 to 14,355 |
+| Check and summary repair | 13,952 bytes | 13,824 to 13,869 |
+
+[KCORE1a](kcore1.md#stack) lowered the second and third a little, from at most 14,166 and 14,598, and left the limits. It has
+byte-level limits for names, lookups, commits, checkpoints and recovery.
 
 Until AFS-POSIX1 all four were in whole KiB, and a value just below 14 KiB passed or failed
 [by chance](posix1.md#costs). The names still are. There the result was the same at every start of the stack that was tried.

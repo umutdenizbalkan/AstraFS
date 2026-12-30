@@ -138,7 +138,8 @@ with checksums ("Data checksum requires stable buffer"). Its buffered reads
 go through its own `btrfs_read_folio()` and `btrfs_readahead()` in
 `fs/btrfs/inode.c`, outside iomap. This review read btrfs only and did not
 survey other filesystems. A btrfs-like precedent for verified buffered reads
-through iomap therefore remains unconfirmed. These questions stay open for
+through iomap was therefore unconfirmed. [KCORE1a](kcore1.md#data-digests-against-the-kernel-source) found
+one in XFS and more to observe, in the same release. These questions stay open for
 KCORE1:
 
 - custom read operations, or the default bios with a deferred verifying

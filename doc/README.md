@@ -167,7 +167,8 @@ META2c.5 [checks whole volumes](format2-fsck.md) offline, from the same
 commands as the older formats, and stores eleven golden images. META2c.6 [crashes
 the real operations](format2-crash.md) at every write and flush. META2c.7 adds an
 [opt-in Linux mount](format2-mount.md) for experiments. AFS-POSIX1 [stores owners,
-modes and times](posix1.md) there and adds FIFOs, sockets and device nodes. The format can still
+modes and times](posix1.md) there and adds FIFOs, sockets and device nodes. AFS-KCORE1a makes a first
+[lookup resumable](kcore1.md) for a later kernel driver. The format can still
 change, and the newest acknowledged transaction can be lost to
 [journal damage](q6-q7-outcome.md#policy). The owner accepted the [checksum
 coverage](format1.md#checksum-coverage) correction and [amendment
@@ -270,6 +271,9 @@ cargo test --workspace
 - [Metadata CPU time and the first `statfs`](metaperf1.md) records
   AFS-METAPERF1: a faster CRC32C and bitmap check in safe Rust, paired
   timings of both builds, and the P1 study of requests beside a first count.
+- [A core for a kernel driver](kcore1.md) records AFS-KCORE1a: a lookup that returns
+  to its host for each read, its contract, stacks in bytes, a compile-only probe with
+  the flags of a Linux tree, and the steps that remain.
 - [File data integrity and the commit order](integrity1.md) records
   AFS-INTEGRITY1: the three modes, tests of damaged file data from end to end,
   the offline scrub, the cost of XXH64 and of both commit orders, and a verdict
@@ -350,6 +354,8 @@ The pilot runs all tests of the core, and the simulator suites `format2` (format
 accounting, recovery in both commit orders and the F8b case of [FIX3](format2-fix3.md#f8b-and-the-next-inode-number). It also checks that the
 machine, the compiler and a test executable are RISC-V. A Python script checks the golden images there,
 without AstraFS code.
+
+A second small job runs `format2_resume`, the lookups of [KCORE1a](kcore1.md).
 
 **Not covered:** other suites of the simulator, the crash matrix, the Linux adapter, any mount, format 1 beyond
 the tests of the core, and performance. The board has no vector or bit manipulation extension that Linux
