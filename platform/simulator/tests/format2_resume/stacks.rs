@@ -360,8 +360,9 @@ fn with_a_full_plan(
     });
 }
 
-/// The same with file data, whose digests the writer checks. 200 blocks in 50 runs, in
-/// both orders.
+/// The same with file data, whose digests the writer checks: 200 blocks in 50 runs of 4,
+/// in both orders. This is neither the most data nor the most images: see
+/// [`stack_use_of_a_recovery`] and [`stack_use_of_a_commit`].
 #[test]
 fn stack_use_of_a_commit_with_data() {
     stack::assert_within(stack::measure("stacks::data_commit_child"), 9860);
@@ -438,8 +439,9 @@ fn checkpoint_child() {
     });
 }
 
-/// The recovery of a group whose ring has that transaction, or one with data under
-/// `DATA_CHECK`, and nothing at home.
+/// The recovery of a group whose ring has the transaction with 250 images, or one with data
+/// under `DATA_CHECK`, and nothing at home. That one has 4 runs of 64 blocks, so all 256
+/// that this order allows.
 #[test]
 fn stack_use_of_a_recovery() {
     // 10,269 to 10,368. With another split of the same code into codegen units it was
