@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 // Copyright 2026 Umut Deniz Balkan
 
-//! How much stack one lookup, commit, checkpoint and recovery take, in bytes.
+//! How much stack one lookup, one run of a waiting lookup, commit, checkpoint and recovery take, in bytes.
 //!
 //! Each `*_child` runs in a process of its own, on a thread that has part of its stack
 //! taken ([`stack`]). Only the measured call is on that thread. Formatting, the fixture,
@@ -34,7 +34,10 @@ use astrafs_core::{
         },
         mapping::Item,
         mutate::Workspace,
-        tree::{BlockClaim, Directory, Extents, Inodes, Lookup, Orphans, lookup},
+        tree::{
+            BlockClaim, Directory, Extents, Inodes, Lookup, Orphans, lookup,
+            resume::{Completion, Now, PendingLookup, Progress, Request},
+        },
         view::View,
     },
 };
@@ -116,6 +119,11 @@ fn sizes() {
         "journal Entry" Entry,
         "commit image list element" (u64, &Block),
         "Workspace" Workspace,
+        "PendingLookup<Inodes>" PendingLookup<Inodes>,
+        "PendingLookup<Extents>" PendingLookup<Extents>,
+        "Request<Box<Block>>" Request<Box<Block>>,
+        "Completion<Box<Block>, ()>" Completion<Box<Block>, ()>,
+        "Now" Now<'_>,
     );
 }
 
@@ -147,7 +155,7 @@ fn device_child() {
 /// The synchronous lookup, in a tree of eight levels.
 #[test]
 fn stack_use_of_a_lookup() {
-    stack::assert_within(stack::measure("stacks::lookup_child"), 6440);
+    stack::assert_within(stack::measure("stacks::lookup_child"), 3_920);
 }
 
 #[test]
@@ -177,6 +185,73 @@ where
                 assert_eq!(K::raw(found.item.as_ref().unwrap()), key);
                 assert_eq!(found.path().count(), 8);
             });
+        });
+    }
+}
+
+/// The first run and every later one of a lookup that waits, each on a stack of its own.
+/// The state, the page and the queue are on the heap of the host.
+#[test]
+fn stack_use_of_a_waiting_lookup() {
+    // 1,971 with Rust 1.97 and 1.101. Provisional: a kernel build and the stack of its
+    // callers are not measured.
+    stack::assert_within(stack::measure("stacks::waiting_child"), 2_048);
+}
+
+#[test]
+fn waiting_child() {
+    if stack::is_child() {
+        run_a_deep_tree::<Inodes>();
+        run_a_deep_tree::<Orphans>();
+        run_a_deep_tree::<Directory>();
+        run_a_deep_tree::<Extents>();
+    }
+}
+
+fn run_a_deep_tree<K: Kind>()
+where
+    PendingLookup<K>: Send,
+{
+    let soil = soil(MODES[0]);
+    for place in PLACES {
+        on_stand::<K, _>(&soil, 7, place, |sim, writer, stand| {
+            let mut device = Flat::of(sim);
+            let key = *stand.keys.last().unwrap();
+            let view = View::new(&mut device, writer);
+            let mut op = PendingLookup::new(&view, &stand.root, key).unwrap();
+            let writer = &*writer;
+            // `None`: the lookup has not started.
+            let mut done: Option<Completion<Box<Block>, ()>> = None;
+            let mut page = Some(Box::new([0; 4096]));
+            let mut runs = 0;
+            let mut found = false;
+            while !found {
+                runs += 1;
+                let (op, done, page) = (&mut op, &mut done, &mut page);
+                stack::on_thread(|| {
+                    let ran = match done.take() {
+                        Some(done) => op.resume(Now::new(&device, writer), done).ok().unwrap(),
+                        None => op
+                            .start(Now::new(&device, writer), page.take().unwrap())
+                            .ok()
+                            .unwrap(),
+                    };
+                    match ran {
+                        Ok(Progress::Read(mut request)) => {
+                            let block = request.block();
+                            device.read(block, request.page_mut()).unwrap();
+                            *done = Some(request.filled(block, 4096));
+                        }
+                        Ok(Progress::Done(last)) => found = last.item().is_some(),
+                        Err(_) => panic!("nothing fails here"),
+                    }
+                });
+                if std::env::var("ASTRAFS_TEST_BALLAST_IDLE").is_ok() {
+                    break;
+                }
+            }
+            let reads = op.counts.reads as usize;
+            assert!(!found || runs == reads + 1 && op.counts.visits == 8);
         });
     }
 }
@@ -367,7 +442,9 @@ fn checkpoint_child() {
 /// `DATA_CHECK`, and nothing at home.
 #[test]
 fn stack_use_of_a_recovery() {
-    stack::assert_within(stack::measure("stacks::recovery_child"), 10460);
+    // 10,269 to 10,368. With another split of the same code into codegen units it was
+    // 11,178, and 9,603 with one unit, before and after KCORE1a.
+    stack::assert_within(stack::measure("stacks::recovery_child"), 11_264);
 }
 
 #[test]

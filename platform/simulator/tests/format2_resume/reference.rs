@@ -6,7 +6,8 @@
 //!
 //! `lookups.txt` has a line for each tree with sums that a person can read and a hash of
 //! every detail: the item, each claim of the path, the error, the counts, the addresses
-//! read and whether the group has stopped. To see the details or to write the file of
+//! read and whether the group has stopped. The driver that waits for each read has to give
+//! the same for every single lookup. To see the details or to write the file of
 //! another base:
 //!
 //! ```sh
@@ -17,8 +18,8 @@
 use crate::{
     desk::session,
     forest::{
-        DAMAGES, MODES, Outcome, PLACES, Place, Stand, damage, direct, empty_root, model, on_stand,
-        plant, probes, put, soil,
+        DAMAGES, MODES, Outcome, PLACES, Place, Stand, damage, delayed, direct, empty_root, model,
+        on_stand, plant, probes, put, soil,
     },
     grove::Kind,
     rig::store,
@@ -73,6 +74,8 @@ fn healthy<K: Kind>(book: &mut Book) {
                     let all = probes(stand).into_iter().map(|key| {
                         let outcome = direct(writer, sim, &soil.1, &stand.root, key);
                         outcome.check(stand, key);
+                        let later = delayed(writer, sim, &soil.1, &stand.root, key);
+                        assert_eq!(later, outcome, "{key}");
                         (key, outcome)
                     });
                     all.collect::<Vec<_>>()
@@ -90,6 +93,8 @@ fn healthy<K: Kind>(book: &mut Book) {
             put(writer, sim, &[(home, page)]);
             [0, 1, 77, u64::MAX].map(|key| {
                 let outcome = direct(writer, sim, ctx, &K::root(home, 0), key);
+                let later = delayed(writer, sim, ctx, &K::root(home, 0), key);
+                assert_eq!(later, outcome);
                 assert_eq!((outcome.item, outcome.path.len()), (None, 1));
                 (key, outcome)
             })
@@ -123,11 +128,16 @@ fn damaged<K: Kind>(book: &mut Book) {
         for (home, ..) in model(&stand, key).path {
             for how in 0..DAMAGES {
                 let bad = damage::<K>(&stand.blocks[&home], how, newest);
-                let mut sim = Simulator::reopen(store(&image, &[(home, bad)]));
-                let outcome = session(&mut sim, ctx, |sim, writer, _| {
-                    direct(writer, sim, ctx, &stand.root, key)
+                // Each in a group of its own, because the first one can stop it.
+                let [outcome, later] = [direct::<K>, delayed::<K>].map(|driver| {
+                    let mut sim = Simulator::reopen(store(&image, &[(home, bad)]));
+                    let outcome = session(&mut sim, ctx, |sim, writer, _| {
+                        driver(writer, sim, ctx, &stand.root, key)
+                    });
+                    outcome.unwrap().1
                 });
-                outcomes.push((how as u64, outcome.unwrap().1));
+                assert_eq!(later, outcome, "damage {how} of {home}");
+                outcomes.push((how as u64, outcome));
             }
         }
         book.page(&format!("{:?},damaged,level={level}", K::MAGIC), &outcomes);

@@ -34,6 +34,7 @@ use crate::{
         error::{Error, Field, Problem, Structure},
         free::{Bitmap, Summary},
         layout::SUMMARY_ENTRIES_PER_BLOCK,
+        view::unique,
     },
 };
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -237,6 +238,8 @@ pub struct GroupWriter<'a, 's, P: Pages + ?Sized> {
     faulted: AtomicBool,
     /// An allocator already keeps this group's ledger.
     has_allocator: bool,
+    /// For [`Committed::instance`](crate::format2::view::Committed).
+    instance: u64,
 }
 
 impl<'a, 's, P: Pages + ?Sized> GroupWriter<'a, 's, P> {
@@ -262,6 +265,7 @@ impl<'a, 's, P: Pages + ?Sized> GroupWriter<'a, 's, P> {
             stopped: false,
             faulted: AtomicBool::new(false),
             has_allocator: false,
+            instance: unique(),
         }
     }
 
@@ -299,6 +303,10 @@ impl<'a, 's, P: Pages + ?Sized> GroupWriter<'a, 's, P> {
     /// Whether a device failure stopped the writer. What it acknowledged
     /// cannot be read through it any more. After a metadata error alone, the
     /// other blocks stay readable.
+    pub(crate) const fn instance(&self) -> u64 {
+        self.instance
+    }
+
     pub(crate) const fn device_stopped(&self) -> bool {
         self.stopped
     }

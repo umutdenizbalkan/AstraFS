@@ -13,9 +13,15 @@ use crate::{
     grove::Kind,
     stacks::Flat,
 };
-use astrafs_core::format2::{
-    tree::{Directory, Extents, Inodes, Orphans, lookup},
-    view::View,
+use astrafs_core::{
+    ReadBlocks,
+    format2::{
+        tree::{
+            Directory, Extents, Inodes, Orphans, lookup,
+            resume::{Completion, Now, PendingLookup, Progress},
+        },
+        view::View,
+    },
 };
 use std::time::Instant;
 
@@ -58,6 +64,35 @@ fn kind<K: Kind>() {
                     let mut view = View::new(&mut device, writer);
                     let found = lookup(&mut view, &stand.root, *key, &mut page).unwrap();
                     assert!(found.item.is_some());
+                }
+            });
+            let mut page = Some(Box::new([0; 4096]));
+            time(&format!("waiting,{what}"), stand.keys.len(), || {
+                for key in &stand.keys {
+                    let view = View::new(&mut device, writer);
+                    let mut op = PendingLookup::new(&view, &stand.root, *key).unwrap();
+                    let now = Now::new(&device, writer);
+                    let mut ran = op
+                        .start::<_, ()>(now, page.take().unwrap())
+                        .unwrap()
+                        .ok()
+                        .unwrap();
+                    loop {
+                        match ran {
+                            Progress::Read(mut request) => {
+                                let block = request.block();
+                                device.read(block, request.page_mut()).unwrap();
+                                let done: Completion<_, ()> = request.filled(block, 4096);
+                                let now = Now::new(&device, writer);
+                                ran = op.resume(now, done).ok().unwrap().ok().unwrap();
+                            }
+                            Progress::Done(found) => {
+                                assert!(found.item().is_some());
+                                page = Some(found.into_page());
+                                break;
+                            }
+                        }
+                    }
                 }
             });
         });

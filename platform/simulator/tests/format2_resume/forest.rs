@@ -16,11 +16,14 @@ use astrafs_core::{
         Context,
         journal::writer::{Clean, CommitOrder, Transaction},
         mkfs::Integrity,
-        tree::{BlockClaim, Lookup, Root, TreeError, lookup},
+        tree::{
+            BlockClaim, Lookup, Root, TreeError, lookup,
+            resume::{Now, PendingError, PendingLookup, Progress},
+        },
         view::{Counts, View},
     },
 };
-use astrafs_simulator::{Image, Operation, SimError, Simulator};
+use astrafs_simulator::{Image, Operation, SimError, Simulator, delayed::DelayedReads};
 use std::collections::BTreeMap;
 
 pub type Failure = TreeError<SimError>;
@@ -132,8 +135,21 @@ pub fn plant<K: Kind>(
     place: Place,
     seed: u64,
 ) -> Stand<K> {
+    plant_at(writer, sim, ctx, level, place, seed, 10)
+}
+
+/// The same with all blocks behind `offset` in the dynamic area.
+pub fn plant_at<K: Kind>(
+    writer: &mut Writer<'_>,
+    sim: &mut Simulator,
+    ctx: &Context,
+    level: u8,
+    place: Place,
+    seed: u64,
+    offset: u64,
+) -> Stand<K> {
     let mut rng = Rng(seed);
-    let mut at = ctx.group.data_start() + 10 + rng.below(50);
+    let mut at = ctx.group.data_start() + offset + rng.below(50);
     let address = || {
         at += 3;
         at
@@ -313,6 +329,61 @@ pub fn direct<K: Kind>(
         path,
         error,
         counts,
+        reads: only_reads(sim, from),
+        stopped: writer.is_stopped(),
+    }
+}
+
+/// The same lookup, back here for each read. The state goes to another place before every
+/// step, as a host would keep it.
+pub fn delayed<K: Kind>(
+    writer: &Writer<'_>,
+    sim: &mut Simulator,
+    ctx: &Context,
+    root: &Root<K>,
+    key: u64,
+) -> Outcome {
+    let from = sim.trace().len();
+    let mut op = PendingLookup::new(&View::new(sim, writer), root, key).unwrap();
+    let mut reads = DelayedReads::default();
+    let mut page = Some(Box::new([0xa5; 4096]));
+    let (result, path) = loop {
+        let mut here = Box::new(op);
+        let now = Now::new(sim, writer);
+        let ran = match page.take() {
+            Some(page) => here.start(now, page).unwrap(),
+            None => {
+                let completion = reads.complete(sim, 0);
+                here.resume(Now::new(sim, writer), completion).unwrap()
+            }
+        };
+        match ran {
+            Ok(Progress::Read(request)) => reads.submit(request),
+            Ok(Progress::Done(found)) => {
+                let item = found.item().map(|i| K::key(&i, ctx));
+                let path = found.path().collect();
+                op = *here;
+                break (Ok(item), path);
+            }
+            Err(failed) => {
+                op = *here;
+                break (Err(failed.error), Vec::new());
+            }
+        }
+        assert!(here.is_waiting() && reads.len() == 1);
+        op = *here;
+    };
+    assert!(!op.is_waiting() && reads.is_empty());
+    let (item, error) = match result {
+        Ok(item) => (item, None),
+        Err(PendingError::Tree(error)) => (None, Some(error)),
+        Err(other) => panic!("{other:?}"),
+    };
+    Outcome {
+        item,
+        path,
+        error,
+        counts: op.counts,
         reads: only_reads(sim, from),
         stopped: writer.is_stopped(),
     }
