@@ -504,3 +504,58 @@ fn a_stopped_check_gives_its_lock_back() {
     drop(Image::open(recorder.image()).unwrap());
     recorder.stop();
 }
+
+/// 16 MiB and 17 bytes in one stream, far more than one commit or the cache holds. No block
+/// has the contents of another one, so a wrong place or an old block is seen.
+#[test]
+#[ignore = "requires FUSE"]
+fn a_long_dense_stream_has_a_partial_end() {
+    const CHUNK: usize = 128 << 10;
+    let len = (16_usize << 20) + 17;
+    let part = |at: usize| -> Vec<u8> {
+        let words = (at / 8..).map(|w| {
+            (w as u64)
+                .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                .rotate_left(23)
+        });
+        let size = CHUNK.min(len - at);
+        let mut bytes: Vec<u8> = words
+            .take(size.div_ceil(8))
+            .flat_map(u64::to_le_bytes)
+            .collect();
+        bytes.truncate(size);
+        bytes
+    };
+    for mode in MODES {
+        let (_dir, image, root) = place(mode);
+        fs::remove_file(&image).unwrap();
+        format(&image, 6_000, mode);
+        let small = ["--cache-mib", "4"];
+        let path = root.join("stream");
+        let mounted = Mounted::start(&image, &root, &small);
+        let mut file = File::create_new(&path).unwrap();
+        for at in (0..len).step_by(CHUNK) {
+            file.write_all(&part(at)).unwrap();
+        }
+        file.sync_all().unwrap();
+        drop(file);
+        mounted.finish();
+        let checked = clean(&image);
+        assert_eq!(
+            checked.groups[0].data_blocks,
+            len.div_ceil(BLOCK_SIZE) as u64
+        );
+        let mounted = Mounted::start(&image, &root, &small);
+        let file = File::open(&path).unwrap();
+        assert_eq!(file.metadata().unwrap().len(), len as u64);
+        for at in (0..len).step_by(CHUNK) {
+            let want = part(at);
+            // One byte more than there is, at the end.
+            let mut got = vec![0; want.len() + usize::from(at + CHUNK >= len)];
+            let n = file.read_at(&mut got, at as u64).unwrap();
+            assert!(n == want.len() && got[..n] == want, "{at}");
+        }
+        drop(file);
+        mounted.finish();
+    }
+}

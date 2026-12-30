@@ -1,24 +1,22 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 // Copyright 2026 Umut Deniz Balkan
 
-//! Reports of the format 2 checker and of its summary repair.
+//! Reports of the checker and of its summary repair.
 
-use super::report::{Diagnosis, failure};
+use super::report::{Diagnosis, Failure, failure};
 use crate::format2::{CheckError, Checked, SummaryError, SummaryRepair};
-use astrafs_core::{
-    format2::{
-        fsck::{
-            Code, Contents, Detail, Finding, GroupReport, RepairError, Report, Status,
-            header_status,
-        },
-        header::{Access, HeaderChoice},
-        journal::tail::SlotState,
-        layout::TailSlot,
+use astrafs_core::format2::{
+    fsck::{
+        Code, Contents, Detail, Finding, GroupReport, Options, RepairError, Report, Status,
+        header_status,
     },
-    journal::CheckFailure,
+    header::{Access, CopiesError, Damage, HeaderChoice, VERSION},
+    journal::tail::SlotState,
+    layout::TailSlot,
 };
 use std::{
     io::{self, Write},
+    path::Path,
     process::ExitCode,
 };
 
@@ -28,10 +26,20 @@ const fn diagnosis(status: Status) -> Diagnosis {
         Status::Degraded => Diagnosis::Degraded,
         Status::ReplayRequired => Diagnosis::Replay,
         Status::ReplayRequiredDegraded => Diagnosis::ReplayDegraded,
-        Status::Unsupported => Diagnosis::Failed(CheckFailure::Unsupported),
-        Status::Corrupt => Diagnosis::Failed(CheckFailure::Corrupt),
-        Status::ResourceLimit => Diagnosis::Failed(CheckFailure::ResourceLimit),
+        Status::Unsupported => Diagnosis::Failed(Failure::Unsupported),
+        Status::Corrupt => Diagnosis::Failed(Failure::Corrupt),
+        Status::ResourceLimit => Diagnosis::Failed(Failure::ResourceLimit),
     }
+}
+
+/// Check an image. The exit code is that of the native convention.
+pub(super) fn check(path: &Path, data: bool) -> io::Result<ExitCode> {
+    let options = Options {
+        data,
+        ..Options::default()
+    };
+    let diagnosis = render(crate::format2::check(path, options))?;
+    Ok(ExitCode::from(diagnosis.native().1))
 }
 
 pub(super) fn render(result: Result<Checked, CheckError>) -> io::Result<Diagnosis> {
@@ -63,23 +71,34 @@ pub(super) fn render(result: Result<Checked, CheckError>) -> io::Result<Diagnosi
 fn failed(error: CheckError) -> io::Result<Diagnosis> {
     let (failure_kind, text) = match error {
         CheckError::Image(e) => return failure(e),
+        // Neither of these two is a damaged volume of format 2.
+        CheckError::Header(CopiesError::OtherVersion { found }) => (
+            Failure::Unsupported,
+            format!("version={found} supported={VERSION}"),
+        ),
+        CheckError::Header(CopiesError::NoValidCopy([Damage::Blank, Damage::Blank])) => {
+            (Failure::Corrupt, "cause=blank_image".into())
+        }
         CheckError::Header(e) => {
             let kind = match header_status(&e) {
-                Status::Unsupported => CheckFailure::Unsupported,
-                _ => CheckFailure::Corrupt,
+                Status::Unsupported => Failure::Unsupported,
+                _ => Failure::Corrupt,
             };
-            (kind, format!("header={e:?}"))
+            (kind, format!("format=2 header={e:?}"))
         }
-        CheckError::Geometry(e) => (CheckFailure::Corrupt, format!("geometry={e:?}")),
-        CheckError::Memory => (CheckFailure::ResourceLimit, "cause=memory".into()),
+        CheckError::Geometry(e) => (Failure::Corrupt, format!("format=2 geometry={e:?}")),
+        CheckError::Memory => (Failure::ResourceLimit, "format=2 cause=memory".into()),
         CheckError::Read(e) => (
-            CheckFailure::Io,
-            format!("group={} block={} cause={:?}", e.group, e.block, e.error),
+            Failure::Io,
+            format!(
+                "format=2 group={} block={} cause={:?}",
+                e.group, e.block, e.error
+            ),
         ),
     };
     let diagnosis = Diagnosis::Failed(failure_kind);
     let status = diagnosis.native().0;
-    writeln!(io::stderr(), "status={status} format=2 {text}")?;
+    writeln!(io::stderr(), "status={status} {text}")?;
     Ok(diagnosis)
 }
 
@@ -261,10 +280,6 @@ fn refused(error: SummaryError) -> io::Result<ExitCode> {
     let mut out = io::stderr();
     match error {
         SummaryError::Check(e) => return failed(e).map(|d| ExitCode::from(d.native().1)),
-        SummaryError::NotFormat2 => {
-            writeln!(out, "status=refused reason=NotFormat2")?;
-            return Ok(ExitCode::from(4));
-        }
         SummaryError::Repair(RepairError::Read(e) | RepairError::Recheck(e)) => {
             return failed(CheckError::Read(e)).map(|d| ExitCode::from(d.native().1));
         }

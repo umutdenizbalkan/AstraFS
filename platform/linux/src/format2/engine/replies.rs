@@ -362,7 +362,7 @@ fn recovered(image: &Path, number: u64) -> Option<raw::Raw> {
     fs::copy(image, &copy).unwrap();
     opened(&copy, |engine, _| engine.checkpoint().unwrap());
     let checked = crate::format2::check(&copy, Options::default());
-    let checked = checked.unwrap().unwrap();
+    let checked = checked.unwrap();
     assert_eq!(checked.report.status(), Status::Clean);
     let all = raw::records(&copy).remove(0);
     all.get(&number).cloned()

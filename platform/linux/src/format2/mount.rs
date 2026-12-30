@@ -14,11 +14,11 @@ use super::{
     server::{Job, Server, work},
     start::{Ending, Failure, Start, Starter, gone, task},
 };
-use crate::{Image, mount::mountpoint};
+use crate::Image;
 use astrafs_core::format2::{
     Context,
     alloc::Allocator,
-    header::HeaderChoice,
+    header::{CopiesError, Damage, HeaderChoice, VERSION},
     inode::Timestamp,
     journal::{recover::recover_observed, writer::GroupWriter},
     layout::Layout,
@@ -28,7 +28,7 @@ use astrafs_core::format2::{
 use fuser::MountOption;
 use nix::unistd::{getegid, geteuid};
 use std::{
-    fs::File,
+    fs::{self, File},
     io::{self, Read},
     os::{fd::AsFd, unix::fs::MetadataExt},
     path::{Path, PathBuf},
@@ -110,6 +110,24 @@ pub fn format(path: &Path, blocks: u64, options: &Format2) -> io::Result<()> {
     dir.sync_all()
 }
 
+/// An empty directory of the mounting user that does not hold the image.
+fn mountpoint(path: &Path, directory: &Path) -> io::Result<PathBuf> {
+    let dir = directory.canonicalize()?;
+    let meta = dir.metadata()?;
+    if !meta.is_dir()
+        || meta.uid() != geteuid().as_raw()
+        || path.canonicalize()?.starts_with(&dir)
+        || fs::read_dir(&dir)?.next().is_some()
+    {
+        return Err(invalid(
+            "use an empty directory owned by the mounting user, separate from the image".into(),
+        ));
+    }
+    fs::metadata("/dev/fuse")
+        .map_err(|e| io::Error::new(e.kind(), format!("cannot access /dev/fuse: {e}")))?;
+    Ok(dir)
+}
+
 /// Where a mount error leaves the image.
 fn advice(path: &Path) -> String {
     format!("Run `astrafs check {}` for a report.", path.display())
@@ -180,13 +198,15 @@ pub fn mount(path: &Path, roots: &[(Option<u32>, &Path)], limits: &MountLimits) 
     }
 
     let mut image = Image::open(path)?;
-    if !super::detect(&mut image)? {
-        return Err(invalid(
-            "this is no format 2 image. Mount it without --experimental-format2".into(),
-        ));
-    }
     let choice = open_writable(&mut image).map_err(|error| match error {
         OpenError::Device(error) => error,
+        OpenError::Header(CopiesError::OtherVersion { found }) => invalid(format!(
+            "the header has version {found}. This program supports only version {VERSION} and \
+             converts no other"
+        )),
+        OpenError::Header(CopiesError::NoValidCopy([Damage::Blank, Damage::Blank])) => {
+            invalid("the image is blank. It has no volume".into())
+        }
         error => invalid(format!(
             "cannot open the volume: {error:?}. {}",
             advice(path)

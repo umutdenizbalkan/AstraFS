@@ -3,15 +3,11 @@
 
 //! Linux helper conventions for private regular images. No repair entry point.
 use super::{
-    Command, Layout, experimental,
-    report::{self, Diagnosis},
+    Command, experimental,
+    report::{Diagnosis, Failure},
 };
-use crate::{FsckError, ReadOnlyImage, Workspace, checked_image, format2};
-use astrafs_core::{
-    Block, ReadBlocks,
-    format2::fsck::Options,
-    journal::{CheckFailure, CheckReport},
-};
+use crate::{ReadOnlyImage, checked_image, format2};
+use astrafs_core::{Block, ReadBlocks, format2::fsck::Options};
 use nix::sys::{
     signal::{SigSet, SigmaskHow, Signal},
     signalfd::{SfdFlags, SignalFd},
@@ -24,13 +20,12 @@ use std::{
     process::ExitCode,
 };
 
-const MKFS: &str =
-    "usage: mkfs.astrafs [--paged | --incremental | --groups COUNT] [--] IMAGE BLOCKS
-       mkfs.astrafs --experimental-format2 [--groups COUNT] [--journal BLOCKS]
+const MKFS: &str = "usage: mkfs.astrafs --experimental-format2 [--groups COUNT] [--journal BLOCKS]
            [--no-integrity | --experimental-digests | --experimental-data-check]
            [--] IMAGE BLOCKS
 Create a new private regular image. BLOCKS counts 4096-byte blocks.
---no-integrity creates format 2 without file digests. For now that is also the default.
+The format is not frozen, so --experimental-format2 is required.
+--no-integrity creates the volume without file digests. For now that is also the default.
 No overwrite, device formatting or automatic sizing.";
 const FSCK: &str = "usage: fsck.astrafs [-fv] [-n | -a | -p | -y] [--] IMAGE
 Offline diagnosis only. All modes are read-only, including preen and yes.
@@ -63,14 +58,7 @@ fn format_args(args: &[OsString]) -> Option<Command<'_>> {
     if image.is_empty() {
         return None;
     }
-    if let Some(command) = experimental::format_helper(Path::new(image), count, opts) {
-        return command;
-    }
-    Some(Command::Format(
-        Path::new(image),
-        count.to_str()?.parse().ok()?,
-        Layout::parse(opts)?,
-    ))
+    experimental::format_helper(Path::new(image), count, opts)
 }
 
 /// Entry point for the staged mkfs.astrafs executable.
@@ -148,10 +136,10 @@ fn linux_status(d: Diagnosis) -> u8 {
         Diagnosis::Degraded
         | Diagnosis::Replay
         | Diagnosis::ReplayDegraded
-        | Diagnosis::Failed(CheckFailure::Corrupt) => UNCORRECTED,
-        Diagnosis::Failed(
-            CheckFailure::Unsupported | CheckFailure::ResourceLimit | CheckFailure::Io,
-        ) => OPERATIONAL,
+        | Diagnosis::Failed(Failure::Corrupt) => UNCORRECTED,
+        Diagnosis::Failed(Failure::Unsupported | Failure::ResourceLimit | Failure::Io) => {
+            OPERATIONAL
+        }
     }
 }
 
@@ -177,31 +165,20 @@ impl ReadBlocks for Scan<'_> {
     }
 }
 
-/// The result for the version of the image.
-enum Reports {
-    Legacy(Result<Vec<CheckReport>, FsckError>),
-    Format2(Box<Result<format2::Checked, format2::CheckError>>),
-}
+type Outcome = Result<format2::Checked, format2::CheckError>;
 
-fn scan(path: &Path, signals: &SignalFd) -> io::Result<Option<Reports>> {
+/// `None` if a signal came.
+fn scan(path: &Path, signals: &SignalFd) -> io::Result<Option<Box<Outcome>>> {
     let image = match checked_image(path) {
         Ok(image) => image,
-        Err(err) => return Ok(Some(Reports::Legacy(Err(err)))),
+        Err(err) => return Ok(Some(Box::new(Err(format2::CheckError::Image(err))))),
     };
     let mut scan = Scan {
         image,
         signals,
         cancelled: false,
     };
-    let result = match format2::detect(&mut scan) {
-        Err(e) => Reports::Legacy(Err(FsckError::Open(e))),
-        Ok(true) => Reports::Format2(Box::new(format2::check_on(&mut scan, Options::default()))),
-        Ok(false) => Reports::Legacy(
-            Workspace::default()
-                .fsck_volume(&mut scan)
-                .map_err(FsckError::Check),
-        ),
-    };
+    let result = Box::new(format2::check_on(&mut scan, Options::default()));
     if scan.cancelled || signals.read_signal()?.is_some() {
         return Ok(None);
     }
@@ -240,11 +217,7 @@ fn check(args: &[OsString]) -> io::Result<u8> {
         writeln!(io::stderr(), "status=cancelled")?;
         return Ok(CANCELLED);
     };
-    match result {
-        Reports::Legacy(result) => report::render(result),
-        Reports::Format2(result) => super::format2::render(*result),
-    }
-    .map(linux_status)
+    super::format2::render(*result).map(linux_status)
 }
 
 /// Entry point for the single-threaded fsck.astrafs executable.
@@ -267,7 +240,15 @@ mod tests {
     fn signals_stop_offline_reads_and_restore_the_mask() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("image");
-        crate::format_incremental(&path, 128, [3; 16]).unwrap();
+        format2::format(
+            &path,
+            600,
+            &format2::Format2 {
+                journal: 512,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let bytes = std::fs::read(&path).unwrap();
         for signal in [Signal::SIGINT, Signal::SIGTERM] {
             let old = SigSet::thread_get_mask().unwrap();
@@ -280,18 +261,14 @@ mod tests {
             assert_eq!(SigSet::thread_get_mask().unwrap(), old);
             assert_eq!(std::fs::read(&path).unwrap(), bytes);
         }
-        assert!(crate::fsck_volume(&path).is_ok());
+        assert!(format2::check(&path, Options::default()).is_ok());
     }
 
     #[test]
     fn no_failure_can_request_reboot_or_claim_a_fix() {
-        for failure in [
-            CheckFailure::Unsupported,
-            CheckFailure::ResourceLimit,
-            CheckFailure::Io,
-        ] {
+        for failure in [Failure::Unsupported, Failure::ResourceLimit, Failure::Io] {
             assert_eq!(linux_status(Diagnosis::Failed(failure)), 8);
         }
-        assert_eq!(linux_status(Diagnosis::Failed(CheckFailure::Corrupt)), 4);
+        assert_eq!(linux_status(Diagnosis::Failed(Failure::Corrupt)), 4);
     }
 }

@@ -4,5 +4,5 @@
 #![forbid(unsafe_code)]
 
 fn main() -> std::process::ExitCode {
-    astrafs_linux::cli::Program::Astrafs.run()
+    astrafs_linux::cli::run()
 }

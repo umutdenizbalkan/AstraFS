@@ -194,7 +194,7 @@ fn checked(image: &Path) -> Checked {
         data: true,
         shown: u64::MAX,
     };
-    let checked = check(image, options).unwrap().unwrap();
+    let checked = check(image, options).unwrap();
     assert_eq!(checked.report.omitted, 0);
     checked
 }

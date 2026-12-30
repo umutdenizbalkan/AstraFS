@@ -354,21 +354,11 @@ fn headers_that_do_not_open() {
 }
 
 #[test]
-fn data_is_for_format_2() {
+fn a_check_has_one_option() {
     let dir = tempdir().unwrap();
-    let path = dir.path().join("legacy");
-    astrafs_linux::format(&path, 96, [3; 16]).unwrap();
-    let (code, out, _) = astrafs(&path, "check", &[]);
-    assert_eq!(code, 0);
-    assert!(out.starts_with("status=clean") && !out.contains("format=2"));
-    let (code, out, err) = astrafs(&path, "check", &["--data"]);
-    assert_eq!((code, out.as_str()), (64, ""));
-    assert!(err.contains("format 2"));
-    let (code, _, err) = astrafs(&path, "repair", &["--summaries"]);
-    assert_eq!(
-        (code, err.as_str()),
-        (4, "status=refused reason=NotFormat2\n")
-    );
+    let path = dir.path().join("image");
+    fs::write(&path, golden("fresh")).unwrap();
+    assert_eq!(astrafs(&path, "check", &["--data"]).0, 0);
     assert_eq!(astrafs(&path, "check", &["--data", "--data"]).0, 64);
     assert_eq!(astrafs(&path, "check", &["--deep"]).0, 64);
 }
@@ -436,14 +426,6 @@ fn summaries_refuse_other_damage() {
             assert_eq!(err, format!("status=refused reason={reason}\n"));
             assert!(fs::read(&path).unwrap() == image);
         }
-    }
-    // The actions of the legacy format do not touch a format 2 image.
-    let image = golden("filled-plain");
-    fs::write(&path, &image).unwrap();
-    for action in ["--header", "--replay", "--catalog"] {
-        let (code, ..) = astrafs(&path, "repair", &[action, "--apply"]);
-        assert_ne!(code, 0, "{action}");
-        assert!(fs::read(&path).unwrap() == image);
     }
     assert_eq!(astrafs(&path, "repair", &["--summaries", "--data"]).0, 64);
     assert_eq!(astrafs(&path, "repair", &["--apply", "--summaries"]).0, 64);

@@ -254,9 +254,7 @@ fn a_file_above_four_gib() {
     fs::remove_file(&filled).unwrap();
     mounted.finish();
     let options = astrafs_core::format2::fsck::Options::default();
-    let checked = astrafs_linux::format2::check(&image, options)
-        .unwrap()
-        .unwrap();
+    let checked = astrafs_linux::format2::check(&image, options).unwrap();
     assert_eq!(checked.report.status(), crate::Status::Clean);
 }
 

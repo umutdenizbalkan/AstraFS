@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 // Copyright 2026 Umut Deniz Balkan
 
-//! The integrity modes of format 2 at both front ends. The headers are read here as raw
-//! bytes, with a CRC32C of this file.
+//! The integrity modes at both front ends. The headers are read here as raw bytes, with a
+//! CRC32C of these tests.
 
 use super::*;
+use crate::refusals::crc;
 use std::process::Output;
 
-const OPT_IN: &str = "--experimental-format2";
 const OFF: &str = "--no-integrity";
 const DIGESTS: &str = "--experimental-digests";
 const DATA_CHECK: &str = "--experimental-data-check";
@@ -16,16 +16,6 @@ const DATA_CHECK: &str = "--experimental-data-check";
 const INTEGRITY: u64 = 1;
 const DATA_CHECK_BIT: u64 = 1 << 4;
 const XXH64: u64 = 1 << 5;
-
-/// CRC32C, one bit at a time.
-fn crc(bytes: &[u8]) -> u32 {
-    let step = |crc: u32, byte: &u8| {
-        (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
-            (crc >> 1) ^ (0x82f6_3b78 & 0u32.wrapping_sub(crc & 1))
-        })
-    };
-    !bytes.iter().fold(!0, step)
-}
 
 /// `astrafs format` or the helper, and its exit code for wrong usage.
 fn command(helper: bool, path: &Path, options: &[&str]) -> Command {
@@ -96,7 +86,7 @@ fn contradictions_are_refused_before_the_image() {
             cases.push(vec![OPT_IN, first, second]);
             cases.push(vec![OPT_IN, first, "--journal", "512", second]);
         }
-        // Without the opt-in, before it, and with an option of the other formats.
+        // Without the opt-in, before it, and with an option of a retired format.
         cases.push(vec![first]);
         cases.push(vec![first, OPT_IN]);
         cases.push(vec![OPT_IN, first, "--paged"]);

@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 // Copyright 2026 Umut Deniz Balkan
 
-//! The options of format 2. They exist only next to the explicit opt-in.
+//! The options of `format`, `mkfs.astrafs` and `mount`, all behind the explicit opt-in.
 
-use super::{Command, Program};
+use super::{Command, path};
 use crate::format2::{Format2, MountLimits};
-use astrafs_core::{format2::mkfs::Integrity, group::MAX_GROUPS};
+use astrafs_core::format2::{layout::MAX_GROUPS, mkfs::Integrity};
 use std::{ffi::OsString, path::Path, str::FromStr, time::Duration};
 
 const OPT_IN: &str = "--experimental-format2";
@@ -13,25 +13,22 @@ const OPT_IN: &str = "--experimental-format2";
 /// Group and directory of each root. No group stands for the only one.
 pub(super) type Roots<'a> = Vec<(Option<u32>, &'a Path)>;
 
-/// `None` if the opt-in is not there: the older grammar decides then. `Some(None)`
-/// is a wrong use of it.
-pub(super) fn parse<'a>(
-    program: Program,
-    command: &OsString,
-    image: &'a Path,
-    tail: &'a [OsString],
-) -> Option<Option<Command<'a>>> {
+/// What comes before the opt-in and after it. Without it there is no command.
+fn opted(tail: &[OsString]) -> Option<(&[OsString], &[OsString])> {
     let at = tail.iter().position(|s| s == OPT_IN)?;
-    let (before, after) = (&tail[..at], &tail[at + 1..]);
-    Some(match command.to_str() {
-        Some("format") => format(image, before, after),
-        Some("mount") => mount(program, image, before, after),
-        _ => None,
-    })
+    Some((&tail[..at], &tail[at + 1..]))
 }
 
 fn number<T: FromStr>(text: Option<&OsString>) -> Option<T> {
     text?.to_str()?.parse().ok()
+}
+
+/// `BLOCKS --experimental-format2 [OPTIONS]`.
+pub(super) fn format<'a>(image: &'a Path, tail: &[OsString]) -> Option<Command<'a>> {
+    match opted(tail)? {
+        ([blocks], options) => format_with(image, blocks, options),
+        _ => None,
+    }
 }
 
 /// The same for `mkfs.astrafs`, whose options come before the image.
@@ -39,17 +36,14 @@ pub(super) fn format_helper<'a>(
     image: &'a Path,
     blocks: &OsString,
     options: &[OsString],
-) -> Option<Option<Command<'a>>> {
-    let at = options.iter().position(|s| s == OPT_IN)?;
-    let blocks = std::slice::from_ref(blocks);
-    Some(match &options[..at] {
-        [] => format(image, blocks, &options[1..]),
+) -> Option<Command<'a>> {
+    match opted(options)? {
+        ([], options) => format_with(image, blocks, options),
         _ => None,
-    })
+    }
 }
 
-fn format<'a>(image: &'a Path, before: &[OsString], after: &[OsString]) -> Option<Command<'a>> {
-    let [blocks] = before else { return None };
+fn format_with<'a>(image: &'a Path, blocks: &OsString, after: &[OsString]) -> Option<Command<'a>> {
     let blocks = number(Some(blocks))?;
     let mut options = Format2::default();
     // One of these flags at most, in any order. Nothing is opened before all of them are read.
@@ -74,28 +68,23 @@ fn format<'a>(image: &'a Path, before: &[OsString], after: &[OsString]) -> Optio
         }
     }
     options.integrity = integrity.unwrap_or(options.integrity);
-    Some(Command::Format2(image, blocks, options))
+    Some(Command::Format(image, blocks, options))
 }
 
-fn mount<'a>(
-    program: Program,
-    image: &'a Path,
-    before: &'a [OsString],
-    after: &[OsString],
-) -> Option<Command<'a>> {
+pub(super) fn mount<'a>(image: &'a Path, tail: &'a [OsString]) -> Option<Command<'a>> {
+    let (before, after) = opted(tail)?;
     let roots = match before {
         [flag, pairs @ ..] if flag == "--groups" => {
             let (pairs, rest) = pairs.as_chunks::<2>();
             if !rest.is_empty() || !(1..=MAX_GROUPS as usize).contains(&pairs.len()) {
                 return None;
             }
-            let root =
-                |[id, dir]: &'a [OsString; 2]| Some((Some(number(Some(id))?), program.path(dir)?));
+            let root = |[id, dir]: &'a [OsString; 2]| Some((Some(number(Some(id))?), path(dir)?));
             pairs.iter().map(root).collect::<Option<Roots<'a>>>()?
         }
-        [dir] => vec![(None, program.path(dir)?)],
+        [dir] => vec![(None, path(dir)?)],
         [dir, flag, id] if flag == "--group" => {
-            vec![(Some(number(Some(id))?), program.path(dir)?)]
+            vec![(Some(number(Some(id))?), path(dir)?)]
         }
         _ => return None,
     };
@@ -118,7 +107,7 @@ fn mount<'a>(
             _ => return None,
         }
     }
-    Some(Command::Mount2(image, roots, limits))
+    Some(Command::Mount(image, roots, limits))
 }
 
 /// Whole seconds or a fraction. Zero turns the checkpoint off.
@@ -135,16 +124,13 @@ mod tests {
     }
 
     fn parsed(line: &str, check: impl FnOnce(Option<Command<'_>>)) {
-        check(Program::Astrafs.parse(&args(line)));
+        check(super::super::parse(&args(line)));
     }
 
     #[test]
     fn the_opt_in_is_explicit() {
-        parsed("format a 9000", |c| {
-            assert!(matches!(c, Some(Command::Format(_, 9000, _))));
-        });
         parsed("format a 9000 --experimental-format2", |c| {
-            let Some(Command::Format2(_, 9000, options)) = c else {
+            let Some(Command::Format(_, 9000, options)) = c else {
                 panic!()
             };
             assert_eq!(options, Format2::default());
@@ -153,7 +139,7 @@ mod tests {
         let line =
             "format a 9 --experimental-format2 --journal 512 --groups 2 --experimental-data-check";
         parsed(line, |c| {
-            let Some(Command::Format2(_, 9, options)) = c else {
+            let Some(Command::Format(_, 9, options)) = c else {
                 panic!()
             };
             assert_eq!((options.journal, options.groups), (512, 2));
@@ -163,12 +149,27 @@ mod tests {
             );
         });
         parsed("format a 9 --experimental-format2 --no-integrity", |c| {
-            let Some(Command::Format2(_, 9, options)) = c else {
+            let Some(Command::Format(_, 9, options)) = c else {
                 panic!()
             };
             assert_eq!(options.integrity, Integrity::Off);
         });
         for wrong in [
+            "format a 9000",
+            "format a 9000 --paged",
+            "format a 9000 --incremental",
+            "format a 9000 --groups 2",
+            "mount a d",
+            "mount a d --group 1",
+            "mount a d --writeback",
+            "mount a --groups 1 d 2 e",
+            "mount-groups a 1 d 2 e",
+            "inspect a",
+            "fsck a",
+            "repair a --header",
+            "repair a --replay --apply",
+            "repair a --catalog --group 1",
+            "repair a --summaries --header",
             "format a 9 --no-integrity",
             "format a 9 --no-integrity --experimental-format2",
             "format a 9 --paged --experimental-format2",
@@ -184,18 +185,12 @@ mod tests {
         ] {
             parsed(wrong, |c| assert!(c.is_none(), "{wrong}"));
         }
-        // The older tool knows none of it.
-        assert!(
-            Program::Legacy
-                .parse(&args("mount a d --experimental-format2"))
-                .is_none()
-        );
     }
 
     #[test]
     fn mount_limits() {
         parsed("mount a d --experimental-format2", |c| {
-            let Some(Command::Mount2(_, roots, limits)) = c else {
+            let Some(Command::Mount(_, roots, limits)) = c else {
                 panic!()
             };
             assert_eq!(roots, [(None, Path::new("d"))]);
@@ -205,7 +200,7 @@ mod tests {
         let line = "mount a --groups 2 d 1 e --experimental-format2 --cache-mib 1 --open-files 3 \
                     --inode-state 4 --pinned-blocks 300 --held-extents 9 --stats --threads 2 --idle-checkpoint 0.5";
         parsed(line, |c| {
-            let Some(Command::Mount2(_, roots, limits)) = c else {
+            let Some(Command::Mount(_, roots, limits)) = c else {
                 panic!()
             };
             assert_eq!(

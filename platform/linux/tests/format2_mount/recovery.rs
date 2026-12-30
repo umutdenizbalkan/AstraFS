@@ -317,8 +317,8 @@ fn each_group_is_scanned_once() {
                 assert_eq!(group.data != 0, checked, "{state:?}");
                 assert!(group.summaries <= 1 && group.bitmaps == 0);
             }
-            // The headers are read to find the format and again to open the volume.
-            assert_eq!(seen.repeated.keys().collect::<Vec<_>>(), [&"header"]);
+            // Both copies of the header are read once, and so is everything else.
+            assert_eq!((seen.discovery, seen.repeated.len()), (2, 0));
             volume.holds(&ids);
             mounted.finish();
             fs::copy(recorder.image(), &volume.image).unwrap();

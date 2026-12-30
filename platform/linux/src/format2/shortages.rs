@@ -179,7 +179,7 @@ pub(super) fn pending_in(
 
 /// The transactions that each group still has to replay.
 pub(super) fn live(path: &Path) -> Vec<u64> {
-    let checked = super::check(path, Options::default()).unwrap().unwrap();
+    let checked = super::check(path, Options::default()).unwrap();
     let status = checked.report.status();
     assert!(
         matches!(status, Status::Clean | Status::ReplayRequired),

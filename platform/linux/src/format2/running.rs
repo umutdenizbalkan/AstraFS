@@ -758,7 +758,7 @@ fn a_bad_device_number_fails_one_inode() {
     });
     // A group that was not unmounted has old totals, which is no damage.
     let codes = || -> Vec<_> {
-        let checked = super::check(&path, Options::default()).unwrap().unwrap();
+        let checked = super::check(&path, Options::default()).unwrap();
         let codes = checked.findings.iter().map(|f| f.code);
         codes.filter(|c| *c != Code::FreeCount).collect()
     };

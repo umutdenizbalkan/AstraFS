@@ -3,9 +3,6 @@
 
 //! Positional, whole-block I/O. Never open a device node for data access.
 
-#[cfg(feature = "perf-counters")]
-use crate::perf;
-use astrafs_core::group::Group;
 use astrafs_core::{
     BLOCK_SIZE, Block, BlockDevice, FreshImage, Geometry, ReadBlocks, SharedReadBlocks,
 };
@@ -79,10 +76,6 @@ impl FileExt for Backing {
             &mut buf[..n]
         };
         self.healthy()?;
-        #[cfg(feature = "perf-counters")]
-        perf::add(&perf::PREADS, 1);
-        #[cfg(feature = "perf-counters")]
-        let _syscall = perf::timer(&perf::PREAD_NS);
         self.file.read_at(buf, offset)
     }
 
@@ -216,10 +209,6 @@ impl Backing {
     }
 
     fn read(&self, block: u64, out: &mut Block) -> Result<()> {
-        #[cfg(feature = "perf-counters")]
-        let _elapsed = perf::timer(&perf::IO_NS);
-        #[cfg(feature = "perf-counters")]
-        perf::add(&perf::READS, 1);
         let offset = self.offset(block)?;
         self.read_exact_at(out, offset)
             .inspect_err(|_| self.failed.store(true, Ordering::Release))?;
@@ -227,10 +216,6 @@ impl Backing {
     }
 
     fn write(&self, block: u64, data: &Block) -> Result<()> {
-        #[cfg(feature = "perf-counters")]
-        let _elapsed = perf::timer(&perf::IO_NS);
-        #[cfg(feature = "perf-counters")]
-        perf::written(block);
         let offset = self.offset(block)?;
         {
             let mut state = self.changes()?;
@@ -267,11 +252,7 @@ impl Backing {
             tests::note(tests::Call::EnterSync, 0)?;
             self.faults.limit(tests::Call::EnterSync, 0)?;
         }
-        #[cfg(feature = "perf-counters")]
-        let elapsed = perf::timer(&perf::LOCK_NS);
         let _barrier = self.barrier.lock().map_err(|_| self.stop())?;
-        #[cfg(feature = "perf-counters")]
-        drop(elapsed);
         self.check()?;
         loop {
             self.healthy()?;
@@ -327,7 +308,6 @@ impl ReadBlocks for ReadOnlyImage {
 /// Writable regular file held under an exclusive advisory lock.
 pub struct Image {
     backing: Arc<Backing>,
-    group: Option<Group>,
     fresh: bool,
 }
 
@@ -341,7 +321,6 @@ impl Image {
         }
         Ok(Self {
             backing: Arc::new(backing),
-            group: None,
             fresh: false,
         })
     }
@@ -351,7 +330,6 @@ impl Image {
     pub(crate) fn share(&self) -> Self {
         Self {
             backing: Arc::clone(&self.backing),
-            group: self.group,
             fresh: false,
         }
     }
@@ -369,7 +347,6 @@ impl Image {
         file.set_len(blocks * B)?;
         Ok(Self {
             backing: Arc::new(Backing::new(file, geometry)?),
-            group: None,
             fresh: true,
         })
     }
@@ -377,7 +354,6 @@ impl Image {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         Ok(Self {
             backing: Arc::new(Backing::open(path.as_ref(), true)?),
-            group: None,
             fresh: false,
         })
     }
@@ -402,42 +378,18 @@ impl ReadBlocks for Image {
 
 impl SharedReadBlocks for Image {
     fn read_shared(&self, block: u64, out: &mut Block) -> Result<()> {
-        #[cfg(feature = "perf-counters")]
-        let group = perf::timer(&perf::GROUP_NS);
-        if block >= 2 && self.group.is_some_and(|g| !g.range().contains(&block)) {
-            return Err(invalid("read outside storage group"));
-        }
-        #[cfg(feature = "perf-counters")]
-        drop(group);
         self.backing.read(block, out)
     }
 }
 
 impl BlockDevice for Image {
     fn write(&mut self, block: u64, data: &Block) -> Result<()> {
-        if self.group.is_some_and(|g| !g.range().contains(&block)) {
-            return Err(invalid("write outside storage group"));
-        }
         self.fresh = false;
         self.backing.write(block, data)
     }
 
     fn flush(&mut self) -> Result<()> {
-        #[cfg(not(feature = "perf-counters"))]
-        {
-            self.backing.flush()
-        }
-        #[cfg(feature = "perf-counters")]
-        {
-            perf::barrier(astrafs_core::journal::Phase::Initialize, || {
-                self.backing.flush()
-            })
-        }
-    }
-
-    #[cfg(feature = "perf-counters")]
-    fn flush_for(&mut self, phase: astrafs_core::journal::Phase) -> Result<()> {
-        perf::barrier(phase, || self.backing.flush())
+        self.backing.flush()
     }
 }
 
@@ -447,9 +399,6 @@ impl FreshImage for Image {
         Ok(std::mem::take(&mut self.fresh))
     }
 }
-
-mod groups;
-pub use groups::{GroupVolume, GroupWriter};
 
 #[cfg(test)]
 pub(crate) mod tests;

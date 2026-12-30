@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 // Copyright 2026 Umut Deniz Balkan
 
-//! Seeded access plans and file contents shared by the PERF and READ1
-//! examples. Counter-free, so both instrumented and plain builds use it.
+//! Seeded access plans and file contents. They are those of PERF1 to PERF4 and READ1, so
+//! that new rows can stand beside the old ones.
 use astrafs_core::BLOCK_SIZE as B;
 
 /// Distance between epochs in 64-bit words. Fixed by the original
@@ -44,7 +44,7 @@ mod tests {
         })
     }
 
-    // Digests of the PERF3 generator before it moved here.
+    // Digests of the PERF3 generator.
     #[test]
     fn original_plans_and_contents_are_unchanged() {
         for (trial, head, digest) in [

@@ -7,6 +7,7 @@
 
 use crate::{
     fixture::Op,
+    other_versions::retired,
     rig::{MIN_GROUP, commit, config, formatted, poke, reseal, session, store},
 };
 use astrafs_core::{
@@ -22,28 +23,6 @@ use astrafs_core::{
 use astrafs_simulator::{Edge, Fault, Image, Operation, SimError, Simulator};
 
 const LOOK: [Operation; 3] = [Operation::Capacity, Operation::Read(0), Operation::Read(1)];
-
-/// Name and blocks of each image in `other_versions.txt`.
-fn retired() -> Vec<(&'static str, Vec<Block>)> {
-    let mut images = Vec::new();
-    for line in include_str!("other_versions.txt").lines() {
-        let words: Vec<_> = line.split(' ').collect();
-        match words[..] {
-            ["#", ..] => {}
-            ["image", name, blocks] => {
-                images.push((name, vec![[0; BLOCK_SIZE]; blocks.parse().unwrap()]));
-            }
-            [at, bytes] => {
-                let at = usize::from_str_radix(at, 16).unwrap();
-                let bytes = u128::from_str_radix(bytes, 16).unwrap().to_be_bytes();
-                let block = &mut images.last_mut().unwrap().1[at / BLOCK_SIZE];
-                block[at % BLOCK_SIZE..][..16].copy_from_slice(&bytes);
-            }
-            _ => panic!("{line}"),
-        }
-    }
-    images
-}
 
 fn image_of(blocks: &[Block]) -> Image {
     let mut sim = Simulator::new(blocks.len() as u64).unwrap();

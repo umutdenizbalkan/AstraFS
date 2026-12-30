@@ -8,6 +8,9 @@
 mod attributes;
 #[path = "format2_mount/capture.rs"]
 mod capture;
+#[allow(dead_code)]
+#[path = "images/refusals.rs"]
+mod cases;
 #[path = "format2_mount/faults.rs"]
 mod faults;
 #[path = "format2_mount/handover.rs"]
@@ -22,6 +25,12 @@ mod limits;
 mod mapped;
 #[path = "format2_mount/model.rs"]
 mod model;
+#[allow(dead_code)]
+#[path = "../../simulator/tests/format2/other_versions.rs"]
+mod other_versions;
+#[allow(dead_code)]
+#[path = "../../simulator/tests/format2_fsck/pack.rs"]
+mod pack;
 #[path = "format2_mount/power.rs"]
 mod power;
 #[path = "format2_mount/raw.rs"]
@@ -75,6 +84,12 @@ fn format(image: &Path, blocks: u64, options: &[&str]) {
     let log = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{log}");
     assert!(log.contains("not frozen"), "{log}");
+}
+
+/// The bytes of a golden image.
+fn golden(name: &str) -> Vec<u8> {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../simulator/tests/golden");
+    pack::unpack(&std::fs::read(folder.join(format!("{name}.gold"))).unwrap())
 }
 
 struct Mounted {
@@ -273,7 +288,7 @@ fn report(image: &Path) -> Checked {
         data: true,
         ..Options::default()
     };
-    check(image, options).unwrap().unwrap()
+    check(image, options).unwrap()
 }
 
 /// The check after an orderly unmount: nothing to report and nothing to replay.
