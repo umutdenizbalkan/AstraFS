@@ -45,7 +45,7 @@ fn check_body(block: &Block, envelope: &Envelope, context: &Context) -> Result<(
     match (envelope.magic, envelope.level) {
         (Magic::Anchor, _) => Anchor::check_body(block, envelope, context).map(|_| ()),
         (Magic::Bitmap, _) => Bitmap::check_body(block, envelope, context).map(|_| ()),
-        (Magic::Inode, 0) => InodeLeaf::check_body(block, envelope, context).map(|_| ()),
+        (Magic::Inode, 0) => InodeLeaf::check_records(block, envelope, context),
         (Magic::Orphan, 0) => OrphanLeaf::check_body(block, envelope).map(|_| ()),
         (Magic::Directory, 0) => DirLeaf::check_body(block, envelope).map(|_| ()),
         (Magic::Extent, 0) => ExtentLeaf::check_body(block, envelope, context).map(|_| ()),
@@ -68,7 +68,25 @@ fn check_body(block: &Block, envelope: &Envelope, context: &Context) -> Result<(
 /// and the entry (C6). Then the envelope: address equal to the home,
 /// generation equal to the transaction, this group, a loggable type at a
 /// home of its kind. Then the body checks of its type.
+#[inline(never)]
 pub fn check_metadata_image(
+    entry: &Entry,
+    image: &Block,
+    sequence: u64,
+    context: &Context,
+) -> Result<Envelope> {
+    let env = check_image_envelope(entry, image, sequence, context);
+    if let Ok(envelope) = &env
+        && let Err(error) = check_body(image, envelope, context)
+    {
+        return Err(error);
+    }
+    env
+}
+
+/// All of it before the body.
+#[inline(never)]
+fn check_image_envelope(
     entry: &Entry,
     image: &Block,
     sequence: u64,
@@ -92,14 +110,7 @@ pub fn check_metadata_image(
         )
         .at(entry.home));
     }
-    let expected = Expect {
-        magic: MagicRule::Loggable,
-        address: entry.home,
-        owner: Owner::TypeRule,
-        generation: Generation::Exactly(sequence),
-        position: Position::Unknown,
-    };
-    let env = envelope::check(image, &expected, context)?;
+    let env = envelope_of(entry, image, sequence, context)?;
     let group = &context.group;
     let home_fits = match env.magic {
         Magic::Anchor => entry.home == group.start(),
@@ -111,7 +122,6 @@ pub fn check_metadata_image(
             Error::new(IM, Field::Home, Problem::Unsupported { value: entry.home }).at(entry.home),
         );
     }
-    check_body(image, &env, context)?;
     Ok(env)
 }
 
@@ -180,7 +190,23 @@ pub(crate) fn for_each_item_in<'a>(
     context: &Context,
     visit: &mut impl FnMut(Found<'a>) -> Result<()>,
 ) -> Result<()> {
-    for_each_mapping_in(entry, image, sequence, context, &mut |found| {
+    if entry.kind != Kind::Metadata || image[36] != 0 {
+        return Ok(());
+    }
+    let envelope = check_mappings(entry, image, sequence, context)?;
+    for_each_item_of(&envelope, image, sequence, context, visit)
+}
+
+/// The same for an image whose envelope [`check_metadata_image`] or [`check_mappings`] just
+/// returned.
+pub(crate) fn for_each_item_of<'a>(
+    envelope: &Envelope,
+    image: &'a Block,
+    sequence: u64,
+    context: &Context,
+    visit: &mut impl FnMut(Found<'a>) -> Result<()>,
+) -> Result<()> {
+    for_each_mapping_of(envelope, image, context, &mut |found| {
         let item = found.item.item();
         if item.state == State::Written && item.data_generation == sequence {
             visit(found)?;
@@ -191,16 +217,88 @@ pub(crate) fn for_each_item_in<'a>(
 
 /// The same for every item, whatever its state and age. Only a mapping leaf and
 /// the inline items of an inode leaf hold any.
-pub(crate) fn for_each_mapping_in<'a>(
-    entry: &Entry,
+pub(crate) fn for_each_mapping_of<'a>(
+    envelope: &Envelope,
     image: &'a Block,
-    sequence: u64,
     context: &Context,
     visit: &mut impl FnMut(Found<'a>) -> Result<()>,
 ) -> Result<()> {
-    if entry.kind != Kind::Metadata || image[36] != 0 {
-        return Ok(());
+    match (envelope.magic, envelope.level) {
+        (Magic::Extent, 0) => for_each_in_extents(envelope, image, context, visit),
+        (Magic::Inode, 0) => for_each_in_inodes(envelope, image, context, visit),
+        _ => Ok(()),
     }
+}
+
+#[inline(never)]
+fn for_each_in_extents<'a>(
+    envelope: &Envelope,
+    image: &'a Block,
+    context: &Context,
+    visit: &mut impl FnMut(Found<'a>) -> Result<()>,
+) -> Result<()> {
+    let leaf = ExtentLeaf::checked(image, envelope);
+    for k in 0..leaf.len() {
+        if let Some(item) = leaf.item(k, context) {
+            visit(Found {
+                item,
+                inode: envelope.owner,
+                inode_generation: envelope.owner_generation,
+            })?;
+        }
+    }
+    Ok(())
+}
+
+#[inline(never)]
+fn for_each_in_inodes<'a>(
+    envelope: &Envelope,
+    image: &'a Block,
+    context: &Context,
+    visit: &mut impl FnMut(Found<'a>) -> Result<()>,
+) -> Result<()> {
+    let leaf = InodeLeaf::checked(image, envelope);
+    for r in 0..leaf.len() {
+        let (Some((inode, inode_generation)), Some(items)) =
+            (leaf.owner(r), leaf.inline_items(r, context))
+        else {
+            continue;
+        };
+        for k in 0..items.len() {
+            if let Some(item) = items.item(k, context) {
+                visit(Found {
+                    item,
+                    inode,
+                    inode_generation,
+                })?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The envelope of a leaf, and its body if it can hold mappings, before
+/// [`for_each_mapping_of`]. These are the deepest calls of a commit, so they are over, with
+/// all they had on the stack, before the first item is visited.
+#[inline(never)]
+pub(crate) fn check_mappings(
+    entry: &Entry,
+    image: &Block,
+    sequence: u64,
+    context: &Context,
+) -> Result<Envelope> {
+    let env = envelope_of(entry, image, sequence, context)?;
+    match env.magic {
+        Magic::Extent => ExtentLeaf::check_body(image, &env, context).map(|_| ())?,
+        Magic::Inode => InodeLeaf::check_records(image, &env, context)?,
+        _ => {}
+    }
+    Ok(env)
+}
+
+/// What the envelope of a kind-1 image must be.
+#[inline(never)]
+fn envelope_of(entry: &Entry, image: &Block, sequence: u64, context: &Context) -> Result<Envelope> {
     let expected = Expect {
         magic: MagicRule::Loggable,
         address: entry.home,
@@ -208,41 +306,7 @@ pub(crate) fn for_each_mapping_in<'a>(
         generation: Generation::Exactly(sequence),
         position: Position::Unknown,
     };
-    let env = envelope::check(image, &expected, context)?;
-    match env.magic {
-        Magic::Extent => {
-            let leaf = ExtentLeaf::check_body(image, &env, context)?;
-            for k in 0..leaf.len() {
-                if let Some(item) = leaf.item(k, context) {
-                    visit(Found {
-                        item,
-                        inode: env.owner,
-                        inode_generation: env.owner_generation,
-                    })?;
-                }
-            }
-        }
-        Magic::Inode => {
-            let leaf = InodeLeaf::check_body(image, &env, context)?;
-            for r in 0..leaf.len() {
-                let (Some(record), Some(items)) = (leaf.record(r), leaf.inline_items(r, context))
-                else {
-                    continue;
-                };
-                for k in 0..items.len() {
-                    if let Some(item) = items.item(k, context) {
-                        visit(Found {
-                            item,
-                            inode: record.number,
-                            inode_generation: record.generation,
-                        })?;
-                    }
-                }
-            }
-        }
-        _ => {}
-    }
-    Ok(())
+    envelope::check(image, &expected, context)
 }
 
 /// [`for_each_item_in`] over every image of a transaction.

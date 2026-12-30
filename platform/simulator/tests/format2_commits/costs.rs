@@ -145,6 +145,9 @@ fn accesses_and_device_calls() {
                 "COST,images={images},{lie:?},page={},page_mut={}",
                 calls[0], calls[1]
             );
+            // Backing, presence, check, pin and write. It was 2 before AFS-KCORE1b, with
+            // all pages held in a list.
+            assert_eq!(calls, [5 * images as u64, 1]);
             all.push(calls);
         }
         assert!(all.iter().all(|c| *c == all[0]), "{all:?}");

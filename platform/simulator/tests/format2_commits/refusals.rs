@@ -20,6 +20,7 @@ use astrafs_core::{
         Context,
         alloc::{Need, PlanError, PlanStorage, Purpose},
         journal::{
+            Step,
             recover::recover,
             storage::{Exhausted, Pages, Storage},
             writer::{Clean, CommitOrder, GroupWriter, Transaction, WriteError},
@@ -397,6 +398,101 @@ fn a_plan_lacks_a_page() {
         fate(&mut book, &name, &tape.sim.into_durable(), &ctx).unwrap();
     }
     book.close(include_str!("main/refused-page.txt"));
+}
+
+/// A store that breaks its promise: it gives the page of an image `left` times more.
+#[derive(Default)]
+struct Fading {
+    heap: Heap,
+    left: Rc<Cell<usize>>,
+}
+
+impl Pages for Fading {
+    fn reserve(&mut self, count: usize) -> Result<(), Exhausted> {
+        self.heap.reserve(count)
+    }
+    fn page(&self, index: usize) -> Option<&Block> {
+        let left = self.left.get().checked_sub(1)?;
+        self.left.set(left);
+        self.heap.page(index)
+    }
+    fn page_mut(&mut self, index: usize) -> Option<&mut Block> {
+        self.heap.page_mut(index)
+    }
+}
+
+/// A commit asks for each page more than once. If the store loses one between two of the
+/// calls, then before the first write this is a refusal that leaves the plan as it was, and
+/// behind it an uncertain commit that stops the writer. The code before AFS-KCORE1b had all
+/// pages in hand before the first write, so there are no results of it to compare with.
+#[test]
+fn a_page_goes_away_between_two_looks() {
+    let (start, ctx) = ground(512, 4_000, MODES[0]);
+    let base = ctx.group.data_start() + 300;
+    let homes: Vec<_> = (0..4).map(|i| base + 10 - i).collect();
+    let (mut refused, mut uncertain, mut looks) = (0, 0, None);
+    for left in 0.. {
+        let (done, tape) = session(&start, &ctx, ALL, |tape, writer, ledger| {
+            let mut pages = Fading::default();
+            let calls = pages.left.clone();
+            calls.set(ALL);
+            let (mut list, mut freed) = ([0; 6], [(0, 0); 2]);
+            let storage = PlanStorage {
+                pages: &mut pages,
+                homes: &mut list,
+                freed: &mut freed,
+                converted: &mut [],
+                moved: &mut [],
+            };
+            let need = Need::images(6).with(Purpose::TreeGrowth, 4);
+            let mut plan = ledger.begin(tape, writer, storage, &need).unwrap();
+            for home in &homes {
+                let request = metadata(*home, Purpose::TreeGrowth);
+                ledger.allocate(tape, writer, &mut plan, &request).unwrap();
+                let page = image(&ctx, *home, plan.sequence(), *home);
+                ledger
+                    .put_new::<(), _, _>(writer, &mut plan, *home, &page)
+                    .unwrap();
+            }
+            let order = CommitOrder::TwoFlush;
+            let from = tape.log.len();
+            calls.set(left);
+            let result = ledger.commit(tape, writer, &mut plan, &[], order);
+            let wrote = !silent(&tape.log[from..]);
+            calls.set(ALL);
+            assert_eq!(writer.is_stopped(), wrote && result.is_err(), "{left}");
+            match result {
+                Ok(_) => return true,
+                Err(PlanError::Write(WriteError::Structure { step, .. })) => {
+                    assert!(wrote, "{left}");
+                    assert_eq!(step, Step::Commit);
+                    assert!(!tape.log[from..].contains(&Op::Flush));
+                    assert!(homes.iter().all(|home| writer.pinned(*home).is_none()));
+                    let again = ledger.commit(tape, writer, &mut plan, &[], order);
+                    again.unwrap_err();
+                    uncertain += 1;
+                }
+                Err(PlanError::Resource(_) | PlanError::Write(WriteError::Resource(_))) => {
+                    assert!(!wrote, "{left}");
+                    refused += 1;
+                    ledger.commit(tape, writer, &mut plan, &[], order).unwrap();
+                }
+                Err(other) => panic!("{left}: {other:?}"),
+            }
+            false
+        });
+        let mut after = Tape::of(&tape.sim.into_durable());
+        let mut memory = Memory::new(&ctx);
+        recover(&mut after, &ctx, &mut memory.storage()).unwrap();
+        if done {
+            looks = Some(left);
+            break;
+        }
+    }
+    println!("LOOKS,{looks:?},refused={refused},uncertain={uncertain}");
+    // The bitmap block and the leaves, each while it is written.
+    assert_eq!(uncertain, 5);
+    assert_eq!(Some(refused + uncertain), looks);
 }
 
 /// The refusals of the allocator itself, in their order, and that of a stopped group.

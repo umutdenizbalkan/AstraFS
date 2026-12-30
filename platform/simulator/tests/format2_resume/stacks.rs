@@ -92,6 +92,11 @@ impl BlockDevice for Flat {
     }
 }
 
+/// The ceiling of every commit, in a release build. AFS-KCORE1b asks for less than 2,048
+/// bytes. It measured 1,782 at most with Rust 1.97 and 1,728 with 1.101, and 9,792 before.
+const COMMIT: usize = 1_880;
+const _: () = assert!(COMMIT < 2_048);
+
 /// Blocks of the volumes here.
 const BLOCKS: u64 = 4_000;
 
@@ -155,7 +160,7 @@ fn device_child() {
 /// The synchronous lookup, in a tree of eight levels.
 #[test]
 fn stack_use_of_a_lookup() {
-    stack::assert_within(stack::measure("stacks::lookup_child"), 3_920);
+    stack::assert_within(stack::measure("stacks::lookup_child"), 3_550);
 }
 
 #[test]
@@ -195,7 +200,7 @@ where
 fn stack_use_of_a_waiting_lookup() {
     // 1,971 with Rust 1.97 and 1.101. Provisional: a kernel build and the stack of its
     // callers are not measured.
-    stack::assert_within(stack::measure("stacks::waiting_child"), 2_048);
+    stack::assert_within(stack::measure("stacks::waiting_child"), 1_680);
 }
 
 #[test]
@@ -323,7 +328,7 @@ fn flat<R>(
 /// `Allocator::commit` with 250 images through the real writer.
 #[test]
 fn stack_use_of_a_commit() {
-    stack::assert_within(stack::measure("stacks::commit_child"), 9860);
+    stack::assert_within(stack::measure("stacks::commit_child"), COMMIT);
 }
 
 #[test]
@@ -347,7 +352,7 @@ fn commit_child() {
 /// sorted but for the anchor, which comes last.
 #[test]
 fn stack_use_of_a_commit_out_of_order() {
-    stack::assert_within(stack::measure("stacks::disordered_commit_child"), 9860);
+    stack::assert_within(stack::measure("stacks::disordered_commit_child"), COMMIT);
 }
 
 #[test]
@@ -434,7 +439,7 @@ fn with_a_full_plan(
 /// [`stack_use_of_a_recovery`] and [`stack_use_of_a_commit`].
 #[test]
 fn stack_use_of_a_commit_with_data() {
-    stack::assert_within(stack::measure("stacks::data_commit_child"), 9860);
+    stack::assert_within(stack::measure("stacks::data_commit_child"), COMMIT);
 }
 
 #[test]
@@ -483,7 +488,7 @@ fn data_commit_child() {
 /// The most data that `DATA_CHECK` allows, 256 blocks in 4 runs, with few images.
 #[test]
 fn stack_use_of_a_commit_with_the_most_checked_data() {
-    stack::assert_within(stack::measure("stacks::checked_commit_child"), 9860);
+    stack::assert_within(stack::measure("stacks::checked_commit_child"), COMMIT);
 }
 
 #[test]
@@ -517,7 +522,12 @@ fn checked_commit_child() {
 /// give them by value. No commit does this.
 #[test]
 fn stack_use_of_new_buffers() {
-    stack::assert_within(stack::measure("stacks::buffers_child"), 160 * 1024);
+    let used = stack::measure("stacks::buffers_child");
+    // Without optimization a value is made on the stack and copied, 192 KiB in all. That
+    // was so before AFS-KCORE1b, which adds this test and changes none of these types.
+    if !cfg!(debug_assertions) {
+        stack::assert_within(used, 340);
+    }
 }
 
 #[test]

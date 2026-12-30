@@ -35,9 +35,10 @@ use super::{
     inode::{InodeLeaf, InodeRecord},
     journal::{
         descriptor::{Entry, Kind, MAX_IMAGES},
-        image::{check_metadata_image, for_each_mapping_in},
+        image::{check_mappings, check_metadata_image, for_each_mapping_of},
+        images::{Planned, by_home},
         storage::{Pages, Resource, ResourceError},
-        writer::{Commit, CommitOrder, GroupWriter, Transaction, Trigger, WriteError},
+        writer::{Batch, Commit, CommitOrder, GroupWriter, Trigger, WriteError},
     },
     layout::{BITS_PER_BITMAP_BLOCK as BITS, SUMMARY_ENTRIES_PER_BLOCK as PER_SUMMARY},
     mapping::{Item, State as Mapped},
@@ -696,24 +697,44 @@ impl<P: Pages + ?Sized> Plan<'_, P> {
         visit: &mut impl FnMut(Owner, &Item) -> Result<(), u64>,
     ) -> Result<(), PlanError<E>> {
         let page = self.storage.pages.page(i).ok_or(lost(i, self.limit))?;
+        let mut refused = None;
+        let checked = self.check_mappings_of(i, page, context, &mut |owner, item| {
+            if refused.is_none() {
+                refused = visit(owner, item).err();
+            }
+        });
+        if let Err(error) = checked {
+            return Err(PlanError::Image(error));
+        }
+        refused.map_or(Ok(()), |block| Err(PlanError::Data { block }))
+    }
+
+    /// Check image `i`, then show its mappings.
+    #[inline(never)]
+    fn check_mappings_of(
+        &self,
+        i: usize,
+        page: &Block,
+        context: &Context,
+        visit: &mut impl FnMut(Owner, &Item),
+    ) -> Result<(), Error> {
+        if page[36] != 0 {
+            return Ok(());
+        }
         let entry = Entry {
             home: self.storage.homes[i],
             checksum: envelope::stored(page),
             kind: Kind::Metadata,
         };
-        let mut refused = None;
-        for_each_mapping_in(&entry, page, self.sequence, context, &mut |found| {
+        let envelope = check_mappings(&entry, page, self.sequence, context)?;
+        for_each_mapping_of(&envelope, page, context, &mut |found| {
             let owner = Owner::Inode {
                 number: found.inode,
                 generation: found.inode_generation,
             };
-            if refused.is_none() {
-                refused = visit(owner, found.item.item()).err();
-            }
+            visit(owner, found.item.item());
             Ok(())
         })
-        .map_err(PlanError::Image)?;
-        refused.map_or(Ok(()), |block| Err(PlanError::Data { block }))
     }
 
     /// The blocks from `at` to `end` or less that one entry of the tables has, or
@@ -2621,6 +2642,88 @@ impl<'a> Allocator<'a> {
         data: &[(u64, &Block)],
         order: CommitOrder,
     ) -> Result<Commit, PlanError<D::Error>> {
+        self.finish_plan(writer, plan, data)?;
+        self.commit_finished(device, writer, plan, data, order)
+    }
+
+    /// The rest of it, for a plan that passed and is sealed.
+    #[inline(never)]
+    fn commit_finished<D: BlockDevice, P: Pages + ?Sized, Q: Pages + ?Sized>(
+        &mut self,
+        device: &mut D,
+        writer: &mut GroupWriter<'_, '_, P>,
+        plan: &mut Plan<'_, Q>,
+        data: &[(u64, &Block)],
+        order: CommitOrder,
+    ) -> Result<Commit, PlanError<D::Error>> {
+        // The plan has its last images now, so their order is made here, in each call: the
+        // page of the mask may have served another plan since the last one. `check_backing`
+        // was the last to need it before, and each later use fills it first.
+        let homes = &plan.storage.homes[..plan.images];
+        let pages = &*plan.storage.pages;
+        // A page that is missing is named by its slot, before the writer has a say.
+        if let Some(i) = (0..plan.images).find(|i| pages.page(*i).is_none()) {
+            return Err(lost(i, plan.limit));
+        }
+        let order_of_homes = by_home(homes, &mut self.buffers.mask).ok_or(PlanError::Images {
+            needed: plan.images,
+            limit: MAX_IMAGES,
+        })?;
+        let batch = Batch {
+            images: Planned {
+                homes,
+                order: order_of_homes,
+                pages,
+            },
+            data,
+            freed: plan.released(),
+            order,
+        };
+        match writer.commit_batch(device, &batch) {
+            Ok(done) => {
+                plan.state = State::Done;
+                let (free, counted) = self.free_after(writer.context(), plan);
+                self.settle(Stamp::of(writer), free, counted);
+                Ok(done)
+            }
+            Err(WriteError::CheckpointRequired(trigger)) => {
+                Err(PlanError::CheckpointRequired(trigger))
+            }
+            Err(error) => {
+                if writer.is_stopped() {
+                    plan.state = State::Done;
+                }
+                Err(PlanError::Write(error))
+            }
+        }
+    }
+
+    /// The part of [`Self::commit`] before the writer. Each step is a call of its own, so
+    /// that the stack holds one of them at a time.
+    #[inline(never)]
+    fn finish_plan<E, P: Pages + ?Sized, Q: Pages + ?Sized>(
+        &mut self,
+        writer: &GroupWriter<'_, '_, P>,
+        plan: &mut Plan<'_, Q>,
+        data: &[(u64, &Block)],
+    ) -> Result<(), PlanError<E>> {
+        self.check_plan(writer, plan, data)?;
+        if plan.state != State::Open {
+            return Ok(());
+        }
+        self.check_backing(writer.context(), plan)?;
+        let (free, _) = self.free_after(writer.context(), plan);
+        seal(plan, writer.context(), free)
+    }
+
+    /// What a commit asks of the plan's state, its blocks and the new data.
+    #[inline(never)]
+    fn check_plan<E, P: Pages + ?Sized, Q: Pages + ?Sized>(
+        &mut self,
+        writer: &GroupWriter<'_, '_, P>,
+        plan: &Plan<'_, Q>,
+        data: &[(u64, &Block)],
+    ) -> Result<(), PlanError<E>> {
         self.sync(writer)?;
         plan.current(writer)?;
         if writer.is_stopped() {
@@ -2649,9 +2752,17 @@ impl<'a> Allocator<'a> {
                 return Err(PlanError::Data { block });
             }
         }
-        if plan.state == State::Open {
-            self.check_backing(writer.context(), plan)?;
-        }
+        Ok(())
+    }
+
+    /// The count of free blocks and its confirmed part, for after the commit of `plan`.
+    #[inline(never)]
+    fn free_after<Q: Pages + ?Sized>(
+        &self,
+        context: &Context,
+        plan: &Plan<'_, Q>,
+    ) -> (Option<u64>, Counted) {
+        let own = |r: &&Reserved| r.plan == plan.id;
         let taken: u64 = plan.used.iter().sum();
         let given: u64 = plan.released().iter().map(|f| u64::from(f.1)).sum();
         // A plan that took or gave blocks went through `require` or not at
@@ -2660,7 +2771,7 @@ impl<'a> Allocator<'a> {
             .free
             .map(|f| f.saturating_sub(taken).saturating_add(given));
         // The same for the counted part of the bitmap.
-        let end = writer.context().group.start() + self.counted.next * BITS;
+        let end = context.group.start() + self.counted.next * BITS;
         let inside = |start: u64, blocks: u32| {
             let last = (start + u64::from(blocks)).min(end);
             last.saturating_sub(start)
@@ -2672,40 +2783,7 @@ impl<'a> Allocator<'a> {
             blocks: self.counted.blocks.saturating_sub(taken) + given,
             ..self.counted
         };
-        if plan.state == State::Open {
-            seal(plan, writer.context(), free)?;
-        }
-
-        // Home order, without a second list of the pages.
-        let mut images = [(0, &EMPTY); MAX_IMAGES];
-        for (i, slot) in images[..plan.images].iter_mut().enumerate() {
-            let page = plan.storage.pages.page(i);
-            *slot = (plan.storage.homes[i], page.ok_or(lost(i, plan.limit))?);
-        }
-        let images = &mut images[..plan.images];
-        images.sort_unstable_by_key(|i| i.0);
-        let transaction = Transaction {
-            images,
-            data,
-            freed: plan.released(),
-            order,
-        };
-        match writer.commit(device, &transaction) {
-            Ok(done) => {
-                plan.state = State::Done;
-                self.settle(Stamp::of(writer), free, counted);
-                Ok(done)
-            }
-            Err(WriteError::CheckpointRequired(trigger)) => {
-                Err(PlanError::CheckpointRequired(trigger))
-            }
-            Err(error) => {
-                if writer.is_stopped() {
-                    plan.state = State::Done;
-                }
-                Err(PlanError::Write(error))
-            }
-        }
+        (free, counted)
     }
 
     /// Hold all file mappings in the images of a plan against its own tables. The
@@ -2723,16 +2801,29 @@ impl<'a> Allocator<'a> {
     /// This reads nothing. Mappings in blocks that the plan has not staged, and
     /// two old mappings of one old block, are for FSCK to find. So is a new data
     /// block that no mapping names.
-    #[inline(never)]
+    #[inline]
     fn check_backing<E, Q: Pages + ?Sized>(
         &mut self,
         context: &Context,
         plan: &Plan<'_, Q>,
     ) -> Result<(), PlanError<E>> {
-        const WINDOW: u64 = 8 * 4096;
+        let mut counted = [0; MAX_IMAGES.div_ceil(64)];
+        self.name_counted(context, plan, &mut counted)?;
+        if counted == [0; MAX_IMAGES.div_ceil(64)] {
+            return Ok(());
+        }
+        self.name_once(context, plan, &counted)
+    }
+
+    /// Check each mapping and mark the images whose mappings name counted blocks.
+    #[inline(never)]
+    fn name_counted<E, Q: Pages + ?Sized>(
+        &self,
+        context: &Context,
+        plan: &Plan<'_, Q>,
+        counted: &mut [u64; MAX_IMAGES.div_ceil(64)],
+    ) -> Result<(), PlanError<E>> {
         let runs = &self.reserved[..self.count];
-        // The images whose mappings name counted blocks.
-        let mut counted = [0u64; MAX_IMAGES.div_ceil(64)];
         for i in 0..plan.images {
             plan.for_each_mapping(i, context, &mut |owner, item| {
                 plan.check_item(runs, owner, item).map(|names| {
@@ -2740,11 +2831,20 @@ impl<'a> Allocator<'a> {
                 })
             })?;
         }
-        if counted.iter().all(|w| *w == 0) {
-            return Ok(());
-        }
-        // Then one bit for each block of the tables, in as many passes as that
-        // takes. A block that has its bit already is named twice.
+        Ok(())
+    }
+
+    /// One bit for each block of the tables, in as many passes as that takes. A block
+    /// that has its bit already is named twice.
+    #[inline(never)]
+    fn name_once<E, Q: Pages + ?Sized>(
+        &mut self,
+        context: &Context,
+        plan: &Plan<'_, Q>,
+        counted: &[u64; MAX_IMAGES.div_ceil(64)],
+    ) -> Result<(), PlanError<E>> {
+        const WINDOW: u64 = 8 * 4096;
+        let runs = &self.reserved[..self.count];
         let mask = &mut self.buffers.mask;
         let mut window = 0..WINDOW;
         loop {
@@ -2827,8 +2927,6 @@ impl Search {
     }
 }
 
-static EMPTY: Block = [0; 4096];
-
 /// Stage a tree block. `old` is the version it replaces.
 fn stage_image<E, P: Pages + ?Sized, Q: Pages + ?Sized>(
     writer: &GroupWriter<'_, '_, P>,
@@ -2859,6 +2957,7 @@ fn stage_image<E, P: Pages + ?Sized, Q: Pages + ?Sized>(
 /// Clear the released bits and set the anchor's free count, if the anchor
 /// changes for another reason. The count is advisory, so that an allocation
 /// alone need not log the anchor.
+#[inline(never)]
 fn seal<E, Q: Pages + ?Sized>(
     plan: &mut Plan<'_, Q>,
     context: &Context,

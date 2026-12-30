@@ -15,6 +15,7 @@
 
 pub mod descriptor;
 pub mod image;
+pub(crate) mod images;
 mod install;
 pub mod recover;
 pub mod scan;

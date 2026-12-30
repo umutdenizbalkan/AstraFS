@@ -306,6 +306,23 @@ impl InodeRecord {
     /// generations of inline mapping items. Reserved-byte offsets in errors
     /// are relative to the record.
     pub fn decode(record: &[u8; RECORD], leaf_generation: u64, context: &Context) -> Result<Self> {
+        Self::check(record, leaf_generation, context)?;
+        Ok(Self::read(record))
+    }
+
+    /// Every check of [`Self::decode`]. Returns the inode number. The fields and the fork
+    /// are checked one after the other, so the copy of the fields, 256 bytes, is gone from
+    /// the stack when the items in the fork are read.
+    fn check(record: &[u8; RECORD], leaf_generation: u64, context: &Context) -> Result<u64> {
+        let fork = Self::check_fields(record, context)?;
+        fork.check_type()?;
+        fork.check(record, leaf_generation, context)?;
+        Ok(fork.number)
+    }
+
+    #[inline(never)]
+    fn check_fields(record: &[u8; RECORD], context: &Context) -> Result<DataFork> {
+        let r = Self::read(record);
         let stored = u32_at(record, 252).unwrap_or(0);
         let computed = record_crc(record);
         if stored != computed {
@@ -315,7 +332,6 @@ impl InodeRecord {
                 Problem::Checksum { stored, computed },
             ));
         }
-        let r = Self::read(record);
         range(R, Field::InodeNumber, 1, MAX_INODE, r.number)?;
         if r.generation == 0 {
             return Err(Error::new(R, Field::InodeGeneration, Problem::Zero));
@@ -369,7 +385,7 @@ impl InodeRecord {
         }
         range(R, Field::Size, 0, MAX_SIZE, r.size)?;
         range(R, Field::Blocks, 0, context.group.size(), r.blocks)?;
-        for (i, t) in [r.atime, r.mtime, r.ctime, r.birth].iter().enumerate() {
+        for (i, t) in [&r.atime, &r.mtime, &r.ctime, &r.birth].iter().enumerate() {
             range(R, Field::Nanoseconds, 0, 999_999_999, t.nanoseconds.into())
                 .map_err(|e| e.item(i))?;
         }
@@ -393,19 +409,66 @@ impl InodeRecord {
             record,
         )?;
         reserved(R, 248, 252, record)?;
-        r.check_type(kind, leaf_generation, context)?;
-        Ok(r)
+        Ok(DataFork {
+            number: r.number,
+            type_word: r.type_word,
+            links: r.links,
+            size: r.size,
+            kind,
+            format: r.data_format,
+            used: r.data_bytes,
+        })
     }
 
-    fn check_type(&self, kind: FileType, leaf_generation: u64, context: &Context) -> Result<()> {
+    /// Use-time check of a device inode: the kernel accepts majors below
+    /// 4,096 and minors below 2^20. A larger value fails this inode, not
+    /// the mount, so leaf decoding accepts it.
+    pub fn device(&self) -> Result<(u32, u32)> {
+        let major = self.type_word as u32;
+        let minor = (self.type_word >> 32) as u32;
+        range(
+            R,
+            Field::DeviceNumber,
+            0,
+            Device::MAX_MAJOR.into(),
+            major.into(),
+        )
+        .map_err(|e| e.item(0))?;
+        range(
+            R,
+            Field::DeviceNumber,
+            0,
+            Device::MAX_MINOR.into(),
+            minor.into(),
+        )
+        .map_err(|e| e.item(1))?;
+        Ok((major, minor))
+    }
+}
+
+/// What the type table and the check of a data fork need from the fields.
+struct DataFork {
+    number: u64,
+    type_word: u64,
+    links: u32,
+    size: u64,
+    kind: FileType,
+    format: u8,
+    used: u16,
+}
+
+impl DataFork {
+    #[inline(never)]
+    fn check_type(&self) -> Result<()> {
         use FileType::{BlockDevice, CharDevice, Directory, Fifo, Regular, Socket, Symlink};
+        let kind = self.kind;
         if self.number == 1 && kind != Directory {
             return Err(Error::new(
                 R,
                 Field::Mode,
                 Problem::Expected {
                     expected: mode::S_IFDIR.into(),
-                    actual: (self.mode & mode::S_IFMT).into(),
+                    actual: kind.mode().into(),
                 },
             ));
         }
@@ -415,12 +478,12 @@ impl InodeRecord {
             Symlink => &[fork::EXTENTS, fork::INLINE],
             CharDevice | BlockDevice | Fifo | Socket => &[fork::EMPTY],
         };
-        if !allowed.contains(&self.data_format) {
+        if !allowed.contains(&self.format) {
             return Err(Error::new(
                 R,
                 Field::DataForkFormat,
                 Problem::Unknown {
-                    value: self.data_format.into(),
+                    value: self.format.into(),
                 },
             ));
         }
@@ -449,7 +512,7 @@ impl InodeRecord {
                         },
                     ));
                 }
-                if self.data_format == fork::EMPTY {
+                if self.format == fork::EMPTY {
                     expect(R, Field::Size, 0, self.size)?;
                 } else if self.size == 0 || !self.size.is_multiple_of(4096) {
                     return Err(Error::new(
@@ -462,30 +525,27 @@ impl InodeRecord {
             Symlink => range(R, Field::Size, 1, MAX_SYMLINK, self.size)?,
             CharDevice | BlockDevice | Fifo | Socket => expect(R, Field::Size, 0, self.size)?,
         }
-        self.check_data_fork(kind, leaf_generation, context)
+        Ok(())
     }
 
-    fn check_data_fork(
-        &self,
-        kind: FileType,
-        leaf_generation: u64,
-        context: &Context,
-    ) -> Result<()> {
-        let used = usize::from(self.data_bytes);
-        match self.data_format {
+    #[inline(never)]
+    fn check(&self, record: &[u8; RECORD], leaf_generation: u64, context: &Context) -> Result<()> {
+        let used = usize::from(self.used);
+        let fork = record.get(FORK_OFFSET..FORK_OFFSET + FORK).unwrap_or(&[]);
+        match self.format {
             fork::EMPTY => expect(F, Field::DataForkBytes, 0, used as u64),
             fork::TREE => {
                 expect(F, Field::DataForkBytes, 16, used as u64)?;
-                let root = u64_at(&self.fork, 0).unwrap_or(0);
+                let root = u64_at(fork, 0).unwrap_or(0);
                 dynamic(F, Field::TreeRoot, context, root)?;
                 range(
                     F,
                     Field::TreeRootLevel,
                     0,
                     MAX_LEVEL.into(),
-                    self.fork[8].into(),
+                    u8_at(fork, 8).unwrap_or(0).into(),
                 )?;
-                reserved(F, 9, 16, &self.fork).map_err(|e| rebase(e, FORK_OFFSET))
+                reserved(F, 9, 16, fork).map_err(|e| rebase(e, FORK_OFFSET))
             }
             fork::INLINE => {
                 // Only symlinks reach here. The target stays inline when it
@@ -493,9 +553,8 @@ impl InodeRecord {
                 expect(F, Field::DataForkBytes, self.size, used as u64)
             }
             fork::EXTENTS => {
-                let items =
-                    InlineItems::parse(&self.fork, used, FORK_OFFSET, leaf_generation, context)?;
-                if kind == FileType::Symlink {
+                let items = InlineItems::parse(fork, used, FORK_OFFSET, leaf_generation, context)?;
+                if self.kind == FileType::Symlink {
                     if self.size <= FORK as u64 {
                         return Err(Error::new(
                             F,
@@ -507,14 +566,10 @@ impl InodeRecord {
                             },
                         ));
                     }
-                    let item = items.item(0, context).map(|i| *i.item());
-                    let one = item.filter(|i| {
-                        items.len() == 1
-                            && i.logical == 0
-                            && i.blocks == 1
-                            && i.state == State::Written
+                    let one = items.only(context).is_some_and(|i| {
+                        i.logical == 0 && i.blocks == 1 && i.state == State::Written
                     });
-                    if one.is_none() {
+                    if !one {
                         return Err(Error::new(
                             F,
                             Field::Item,
@@ -535,31 +590,6 @@ impl InodeRecord {
                 },
             )),
         }
-    }
-
-    /// Use-time check of a device inode: the kernel accepts majors below
-    /// 4,096 and minors below 2^20. A larger value fails this inode, not
-    /// the mount, so leaf decoding accepts it.
-    pub fn device(&self) -> Result<(u32, u32)> {
-        let major = self.type_word as u32;
-        let minor = (self.type_word >> 32) as u32;
-        range(
-            R,
-            Field::DeviceNumber,
-            0,
-            Device::MAX_MAJOR.into(),
-            major.into(),
-        )
-        .map_err(|e| e.item(0))?;
-        range(
-            R,
-            Field::DeviceNumber,
-            0,
-            Device::MAX_MINOR.into(),
-            minor.into(),
-        )
-        .map_err(|e| e.item(1))?;
-        Ok((major, minor))
     }
 }
 
@@ -614,50 +644,51 @@ impl<'a> InodeLeaf<'a> {
         Self::check_body(block, &envelope, context)
     }
 
-    /// Body checks after a passing envelope: for each live slot C4 and its
-    /// fields, then strictly increasing numbers; then zero unused slots and
-    /// zero padding.
+    /// [`Self::check_records`], then the view.
     pub(crate) fn check_body(
         block: &'a Block,
         envelope: &Envelope,
         context: &Context,
     ) -> Result<Self> {
-        let at = |e: Error| e.at_opt(Some(envelope.address));
-        envelope::typed(envelope, Magic::Inode).map_err(at)?;
-        expect(Structure::InodeLeaf, Field::Level, 0, envelope.level.into()).map_err(at)?;
+        Self::check_records(block, envelope, context)?;
+        Ok(Self::checked(block, envelope))
+    }
+
+    /// Body checks after a passing envelope: for each live slot C4 and its
+    /// fields, then strictly increasing numbers; then zero unused slots and
+    /// zero padding.
+    pub(crate) fn check_records(
+        block: &Block,
+        envelope: &Envelope,
+        context: &Context,
+    ) -> Result<()> {
+        // An error is completed where it lies, so that it is on the stack once.
+        let mut checked = Self::check_slots(block, envelope, context);
+        if let Err(error) = &mut checked {
+            error.address.get_or_insert(envelope.address);
+        }
+        checked
+    }
+
+    fn check_slots(block: &Block, envelope: &Envelope, context: &Context) -> Result<()> {
+        const S: Structure = Structure::InodeLeaf;
+        envelope::typed(envelope, Magic::Inode)?;
+        expect(S, Field::Level, 0, envelope.level.into())?;
         let count = usize::from(envelope.count);
         let mut previous = None;
         for i in 0..count {
-            let base = ENVELOPE + RECORD * i;
-            let record = InodeRecord::decode(slot(block, i), envelope.generation, context)
-                .map_err(|e| at(rebase(e, base).item(i)))?;
+            let actual = InodeRecord::check(slot(block, i), envelope.generation, context)
+                .map_err(|e| rebase(e, ENVELOPE + RECORD * i).item(i))?;
             if let Some(previous) = previous
-                && record.number <= previous
+                && actual <= previous
             {
-                return Err(at(Error::new(
-                    Structure::InodeLeaf,
-                    Field::InodeNumber,
-                    Problem::Order {
-                        previous,
-                        actual: record.number,
-                    },
-                )
-                .item(i)));
+                let problem = Problem::Order { previous, actual };
+                return Err(Error::new(S, Field::InodeNumber, problem).item(i));
             }
-            previous = Some(record.number);
+            previous = Some(actual);
         }
-        reserved(
-            Structure::InodeLeaf,
-            ENVELOPE + RECORD * count,
-            SLOTS_END,
-            block,
-        )
-        .map_err(at)?;
-        reserved(Structure::InodeLeaf, SLOTS_END, CHECKSUM, block).map_err(at)?;
-        Ok(Self {
-            block,
-            envelope: *envelope,
-        })
+        reserved(S, ENVELOPE + RECORD * count, SLOTS_END, block)?;
+        reserved(S, SLOTS_END, CHECKSUM, block)
     }
 
     /// The view of a page that passed [`Self::decode`] and did not change.
@@ -685,18 +716,24 @@ impl<'a> InodeLeaf<'a> {
         (index < self.len()).then(|| InodeRecord::read(slot(self.block, index)))
     }
 
+    /// The number and the generation of record `index`, without a copy of the rest.
+    pub(crate) fn owner(&self, index: usize) -> Option<(u64, u64)> {
+        let record = (index < self.len()).then(|| slot(self.block, index))?;
+        Some((u64_at(record, 0)?, u64_at(record, 8)?))
+    }
+
     /// The inline mapping items of record `index`, with digest offsets
     /// relative to the block.
     pub fn inline_items(&self, index: usize, context: &Context) -> Option<InlineItems<'a>> {
-        let record = self.record(index)?;
-        if record.data_format != fork::EXTENTS {
+        let record = (index < self.len()).then(|| slot(self.block, index))?;
+        if record[18] != fork::EXTENTS {
             return None;
         }
         let base = ENVELOPE + RECORD * index + FORK_OFFSET;
         let fork = self.block.get(base..base + FORK)?;
         InlineItems::parse(
             fork,
-            usize::from(record.data_bytes),
+            u16_at(record, 122).unwrap_or(0).into(),
             base,
             self.envelope.generation,
             context,
