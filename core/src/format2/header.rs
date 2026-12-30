@@ -2,8 +2,7 @@
 // Copyright 2026 Umut Deniz Balkan
 
 //! Version-2 volume header, its feature flags and the comparison of its two
-//! copies. Decoding reads one block and never touches a device. The legacy
-//! probe in `crate::probe` is unchanged and refuses version 2.
+//! copies. Decoding reads one block and never touches a device.
 
 use super::{
     bytes::{self, u8_at, u16_at, u32_at, u64_at},
@@ -422,7 +421,7 @@ pub enum Damage {
 pub enum CopyState {
     Damaged(Damage),
     /// The checksum passes but a field is invalid. This refuses the image
-    /// even when the other copy is valid, as under the v0 rules.
+    /// even when the other copy is valid.
     Invalid(Error),
     Valid(Decoded),
 }
@@ -470,11 +469,23 @@ impl HeaderChoice {
 pub enum CopiesError {
     /// A copy passed its checksum and failed a field check.
     Invalid(Error),
-    /// Neither copy is usable. Both blank means the volume is not formatted.
+    /// Neither copy is ours. Both blank means the volume is not formatted.
     NoValidCopy([Damage; 2]),
     /// Two valid copies differ outside the copy address and the checksum.
     /// The offset is the first differing byte.
     Contradictory { offset: u16 },
+    /// A copy with a good checksum names another version of AstraFS, and no copy names
+    /// this one. The volume is not damaged as far as anybody can tell from here. A pair
+    /// of both versions is [`Self::Invalid`].
+    OtherVersion { found: u32 },
+}
+
+/// The version of a copy that passed its checksum and names another one.
+fn other_version(error: &Error) -> Option<u32> {
+    match (error.field, error.problem) {
+        (Field::Version, Problem::Expected { actual, .. }) => u32::try_from(actual).ok(),
+        _ => None,
+    }
 }
 
 /// Whether the header blocks belong to format 2 and not to an older version.
@@ -500,7 +511,17 @@ pub fn select_copies(
 ) -> core::result::Result<HeaderChoice, CopiesError> {
     use CopyState::{Damaged, Invalid, Valid};
     match (classify_copy(copy0, 0), classify_copy(copy1, 1)) {
-        (Invalid(e), _) | (_, Invalid(e)) => Err(CopiesError::Invalid(e)),
+        (Invalid(e), other) | (other, Invalid(e)) => {
+            let ours = match &other {
+                Damaged(_) => false,
+                Invalid(e) => other_version(e).is_none(),
+                Valid(_) => true,
+            };
+            Err(match other_version(&e) {
+                Some(found) if !ours => CopiesError::OtherVersion { found },
+                _ => CopiesError::Invalid(e),
+            })
+        }
         (Damaged(a), Damaged(b)) => Err(CopiesError::NoValidCopy([a, b])),
         (Valid(decoded), Damaged(other)) => Ok(HeaderChoice::Degraded {
             copy: 0,

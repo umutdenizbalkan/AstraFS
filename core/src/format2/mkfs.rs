@@ -3,9 +3,8 @@
 
 //! **Provisional** format 2 `mkfs` and volume open (META2b).
 //!
-//! Nothing calls this by default. The legacy formatters, their probe and
-//! every mount path are unchanged, and no command-line tool selects it. The
-//! layout is not frozen, so an image written here may become unreadable.
+//! The command-line tools call this only behind an explicit opt-in. The layout is
+//! not frozen, so an image written here may become unreadable.
 //!
 //! The formatter writes every group first and flushes, and only then writes
 //! both header copies and flushes again. A cut before the first header write

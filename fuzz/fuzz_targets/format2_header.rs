@@ -7,6 +7,7 @@
 use astrafs_core::{
     Block,
     format2::{
+        error::{Field, Problem},
         header::{
             self, CopiesError, CopyState, Decoded, Features, HeaderChoice, VolumeHeader, feature,
         },
@@ -38,7 +39,23 @@ fn compare(copy0: &Block, copy1: &Block) {
     let a = header::classify_copy(copy0, 0);
     let b = header::classify_copy(copy1, 1);
     match (header::select_copies(copy0, copy1), a, b) {
-        (Err(CopiesError::Invalid(e)), Invalid(x), _) => assert_eq!(e, x),
+        // A checksummed copy of another version, and nothing of this one.
+        (Err(CopiesError::OtherVersion { found }), a, b) => {
+            let named = |state: &CopyState| match state {
+                Damaged(_) => None,
+                Invalid(e) if e.field == Field::Version => Some(e.problem),
+                state => panic!("{state:?} beside version {found}"),
+            };
+            let (a, b) = (named(&a), named(&b));
+            let expected = (header::VERSION.into(), found.into());
+            assert!(
+                matches!(a.or(b), Some(Problem::Expected { expected: e, actual }) if (e, actual) == expected)
+            );
+        }
+        (Err(CopiesError::Invalid(e)), Invalid(x), other) => {
+            assert_eq!(e, x);
+            assert!(e.field != Field::Version || !matches!(other, Damaged(_)));
+        }
         (Err(CopiesError::Invalid(e)), _, Invalid(y)) => assert_eq!(e, y),
         (Err(CopiesError::NoValidCopy(damage)), Damaged(x), Damaged(y)) => {
             assert_eq!(damage, [x, y]);

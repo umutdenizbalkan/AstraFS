@@ -37,5 +37,7 @@ mod resources;
 mod restart;
 #[path = "format2/summaries.rs"]
 mod summaries;
+#[path = "format2/versions.rs"]
+mod versions;
 #[path = "format2/writer.rs"]
 mod writer;
