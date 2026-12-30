@@ -165,7 +165,7 @@ jobs:
           grep -E '^test result: ok\. [1-9][0-9]* passed; 0 failed; 1 ignored' lookups.log
           bad=0
           # With --nocapture a test can print between its name and its result.
-          for name in reference:: moving:: health:: schedule:: stacks::; do
+          for name in reference:: moving:: health:: schedule:: stacks:: inline::; do
             grep -F "test $name" lookups.log || { echo "::error::no test of $name"; bad=1; }
           done
           exit "$bad"
