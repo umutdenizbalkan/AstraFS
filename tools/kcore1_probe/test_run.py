@@ -145,11 +145,78 @@ class Stack(unittest.TestCase):
 
     def test_recursion(self):
         self.partial(24, "p", "recursion", function("p", frame(16, "call p") + "; ret"))
-        both = function("p", frame(100, "call q") + "; ret") + function("q", frame(200, "call p; call localcallee") + "; ret")
+        # Without a base case `q` would never get to its second call.
+        both = function("p", "test %edi,%edi; je 1f; " + frame(100, "call q") + "; 1: ret") + function("q", frame(200, "call p; call localcallee") + "; ret")
         self.partial(108 + 208 + 1032, "p", "recursion", both + LEAF)
         graph = Graph(self.objects(both + LEAF))
         self.assertEqual(graph.sum(graph.key("p"), 2).total, 2 * (108 + 208) + 1032)
         self.partial(8 + 108 + 208 + 1032, "r", "recursion", function("r", "call p; ret") + both + LEAF)
+
+    def recursive(self, name, returns, targets, sums, *sources):
+        """What `name` calls, and its sum and chain for each number of rounds. Recursion is all that is not known."""
+        graph = Graph(self.objects(*sources))
+        key = graph.key(name)
+        function = graph.functions[key]
+        self.assertEqual(function.returns, returns)
+        self.assertEqual({(e.kind, graph.functions[e.target].name) for e in function.edges}, targets)
+        for rounds, (total, chain) in enumerate(sums, 1):
+            result = graph.sum(key, rounds)
+            self.assertEqual((result.total, [name, *(graph.functions[t].name for t, _, _ in result.chain)]), (total, chain))
+            self.assertEqual({p for _, p in result.problems}, {"recursion"})
+        return graph
+
+    # The case of the second review of PR #61: one function, two orders of its blocks.
+    def test_a_call_after_a_recursive_call(self):
+        recurse = "push %rbx; dec %edi; call p; call localcallee; pop %rbx; ret"
+        for body in [f"jne 1f; ret; 1: {recurse}", f"je 1f; {recurse}; 1: ret"]:
+            with self.subTest(body):
+                source = function("p", "test %edi,%edi; " + body) + LEAF
+                sums = [(1048, ["p", "localcallee"]), (1064, ["p", "p", "localcallee"])]
+                self.recursive("p", True, {("call", "p"), ("call", "localcallee")}, sums, source)
+
+    def test_a_call_after_a_mutually_recursive_call(self):
+        for base in ["jne 1f; ret; 1: {}", "je 1f; {}; 1: ret"]:
+            p = function("p", "test %edi,%edi; " + base.format("push %rbx; call q; call localcallee; pop %rbx; ret"))
+            # `q` has no base case of its own. It returns because `p` does.
+            q = function("q", frame(100, "call p; call localcallee") + "; ret")
+            for source in [p + q + LEAF, q + p + LEAF]:
+                with self.subTest(source):
+                    sums = [(16 + 108 + 1032, ["p", "q", "localcallee"]),
+                            (2 * (16 + 108) + 1032, ["p", "q", "p", "q", "localcallee"])]
+                    self.recursive("p", True, {("call", "q"), ("call", "localcallee")}, sums, source)
+                    sums = [(108 + 16 + 1032, ["q", "p", "localcallee"])]
+                    self.recursive("q", True, {("call", "p"), ("call", "localcallee")}, sums, source)
+
+    def test_a_recursive_tail_transfer_returns_with_its_target(self):
+        p = function("p", "test %edi,%edi; jne 1f; ret; 1: jmp q")
+        q = function("q", "dec %edi; jmp p")
+        caller = function("r", "call q; call localcallee; ret")
+        for source in [p + q, q + p]:
+            graph = self.recursive("q", True, {("tail", "p")}, [(8, ["q"])], caller + source + LEAF)
+            self.assertEqual(graph.sum(graph.key("r")).total, 1040)
+
+    def test_recursion_without_a_base_case_never_returns(self):
+        # The leaf cannot run: every path to it is behind a call that does not come back.
+        alone = function("p", "call p; call localcallee; ret")
+        p, q = function("p", "call q; call localcallee; ret"), function("q", "call p; call localcallee; ret")
+        tails = function("p", "jmp q") + function("q", "jmp p")
+        for source, target in [(alone, "p"), (p + q, "q"), (q + p, "q"), (tails, None)]:
+            with self.subTest(source):
+                graph = Graph(self.objects(function("r", "call p; call localcallee; ret") + source + LEAF))
+                key = graph.key("p")
+                self.assertFalse(graph.functions[key].returns)
+                self.assertFalse(graph.functions[graph.key("r")].returns)
+                self.assertNotIn("localcallee", [graph.functions[e.target].name for e in graph.functions[key].edges])
+                problems = {p.split(" 0x")[0] for _, p in graph.sum(graph.key("r")).problems}
+                self.assertEqual(problems, {"recursion", "no path reaches"})
+
+    def test_an_unknown_end_may_return(self):
+        for body in ["jmp localcallee+3", "nop", "pop %rax; pop %rax; ret"]:
+            with self.subTest(body):
+                graph = Graph(self.objects(function("p", "call q; call localcallee; ret") + LEAF, function("q", body) + LEAF))
+                names = {graph.functions[e.target].name for e in graph.functions[graph.key("p")].edges}
+                self.assertEqual(names, {"q", "object0.o:localcallee"})
+                self.assertTrue(graph.sum(graph.key("p")).problems)
 
     def test_frames_that_are_not_understood(self):
         for body, problem in [("sub %rax,%rsp; add %rax,%rsp; ret", "unknown change of %rsp"),

@@ -76,7 +76,7 @@ class Function:
     """One function: the most that it has on the stack itself, its edges, and what is not known."""
 
     def __init__(self, name):
-        self.name, self.depth, self.edges, self.problems, self.returns = name, WORD, [], [], True
+        self.name, self.depth, self.edges, self.problems, self.returns = name, WORD, [], [], False
 
 
 class Sum(typing.NamedTuple):
@@ -159,13 +159,18 @@ class Graph:
         for key, function in self.functions.items():
             if count[function.name] > 1:
                 function.name = f"{Path(self.objects[key[0]].path).name}:{function.name}"
-        # Whether a call comes back changes what follows it, so repeat until nothing changes.
+        # Whether a call comes back decides if the code after it is reached. Begin with nothing that
+        # returns and read all functions with the answers of the round before. An answer only changes to
+        # "returns", so this ends, and the order of functions and branches does not matter. What is left
+        # has no path to a return, as a cycle without a base case.
+        returns = dict.fromkeys(self.functions, False)
         while True:
-            before = [f.returns for f in self.functions.values()]
             for key in self.functions:
-                self.read(key)
-            if before == [f.returns for f in self.functions.values()]:
+                self.read(key, returns)
+            found = {key: f.returns for key, f in self.functions.items()}
+            if found == returns:
                 break
+            returns = found
 
     def key(self, name):
         found = [k for k, f in self.functions.items() if f.name == name]
@@ -213,8 +218,11 @@ class Graph:
             return ("indirect", place) if place.startswith(INDIRECT_THUNK) else ("undefined", place)
         return "place", place
 
-    def read(self, key):
-        """Follow every path through one function with the depth of the stack."""
+    def read(self, key, returns):
+        """Follow every path through one function with the depth of the stack.
+
+        `returns` says which functions come back, and nothing here changes it. Where this has to give up
+        on a path, the function may return, so that no caller loses the code after its call."""
         o, section, start = key
         function = self.functions[key]
         code = self.objects[o].code[section]
@@ -225,6 +233,7 @@ class Graph:
         function.depth, function.edges, function.problems, function.returns = WORD, [], [], False
         if first == last or places[first] != start:
             function.problems.append("no code at its symbol")
+            function.returns = True
             return
         problems, edges = [], []
         seen, work = {}, [(first, WORD, None)]
@@ -236,6 +245,7 @@ class Graph:
             i, depth, frame = work.pop()
             if i >= last:
                 problems.append("runs past its end")
+                function.returns = True
                 continue
             at, text = code[i]
             if i in seen:
@@ -260,7 +270,7 @@ class Graph:
                 back = True
                 if kind == "place" and to in self.functions:
                     edges.append(Edge("call", depth, to))
-                    back = self.functions[to].returns
+                    back = returns[to]
                 elif kind == "undefined":
                     problems.append(f"undefined {to}")
                     back = not NO_RETURN.search(to)
@@ -285,10 +295,11 @@ class Graph:
                         go(j, depth, frame)
                     else:
                         problems.append(f"a jump into an instruction at {at:#x}")
+                        function.returns = True
                 elif kind == "place" and to == key and depth != WORD:
                     go(first, depth, frame)
                 elif kind == "place" and to in self.functions:
-                    function.returns |= self.functions[to].returns
+                    function.returns |= returns[to]
                     edges.append(Edge("tail", depth, to))
                     if depth != WORD:
                         problems.append(f"a jump to another function with a frame at {at:#x}")
@@ -299,6 +310,7 @@ class Graph:
                     function.returns = True
                     problems.append("indirect jump")
                 else:
+                    function.returns = True
                     problems.append(f"unknown jump at {at:#x} to {to}")
                 continue
             if name in ("push", "pushq", "pushf", "pushfq"):
@@ -330,6 +342,7 @@ class Graph:
                 frame = None
             if depth < WORD:
                 problems.append(f"less than nothing on the stack at {at:#x}")
+                function.returns = True
                 continue
             function.depth = max(function.depth, depth)
             go(i + 1, depth, frame)
