@@ -17,7 +17,8 @@ is a kernel module, a stable interface or a C ABI. The format has not changed an
 - [Residual dependencies on older formats](#residual-dependencies-on-older-formats)
 - [Data digests against the kernel source](#data-digests-against-the-kernel-source)
 - [What comes next](#what-comes-next)
-- [Open decisions](#open-decisions)
+- [Decisions of 2026-12-30](#decisions-of-2026-12-30)
+- [Corrections after the first review](#corrections-after-the-first-review)
 
 ## What works now
 
@@ -43,19 +44,23 @@ leaf from block 517 to 817 and later to 917. The mapping leaf 518 stays. Three l
 | --- | --- | --- | --- |
 | First commit, no checkpoint | 517, pinned | 518, pinned | None |
 | After its checkpoint | 517 | 518 | 517, 518, 518 |
-| Next commit moves the root, no checkpoint | **817, pinned. Its home is stale** | 518 | 518, 518 |
-| Recovered from the device bytes | 817, pinned | 518, pinned | None |
-| After a checkpoint | 817 | 518 | 817, 518, 518 |
+| The next commit moves the root, no checkpoint | **817, pinned. Its home is stale** | 518 | 518, 518 |
+| One more commit, of the mapping leaf | 817, pinned | 518, pinned | None |
+| Recovered from the device bytes. This replays both transactions into the homes | 817 | 518 | 817, 518, 518 |
 | Moved again | 917, pinned | 518 | 518, 518 |
 | After a checkpoint | 917 | 518 | 917, 518, 518 |
 
-The mapping leaf has a pin again after the recovery, since the ring still holds its image from before the checkpoint.
+One of the lookups looks for an inode and two for extents. So 518 is read twice. A recovery leaves no pins: it writes the images of the ring to their homes.
 
-**Changes of the core's interface.** All are additions but one:
+**Changes of the core's interface**, against `3b7ba56`. All are additions but one:
 
 - `format2::tree::resume` is new. It is a pilot and can change.
-- `View::settled` gives the committed state of a view without a plan. The sealed trait `Committed` has a new method `instance`.
+- The sealed trait `Committed` has a new method `instance`. `View::settled`, the committed state of a view without a plan, is `pub(crate)` and not part
+  of the interface.
 - `Offline::at` is no longer a `const fn`, because each value gets a number of its own.
+
+The first review changed one signature within the pilot: `Now::new(device, base)` borrows the device for as long as the `Now` lives. It used to copy the
+device's answer. See [corrections](#corrections-after-the-first-review).
 
 **What did not change:** planned and quiet views, searches in order, scans, and every write, publication, checkpoint and recovery. They
 are synchronous. So are seeks and scans of a committed tree.
@@ -71,7 +76,7 @@ are synchronous. So are seeks and scans of a committed tree.
 | Cancelled while waiting | Still the request | The late completion gives the page back, without a result |
 
 **Identity.** A request has a ticket: the number of its lookup and of the request in it. The lookup's number comes from one
-counter of the program, so no two are the same. A completion with another ticket comes back unused, also for the same block. It does not
+[counter of the program](#decisions-of-2026-12-30). A completion with another ticket comes back unused, also for the same block. It does not
 end the lookup that waits. Then the block number and the count of bytes that the host reports must match, or the lookup
 ends with `Completion`. The core cannot know whether a backend reported the truth. If it did not, the
 address in the block, its checksum and its place in the tree are checked as before.
@@ -87,14 +92,22 @@ before it looks at returned bytes.
   of pins, the summaries and the tail, and none of them is this block. So the read gives the same bytes before, during and
   after it. The path is still that of the same committed tree. Blocks that the walk still needs may have lost their pin. Then their home is
   current, and it asks for them.
-- A **stop** of the group or a failed device ends the lookup as `Stopped`, also when everything is in memory.
+- A **stop of the device**, `requires_reopen`, is final and concerns every group on it. Each run asks the device when it begins, and again before it copies a pin or
+  requests a block. It ends as `Stopped`, also when everything is in memory, and a page that has arrived is not looked at. So its bytes
+  never count as damage of the group.
+- A **stop of the writer** after a failed write or flush does the same for the lookups of its group.
+- **Damaged metadata** only stops the changes. The group takes no more commits or checkpoints, and lookups that do not meet the damage go on. The public
+  `GroupWriter::is_stopped` is true in both cases and does not tell them apart.
+- `Now` borrows the writer and the device and copies no answer. A host can keep one and still learn of a failure on a shared device. With exclusive access to
+  the device, Rust makes it drop the `Now` before the next read.
 
 The order of the checks is: ticket, read error, instance, stop, sequence, block and length, contents. So a read error is never bad metadata, and
 only damage in a block of the current state stops the group.
 
 **Pages.** The page is a value of the host's type that moves: `&mut Block`, a box, or a handle of a kernel page. The request
 owns it while the backend can touch it. Nobody else can use it before. The core never holds it while the host runs. The crate documentation
-has four programs that the compiler has to refuse: two completions, reuse in flight, a write after the completion and a copy of a waiting lookup.
+has five programs that the compiler has to refuse: two completions, reuse in flight, a write after the completion, a copy of a waiting lookup, and a `Now` kept
+across a read of a device that the host has to itself.
 A host that drops a request in flight has to know that its backend is done, as with any buffer.
 
 **No borrow while waiting.** A waiting lookup holds no reference to the device, the writer or a stack frame. It can move
@@ -129,20 +142,41 @@ All in [`format2_resume`](../platform/simulator/tests/format2_resume.rs), if not
 | C. Another lookup's completion for the same block, late and repeated ones | `schedule::a_completion_of_another_lookup_is_refused` |
 | C. Wrong block, short read | `schedule::a_wrong_or_short_reply_gives_no_metadata` |
 | C. A stop or a failed device at every step | `schedule::a_stop_is_seen_at_every_step` |
+| C. A shared device fails before the start, during a read or inside a run. The host has kept its `Now`, or has a new one. Good and damaged bytes | `health::a_failure_after_the_read_is_seen_at_the_delivery`, `health::a_failure_before_the_start_is_seen`, `health::a_failure_in_the_middle_of_a_run_is_seen` |
+| C. A failed device and a foreign ticket, an old state, a read error or a wrong block at once | `health::a_failed_device_keeps_the_order_of_the_checks` |
 | C. Commit, recovery, identical image while a read waits | `schedule::a_lookup_belongs_to_one_state_of_one_writer` |
 | C. Checkpoint while a read waits | `schedule::a_checkpoint_does_not_disturb_a_lookup` |
 | C. Cancellation and reuse of the page | `schedule::a_page_stays_with_the_backend_after_a_cancellation` |
-| C. 256 random schedules with a bound on steps, no request left | `schedule::random_schedules` |
+| C. 256 random schedules with real commits and checkpoints, and a shutdown with a bound | `schedule::random_schedules` |
 | D. Damage of a committed tree against a mistake of a plan | `schedule::damage_stops_writers_and_not_readers`, `schedule::plans_and_admissions_have_no_waiting_lookups`, and all fixtures of [`format2_trees::walk`](../platform/simulator/tests/format2_trees/walk.rs), which now ask both drivers |
 | Hostile blocks | The fuzz target [`format2_tree_walk`](../fuzz/fuzz_targets/format2_tree_walk.rs) compares both drivers |
 
 **The reference is independent of the change.** [`lookups.txt`](../platform/simulator/tests/format2_resume/lookups.txt) has the results of 39,672 lookups,
 saved with the unchanged core of `3b7ba56`: a line with sums for each tree, and a hash over every detail. A second model in the tests reads
-the raw bytes, searches from one end to the other and uses no code of the walk. In the random schedules, 6,036 lookups ended with a result, 1,788
-became stale and 1,260 were cancelled. In 2,552 steps at least two waited at once.
+the raw bytes, searches from one end to the other and uses no code of the walk.
 
-**Sensitivity.** Each change was made in a copy, which then ran `format2_resume` and `format2_trees`. The unchanged copy passed all 112 tests that were selected.
-All 16 changes were noticed.
+**The random schedules** have up to six lookups that wait, and 160 steps each. The test keeps its own list of pins: a commit adds to it and a checkpoint
+empties it. With the raw blocks it says for each run which home comes next. Requests that are already out stay as they are. Each number is a separate count of one run of all 256:
+
+| Counted | |
+| --- | ---: |
+| Lookups that started | 10,460 |
+| They ended at once, without a read | 888 |
+| ... with a result after at least one read | 5,724 |
+| ... stale after a commit | 2,292 |
+| ... cancelled or dropped | 1,556 |
+| Commits. Those with new versions of tree blocks | 756. 368 |
+| Checkpoints, all with work. Tree blocks that they wrote | 432. 4,168 |
+| Checkpoints while a current lookup waited: its read was not served yet, or was | 160, 196 |
+| Lookups that waited so and then found their answer, in the same order | 184, 240 |
+| Steps after which two or more lookups waited, and schedules with such a step | 30,960, 256 |
+| Lookups that the shutdown finished or cancelled | 1,100 |
+| Pages of cancelled lookups that the shutdown got back at the end | 128 |
+
+The test asserts one end for each lookup, and a minimum for each kind of event. These values are of one run and are no limits.
+
+**Sensitivity.** Each change was made in a copy, which then ran `format2_resume` and `format2_trees`. The unchanged copy passed all 116 tests that were selected.
+All 18 changes of the core and the 4 of the random schedules were noticed.
 
 | Change | Noticed by |
 | --- | --- |
@@ -151,7 +185,10 @@ All 16 changes were noticed.
 | Accept a wrong block. Accept a short read | `a_wrong_or_short_reply_gives_no_metadata` |
 | Drop the inherited upper bound | `reference::…`, `walk::reference_a_inherited_interval`, `pins::a_bad_pin_does_not_expose_its_home` |
 | Ignore the instance. Ignore the sequence. Judge before both | `a_lookup_belongs_to_one_state_of_one_writer` |
-| Ignore a stop at a completion, or everywhere | `a_stop_is_seen_at_every_step` |
+| Ignore a stop at a completion, or everywhere | `a_stop_is_seen_at_every_step`, `health::…` |
+| Copy the device's answer into `Now`, as before the review | All four of `health::…` |
+| Ask the device only at a completion | `health::a_failure_before_the_start_is_seen`, `health::a_failure_in_the_middle_of_a_run_is_seen`, `a_stop_is_seen_at_every_step` |
+| In the test: no checkpoint, or the guard of the first version. A checkpoint that does nothing. A list of pins that a checkpoint does not empty | `random_schedules` |
 | Take a read error for damage | `each_read_fails_once` |
 | Damage does not stop the group | `damage_stops_writers_and_not_readers`, `reference::…` |
 | Start again from the root at each completion | 15 tests |
@@ -195,7 +232,8 @@ device and the test's caller, and no VFS, FUSE or block layer. "15 KiB for names
 The namespace result can lie above 15 KiB because the older one is a difference of two rounded numbers.
 
 **The largest transaction.** The commit test uses 250 images. That is the most that a descriptor holds (`MAX_IMAGES`), so no legal transaction has more. The data test commits 200 blocks
-of the 256 that `DATA_CHECK` allows, in four extents of at most 64. It is not the largest case.
+in 50 runs of 4, in both orders. That is neither the most data nor the most images. The recovery test has two more: the transaction of 250 images, and one with the 256 blocks
+of data that `DATA_CHECK` allows, in 4 runs of 64.
 
 **The two arrays overlap.** `Allocator::commit` has a frame of 4,320 bytes and `GroupWriter::stage` one of 4,272. Each has an array of 250 entries of
 16 bytes, and the first calls the second. The disassembly shows the calls `Allocator::commit`, `GroupWriter::commit`, `stage`, so
@@ -206,6 +244,9 @@ one codegen unit it was 9,603 before and after.
 
 **Why the lookup needs less.** The base built the result with its path in two frames at once. Internal searches now keep no path. A public `lookup` still
 returns 1,432 to 1,672 bytes by value.
+
+**Three kinds of numbers.** This section has high-water marks of real runs. The [probe](#a-compile-only-probe-with-kernel-flags) has sums over machine code, which are estimates. There is
+no proved bound for any operation.
 
 ## CPU time and device calls
 
@@ -221,7 +262,8 @@ Nanoseconds for one lookup, then the median of the eight ratios and their range.
 | Directory, eight levels at home | 15,424 | 15,595 | 0.996 (0.994–1.033) | 0.991 (0.964–1.031) |
 
 All sixteen cases have medians between 0.988 and 1.004. Single pairs went from 0.95 to 1.39, and sometimes the host ran a whole round at half speed. No regression shows above that
-noise. The checksum takes most of the 1.9 µs of each block. The test is `timing::cpu`, ignored by default.
+noise. These runs were made before the lookup asked the device at each step. Eight more pairs compared the code before and after that change: medians from 0.992 to
+1.019 for all 32 cases, and single pairs from 0.53 to 1.83 on a noisier host. The checksum takes most of the 1.9 µs of each block. The test is `timing::cpu`, ignored by default.
 
 **Device calls** are those of the base for every one of the 39,672 lookups: the same addresses in the same order, at most eight visits, no write and no flush. A
 completion continues at its block, so nothing is read or checked twice.
@@ -263,20 +305,50 @@ A Linux tree was available, so the real core was compiled with the command line 
 | The same with `--edition=2024` | **Compiles**, against the kernel's `core`, without SSE, with the kernel code model, one codegen unit, `-Coverflow-checks=y`, and only the kernel's four unstable features allowed. `-Dwarnings` was off: the kernel wants a comment on each public item |
 | [`probe.rs`](../tools/kcore1_probe/probe.rs) | Compiles. Its calls make the compiler produce lookups, a commit, a checkpoint, a recovery and a create |
 
-[`run.py`](../tools/kcore1_probe/run.py) repeats it. It also sums frames along the direct calls:
+```sh
+# In the kernel tree, with its .config: make LLVM=1 samples/rust/rust_minimal.o
+RUSTUP_TOOLCHAIN=1.101.0 python3 -I tools/kcore1_probe/run.py LINUX_TREE OUT_DIR
+python3 -I tools/kcore1_probe/test_run.py   # The analysis alone, without a tree
+```
 
-| Entry | Largest sum of frames | Largest frame in it |
-| --- | ---: | ---: |
-| Waiting lookup, `start` or `resume` | 2,480 | 480 |
-| Lookup, synchronous | 7,760 | 3,552 |
-| Checkpoint | 1,360 | 528 |
-| Recovery | 6,272 | 4,576 |
-| Commit | 9,720 | 4,368 |
-| Create of a file, without its commit | **18,384** | 5,280 |
+[`run.py`](../tools/kcore1_probe/run.py) repeats all of it. It also follows the machine code of each probe and adds up what is on the stack at each call. **Every sum here is partial.** It is at
+least this much on the edges that the script can follow, if an input can take that path. It is no upper bound and no measured use.
 
-These come from the disassembly. They leave out the calls through `dyn` and the kernel's own functions, and they do not know which path an input can take. So they are neither measured use nor
-proved bounds. They do say this: **the kernel thread of x86-64 and AArch64 has 16 KiB, and a create alone may not fit.** The kernel also warns above 2,048 bytes in
-one frame (`CONFIG_FRAME_WARN`), and ten frames are larger, three of them the probe's own. The waiting lookup stays below.
+| Entry | Sum on the known edges | Largest frame in it | Not known below it, besides `memcpy`, `memset`, `bcmp` and panics |
+| --- | ---: | ---: | --- |
+| Waiting lookup, `start` or `resume` | 2,416 | 464 | Calls through `dyn` in 4 functions, a jump in 1 |
+| Lookup, synchronous | 8,120. Without a plan 7,760 | 3,552 | `dyn` in 9, recursion |
+| Checkpoint | 1,384 | 528 | `dyn` in 3 |
+| Recovery | 6,256 | 4,592 | `dyn` in 7 |
+| Commit | 9,720. See the sort below | 4,368 | `dyn` in 8, recursion |
+| Create of a file, without its commit | **18,744**. With recursion about 20,920 | 5,280 | `dyn` in 23, recursion |
+
+The deepest paths:
+
+- **Waiting lookup:** probe 448, `run` 432, `check` 224, `check_body` 352, `InodeRecord::decode` 464, `check_type` 176, `item` 224, `read` 48, `read_payload` 48.
+- **Create:** probe 4,848, `Editor::create` 5,280, `live_directory` 2,272, `lookup` 3,552, `exact` 400, `load` 496, `source` 544, `named` 736, `View::anchor` 208, `Anchor::decode` 208, `envelope::check` 112, `checksum` 64,
+  `update` 24.
+- **Commit:** probe 4,368, with `Allocator::commit` inside it, `GroupWriter::commit` 416, `stage` 4,288, `Descriptor::encode` 176, `decode` 272, `check` 112, `checksum` 64, `update` 24.
+- **Recovery:** probe 4,592, of which 4,560 are in use at the call, `check_metadata_image` 384, `check_body` 352, then as for the waiting lookup.
+- **Checkpoint:** probe 304, `install` 528, `reseal` 128, `Summary::decode` 224, `check` 112, `checksum` 64, `update` 24.
+
+**What the unknown edges are.** The targets of `dyn` calls in the core itself, `Committed`, `Staged` and `Health`, take at most 48 bytes each. The others are the host's: its pages and its device. Their stack belongs to an adapter and is
+not in any sum. The probe's `Dev` is a stub. The panics end in the kernel's `core`, and nothing comes back from them.
+
+**The core has two recursions that nobody had recorded:**
+
+- **A failed check under a plan.** `tree::source` looks at the same place in the committed tree again, through `named`, `exact` and `load`, which can call `source`. The second view is quiet, and there `source` returns at once. So a path goes
+  around at most once more. With each function twice the sum is 20,920. Without a plan `source` returns the first time, so the plain lookup has at most the 7,760 on known edges.
+- **The sort in `Allocator::commit`.** `sort_unstable_by_key` calls its `quicksort`, with 864 bytes a level. The library of 1.101.0 allows `2 * log2(n)` levels before it changes to heapsort. That is 14 for 250 images, so 15 frames and about
+  17,400 bytes with the commit's own. The measured commit does not show it, since six levels still take less than the path through `stage`. No input is known that goes deep, but nothing in the core rules it out.
+  Step 1b has to replace it.
+
+They say this much: **the kernel thread of x86-64 and AArch64 has 16 KiB, and a create alone may not fit.** The kernel also warns above 2,048 bytes in
+one frame (`CONFIG_FRAME_WARN`), and ten frames are larger, three of them the probe's own. No frame of the waiting lookup is.
+
+**How the script reads the code.** It uses the relocations that belong to a `call` or a jump, and finds the target by section, addend and the symbols of that object. An address that is only loaded is not a call. It follows
+every path through a function with the depth of the stack. A jump to another function gives the frame back first. Indirect calls, recursion, undefined functions and changes of the stack pointer that it does not understand are
+reported at every caller, and the result says `PARTIAL`. [Fourteen tests](../tools/kcore1_probe/test_run.py) with small objects run in CI. Each of eleven mistakes put into the script made at least one of them fail.
 
 **Panics.** Twelve functions that panic are still referenced: index checks, overflow, `unwrap`. The fuzz targets have not reached one with bad input. That is no proof, and a kernel would stop at one.
 
@@ -315,9 +387,9 @@ Each step is a PR of its own. The order can change when a number says so.
 
 | Step | Contents | It is done when |
 | --- | --- | --- |
-| **1b. Commit lists** | The two arrays of 4,000 bytes become one list of the caller. No other change of the journal | The commit takes less than 2,048 bytes in this harness, with the same writes, flushes and crash results |
-| **1c. Format 2 alone** | A feature for the older formats, on by default. The probe in CI or as a documented manual run | A build without them compiles with the kernel's flags, and the userspace tests are unchanged |
-| **1d. Paths and namespace** | No path by value. Large frames of the editor split. Buffers initialized in place | Each chain meets the budget below, and no frame is above 2,048 bytes |
+| **1b. Commit lists** | The two arrays of 4,000 bytes become one list of the caller, in home order without a recursive sort. No other change of the journal | The commit takes less than 2,048 bytes in this harness, with the same writes, flushes and crash results |
+| **1c. Format 2 alone** | A feature for the older formats, on by default. Edition 2024, with the flags [below](#decisions-of-2026-12-30). The probe in CI or as a documented manual run | A build without them compiles with the kernel's flags, and the userspace tests are unchanged |
+| **1d. Paths and namespace** | No path by value. Large frames of the editor split. Buffers initialized in place | Each chain meets the [limits below](#decisions-of-2026-12-30), and no frame is above 2,048 bytes |
 | **1e. Recovery and reclamation** | Their tables go to caller storage. Failure of each reservation is tested | The same, plus a failure at each reservation leaves a state that is known |
 | **1f. More reads** | Seeks, scans, summaries and bitmaps return for each read, with this contract | The tests of this page for each of them, and the same traces as before |
 | **1g. Preparation** | An operation can wait in the middle of a plan | A plan that waits and is then stale changes nothing. **Decision before it:** one waiting operation for each group, or several |
@@ -325,17 +397,49 @@ Each step is a PR of its own. The order can change when a number says so.
 | **1i. Checkpoint and recovery** | The same for these | The same crash suites, with a restart at each step |
 | **1j. Digest design** | The answers to the open points above | A written design, checked against the kernel that KERNEL1 will use |
 
-**A provisional budget.** The kernel's stack is 16 KiB. VFS, writeback, reclaim and the block layer below us share it with an adapter. A first target is **4 KiB for each call chain of the core**, about a quarter. Its only basis is that
-simple division. A chain that starts in reclaim may have less. The real callers have to be measured in the selected kernel before anyone relies on it. Today the waiting
-lookup and the checkpoint meet it, and the namespace, files, orphans, commit and recovery do not.
-
 No kernel module and no bindings belong to KCORE1. They are KERNEL1, after RFC1.
 
-## Open decisions
+## Decisions of 2026-12-30
 
-- **The counter.** Lookups and writers get their numbers from one static 64-bit counter. Its use is relaxed and it does not run out in practice. The alternative is that the host gives the numbers, and then a mistake
-  of the host can mix up two lookups.
-- **The edition.** Ask for edition 2024 in the kernel's build of this crate, or write the core for 2021.
-- **The budget** of 4 KiB, once the callers are measured.
+The owner made these three for the next steps.
+
+**1. The core numbers lookups and instances.** One static `AtomicU64` serves the whole program, in [`view.rs`](../core/src/format2/view.rs).
+
+- The numbers only tell lookups and writers of one program apart. They have no order and no meaning, and never reach a device. Each kernel module or process has its own counter.
+- `Relaxed` is enough for that: `fetch_add` gives every caller another number. It orders no other memory.
+- An instance takes a number when it is made, and a lookup at its first home request. Later reads take none. A lookup from pins alone takes none.
+- **Uniqueness has an assumption:** the counter does not wrap. `fetch_add` would go from 2^64 - 1 to 0 without an error. At a billion numbers a second that takes 584 years. Before anyone claims that numbers are always
+  unique, the end needs a defined behavior.
+- Many cores that start lookups share one cache line. AFS-CONC4 or AFS-PERF5 measures that.
+
+**2. The core and the probe use Rust edition 2024.** With the kernel's flags and `--edition=2021`, rustc 1.101.0 reports 33 errors: 32 times "let chains are only allowed in Rust 2024 or later", and E0597, "`found` does not live long
+enough", once. With `--edition=2024` in its place, it compiles. The rest of the line was the same for both. The script takes it from the kernel's `.rust_minimal.o.cmd`, removes `--cfg MODULE`,
+`-Zcrate-attr=no_std` (the core says so itself), `-Dwarnings`, and the crates and outputs of the sample, and sets `RUSTC_BOOTSTRAP=1` as the kernel does. Step 1c has to build this way. The edition of the kernel's own crates stays as it is.
+
+**3. Provisional limits for the stack.** The caller supplies the page, and a lookup that waits has no frame. FSCK is offline and has its own ceilings.
+
+| Limit | Value | Meets it now | Above it |
+| --- | ---: | --- | --- |
+| One complete call chain of the core, for each invocation | 4,096 | Waiting lookup 1,971. Checkpoint 2,016. Synchronous lookup 3,843 | Namespace 15,552. Orphans 14,355. Files 13,491. Recovery 10,368. Commit 9,747 |
+| One frame, with the kernel's flags | 2,048 | All of the waiting lookup and the checkpoint | `Editor::next_number` 7,152. `prepare::<Directory>` 5,440. `Editor::create` 5,280. `GroupWriter::stage` 4,288. `tree::lookup` 3,552. `live_directory` 2,272. `Allocator::commit` and the recovery inside the probe's 4,368 and 4,592. `mkfs::group_block` 4,256, formatter only |
+| State of a waiting lookup | 640 | 592 | - |
+
+The chains are the measured high-water marks of the [stack section](#stack), the larger of two compilers. They do not prove that a chain fits. **In the kernel's build the synchronous lookup has a sum of 7,760 on known edges, so it does not meet the first limit there.**
+Tighter ceilings stay: 2,048 for the waiting lookup, 2,100 for the checkpoint and 3,920 for the synchronous lookup. The basis of 4,096 is a simple division of the kernel's 16 KiB, which VFS, writeback, reclaim and the block layer share with an adapter. The limits have
+to be looked at again with real callers in the selected kernel, above all chains that start in reclaim.
+
+**Still open:**
+
 - **The kernel** to build for. `v7.4-rc7` was the newest tag on 2026-12-30. KERNEL1 should name a release.
 - **The boundary** between C and Rust stays provisional until RFC1.
+
+## Corrections after the first review
+
+The review of PR #61 looked at `9fda562`. Each point was reproduced there before the change.
+
+| Point | At `9fda562` | Now |
+| --- | --- | --- |
+| **F1.** A `Now` that the host kept had an old answer of the device | A lookup from pins gave its result on a failed device. A completion with damaged bytes blamed the group (`Structure`). Even a new `Now` missed a failure inside a run | `Now` borrows the device and asks at each step. All of these are `Stopped` |
+| **T1.** The random schedules never ran a checkpoint | 716 commits, 0 checkpoints. The guard asked for the first pin to be absent, and nothing could remove it. "At once" counted lookups without a read, not two that wait | 432 checkpoints with work. During 160 a lookup waited for a read that was not served yet, and during 196 for one that was. Separate counts and names |
+| **T2.** The stack probe dropped relocations to a section and took addresses for calls | 8 instead of 1,040 bytes, and 3,088 instead of 8, in the two cases of the review | Both are right, and unknown edges are reported. The earlier 18,384 for a create, and the other sums, are withdrawn |
+| **D1.** This page | Two rows of the trace had the wrong state. `View::settled` was listed as public. The commit fixture was described with the extents of the recovery fixture | Corrected above |

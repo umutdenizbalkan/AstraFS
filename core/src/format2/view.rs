@@ -36,7 +36,9 @@ mod sealed {
 }
 
 /// A number that nothing else in this program has had. It has no meaning beyond that and
-/// never reaches a device. 2^64 of them do not run out.
+/// never reaches a device. Relaxed order is enough for that and orders no other memory.
+///
+/// This assumes that nobody takes 2^64 of them: `fetch_add` wraps without an error.
 pub(crate) fn unique() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
