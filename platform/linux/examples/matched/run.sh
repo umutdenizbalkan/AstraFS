@@ -2,19 +2,30 @@
 # SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 # Copyright 2026 Umut Deniz Balkan
 
-# Matched trials for doc/format2-mount.md: v3, format 2 in three modes, ext4 and XFS,
-# each as its own mount on the same disk. Needs root, loop devices and FUSE.
+# Matched trials for doc/format2-mount.md: format 2 in three modes, ext4 and XFS, each as
+# its own mount on the same disk, and on request v3. Needs root, loop devices and FUSE.
 #
-#   bash run.sh WORK [TRIALS]
-#   bash run.sh --order [TRIALS]    # Print the order of the runs, and do nothing.
+#   bash run.sh [--v3] WORK [TRIALS]
+#   bash run.sh [--v3] --order [TRIALS]    # Print the order of the runs, and do nothing.
 #
 # WORK is an empty directory on the disk to test. The rows go to WORK/matched.csv and
 # WORK/mounts.csv. Build first:
 #
 #   cargo build --release --locked -p astrafs-linux --bins --example matched
 #
+# v3 is the retired format with the incremental catalog, the reference of the registered
+# thresholds. This source no longer has it. With --v3, ASTRAFS_V3_BIN names the program
+# `astrafs` built in a clean checkout of the last revision that has it:
+#
+#   git worktree add --detach DIR f8af307d37038dbf377583c4e2ee0487c0fe2b6a
+#   (cd DIR && cargo build --release --locked -p astrafs-linux --bins)
+#   ASTRAFS_V3_BIN=DIR/target/release/astrafs bash run.sh --v3 WORK
+#
+# Every call for v3 goes to that program and no other call does. It is checked before
+# anything is written, and WORK/v3.txt has its revision and SHA-256.
+#
 # For doc/metaperf1.md: with the target directory of an older build in ASTRAFS_BASE, each
-# AstraFS path also runs with that build right before or after, as `path@base`, and the
+# format 2 path also runs with that build right before or after, as `path@base`, and the
 # rows end with the processor time of the server. MATCHED_MORE=1 adds the overwrites with
 # equal starting layouts and the removals, on an image of their own.
 #
@@ -26,7 +37,8 @@ set -euo pipefail
 # The order of all runs: the trial, the path and the build, one line for each run. Six
 # trials are a square: each path is once at each place, each of two paths is before the
 # other in three trials, and each path follows each other one directly in one trial.
-# ../../tests/matched_order.rs checks what this prints.
+# ../../tests/matched_order.rs checks what this prints. Without --v3 its runs are left out
+# and nothing else changes: of two other paths, each is still first in three trials.
 paths=(v3 format2 format2-digests format2-data-check ext4 xfs)
 row=(0 1 5 2 4 3)
 order() {
@@ -34,9 +46,10 @@ order() {
 	for ((t = 0; t < $1; t++)); do
 		for ((i = 0; i < n; i++)); do
 			k=$(((row[i] + t) % n))
+			[ "$with_v3${paths[$k]}" != v3 ] || continue
 			builds=own
 			case ${paths[$k]} in
-			ext4 | xfs) ;;
+			v3 | ext4 | xfs) ;;
 			*) if [ -n "${ASTRAFS_BASE-}" ]; then
 				# Each build goes first in three of six trials of a path. The next six
 				# trials have the other order at each place.
@@ -48,7 +61,12 @@ order() {
 		done
 	done
 }
-if [ "$1" = --order ]; then
+with_v3=
+if [ "${1-}" = --v3 ]; then
+	with_v3=yes
+	shift
+fi
+if [ "${1-}" = --order ]; then
 	order "${2:-6}"
 	exit
 fi
@@ -60,6 +78,42 @@ cpu=$base${MATCHED_CPU-}
 matched=$own/examples/matched # The same for both builds.
 bin=$own
 work=$(cd "$1" && pwd)
+
+# Whether ASTRAFS_V3_BIN is what it has to be: built in a clean checkout of the pinned
+# revision, no copy of the program under test, and a maker of v3 images. A checkout that has
+# moved after the build is not noticed by the first, but by the last if it lost v3.
+v3_revision=f8af307d37038dbf377583c4e2ee0487c0fe2b6a
+v3=${ASTRAFS_V3_BIN-}
+die() {
+	echo "run.sh: $*" >&2
+	exit 1
+}
+# The pinned program reads it, and it has the incremental catalog.
+is_v3() { [[ $("$v3" inspect "$1" 2>&1) == *catalog=Incremental* ]]; }
+check_v3() {
+	local dir found probe made=
+	[ -n "$v3" ] || die "--v3 needs ASTRAFS_V3_BIN, a build of $v3_revision"
+	[ -f "$v3" ] && [ -x "$v3" ] || die "ASTRAFS_V3_BIN: $v3 is no program"
+	v3=$(realpath "$v3")
+	dir=$(dirname "$v3")
+	found=$(git -C "$dir" -c safe.directory='*' rev-parse HEAD 2> /dev/null) ||
+		die "ASTRAFS_V3_BIN: $v3 is not in a checkout of $v3_revision"
+	[ "$found" = $v3_revision ] ||
+		die "ASTRAFS_V3_BIN: the checkout of $v3 is at $found and not at $v3_revision"
+	[ -z "$(git -C "$dir" -c safe.directory='*' status --porcelain --untracked-files=no)" ] ||
+		die "ASTRAFS_V3_BIN: the checkout of $v3 has changes"
+	# ASTRAFS_BASE can be that revision too, for its format 2.
+	! cmp -s "$v3" "$own/astrafs" || die "ASTRAFS_V3_BIN is the program under test"
+	probe=$(mktemp -d)
+	! "$v3" format "$probe/image" 128 --incremental > /dev/null 2>&1 || ! is_v3 "$probe/image" || made=yes
+	rm -rf "$probe"
+	[ -n "$made" ] || die "ASTRAFS_V3_BIN: $v3 makes no v3 image"
+}
+if [ -n "$with_v3" ]; then
+	check_v3
+	echo "revision=$v3_revision sha256=$(sha256sum "$v3" | cut -d' ' -f1)" > "$work/v3.txt"
+fi
+
 trials=${2:-6}
 blocks=262144 # 1 GiB for all
 mkdir -p "$work/mnt"
@@ -79,7 +133,7 @@ evict() { sync "$1"; dd if="$1" iflag=nocache count=0 status=none; }
 format() {
 	rm -f "$work/image"
 	case $1 in
-	v3) "$bin/astrafs" format "$work/image" $blocks --incremental > /dev/null ;;
+	v3) "$v3" format "$work/image" $blocks --incremental > /dev/null ;;
 	format2) "$bin/astrafs" format "$work/image" $blocks --experimental-format2 ;;
 	format2-digests) "$bin/astrafs" format "$work/image" $blocks --experimental-format2 --experimental-digests ;;
 	format2-data-check) "$bin/astrafs" format "$work/image" $blocks --experimental-format2 --experimental-data-check ;;
@@ -92,6 +146,7 @@ format() {
 		fi
 		;;
 	esac > /dev/null 2>&1
+	[ "$1" != v3 ] || is_v3 "$work/image" || die "the image of v3 is none"
 }
 
 # Mounts, and sets pid or loop.
@@ -104,11 +159,12 @@ start() {
 		mount -o noatime "$loop" "$mnt"
 		return
 		;;
-	v3) "$bin/astrafs" mount "$work/image" "$mnt" & ;;
+	v3) "$v3" mount "$work/image" "$mnt" & ;;
 	*) "$bin/astrafs" mount "$work/image" "$mnt" --experimental-format2 2> /dev/null & ;;
 	esac
 	pid=$!
 	until mountpoint -q "$mnt"; do kill -0 "$pid"; done
+	[ "$1" != v3 ] || [ "/proc/$pid/exe" -ef "$v3" ] || die "another program serves v3"
 }
 
 stop() {
@@ -141,6 +197,7 @@ check() {
 	case $1 in
 	ext4) e2fsck -fn "$work/image" > /dev/null 2>&1 ;;
 	xfs) xfs_repair -n "$work/image" > /dev/null 2>&1 ;;
+	v3) "$v3" check "$work/image" > /dev/null ;;
 	*) "$bin/astrafs" check "$work/image" > /dev/null ;;
 	esac
 }
