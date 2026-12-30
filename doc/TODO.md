@@ -280,7 +280,8 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   - [x] KCORE1b: [a commit without lists](kcore1.md#kcore1b-a-commit-without-lists). One byte for each image in a page of the
     caller takes the place of two arrays of 4,000 bytes, and a heapsort that of the recursive sort
     ([core](../core/src/format2/journal/images.rs), [tests](../platform/simulator/tests/format2_commits.rs)).
-    Verifies commits of 250 images and of 200 and 256 data blocks in 1,782 bytes of stack, down from 9,792, with
+    Verifies commits of 250 images and of 200 and 256 data blocks in 1,782 bytes of stack, and with
+    [extents in the inode leaf](../platform/simulator/tests/format2_resume/inline.rs) in 1,971, down from 9,792, with
     the operations, bytes, errors and crash results of the code before. Excludes proved bounds, other
     architectures' release stacks and any kernel run.
   - [ ] Define what happens when the [counter](kcore1.md#decisions-of-2026-12-30) of lookups and instances runs out.

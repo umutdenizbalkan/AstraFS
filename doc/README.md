@@ -169,7 +169,7 @@ the real operations](format2-crash.md) at every write and flush. META2c.7 adds a
 [opt-in Linux mount](format2-mount.md) for experiments. AFS-POSIX1 [stores owners,
 modes and times](posix1.md) there and adds FIFOs, sockets and device nodes. AFS-KCORE1a makes a first
 [lookup resumable](kcore1.md) for a later kernel driver, and AFS-KCORE1b lowers the
-[stack of a commit](kcore1.md#kcore1b-a-commit-without-lists) from 9.8 to 1.8 kB. The format can still
+[stack of a commit](kcore1.md#kcore1b-a-commit-without-lists) from 9.8 to 2.0 kB. The format can still
 change, and the newest acknowledged transaction can be lost to
 [journal damage](q6-q7-outcome.md#policy). The owner accepted the [checksum
 coverage](format1.md#checksum-coverage) correction and [amendment

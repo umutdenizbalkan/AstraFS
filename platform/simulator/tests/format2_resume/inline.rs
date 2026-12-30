@@ -230,6 +230,9 @@ fn expect(address: u64, generation: Generation) -> Expect {
     }
 }
 
+/// An inode, the format of its fork, and the logical block and length of each item.
+type Wanted<'a> = (u64, u8, &'a [(u64, u32)]);
+
 /// What a commit has to have done with the leaf of `made`: an image of this very
 /// transaction, whose records have the items, and the data that they name.
 fn inspect(
@@ -242,7 +245,7 @@ fn inspect(
     let page = page.ok_or("the leaf is no image of the ring")?;
     let expect = expect(made.leaf, Generation::Exactly(done.sequence));
     let leaf = InodeLeaf::decode(page, &expect, ctx).map_err(|e| format!("{e:?}"))?;
-    let want: [(u64, u8, &[(u64, u32)]); 4] = [
+    let want: [Wanted<'_>; 4] = [
         (1, fork::EMPTY, &[]),
         (FILE, fork::EXTENTS, &[(0, 2), (9, 2)]),
         (LONG, fork::EXTENTS, &[(0, 1)]),

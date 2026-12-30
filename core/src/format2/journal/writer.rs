@@ -207,9 +207,10 @@ pub enum WriteError<E> {
     /// may not be durable.
     Io { step: Step, error: E },
     /// The writer stopped because a block or page that it needed cannot be used. `step` says
-    /// where. In a checkpoint, a home that it had to read is damaged. At [`Step::Commit`]
-    /// no home was read: the store of the caller no longer has the page of an image, and
-    /// the descriptor, and maybe some images, are written. Then the transaction is not
+    /// where. In a checkpoint, a home that it had to read is damaged, or the store of the
+    /// writer no longer has the page of a pin. At [`Step::Commit`] no home was read: the
+    /// store of the caller no longer has the page of an image, and the descriptor, and
+    /// maybe some images, are written. Then the transaction is not
     /// acknowledged and none of its images is pinned, as after [`Self::Io`].
     Structure { step: Step, error: Error },
 }
