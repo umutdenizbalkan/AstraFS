@@ -18,6 +18,7 @@ use astrafs_core::{
     format2::{
         Context,
         alloc::{Allocator, Need, Plan, PlanError, Purpose},
+        anchor::Anchor,
         envelope::Generation,
         free::Bitmap,
         journal::writer::{Clean, CommitOrder, Trigger},
@@ -332,6 +333,47 @@ fn a_sealed_plan_waits_for_a_checkpoint() {
         fate(&mut book, &format!("{held}"), &image, &ctx).unwrap();
     }
     book.close(include_str!("main/sealed.txt"));
+}
+
+/// The anchor of the transaction behind the one that waited. Its count of free blocks comes
+/// from what the ledger carried over, and has to be that of the bitmap.
+#[test]
+fn a_plan_that_waited_counts_its_releases_once() {
+    let order = CommitOrder::DataCheck;
+    let (start, ctx) = ground(512, 40_000, MODES[2]);
+    let g = ctx.group;
+    for held in [ALL, 3] {
+        session(&start, &ctx, held, |tape, writer, ledger| {
+            two_extents(tape, writer, ledger, &ctx, order);
+            let mut sheets = Sheets::new(4, 4);
+            let mut plan = release(tape, writer, ledger, &ctx, &mut sheets);
+            let free = ledger.free_blocks(tape, writer).unwrap();
+            let mut done = ledger.commit(tape, writer, &mut plan, &[], order);
+            if held != ALL {
+                let waits = Err(PlanError::CheckpointRequired(Trigger::Held));
+                assert_eq!(done, waits);
+                assert_eq!(ledger.commit(tape, writer, &mut plan, &[], order), waits);
+                writer.checkpoint(tape, Clean::Never).unwrap();
+                done = ledger.commit(tape, writer, &mut plan, &[], order);
+            }
+            done.unwrap();
+            ledger.abort(plan);
+            // The count is of the ledger alone: this plan needs no space.
+            let mut sheets = Sheets::new(1, 1);
+            let need = Need::images(1);
+            let mut next = ledger.begin(tape, writer, sheets.storage(), &need).unwrap();
+            let anchor = *next.anchor();
+            ledger
+                .set_anchor::<(), _, _>(writer, &mut next, &anchor)
+                .unwrap();
+            ledger.commit(tape, writer, &mut next, &[], order).unwrap();
+            ledger.abort(next);
+            let page = writer.pinned(g.start()).unwrap();
+            let newest = Generation::AtMost(u64::MAX);
+            let anchor = Anchor::decode(page, newest, &ctx).unwrap();
+            assert_eq!(anchor.free_blocks, free + 5, "{held}");
+        });
+    }
 }
 
 /// Data and digests: 200 blocks in 50 runs of 4 as in the stack test, and the 256 blocks that
