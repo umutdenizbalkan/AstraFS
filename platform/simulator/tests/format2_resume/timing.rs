@@ -26,7 +26,7 @@ use astrafs_core::{
 use std::time::Instant;
 
 const ROUNDS: usize = 40;
-const PASSES: usize = 400;
+const PASSES: usize = 15;
 
 /// The fastest and the median round, in ns for each lookup.
 pub fn time(what: &str, lookups: usize, mut pass: impl FnMut()) {

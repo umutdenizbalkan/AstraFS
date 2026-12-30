@@ -223,10 +223,10 @@ jobs:
       - name: Run the format 2 journal matrix in release with its coverage counts
         # The workspace step of the core job runs the same tests in debug at a smaller recovery
         # depth. Rows marked LIMIT, Lost or StaleHome are known limitations.
-        run: cargo test --locked --release -p astrafs-simulator --test format2 --test format2_trees --test format2_names --test format2_files --test format2_orphans --test format2_fsck --test device -- --nocapture
+        run: cargo test --locked --release -p astrafs-simulator --test format2 --test format2_trees --test format2_resume --test format2_names --test format2_files --test format2_orphans --test format2_fsck --test device -- --nocapture
       - name: Keep the format 2 stacks within their ceilings
         # The limits are in the stack_use tests, for release builds.
-        run: cargo test --locked --release -p astrafs-simulator --test format2_names --test format2_files --test format2_orphans --test format2_fsck stack_use -- --nocapture
+        run: cargo test --locked --release -p astrafs-simulator --test format2_resume --test format2_names --test format2_files --test format2_orphans --test format2_fsck stack_use -- --nocapture
   perf2:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -682,7 +682,7 @@ jobs:
         run: |
           cargo test --locked --release -p astrafs-core
           cargo test --locked --release -p astrafs-simulator --test format2 --test format2_trees \
-            --test format2_names --test format2_files --test format2_orphans --test format2_fsck
+            --test format2_resume --test format2_names --test format2_files --test format2_orphans --test format2_fsck
           cargo test --locked --release -p astrafs-linux --test format2_check
           cargo test --locked --release -p astrafs-linux --test images modes::
           python3 -I tools/format2_golden.py

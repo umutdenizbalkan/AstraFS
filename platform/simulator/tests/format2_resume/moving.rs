@@ -92,6 +92,14 @@ fn check(sim: &mut Simulator, writer: &Writer<'_>, t: &Truth, homes: [bool; 2]) 
         assert_eq!(item.item().logical, *logical);
         assert_eq!(found.path().next().unwrap().address(), t.extent_leaf);
     }
+    println!(
+        "TRACE,inode leaf {} {},mapping leaf {} {},home reads {:?}",
+        t.inode_leaf,
+        if homes[0] { "waited for" } else { "pinned" },
+        t.extent_leaf,
+        if homes[1] { "waited for" } else { "pinned" },
+        only_reads(sim, from),
+    );
     let want = homes[0].then_some(t.inode_leaf);
     let want = want
         .into_iter()
