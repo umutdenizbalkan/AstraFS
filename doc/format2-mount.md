@@ -1536,8 +1536,10 @@ ASTRAFS_V3_BIN=DIR/target/release/astrafs bash platform/linux/examples/matched/r
 - **Without `--v3`** the script runs format 2, ext4 and XFS alone, and needs no old program.
 - **With `--v3`** every call for v3 goes to `ASTRAFS_V3_BIN`, and no other call does. `ASTRAFS_BASE` still names an older build of format 2 and never v3.
 - Before it writes anything, the script requires that the program is set and runs, lies in a checkout of exactly that revision without changes, is not the program
-  under test, and makes an image with the incremental catalog. Each failure has its own message. `WORK/v3.txt` records the revision and the SHA-256.
-- During the runs, the pinned program has to recognize each v3 image as one, and the process that serves the mount has to be that program. Otherwise the script stops before it measures.
+  under test, and makes an image with the incremental catalog. Each failure has its own message, and a command that fails confirms nothing, whatever it printed. `WORK/v3.txt` records the revision and the SHA-256.
+- **`WORK` has to be an existing empty directory**, and `TRIALS` a number from 1 to 9999, or nothing for 6. Everything else is refused before a change, hidden files and dangling links in `WORK` too. Of two runs that start in one directory,
+  one goes on. So a second run needs a new directory. The rows are in `WORK` as before, and the images of the trials in `WORK/scratch`.
+- During the runs, the pinned program has to recognize each v3 image as one, after its creation and before the mount that is measured, and the process that serves the mount has to be that program. Otherwise the script stops before it measures.
 - It cannot prove that the program was built from the checkout that it lies in. The last test is what a build of the present source cannot pass, because it has no such format.
 - The rows, the thresholds and the pairs of trials are as before. v3 lost its `v3@base` pair, since it no longer changes. The commands in [METAPERF1](metaperf1.md) and
   [INTEGRITY1](integrity1.md) need `--v3` to give all of their rows.
@@ -1598,9 +1600,9 @@ before](format2-crash.md#deterministic-limits). The limit is 16 KiB.
   this machine is mostly the checks of that block. It would meet the limit on written
   bytes. The decision is open.
 - **Recovery that writes only the newest version** of each block, as a checkpoint does.
-- **A killed process can stay until the device answers.** The kernel closes its files, each close is a request, and that needs a free thread. If all
-  threads wait for the device, the process ends with the first answer. The mount has no way to give up a read. The older mount answered an interrupted
-  read at once. `a_killed_reader_leaves_its_neighbors_alone` holds both cases.
+- **A killed process can stay until the device answers.** The kernel closes its files, each close is a request, and that needs a free thread. The mount has no way to give up a read, while the older mount answered an interrupted
+  read at once. `a_killed_reader_leaves_its_neighbors_alone` shows this much: with four reads held back and five threads, the process ends while all four still wait. With four threads
+  it ends after the device has answered all four. Whether one answer is enough was not tested.
 
 These are entries of the [work checklist](TODO.md). Owners, permissions, times and special files came with [AFS-POSIX1](posix1.md).
 Kernel code and io_uring are out of scope. Migration is [cancelled](format1.md#o6-legacy-cutover).

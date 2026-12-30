@@ -30,10 +30,13 @@ cargo build --locked -p astrafs-linux --bins
 afs=target/debug/astrafs
 work=$(mktemp -d) && mkdir "$work/mnt"
 $afs format "$work/demo.afs" 65536 --experimental-format2
+echo "fusermount3 -u '$work/mnt'"                                # prints the command that unmounts
 $afs mount "$work/demo.afs" "$work/mnt" --experimental-format2    # runs until the unmount
-fusermount3 -u "$work/mnt"                                       # in another terminal
 $afs check "$work/demo.afs"
 ```
+
+The mount keeps its terminal busy. Use the volume from a second one, at the path that `echo` printed. That terminal does not know `$work`, so
+paste the whole printed command there to unmount. The first one then goes on with the check.
 
 - [The commands](management.md): `astrafs`, `mkfs.astrafs` and `fsck.astrafs`, their exit codes, and what each refuses.
 - [The mount](format2-mount.md): options, durability, memory limits, errors and tests.
@@ -243,14 +246,14 @@ There are two kinds of evidence for 64-bit RISC-V, and they are not the same:
   assertions and overflow checks, as the AArch64 jobs do.
 
 The pilot runs all tests of the core, and the simulator suites `format2` (formatter, journal, recovery) and
-`format2_orphans`. It fails unless its log has a passing result for each suite and for named tests of known CRC32C values, bitmap
+`format2_orphans`. Of `format2_files` it runs a selection: the module `integrity` and the tests of a lost file block. It fails unless its log has a passing result for each suite and for named tests of known CRC32C values, bitmap
 accounting, recovery in both commit orders and the F8b case of [FIX3](format2-fix3.md#f8b-and-the-next-inode-number). It also checks that the
 machine, the compiler and a test executable are RISC-V. A Python script checks the golden images there,
 without AstraFS code.
 
 A second small job runs `format2_resume` and `format2_commits`, the lookups and commits of [KCORE1](kcore1.md).
 
-**Not covered:** other suites of the simulator, the crash matrix, the Linux adapter, any mount and performance. The board has no vector or bit manipulation extension that Linux
+**Not covered:** the rest of `format2_files`, other suites of the simulator, the crash matrix, the Linux adapter, any mount and performance. The board has no vector or bit manipulation extension that Linux
 reports, so code for such extensions would not run there. The [checklist](TODO.md#portability) has the deferred work.
 
 ## Project map

@@ -290,7 +290,8 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
     catalogs 1 to 4 left the [core](../core/src/lib.rs), the simulator, the Linux commands and mount, fuzzing and CI, with `flush_for`. Every other version
     is [refused by the header selector](../core/tests/format2/versions.rs), and [each command](../platform/linux/tests/images/refusals.rs) and
     [the mount](../platform/linux/tests/format2_mount/refusals.rs) refuse it without a change. The [comparison with v3](format2-mount.md#the-reference-v3) needs a pinned
-    external build. Verifies equal images, reports, traffic and exit codes for format 2 against the last revision before it, and the shared
+    external build, and its script [takes an empty directory](../platform/linux/tests/matched_order/work.rs) for itself. Verifies equal images, reports, exit codes, writes and flushes for format 2
+    against the last revision before it, with two header reads fewer for each mount, and the shared
     properties that only old suites had. Excludes a build with the kernel's flags, a format freeze, timed gates and any device.
   - [ ] 1c.2: qualify this build with the kernel. Build with edition 2024 and the
     [recorded flags](kcore1.md#decisions-of-2026-12-30), leave the kernel tree's own edition alone, and run

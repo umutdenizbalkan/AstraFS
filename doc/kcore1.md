@@ -613,7 +613,13 @@ Rust lines, with tests: core 43,870 to 35,239, simulator 66,388 to 59,601, Linux
   allocator, tree, metadata, header and volume, `BlockDevice::flush_for`, `Geometry::data_range`, `format2::header::is_format2` and the feature `experimental-commit`. New is `CopiesError::OtherVersion { found }`.
 - **`flush_for`** told a device the phase of an older commit, for the statistics of the examples. Its default called `flush`, which is what format 2 always calls. `flush` has the same contract, and the simulator still stops at
   and counts each of its boundaries. Phases for ordered writes belong to step 1h.
-- **Linux library.** `cli`, `format2`, `Image`, `ReadOnlyImage` and `FsckError` stay. The older mount, its workspace, repairs, counters and three features are gone.
+- **Linux library.** `cli`, `format2`, `Image`, `ReadOnlyImage` and `FsckError` stay. Everything for the older formats is gone:
+  - `format`, `format_paged`, `format_incremental`, `format_grouped`, `inspect`, `inspect_volume`, `fsck`, `fsck_volume`, `preview_repair`, `apply_repair` and `RepairError`.
+  - `mount`, `mount_group`, `mount_groups`, `CacheMode`, `Workspace`, `MIN_BLOCKS`, `MIN_PAGED_BLOCKS`, `GroupVolume` and `GroupWriter`.
+  - `FsckError::Check` and `FsckError::kind`. The variants `Open` and `InvalidLength` are the same.
+  - The module `perf` and the features `perf-counters`, `commit-experiments` and `deferred-admission`.
+- **`format2` in the Linux library.** `detect` and `SummaryError::NotFormat2` are gone. `check` returned `Result<Option<Checked>, CheckError>`, with `None` for an image that is not format 2. It returns
+  `Result<Checked, CheckError>` now. For such an image it returns `CheckError::Header`, and `header_status` of the core says whether that is another version, a blank image or damage.
 - **Commands.** `astrafs-linux`, `astrafs inspect`, `repair --header`, `--replay` and `--catalog`, and `--paged`, `--incremental` and `--writeback` are gone. `cargo run -p astrafs-linux` starts `astrafs`.
   `format`, `mkfs.astrafs` and `mount` [need the opt-in](management.md#the-astrafs-command). All of these are usage errors before any path is opened.
 - **Changed answers.** `check`, `repair` and `fsck.astrafs` no longer fall back to the older checker. [One table](management.md#images-that-are-not-format-2) has the answers to all other images. For an old image, `check` said what was in it and now
@@ -632,11 +638,13 @@ The base was built apart. Its own results were written first, with fixed identit
 ### Refusals
 
 [34 small images](../platform/linux/tests/images/refusals.rs) hold both older header versions, all four layouts, a grouped image and pending older journals, unknown versions and features, blank and damaged copies, and a valid copy beside a foreign one in both orders. The old
-[headers and journals](../platform/simulator/tests/format2/other_versions.txt) were written by the tools of the last revision and are checked with a CRC32C of the test's own. No test needs an old program.
+[headers and journals](../platform/simulator/tests/format2/other_versions.txt) were written by the tools of the last revision and did not change since. No test needs an old program.
+[`archive.rs`](../platform/simulator/tests/format2/archive.rs) checks that they hold what their names say, with a CRC32C of its own: both header copies, the role, version, sequence and checksum of the 14 control blocks of the journals, and a
+hash of each whole image. The two pending images have sequences 1 and 2, and all others 1 and 1. **The first version of this page claimed such a check, and there was none for the journals.**
 
 | Where | What is checked |
 | --- | --- |
-| [Core](../core/tests/format2/versions.rs), [simulator](../platform/simulator/tests/format2/versions.rs) | The actual selector decides. Recovery ends after the read of the capacity and two blocks, with no write and no flush. A valid copy beside a blank or damaged one still opens as degraded |
+| [Core](../core/tests/format2/versions.rs), [simulator](../platform/simulator/tests/format2/versions.rs) | The actual selector decides. The open reads the capacity and the two header blocks, and returns the refusal. Nothing invokes recovery then, and there is no write and no flush. A valid copy beside a blank or damaged one still opens as degraded |
 | [Commands](../platform/linux/tests/images/versions.rs) | Exit code, text, equal bytes, and 31 obsolete or incomplete command lines on absent, empty, foreign and valid paths |
 | [Mount](../platform/linux/tests/format2_mount/refusals.rs) | 102 refused mounts: no mount appears and no byte changes. A new volume then mounts, changes, syncs, unmounts and checks clean |
 
@@ -657,7 +665,7 @@ The base of the sizes was built with the feature `perf-counters`, so a small par
 | --- | ---: | ---: |
 | Linux checks | 23 | 18. `perf2`, `perf3`, `read1`, `perf4`, `conc3` and `mounted` went, and `format2-mount (shared)` came |
 | RISC-V checks | 2 | 2 |
-| Workspace tests, debug, with doc tests | 1,099 | 898 |
+| Workspace tests, debug, with doc tests | 1,099 | 911, of which 13 came with the [review](#after-the-review) |
 | Ignored tests of `format2_mount`, all of which run in the matrix | 82 | 97 |
 
 Two new steps compare the lists of the matrix with what exists: the 15 fuzz targets, and the modules of the mount tests. The RISC-V pilot requires exactly the two suites that the core has, named tests of this step, and
@@ -676,6 +684,24 @@ Each mistake alone, in a copy, with a control that passed.
 | A core suite is empty, lost, or empty before a doctest that passes. An older suite is back. A required test is missing or ignored | The checker of the RISC-V job, ten logs |
 | One of the checks of the v3 program is left out | `a_mislabeled_program_does_not_stand_for_v3`. **At first three of four were not noticed**, and this test is new |
 | Calls for v3 go to the candidate | One of them alone fails, since format 2 knows no such image. **All of them together, with the options of format 2, at first gave rows with the label v3.** Now the pinned program has to recognize the image, and the process of the mount has to be that program |
+
+### After the review
+
+A review of `500ee5d` found four gaps in the tools and tests. The engine did not change. Each case was reproduced first.
+
+**The script of the [matched workloads](format2-mount.md#the-reference-v3).** It documented an empty `WORK` and never looked, so it removed an image and cleared rows that were there. That was so before this step, and `--v3` added a third file.
+Zero trials were a success. Four commands could fail without an effect: `git status`, `cmp`, `inspect` and `sha256sum`. Now the arguments, the directory and the whole order are checked before anything is written, one `mkdir` claims the
+directory, and each of the four has to succeed. The images moved from `WORK` to `WORK/scratch`.
+
+| Mistake, alone in a copy | Before | Now |
+| --- | --- | --- |
+| An occupied `WORK`, with and without `--v3`. Zero trials. One of the four commands fails | The first trial began, or the run was a success | Refused, and no byte changes |
+| One of 15 guards of the script is taken out | - | [Tests](../platform/linux/tests/matched_order/work.rs) of the [script](../platform/linux/tests/matched_order/reference.rs) fail for each, and pass with all of them. One guard had no test at first |
+| A clean image has the name of a pending one | The refusal tests passed | [`archive.rs`](../platform/simulator/tests/format2/archive.rs) fails at the sequence of block 3 |
+| After a full device, the file lost its last block, or has another byte in its hole or right after `before` | [`a_full_device_is_no_full_volume`](../platform/linux/tests/format2_mount/shared.rs) passed | It compares all five blocks and fails |
+
+In the last test the first request after the failure had to fail, and only a printed line told how. It is `EIO` by the [mapping of errors](format2-mount.md#errors): `ENOSPC` is only an answer of the allocator. The test requires that now.
+It had been so in all three modes on both architectures.
 
 ### Limits
 
