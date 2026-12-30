@@ -19,10 +19,11 @@ use astrafs_core::{
         node::{InternalNode, NodeEntry},
         orphan::{OrphanKind, OrphanLeaf, OrphanRecord},
         tree::{
-            Directory, Extents, FileMap, Inodes, Orphans, Root, Tree, directory_root, extent_root,
-            inode_root, orphan_root,
+            BlockClaim, Directory, Extents, FileMap, Inodes, Orphans, Root, Tree, TreeError,
+            directory_root, extent_root, inode_root, orphan_root,
+            resume::{Now, PendingError, PendingLookup, Progress},
         },
-        view::Offline,
+        view::{Counts, Offline, View},
     },
 };
 use std::collections::BTreeMap;
@@ -434,4 +435,41 @@ impl ReadBlocks for Shelf {
         *out = self.blocks.get(&block).copied().unwrap_or([0; 4096]);
         Ok(())
     }
+}
+
+/// An exact lookup that comes back here for each read. What `read` says about the item, the
+/// path, or the error, and the counts.
+#[allow(clippy::type_complexity)]
+pub fn find_later<K: Kind>(
+    base: &Offline,
+    shelf: &mut Shelf,
+    root: &Root<K>,
+    key: u64,
+    read: impl Fn(&K::Item<'_>) -> u64,
+) -> (
+    Result<(Option<u64>, Vec<BlockClaim>), TreeError<ShelfError>>,
+    Counts,
+) {
+    let mut op = PendingLookup::new(&View::new(shelf, base), root, key).unwrap();
+    let page = Box::new([0xa5; 4096]);
+    let mut ran = op.start(Now::new(shelf, base), page).unwrap();
+    let result = loop {
+        let mut request = match ran {
+            Ok(Progress::Read(request)) => request,
+            Ok(Progress::Done(found)) => {
+                break Ok((found.item().as_ref().map(&read), found.path().collect()));
+            }
+            Err(failed) => match failed.error {
+                PendingError::Tree(error) => break Err(error),
+                other => panic!("{other:?}"),
+            },
+        };
+        let block = request.block();
+        let completion = match shelf.read(block, request.page_mut()) {
+            Ok(()) => request.filled(block, 4096),
+            Err(error) => request.failed(error),
+        };
+        ran = op.resume(Now::new(shelf, base), completion).unwrap();
+    };
+    (result, op.counts)
 }

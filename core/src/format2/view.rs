@@ -29,9 +29,35 @@ use super::{
     },
 };
 use crate::{Block, ReadBlocks};
+use core::sync::atomic::{AtomicU64, Ordering};
 
 mod sealed {
     pub trait Sealed {}
+}
+
+/// A number that nothing else in this program has had. It has no meaning beyond that and
+/// never reaches a device. Relaxed order is enough for that and orders no other memory.
+///
+/// This assumes that nobody takes 2^64 of them: `fetch_add` wraps without an error.
+pub(crate) fn unique() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Copy the image of `home` that waits for a checkpoint, if there is one. Else the home is
+/// current. Every committed view chooses here, whoever reads the home for it.
+pub(crate) fn copy_pinned(
+    base: &dyn Committed,
+    home: u64,
+    page: &mut Block,
+    counts: &mut Counts,
+) -> bool {
+    let Some(block) = base.pinned(home) else {
+        return false;
+    };
+    page.copy_from_slice(block);
+    counts.pin_hits += 1;
+    true
 }
 
 /// The acknowledged state of one group. Sealed: only the states below exist.
@@ -48,6 +74,10 @@ pub trait Committed: sealed::Sealed {
     fn stopped(&self) -> bool;
     /// Stop further writes to the group after a metadata error.
     fn fault(&self);
+    /// Tells this value from every other one, also from one for the same group with the
+    /// same stamp. A lookup that waits for a read needs it to know its base again. `None`
+    /// for a state that such a lookup cannot use.
+    fn instance(&self) -> Option<u64>;
 }
 
 impl<P: Pages + ?Sized> sealed::Sealed for GroupWriter<'_, '_, P> {}
@@ -70,6 +100,9 @@ impl<P: Pages + ?Sized> Committed for GroupWriter<'_, '_, P> {
     fn fault(&self) {
         self.fault();
     }
+    fn instance(&self) -> Option<u64> {
+        Some(self.instance())
+    }
 }
 
 /// A finished recovery has installed every accepted transaction.
@@ -91,6 +124,10 @@ impl Committed for Admission {
         false
     }
     fn fault(&self) {}
+    /// The writer that it becomes has one.
+    fn instance(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// An image whose homes are complete through a tail's `c`. The caller states
@@ -101,14 +138,17 @@ pub struct Offline {
     context: Context,
     newest: u64,
     epoch: u64,
+    /// Copies share it, because they make the same statement.
+    instance: u64,
 }
 
 impl Offline {
-    pub const fn at(context: Context, tail: &Tail) -> Self {
+    pub fn at(context: Context, tail: &Tail) -> Self {
         Self {
             context,
             newest: tail.c,
             epoch: tail.epoch,
+            instance: unique(),
         }
     }
 }
@@ -131,6 +171,9 @@ impl Committed for Offline {
         false
     }
     fn fault(&self) {}
+    fn instance(&self) -> Option<u64> {
+        Some(self.instance)
+    }
 }
 
 /// A group as recovery would admit it, without a write: the homes under the images
@@ -143,6 +186,7 @@ pub struct Inspection<'a, P: Pages + ?Sized> {
     newest: u64,
     records: &'a [Record],
     pages: &'a P,
+    instance: u64,
 }
 
 impl<'a, P: Pages + ?Sized> Inspection<'a, P> {
@@ -164,6 +208,7 @@ impl<'a, P: Pages + ?Sized> Inspection<'a, P> {
             newest: found.newest,
             records: records.get(..found.images).unwrap_or(&[]),
             pages,
+            instance: unique(),
         }
     }
 }
@@ -187,6 +232,9 @@ impl<P: Pages + ?Sized> Committed for Inspection<'_, P> {
         false
     }
     fn fault(&self) {}
+    fn instance(&self) -> Option<u64> {
+        Some(self.instance)
+    }
 }
 
 /// The staged blocks of a plan, for its own view.
@@ -342,6 +390,11 @@ impl<'v, D: ReadBlocks> View<'v, D> {
         }
     }
 
+    /// The base of a view without a plan, for a lookup that outlives it.
+    pub(crate) fn settled(&self) -> Option<&'v dyn Committed> {
+        (self.plan.is_none() && !self.quiet).then_some(self.base)
+    }
+
     /// Refuse work after a failure, whether or not it would read the device.
     pub(crate) fn admit(&self) -> Result<(), ViewError<D::Error>> {
         if self.base.stopped() || self.device.requires_reopen() {
@@ -380,9 +433,7 @@ impl<'v, D: ReadBlocks> View<'v, D> {
             ));
         }
         let limit = Generation::AtMost(newest);
-        if let Some(block) = self.base.pinned(home) {
-            page.copy_from_slice(block);
-            self.counts.pin_hits += 1;
+        if copy_pinned(self.base, home, page, &mut self.counts) {
             return Ok((Origin::Pinned, limit));
         }
         self.read_home(home, page)?;

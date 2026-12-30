@@ -1,0 +1,312 @@
+Inode,Off,level=0,Homes,lookups=17,found=4,errors=0,stopped=0,visits=17,reads=17,pins=0,steps=42,hash=f774f9d6110b9140
+Inode,Off,level=0,Pins,lookups=14,found=3,errors=0,stopped=0,visits=14,reads=0,pins=14,steps=28,hash=1e2ffb4a1dad3bae
+Inode,Off,level=0,Mixed,lookups=17,found=3,errors=0,stopped=0,visits=17,reads=0,pins=17,steps=34,hash=450f11013fc01d43
+Inode,Off,level=1,Homes,lookups=131,found=35,errors=0,stopped=0,visits=258,reads=258,pins=0,steps=744,hash=3da2ba0471e698bf
+Inode,Off,level=1,Pins,lookups=208,found=57,errors=0,stopped=0,visits=412,reads=0,pins=412,steps=1315,hash=68b3ecec052da163
+Inode,Off,level=1,Mixed,lookups=89,found=21,errors=0,stopped=0,visits=174,reads=34,pins=140,steps=446,hash=f64c25a98599c622
+Inode,Off,level=2,Homes,lookups=136,found=37,errors=0,stopped=0,visits=400,reads=400,pins=0,steps=867,hash=a36c3f3be49bd4f6
+Inode,Off,level=2,Pins,lookups=201,found=54,errors=0,stopped=0,visits=595,reads=0,pins=595,steps=1370,hash=79e19b8465a13555
+Inode,Off,level=2,Mixed,lookups=117,found=29,errors=0,stopped=0,visits=343,reads=203,pins=140,steps=729,hash=8e536e5036348738
+Inode,Off,level=3,Homes,lookups=180,found=50,errors=0,stopped=0,visits=708,reads=708,pins=0,steps=1367,hash=454eabd16402416b
+Inode,Off,level=3,Pins,lookups=89,found=22,errors=0,stopped=0,visits=344,reads=0,pins=344,steps=587,hash=79ea5f430b35a7b0
+Inode,Off,level=3,Mixed,lookups=197,found=50,errors=0,stopped=0,visits=776,reads=408,pins=368,steps=1479,hash=19897445a328dc92
+Inode,Off,level=4,Homes,lookups=92,found=23,errors=0,stopped=0,visits=444,reads=444,pins=0,steps=705,hash=7b4f757f85639d42
+Inode,Off,level=4,Pins,lookups=221,found=63,errors=0,stopped=0,visits=1089,reads=0,pins=1089,steps=1974,hash=6ceae1951e3160b4
+Inode,Off,level=4,Mixed,lookups=129,found=31,errors=0,stopped=0,visits=629,reads=250,pins=379,steps=1024,hash=796f6f7d9ba86d63
+Inode,Off,level=5,Homes,lookups=221,found=61,errors=0,stopped=0,visits=1306,reads=1306,pins=0,steps=2132,hash=ca0c4481bb489b8b
+Inode,Off,level=5,Pins,lookups=144,found=40,errors=0,stopped=0,visits=844,reads=0,pins=844,steps=1363,hash=cf4ad8ce6eb0f35e
+Inode,Off,level=5,Mixed,lookups=182,found=41,errors=0,stopped=0,visits=1072,reads=440,pins=632,steps=1686,hash=d2c6eadead3897c6
+Inode,Off,level=6,Homes,lookups=151,found=41,errors=0,stopped=0,visits=1033,reads=1033,pins=0,steps=1534,hash=dd98be21f97442f8
+Inode,Off,level=6,Pins,lookups=166,found=46,errors=0,stopped=0,visits=1138,reads=0,pins=1138,steps=1725,hash=ba9565ca66770042
+Inode,Off,level=6,Mixed,lookups=80,found=19,errors=0,stopped=0,visits=536,reads=267,pins=269,steps=753,hash=787254802c0098c8
+Inode,Off,level=7,Homes,lookups=191,found=51,errors=0,stopped=0,visits=1500,reads=1500,pins=0,steps=2168,hash=ceadfe5ca513e6dd
+Inode,Off,level=7,Pins,lookups=134,found=37,errors=0,stopped=0,visits=1044,reads=0,pins=1044,steps=1527,hash=aaf12b9eed51c8ad
+Inode,Off,level=7,Mixed,lookups=143,found=33,errors=0,stopped=0,visits=1116,reads=605,pins=511,steps=1569,hash=b79b7df7d0bf381a
+Inode,Off,empty,lookups=4,found=0,errors=0,stopped=0,visits=4,reads=0,pins=4,steps=0,hash=8e67775fe4760b19
+Inode,Experimental { data_check: false },level=0,Homes,lookups=17,found=4,errors=0,stopped=0,visits=17,reads=17,pins=0,steps=42,hash=5268b4d9031450db
+Inode,Experimental { data_check: false },level=0,Pins,lookups=14,found=3,errors=0,stopped=0,visits=14,reads=0,pins=14,steps=28,hash=6e37e292147fb658
+Inode,Experimental { data_check: false },level=0,Mixed,lookups=17,found=3,errors=0,stopped=0,visits=17,reads=0,pins=17,steps=34,hash=1354c5f5f5d800d8
+Inode,Experimental { data_check: false },level=1,Homes,lookups=131,found=35,errors=0,stopped=0,visits=258,reads=258,pins=0,steps=744,hash=85e05cb4313b702a
+Inode,Experimental { data_check: false },level=1,Pins,lookups=208,found=57,errors=0,stopped=0,visits=412,reads=0,pins=412,steps=1315,hash=1070c64b60e6db79
+Inode,Experimental { data_check: false },level=1,Mixed,lookups=89,found=21,errors=0,stopped=0,visits=174,reads=34,pins=140,steps=446,hash=238174f23d9bd707
+Inode,Experimental { data_check: false },level=2,Homes,lookups=136,found=37,errors=0,stopped=0,visits=400,reads=400,pins=0,steps=867,hash=b680bd8be41a84ca
+Inode,Experimental { data_check: false },level=2,Pins,lookups=201,found=54,errors=0,stopped=0,visits=595,reads=0,pins=595,steps=1370,hash=898b28d5226fbe96
+Inode,Experimental { data_check: false },level=2,Mixed,lookups=117,found=29,errors=0,stopped=0,visits=343,reads=203,pins=140,steps=729,hash=a99612b5ef82c52b
+Inode,Experimental { data_check: false },level=3,Homes,lookups=180,found=50,errors=0,stopped=0,visits=708,reads=708,pins=0,steps=1367,hash=545e9a737ac014e5
+Inode,Experimental { data_check: false },level=3,Pins,lookups=89,found=22,errors=0,stopped=0,visits=344,reads=0,pins=344,steps=587,hash=f86a81f1696c88cb
+Inode,Experimental { data_check: false },level=3,Mixed,lookups=197,found=50,errors=0,stopped=0,visits=776,reads=408,pins=368,steps=1479,hash=4787c9c6374f5001
+Inode,Experimental { data_check: false },level=4,Homes,lookups=92,found=23,errors=0,stopped=0,visits=444,reads=444,pins=0,steps=705,hash=1772f4c4e024e6ce
+Inode,Experimental { data_check: false },level=4,Pins,lookups=221,found=63,errors=0,stopped=0,visits=1089,reads=0,pins=1089,steps=1974,hash=2fa66c13e7cb1ee9
+Inode,Experimental { data_check: false },level=4,Mixed,lookups=129,found=31,errors=0,stopped=0,visits=629,reads=250,pins=379,steps=1024,hash=b8c52140ce430c5a
+Inode,Experimental { data_check: false },level=5,Homes,lookups=221,found=61,errors=0,stopped=0,visits=1306,reads=1306,pins=0,steps=2132,hash=feb99f1365ff3314
+Inode,Experimental { data_check: false },level=5,Pins,lookups=144,found=40,errors=0,stopped=0,visits=844,reads=0,pins=844,steps=1363,hash=f03a91f3be6beece
+Inode,Experimental { data_check: false },level=5,Mixed,lookups=182,found=41,errors=0,stopped=0,visits=1072,reads=440,pins=632,steps=1686,hash=fbeab28ad3726a50
+Inode,Experimental { data_check: false },level=6,Homes,lookups=151,found=41,errors=0,stopped=0,visits=1033,reads=1033,pins=0,steps=1534,hash=edb6720bdda6e323
+Inode,Experimental { data_check: false },level=6,Pins,lookups=166,found=46,errors=0,stopped=0,visits=1138,reads=0,pins=1138,steps=1725,hash=dc114db3c2120224
+Inode,Experimental { data_check: false },level=6,Mixed,lookups=80,found=19,errors=0,stopped=0,visits=536,reads=267,pins=269,steps=753,hash=640c12d90641c562
+Inode,Experimental { data_check: false },level=7,Homes,lookups=191,found=51,errors=0,stopped=0,visits=1500,reads=1500,pins=0,steps=2168,hash=d997224c76678e8a
+Inode,Experimental { data_check: false },level=7,Pins,lookups=134,found=37,errors=0,stopped=0,visits=1044,reads=0,pins=1044,steps=1527,hash=d01f3a65983c29a7
+Inode,Experimental { data_check: false },level=7,Mixed,lookups=143,found=33,errors=0,stopped=0,visits=1116,reads=605,pins=511,steps=1569,hash=2520464763031ad3
+Inode,Experimental { data_check: false },empty,lookups=4,found=0,errors=0,stopped=0,visits=4,reads=0,pins=4,steps=0,hash=c82b2ed75c392de3
+Inode,Experimental { data_check: true },level=0,Homes,lookups=17,found=4,errors=0,stopped=0,visits=17,reads=17,pins=0,steps=42,hash=3cad516de6212bb2
+Inode,Experimental { data_check: true },level=0,Pins,lookups=14,found=3,errors=0,stopped=0,visits=14,reads=0,pins=14,steps=28,hash=fa7ae3732f1b34fe
+Inode,Experimental { data_check: true },level=0,Mixed,lookups=17,found=3,errors=0,stopped=0,visits=17,reads=0,pins=17,steps=34,hash=b1eed6d1e3c396c9
+Inode,Experimental { data_check: true },level=1,Homes,lookups=131,found=35,errors=0,stopped=0,visits=258,reads=258,pins=0,steps=744,hash=0ddc8169f5d49aad
+Inode,Experimental { data_check: true },level=1,Pins,lookups=208,found=57,errors=0,stopped=0,visits=412,reads=0,pins=412,steps=1315,hash=9ab35c9a932af923
+Inode,Experimental { data_check: true },level=1,Mixed,lookups=89,found=21,errors=0,stopped=0,visits=174,reads=34,pins=140,steps=446,hash=8a164176dd7f6c58
+Inode,Experimental { data_check: true },level=2,Homes,lookups=136,found=37,errors=0,stopped=0,visits=400,reads=400,pins=0,steps=867,hash=a4963730b3dd4eb6
+Inode,Experimental { data_check: true },level=2,Pins,lookups=201,found=54,errors=0,stopped=0,visits=595,reads=0,pins=595,steps=1370,hash=922ff10613dfe713
+Inode,Experimental { data_check: true },level=2,Mixed,lookups=117,found=29,errors=0,stopped=0,visits=343,reads=203,pins=140,steps=729,hash=0ff0eeea47440eda
+Inode,Experimental { data_check: true },level=3,Homes,lookups=180,found=50,errors=0,stopped=0,visits=708,reads=708,pins=0,steps=1367,hash=55ce6804cb534cbb
+Inode,Experimental { data_check: true },level=3,Pins,lookups=89,found=22,errors=0,stopped=0,visits=344,reads=0,pins=344,steps=587,hash=c2bc70a298a2373e
+Inode,Experimental { data_check: true },level=3,Mixed,lookups=197,found=50,errors=0,stopped=0,visits=776,reads=408,pins=368,steps=1479,hash=b3df064308154bf8
+Inode,Experimental { data_check: true },level=4,Homes,lookups=92,found=23,errors=0,stopped=0,visits=444,reads=444,pins=0,steps=705,hash=715a4fb9d32a2d22
+Inode,Experimental { data_check: true },level=4,Pins,lookups=221,found=63,errors=0,stopped=0,visits=1089,reads=0,pins=1089,steps=1974,hash=d56a3538c5253936
+Inode,Experimental { data_check: true },level=4,Mixed,lookups=129,found=31,errors=0,stopped=0,visits=629,reads=250,pins=379,steps=1024,hash=bfeadcfe661c1df5
+Inode,Experimental { data_check: true },level=5,Homes,lookups=221,found=61,errors=0,stopped=0,visits=1306,reads=1306,pins=0,steps=2132,hash=7a45745f7914e64d
+Inode,Experimental { data_check: true },level=5,Pins,lookups=144,found=40,errors=0,stopped=0,visits=844,reads=0,pins=844,steps=1363,hash=e9acb26e61fc9622
+Inode,Experimental { data_check: true },level=5,Mixed,lookups=182,found=41,errors=0,stopped=0,visits=1072,reads=440,pins=632,steps=1686,hash=6b6f1fdd50827a2e
+Inode,Experimental { data_check: true },level=6,Homes,lookups=151,found=41,errors=0,stopped=0,visits=1033,reads=1033,pins=0,steps=1534,hash=35ca29e775021c4a
+Inode,Experimental { data_check: true },level=6,Pins,lookups=166,found=46,errors=0,stopped=0,visits=1138,reads=0,pins=1138,steps=1725,hash=867997ae850d8c5a
+Inode,Experimental { data_check: true },level=6,Mixed,lookups=80,found=19,errors=0,stopped=0,visits=536,reads=267,pins=269,steps=753,hash=8d77773312b6af24
+Inode,Experimental { data_check: true },level=7,Homes,lookups=191,found=51,errors=0,stopped=0,visits=1500,reads=1500,pins=0,steps=2168,hash=9a0898adb9f9f72b
+Inode,Experimental { data_check: true },level=7,Pins,lookups=134,found=37,errors=0,stopped=0,visits=1044,reads=0,pins=1044,steps=1527,hash=0c584dccde095fb1
+Inode,Experimental { data_check: true },level=7,Mixed,lookups=143,found=33,errors=0,stopped=0,visits=1116,reads=605,pins=511,steps=1569,hash=0ca38ae9c49efea8
+Inode,Experimental { data_check: true },empty,lookups=4,found=0,errors=0,stopped=0,visits=4,reads=0,pins=4,steps=0,hash=6146be47952f436d
+Orphan,Off,level=0,Homes,lookups=17,found=4,errors=0,stopped=0,visits=17,reads=17,pins=0,steps=42,hash=1b8f5a1bcc2fc51a
+Orphan,Off,level=0,Pins,lookups=14,found=3,errors=0,stopped=0,visits=14,reads=0,pins=14,steps=28,hash=10ef1e3e39476488
+Orphan,Off,level=0,Mixed,lookups=17,found=3,errors=0,stopped=0,visits=17,reads=0,pins=17,steps=34,hash=d736b8ed0fedcc29
+Orphan,Off,level=1,Homes,lookups=131,found=35,errors=0,stopped=0,visits=258,reads=258,pins=0,steps=744,hash=cf33668bef89f40a
+Orphan,Off,level=1,Pins,lookups=208,found=57,errors=0,stopped=0,visits=412,reads=0,pins=412,steps=1315,hash=150a5e7a372377a3
+Orphan,Off,level=1,Mixed,lookups=89,found=21,errors=0,stopped=0,visits=174,reads=34,pins=140,steps=446,hash=2b4e9684a58865c7
+Orphan,Off,level=2,Homes,lookups=136,found=37,errors=0,stopped=0,visits=400,reads=400,pins=0,steps=867,hash=cff02edf08b39bf6
+Orphan,Off,level=2,Pins,lookups=201,found=54,errors=0,stopped=0,visits=595,reads=0,pins=595,steps=1370,hash=61809392612a3d23
+Orphan,Off,level=2,Mixed,lookups=117,found=29,errors=0,stopped=0,visits=343,reads=203,pins=140,steps=729,hash=22fff64975ed9cf4
+Orphan,Off,level=3,Homes,lookups=180,found=50,errors=0,stopped=0,visits=708,reads=708,pins=0,steps=1367,hash=1f60bc2a5d396b71
+Orphan,Off,level=3,Pins,lookups=89,found=22,errors=0,stopped=0,visits=344,reads=0,pins=344,steps=587,hash=3fb628fca4d975c5
+Orphan,Off,level=3,Mixed,lookups=197,found=50,errors=0,stopped=0,visits=776,reads=408,pins=368,steps=1479,hash=43752398770c7189
+Orphan,Off,level=4,Homes,lookups=92,found=23,errors=0,stopped=0,visits=444,reads=444,pins=0,steps=705,hash=df2ea8c29cde42dc
+Orphan,Off,level=4,Pins,lookups=221,found=63,errors=0,stopped=0,visits=1089,reads=0,pins=1089,steps=1974,hash=ffc4a4e3079eca0a
+Orphan,Off,level=4,Mixed,lookups=129,found=31,errors=0,stopped=0,visits=629,reads=250,pins=379,steps=1024,hash=2874ef1c80542837
+Orphan,Off,level=5,Homes,lookups=221,found=61,errors=0,stopped=0,visits=1306,reads=1306,pins=0,steps=2132,hash=b796fc6e85a8eabe
+Orphan,Off,level=5,Pins,lookups=144,found=40,errors=0,stopped=0,visits=844,reads=0,pins=844,steps=1363,hash=2da9bcd66e8d95be
+Orphan,Off,level=5,Mixed,lookups=182,found=41,errors=0,stopped=0,visits=1072,reads=440,pins=632,steps=1686,hash=f154876d1b4d58c2
+Orphan,Off,level=6,Homes,lookups=151,found=41,errors=0,stopped=0,visits=1033,reads=1033,pins=0,steps=1534,hash=af93203c1af9f7b2
+Orphan,Off,level=6,Pins,lookups=166,found=46,errors=0,stopped=0,visits=1138,reads=0,pins=1138,steps=1725,hash=25aa4916501d1a36
+Orphan,Off,level=6,Mixed,lookups=80,found=19,errors=0,stopped=0,visits=536,reads=267,pins=269,steps=753,hash=6d71c64bc39ebc4e
+Orphan,Off,level=7,Homes,lookups=191,found=51,errors=0,stopped=0,visits=1500,reads=1500,pins=0,steps=2168,hash=9aa49cd9881d163a
+Orphan,Off,level=7,Pins,lookups=134,found=37,errors=0,stopped=0,visits=1044,reads=0,pins=1044,steps=1527,hash=4eb2f565eccdcfb9
+Orphan,Off,level=7,Mixed,lookups=143,found=33,errors=0,stopped=0,visits=1116,reads=605,pins=511,steps=1569,hash=fc2d3c5d9eb3d4a3
+Orphan,Off,empty,lookups=4,found=0,errors=0,stopped=0,visits=4,reads=0,pins=4,steps=0,hash=bf5ed8289c704e59
+Orphan,Experimental { data_check: false },level=0,Homes,lookups=17,found=4,errors=0,stopped=0,visits=17,reads=17,pins=0,steps=42,hash=c4e08f909ca273b9
+Orphan,Experimental { data_check: false },level=0,Pins,lookups=14,found=3,errors=0,stopped=0,visits=14,reads=0,pins=14,steps=28,hash=b141873c6adbe50a
+Orphan,Experimental { data_check: false },level=0,Mixed,lookups=17,found=3,errors=0,stopped=0,visits=17,reads=0,pins=17,steps=34,hash=e9730a9268e91226
+Orphan,Experimental { data_check: false },level=1,Homes,lookups=131,found=35,errors=0,stopped=0,visits=258,reads=258,pins=0,steps=744,hash=0091b20a0a2f5ea9
+Orphan,Experimental { data_check: false },level=1,Pins,lookups=208,found=57,errors=0,stopped=0,visits=412,reads=0,pins=412,steps=1315,hash=984367581def04d5
+Orphan,Experimental { data_check: false },level=1,Mixed,lookups=89,found=21,errors=0,stopped=0,visits=174,reads=34,pins=140,steps=446,hash=adc99dd977a9755c
+Orphan,Experimental { data_check: false },level=2,Homes,lookups=136,found=37,errors=0,stopped=0,visits=400,reads=400,pins=0,steps=867,hash=4f84d4d7c42c32d6
+Orphan,Experimental { data_check: false },level=2,Pins,lookups=201,found=54,errors=0,stopped=0,visits=595,reads=0,pins=595,steps=1370,hash=68e076d9ea14d3ac
+Orphan,Experimental { data_check: false },level=2,Mixed,lookups=117,found=29,errors=0,stopped=0,visits=343,reads=203,pins=140,steps=729,hash=f45eb9a5ffb6f383
+Orphan,Experimental { data_check: false },level=3,Homes,lookups=180,found=50,errors=0,stopped=0,visits=708,reads=708,pins=0,steps=1367,hash=6daff0f671e649b3
+Orphan,Experimental { data_check: false },level=3,Pins,lookups=89,found=22,errors=0,stopped=0,visits=344,reads=0,pins=344,steps=587,hash=aa40def2c0b2f768
+Orphan,Experimental { data_check: false },level=3,Mixed,lookups=197,found=50,errors=0,stopped=0,visits=776,reads=408,pins=368,steps=1479,hash=464d520a044a0278
+Orphan,Experimental { data_check: false },level=4,Homes,lookups=92,found=23,errors=0,stopped=0,visits=444,reads=444,pins=0,steps=705,hash=c680c23c8e709da8
+Orphan,Experimental { data_check: false },level=4,Pins,lookups=221,found=63,errors=0,stopped=0,visits=1089,reads=0,pins=1089,steps=1974,hash=ee1ff5121b22ab13
+Orphan,Experimental { data_check: false },level=4,Mixed,lookups=129,found=31,errors=0,stopped=0,visits=629,reads=250,pins=379,steps=1024,hash=460de39063ffce82
+Orphan,Experimental { data_check: false },level=5,Homes,lookups=221,found=61,errors=0,stopped=0,visits=1306,reads=1306,pins=0,steps=2132,hash=4c21538224283c03
+Orphan,Experimental { data_check: false },level=5,Pins,lookups=144,found=40,errors=0,stopped=0,visits=844,reads=0,pins=844,steps=1363,hash=97b8f5fd7d27953a
+Orphan,Experimental { data_check: false },level=5,Mixed,lookups=182,found=41,errors=0,stopped=0,visits=1072,reads=440,pins=632,steps=1686,hash=ad7a7a33e24b8588
+Orphan,Experimental { data_check: false },level=6,Homes,lookups=151,found=41,errors=0,stopped=0,visits=1033,reads=1033,pins=0,steps=1534,hash=6a597e83e6bb0d1d
+Orphan,Experimental { data_check: false },level=6,Pins,lookups=166,found=46,errors=0,stopped=0,visits=1138,reads=0,pins=1138,steps=1725,hash=c24791fcb148134c
+Orphan,Experimental { data_check: false },level=6,Mixed,lookups=80,found=19,errors=0,stopped=0,visits=536,reads=267,pins=269,steps=753,hash=de61935f2c890d34
+Orphan,Experimental { data_check: false },level=7,Homes,lookups=191,found=51,errors=0,stopped=0,visits=1500,reads=1500,pins=0,steps=2168,hash=2d0da08d383ab92f
+Orphan,Experimental { data_check: false },level=7,Pins,lookups=134,found=37,errors=0,stopped=0,visits=1044,reads=0,pins=1044,steps=1527,hash=6d26289a45ab44c3
+Orphan,Experimental { data_check: false },level=7,Mixed,lookups=143,found=33,errors=0,stopped=0,visits=1116,reads=605,pins=511,steps=1569,hash=a8b142aaf6357234
+Orphan,Experimental { data_check: false },empty,lookups=4,found=0,errors=0,stopped=0,visits=4,reads=0,pins=4,steps=0,hash=435dafd23cc9930b
+Orphan,Experimental { data_check: true },level=0,Homes,lookups=17,found=4,errors=0,stopped=0,visits=17,reads=17,pins=0,steps=42,hash=4ff410ec5fab6d94
+Orphan,Experimental { data_check: true },level=0,Pins,lookups=14,found=3,errors=0,stopped=0,visits=14,reads=0,pins=14,steps=28,hash=7238093cfce18f38
+Orphan,Experimental { data_check: true },level=0,Mixed,lookups=17,found=3,errors=0,stopped=0,visits=17,reads=0,pins=17,steps=34,hash=512d17b7da1657c7
+Orphan,Experimental { data_check: true },level=1,Homes,lookups=131,found=35,errors=0,stopped=0,visits=258,reads=258,pins=0,steps=744,hash=aae9cb1e08c49030
+Orphan,Experimental { data_check: true },level=1,Pins,lookups=208,found=57,errors=0,stopped=0,visits=412,reads=0,pins=412,steps=1315,hash=756e3a8616ab9263
+Orphan,Experimental { data_check: true },level=1,Mixed,lookups=89,found=21,errors=0,stopped=0,visits=174,reads=34,pins=140,steps=446,hash=9ec7b3c790d98f2d
+Orphan,Experimental { data_check: true },level=2,Homes,lookups=136,found=37,errors=0,stopped=0,visits=400,reads=400,pins=0,steps=867,hash=b5dd04ac51b0dbae
+Orphan,Experimental { data_check: true },level=2,Pins,lookups=201,found=54,errors=0,stopped=0,visits=595,reads=0,pins=595,steps=1370,hash=20f41969202e4ee1
+Orphan,Experimental { data_check: true },level=2,Mixed,lookups=117,found=29,errors=0,stopped=0,visits=343,reads=203,pins=140,steps=729,hash=71e19244f6fe5b6e
+Orphan,Experimental { data_check: true },level=3,Homes,lookups=180,found=50,errors=0,stopped=0,visits=708,reads=708,pins=0,steps=1367,hash=d0ad142a74cf3c51
+Orphan,Experimental { data_check: true },level=3,Pins,lookups=89,found=22,errors=0,stopped=0,visits=344,reads=0,pins=344,steps=587,hash=fbdeace719e4055b
+Orphan,Experimental { data_check: true },level=3,Mixed,lookups=197,found=50,errors=0,stopped=0,visits=776,reads=408,pins=368,steps=1479,hash=b46d66a191c4ce0f
+Orphan,Experimental { data_check: true },level=4,Homes,lookups=92,found=23,errors=0,stopped=0,visits=444,reads=444,pins=0,steps=705,hash=480d714eb464a51c
+Orphan,Experimental { data_check: true },level=4,Pins,lookups=221,found=63,errors=0,stopped=0,visits=1089,reads=0,pins=1089,steps=1974,hash=f759bb856e1ca25c
+Orphan,Experimental { data_check: true },level=4,Mixed,lookups=129,found=31,errors=0,stopped=0,visits=629,reads=250,pins=379,steps=1024,hash=1d5bfd82d0bf5979
+Orphan,Experimental { data_check: true },level=5,Homes,lookups=221,found=61,errors=0,stopped=0,visits=1306,reads=1306,pins=0,steps=2132,hash=8296c963049195d0
+Orphan,Experimental { data_check: true },level=5,Pins,lookups=144,found=40,errors=0,stopped=0,visits=844,reads=0,pins=844,steps=1363,hash=33382062482f3fb2
+Orphan,Experimental { data_check: true },level=5,Mixed,lookups=182,found=41,errors=0,stopped=0,visits=1072,reads=440,pins=632,steps=1686,hash=487a588261a91d3a
+Orphan,Experimental { data_check: true },level=6,Homes,lookups=151,found=41,errors=0,stopped=0,visits=1033,reads=1033,pins=0,steps=1534,hash=9e473aade171f07c
+Orphan,Experimental { data_check: true },level=6,Pins,lookups=166,found=46,errors=0,stopped=0,visits=1138,reads=0,pins=1138,steps=1725,hash=e2ee1e7eba4b6f06
+Orphan,Experimental { data_check: true },level=6,Mixed,lookups=80,found=19,errors=0,stopped=0,visits=536,reads=267,pins=269,steps=753,hash=8b16931c06997b02
+Orphan,Experimental { data_check: true },level=7,Homes,lookups=191,found=51,errors=0,stopped=0,visits=1500,reads=1500,pins=0,steps=2168,hash=0156f0909944aa58
+Orphan,Experimental { data_check: true },level=7,Pins,lookups=134,found=37,errors=0,stopped=0,visits=1044,reads=0,pins=1044,steps=1527,hash=b19752b531f7dcc5
+Orphan,Experimental { data_check: true },level=7,Mixed,lookups=143,found=33,errors=0,stopped=0,visits=1116,reads=605,pins=511,steps=1569,hash=280188852accb149
+Orphan,Experimental { data_check: true },empty,lookups=4,found=0,errors=0,stopped=0,visits=4,reads=0,pins=4,steps=0,hash=5ae01c8c76f1bf05
+Directory,Off,level=0,Homes,lookups=17,found=4,errors=0,stopped=0,visits=17,reads=17,pins=0,steps=42,hash=d3ebf314cd0c7927
+Directory,Off,level=0,Pins,lookups=14,found=3,errors=0,stopped=0,visits=14,reads=0,pins=14,steps=28,hash=a6043e05a2f64766
+Directory,Off,level=0,Mixed,lookups=17,found=3,errors=0,stopped=0,visits=17,reads=0,pins=17,steps=34,hash=c6b1d5e39a895628
+Directory,Off,level=1,Homes,lookups=131,found=35,errors=0,stopped=0,visits=258,reads=258,pins=0,steps=744,hash=072fdaf5e2bce7d7
+Directory,Off,level=1,Pins,lookups=208,found=57,errors=0,stopped=0,visits=412,reads=0,pins=412,steps=1315,hash=29e30887fad490e7
+Directory,Off,level=1,Mixed,lookups=89,found=21,errors=0,stopped=0,visits=174,reads=34,pins=140,steps=446,hash=0a76c321326edbdc
+Directory,Off,level=2,Homes,lookups=136,found=37,errors=0,stopped=0,visits=400,reads=400,pins=0,steps=867,hash=09fc98063432526e
+Directory,Off,level=2,Pins,lookups=201,found=54,errors=0,stopped=0,visits=595,reads=0,pins=595,steps=1370,hash=b1cd053ed062ca78
+Directory,Off,level=2,Mixed,lookups=117,found=29,errors=0,stopped=0,visits=343,reads=203,pins=140,steps=729,hash=4c047476001c15bb
+Directory,Off,level=3,Homes,lookups=180,found=50,errors=0,stopped=0,visits=708,reads=708,pins=0,steps=1367,hash=3125c4b7e6b114e1
+Directory,Off,level=3,Pins,lookups=89,found=22,errors=0,stopped=0,visits=344,reads=0,pins=344,steps=587,hash=1c822a062e5c2fea
+Directory,Off,level=3,Mixed,lookups=197,found=50,errors=0,stopped=0,visits=776,reads=408,pins=368,steps=1479,hash=592cdd9cbb3a6436
+Directory,Off,level=4,Homes,lookups=92,found=23,errors=0,stopped=0,visits=444,reads=444,pins=0,steps=705,hash=e22297d38f4503e8
+Directory,Off,level=4,Pins,lookups=221,found=63,errors=0,stopped=0,visits=1089,reads=0,pins=1089,steps=1974,hash=d54588e3cc6e45c1
+Directory,Off,level=4,Mixed,lookups=129,found=31,errors=0,stopped=0,visits=629,reads=250,pins=379,steps=1024,hash=1a0ab804078e6e3e
+Directory,Off,level=5,Homes,lookups=221,found=61,errors=0,stopped=0,visits=1306,reads=1306,pins=0,steps=2132,hash=10d1585294e8a501
+Directory,Off,level=5,Pins,lookups=144,found=40,errors=0,stopped=0,visits=844,reads=0,pins=844,steps=1363,hash=a3bf786cb4ed2f80
+Directory,Off,level=5,Mixed,lookups=182,found=41,errors=0,stopped=0,visits=1072,reads=440,pins=632,steps=1686,hash=9d79958f0b056c76
+Directory,Off,level=6,Homes,lookups=151,found=41,errors=0,stopped=0,visits=1033,reads=1033,pins=0,steps=1534,hash=71a5b12f9ec19df9
+Directory,Off,level=6,Pins,lookups=166,found=46,errors=0,stopped=0,visits=1138,reads=0,pins=1138,steps=1725,hash=1717cd50dbb2b3aa
+Directory,Off,level=6,Mixed,lookups=80,found=19,errors=0,stopped=0,visits=536,reads=267,pins=269,steps=753,hash=6a5a24def2173c22
+Directory,Off,level=7,Homes,lookups=191,found=51,errors=0,stopped=0,visits=1500,reads=1500,pins=0,steps=2168,hash=c02334771623fb49
+Directory,Off,level=7,Pins,lookups=134,found=37,errors=0,stopped=0,visits=1044,reads=0,pins=1044,steps=1527,hash=9834fb42e99797d1
+Directory,Off,level=7,Mixed,lookups=143,found=33,errors=0,stopped=0,visits=1116,reads=605,pins=511,steps=1569,hash=e5e19f9881a56484
+Directory,Off,empty,lookups=4,found=0,errors=0,stopped=0,visits=4,reads=0,pins=4,steps=0,hash=54015a5497542bbf
+Directory,Experimental { data_check: false },level=0,Homes,lookups=17,found=4,errors=0,stopped=0,visits=17,reads=17,pins=0,steps=42,hash=27f0ea6e7db9214e
+Directory,Experimental { data_check: false },level=0,Pins,lookups=14,found=3,errors=0,stopped=0,visits=14,reads=0,pins=14,steps=28,hash=106f96c875adac20
+Directory,Experimental { data_check: false },level=0,Mixed,lookups=17,found=3,errors=0,stopped=0,visits=17,reads=0,pins=17,steps=34,hash=1d64ed867e1d3549
+Directory,Experimental { data_check: false },level=1,Homes,lookups=131,found=35,errors=0,stopped=0,visits=258,reads=258,pins=0,steps=744,hash=bbbeab9afb08b746
+Directory,Experimental { data_check: false },level=1,Pins,lookups=208,found=57,errors=0,stopped=0,visits=412,reads=0,pins=412,steps=1315,hash=309e5bd082727895
+Directory,Experimental { data_check: false },level=1,Mixed,lookups=89,found=21,errors=0,stopped=0,visits=174,reads=34,pins=140,steps=446,hash=e41fc5bde87d79e9
+Directory,Experimental { data_check: false },level=2,Homes,lookups=136,found=37,errors=0,stopped=0,visits=400,reads=400,pins=0,steps=867,hash=58fb4eed65370e2a
+Directory,Experimental { data_check: false },level=2,Pins,lookups=201,found=54,errors=0,stopped=0,visits=595,reads=0,pins=595,steps=1370,hash=01e9e8c840ce491d
+Directory,Experimental { data_check: false },level=2,Mixed,lookups=117,found=29,errors=0,stopped=0,visits=343,reads=203,pins=140,steps=729,hash=f1462c0413bc3a7e
+Directory,Experimental { data_check: false },level=3,Homes,lookups=180,found=50,errors=0,stopped=0,visits=708,reads=708,pins=0,steps=1367,hash=746a733b7f758dc3
+Directory,Experimental { data_check: false },level=3,Pins,lookups=89,found=22,errors=0,stopped=0,visits=344,reads=0,pins=344,steps=587,hash=1467ce4ad598a405
+Directory,Experimental { data_check: false },level=3,Mixed,lookups=197,found=50,errors=0,stopped=0,visits=776,reads=408,pins=368,steps=1479,hash=f0aed4ee296e4dad
+Directory,Experimental { data_check: false },level=4,Homes,lookups=92,found=23,errors=0,stopped=0,visits=444,reads=444,pins=0,steps=705,hash=99dcfc4151cf3f98
+Directory,Experimental { data_check: false },level=4,Pins,lookups=221,found=63,errors=0,stopped=0,visits=1089,reads=0,pins=1089,steps=1974,hash=69edf9efbc2c976e
+Directory,Experimental { data_check: false },level=4,Mixed,lookups=129,found=31,errors=0,stopped=0,visits=629,reads=250,pins=379,steps=1024,hash=80288ff81e8c6041
+Directory,Experimental { data_check: false },level=5,Homes,lookups=221,found=61,errors=0,stopped=0,visits=1306,reads=1306,pins=0,steps=2132,hash=3f91458ecf128ef2
+Directory,Experimental { data_check: false },level=5,Pins,lookups=144,found=40,errors=0,stopped=0,visits=844,reads=0,pins=844,steps=1363,hash=5ccf4a137f0ba664
+Directory,Experimental { data_check: false },level=5,Mixed,lookups=182,found=41,errors=0,stopped=0,visits=1072,reads=440,pins=632,steps=1686,hash=c82a2a60e5d3ebe4
+Directory,Experimental { data_check: false },level=6,Homes,lookups=151,found=41,errors=0,stopped=0,visits=1033,reads=1033,pins=0,steps=1534,hash=627345f5970e76e4
+Directory,Experimental { data_check: false },level=6,Pins,lookups=166,found=46,errors=0,stopped=0,visits=1138,reads=0,pins=1138,steps=1725,hash=90398d2059cdca8c
+Directory,Experimental { data_check: false },level=6,Mixed,lookups=80,found=19,errors=0,stopped=0,visits=536,reads=267,pins=269,steps=753,hash=af89be43d01eafd0
+Directory,Experimental { data_check: false },level=7,Homes,lookups=191,found=51,errors=0,stopped=0,visits=1500,reads=1500,pins=0,steps=2168,hash=1a21c84ec8d52fbe
+Directory,Experimental { data_check: false },level=7,Pins,lookups=134,found=37,errors=0,stopped=0,visits=1044,reads=0,pins=1044,steps=1527,hash=1c0eeabbfa3c1ea3
+Directory,Experimental { data_check: false },level=7,Mixed,lookups=143,found=33,errors=0,stopped=0,visits=1116,reads=605,pins=511,steps=1569,hash=eeebdc45b168f8e5
+Directory,Experimental { data_check: false },empty,lookups=4,found=0,errors=0,stopped=0,visits=4,reads=0,pins=4,steps=0,hash=49f98b4b72afb6ad
+Directory,Experimental { data_check: true },level=0,Homes,lookups=17,found=4,errors=0,stopped=0,visits=17,reads=17,pins=0,steps=42,hash=1cc812741cf862bd
+Directory,Experimental { data_check: true },level=0,Pins,lookups=14,found=3,errors=0,stopped=0,visits=14,reads=0,pins=14,steps=28,hash=bd889fb501ac5a52
+Directory,Experimental { data_check: true },level=0,Mixed,lookups=17,found=3,errors=0,stopped=0,visits=17,reads=0,pins=17,steps=34,hash=2f3792cfa0329742
+Directory,Experimental { data_check: true },level=1,Homes,lookups=131,found=35,errors=0,stopped=0,visits=258,reads=258,pins=0,steps=744,hash=b239c2cf45a37b2d
+Directory,Experimental { data_check: true },level=1,Pins,lookups=208,found=57,errors=0,stopped=0,visits=412,reads=0,pins=412,steps=1315,hash=c212278923ca68cf
+Directory,Experimental { data_check: true },level=1,Mixed,lookups=89,found=21,errors=0,stopped=0,visits=174,reads=34,pins=140,steps=446,hash=07d6ef91161d4dfa
+Directory,Experimental { data_check: true },level=2,Homes,lookups=136,found=37,errors=0,stopped=0,visits=400,reads=400,pins=0,steps=867,hash=b2f009ccd960e76e
+Directory,Experimental { data_check: true },level=2,Pins,lookups=201,found=54,errors=0,stopped=0,visits=595,reads=0,pins=595,steps=1370,hash=fc623ba48663e02a
+Directory,Experimental { data_check: true },level=2,Mixed,lookups=117,found=29,errors=0,stopped=0,visits=343,reads=203,pins=140,steps=729,hash=005919b6934911a1
+Directory,Experimental { data_check: true },level=3,Homes,lookups=180,found=50,errors=0,stopped=0,visits=708,reads=708,pins=0,steps=1367,hash=d5f4a5a9d9cdc339
+Directory,Experimental { data_check: true },level=3,Pins,lookups=89,found=22,errors=0,stopped=0,visits=344,reads=0,pins=344,steps=587,hash=59fa07dbe7244418
+Directory,Experimental { data_check: true },level=3,Mixed,lookups=197,found=50,errors=0,stopped=0,visits=776,reads=408,pins=368,steps=1479,hash=1d98eb8a7cbaa554
+Directory,Experimental { data_check: true },level=4,Homes,lookups=92,found=23,errors=0,stopped=0,visits=444,reads=444,pins=0,steps=705,hash=395e143cdbfdd990
+Directory,Experimental { data_check: true },level=4,Pins,lookups=221,found=63,errors=0,stopped=0,visits=1089,reads=0,pins=1089,steps=1974,hash=0fd1aa5a5641e16f
+Directory,Experimental { data_check: true },level=4,Mixed,lookups=129,found=31,errors=0,stopped=0,visits=629,reads=250,pins=379,steps=1024,hash=3b9ef897a03a02e4
+Directory,Experimental { data_check: true },level=5,Homes,lookups=221,found=61,errors=0,stopped=0,visits=1306,reads=1306,pins=0,steps=2132,hash=cf884f3d248e95fb
+Directory,Experimental { data_check: true },level=5,Pins,lookups=144,found=40,errors=0,stopped=0,visits=844,reads=0,pins=844,steps=1363,hash=2ee6b14fe1633f74
+Directory,Experimental { data_check: true },level=5,Mixed,lookups=182,found=41,errors=0,stopped=0,visits=1072,reads=440,pins=632,steps=1686,hash=f449594db0a7797e
+Directory,Experimental { data_check: true },level=6,Homes,lookups=151,found=41,errors=0,stopped=0,visits=1033,reads=1033,pins=0,steps=1534,hash=fb26321ae89e64fb
+Directory,Experimental { data_check: true },level=6,Pins,lookups=166,found=46,errors=0,stopped=0,visits=1138,reads=0,pins=1138,steps=1725,hash=8e72222636c90b5e
+Directory,Experimental { data_check: true },level=6,Mixed,lookups=80,found=19,errors=0,stopped=0,visits=536,reads=267,pins=269,steps=753,hash=941d840a9c94ec26
+Directory,Experimental { data_check: true },level=7,Homes,lookups=191,found=51,errors=0,stopped=0,visits=1500,reads=1500,pins=0,steps=2168,hash=af70044287410387
+Directory,Experimental { data_check: true },level=7,Pins,lookups=134,found=37,errors=0,stopped=0,visits=1044,reads=0,pins=1044,steps=1527,hash=37b83a55ccc7e385
+Directory,Experimental { data_check: true },level=7,Mixed,lookups=143,found=33,errors=0,stopped=0,visits=1116,reads=605,pins=511,steps=1569,hash=17e1e8396bc29c82
+Directory,Experimental { data_check: true },empty,lookups=4,found=0,errors=0,stopped=0,visits=4,reads=0,pins=4,steps=0,hash=11c6b7d9133084f3
+Extent,Off,level=0,Homes,lookups=17,found=4,errors=0,stopped=0,visits=17,reads=17,pins=0,steps=42,hash=14b23d6e7fce33cd
+Extent,Off,level=0,Pins,lookups=14,found=3,errors=0,stopped=0,visits=14,reads=0,pins=14,steps=28,hash=c59e4a245011cb00
+Extent,Off,level=0,Mixed,lookups=17,found=3,errors=0,stopped=0,visits=17,reads=0,pins=17,steps=34,hash=38ae59e27ac48c7e
+Extent,Off,level=1,Homes,lookups=131,found=35,errors=0,stopped=0,visits=258,reads=258,pins=0,steps=744,hash=1684016a6dbe6430
+Extent,Off,level=1,Pins,lookups=208,found=57,errors=0,stopped=0,visits=412,reads=0,pins=412,steps=1315,hash=e7d938f0e2301b83
+Extent,Off,level=1,Mixed,lookups=89,found=21,errors=0,stopped=0,visits=174,reads=34,pins=140,steps=446,hash=83a693187c7e2967
+Extent,Off,level=2,Homes,lookups=136,found=37,errors=0,stopped=0,visits=400,reads=400,pins=0,steps=867,hash=e2d416d01cf38cae
+Extent,Off,level=2,Pins,lookups=201,found=54,errors=0,stopped=0,visits=595,reads=0,pins=595,steps=1370,hash=86749331e4614c2a
+Extent,Off,level=2,Mixed,lookups=117,found=29,errors=0,stopped=0,visits=343,reads=203,pins=140,steps=729,hash=3f11137f5cb9ab63
+Extent,Off,level=3,Homes,lookups=180,found=50,errors=0,stopped=0,visits=708,reads=708,pins=0,steps=1367,hash=44d9b6ef572965cb
+Extent,Off,level=3,Pins,lookups=89,found=22,errors=0,stopped=0,visits=344,reads=0,pins=344,steps=587,hash=7090ea10fbc27571
+Extent,Off,level=3,Mixed,lookups=197,found=50,errors=0,stopped=0,visits=776,reads=408,pins=368,steps=1479,hash=1fd6c6dcb07f2987
+Extent,Off,level=4,Homes,lookups=92,found=23,errors=0,stopped=0,visits=444,reads=444,pins=0,steps=705,hash=79986836033e7192
+Extent,Off,level=4,Pins,lookups=221,found=63,errors=0,stopped=0,visits=1089,reads=0,pins=1089,steps=1974,hash=e9841a21cf05042f
+Extent,Off,level=4,Mixed,lookups=129,found=31,errors=0,stopped=0,visits=629,reads=250,pins=379,steps=1024,hash=9de7c86f27f90316
+Extent,Off,level=5,Homes,lookups=221,found=61,errors=0,stopped=0,visits=1306,reads=1306,pins=0,steps=2132,hash=2f43fb230bc03a6e
+Extent,Off,level=5,Pins,lookups=144,found=40,errors=0,stopped=0,visits=844,reads=0,pins=844,steps=1363,hash=1ebe64c6b8d39ac0
+Extent,Off,level=5,Mixed,lookups=182,found=41,errors=0,stopped=0,visits=1072,reads=440,pins=632,steps=1686,hash=fa5e888ad13d9c76
+Extent,Off,level=6,Homes,lookups=151,found=41,errors=0,stopped=0,visits=1033,reads=1033,pins=0,steps=1534,hash=1126906ae28244a3
+Extent,Off,level=6,Pins,lookups=166,found=46,errors=0,stopped=0,visits=1138,reads=0,pins=1138,steps=1725,hash=651f33e91c44b0b6
+Extent,Off,level=6,Mixed,lookups=80,found=19,errors=0,stopped=0,visits=536,reads=267,pins=269,steps=753,hash=097e46716bd237d0
+Extent,Off,level=7,Homes,lookups=191,found=51,errors=0,stopped=0,visits=1500,reads=1500,pins=0,steps=2168,hash=f234c9243c9768a4
+Extent,Off,level=7,Pins,lookups=134,found=37,errors=0,stopped=0,visits=1044,reads=0,pins=1044,steps=1527,hash=e25d61da4a143b81
+Extent,Off,level=7,Mixed,lookups=143,found=33,errors=0,stopped=0,visits=1116,reads=605,pins=511,steps=1569,hash=196a376fdc6cee57
+Extent,Off,empty,lookups=4,found=0,errors=0,stopped=0,visits=4,reads=0,pins=4,steps=0,hash=59c60b79d916427b
+Extent,Experimental { data_check: false },level=0,Homes,lookups=17,found=4,errors=0,stopped=0,visits=17,reads=17,pins=0,steps=42,hash=908ceedc26d577f0
+Extent,Experimental { data_check: false },level=0,Pins,lookups=14,found=3,errors=0,stopped=0,visits=14,reads=0,pins=14,steps=28,hash=fe350244b7e3ed3e
+Extent,Experimental { data_check: false },level=0,Mixed,lookups=17,found=3,errors=0,stopped=0,visits=17,reads=0,pins=17,steps=34,hash=39942cfcf4a463a7
+Extent,Experimental { data_check: false },level=1,Homes,lookups=131,found=35,errors=0,stopped=0,visits=258,reads=258,pins=0,steps=744,hash=99ce175598b370ef
+Extent,Experimental { data_check: false },level=1,Pins,lookups=208,found=57,errors=0,stopped=0,visits=412,reads=0,pins=412,steps=1315,hash=397fd5ec05343ded
+Extent,Experimental { data_check: false },level=1,Mixed,lookups=89,found=21,errors=0,stopped=0,visits=174,reads=34,pins=140,steps=446,hash=ec2233074773c478
+Extent,Experimental { data_check: false },level=2,Homes,lookups=136,found=37,errors=0,stopped=0,visits=400,reads=400,pins=0,steps=867,hash=d45d0dd420ddafe6
+Extent,Experimental { data_check: false },level=2,Pins,lookups=201,found=54,errors=0,stopped=0,visits=595,reads=0,pins=595,steps=1370,hash=06a6d503ebbeab03
+Extent,Experimental { data_check: false },level=2,Mixed,lookups=117,found=29,errors=0,stopped=0,visits=343,reads=203,pins=140,steps=729,hash=a929e604d9dfe336
+Extent,Experimental { data_check: false },level=3,Homes,lookups=180,found=50,errors=0,stopped=0,visits=708,reads=708,pins=0,steps=1367,hash=cdf96b0879be429d
+Extent,Experimental { data_check: false },level=3,Pins,lookups=89,found=22,errors=0,stopped=0,visits=344,reads=0,pins=344,steps=587,hash=2d14e057b179d514
+Extent,Experimental { data_check: false },level=3,Mixed,lookups=197,found=50,errors=0,stopped=0,visits=776,reads=408,pins=368,steps=1479,hash=8a66978619ac2f4e
+Extent,Experimental { data_check: false },level=4,Homes,lookups=92,found=23,errors=0,stopped=0,visits=444,reads=444,pins=0,steps=705,hash=2b2a90d3c95a180a
+Extent,Experimental { data_check: false },level=4,Pins,lookups=221,found=63,errors=0,stopped=0,visits=1089,reads=0,pins=1089,steps=1974,hash=7aeb462bfa76d248
+Extent,Experimental { data_check: false },level=4,Mixed,lookups=129,found=31,errors=0,stopped=0,visits=629,reads=250,pins=379,steps=1024,hash=a999ae24678ce265
+Extent,Experimental { data_check: false },level=5,Homes,lookups=221,found=61,errors=0,stopped=0,visits=1306,reads=1306,pins=0,steps=2132,hash=01e4a04bb5f39ff7
+Extent,Experimental { data_check: false },level=5,Pins,lookups=144,found=40,errors=0,stopped=0,visits=844,reads=0,pins=844,steps=1363,hash=3e1a249ac2ee9930
+Extent,Experimental { data_check: false },level=5,Mixed,lookups=182,found=41,errors=0,stopped=0,visits=1072,reads=440,pins=632,steps=1686,hash=54bce7eaef3ff698
+Extent,Experimental { data_check: false },level=6,Homes,lookups=151,found=41,errors=0,stopped=0,visits=1033,reads=1033,pins=0,steps=1534,hash=3606e29a89f60422
+Extent,Experimental { data_check: false },level=6,Pins,lookups=166,found=46,errors=0,stopped=0,visits=1138,reads=0,pins=1138,steps=1725,hash=55377afe5e99f4e4
+Extent,Experimental { data_check: false },level=6,Mixed,lookups=80,found=19,errors=0,stopped=0,visits=536,reads=267,pins=269,steps=753,hash=8690ea201e553c92
+Extent,Experimental { data_check: false },level=7,Homes,lookups=191,found=51,errors=0,stopped=0,visits=1500,reads=1500,pins=0,steps=2168,hash=485d8f292881da35
+Extent,Experimental { data_check: false },level=7,Pins,lookups=134,found=37,errors=0,stopped=0,visits=1044,reads=0,pins=1044,steps=1527,hash=11a5d55269aa3627
+Extent,Experimental { data_check: false },level=7,Mixed,lookups=143,found=33,errors=0,stopped=0,visits=1116,reads=605,pins=511,steps=1569,hash=73aaf48d7c106514
+Extent,Experimental { data_check: false },empty,lookups=4,found=0,errors=0,stopped=0,visits=4,reads=0,pins=4,steps=0,hash=46e3e6adc33d96b1
+Extent,Experimental { data_check: true },level=0,Homes,lookups=17,found=4,errors=0,stopped=0,visits=17,reads=17,pins=0,steps=42,hash=2cb05550de6908cb
+Extent,Experimental { data_check: true },level=0,Pins,lookups=14,found=3,errors=0,stopped=0,visits=14,reads=0,pins=14,steps=28,hash=017549fa15bda4fc
+Extent,Experimental { data_check: true },level=0,Mixed,lookups=17,found=3,errors=0,stopped=0,visits=17,reads=0,pins=17,steps=34,hash=24b105e5c4df20b8
+Extent,Experimental { data_check: true },level=1,Homes,lookups=131,found=35,errors=0,stopped=0,visits=258,reads=258,pins=0,steps=744,hash=4efca93b0f8284ee
+Extent,Experimental { data_check: true },level=1,Pins,lookups=208,found=57,errors=0,stopped=0,visits=412,reads=0,pins=412,steps=1315,hash=b0b473ee92e57ff3
+Extent,Experimental { data_check: true },level=1,Mixed,lookups=89,found=21,errors=0,stopped=0,visits=174,reads=34,pins=140,steps=446,hash=7eff8b472b88178d
+Extent,Experimental { data_check: true },level=2,Homes,lookups=136,found=37,errors=0,stopped=0,visits=400,reads=400,pins=0,steps=867,hash=584c1d8e90c8888e
+Extent,Experimental { data_check: true },level=2,Pins,lookups=201,found=54,errors=0,stopped=0,visits=595,reads=0,pins=595,steps=1370,hash=c58e9853afddd84c
+Extent,Experimental { data_check: true },level=2,Mixed,lookups=117,found=29,errors=0,stopped=0,visits=343,reads=203,pins=140,steps=729,hash=1b650fb4f0471261
+Extent,Experimental { data_check: true },level=3,Homes,lookups=180,found=50,errors=0,stopped=0,visits=708,reads=708,pins=0,steps=1367,hash=2952b343b943ec83
+Extent,Experimental { data_check: true },level=3,Pins,lookups=89,found=22,errors=0,stopped=0,visits=344,reads=0,pins=344,steps=587,hash=21deec0b7ba573f7
+Extent,Experimental { data_check: true },level=3,Mixed,lookups=197,found=50,errors=0,stopped=0,visits=776,reads=408,pins=368,steps=1479,hash=7d27fc04066f6545
+Extent,Experimental { data_check: true },level=4,Homes,lookups=92,found=23,errors=0,stopped=0,visits=444,reads=444,pins=0,steps=705,hash=9f4ae28234e29dba
+Extent,Experimental { data_check: true },level=4,Pins,lookups=221,found=63,errors=0,stopped=0,visits=1089,reads=0,pins=1089,steps=1974,hash=f346d9c7bf104fd5
+Extent,Experimental { data_check: true },level=4,Mixed,lookups=129,found=31,errors=0,stopped=0,visits=629,reads=250,pins=379,steps=1024,hash=4147e2d7dbdd2b14
+Extent,Experimental { data_check: true },level=5,Homes,lookups=221,found=61,errors=0,stopped=0,visits=1306,reads=1306,pins=0,steps=2132,hash=0875dc6278a7c078
+Extent,Experimental { data_check: true },level=5,Pins,lookups=144,found=40,errors=0,stopped=0,visits=844,reads=0,pins=844,steps=1363,hash=f4c50d2275b7eb2c
+Extent,Experimental { data_check: true },level=5,Mixed,lookups=182,found=41,errors=0,stopped=0,visits=1072,reads=440,pins=632,steps=1686,hash=9b225fbf8d2cb5d6
+Extent,Experimental { data_check: true },level=6,Homes,lookups=151,found=41,errors=0,stopped=0,visits=1033,reads=1033,pins=0,steps=1534,hash=7fe8ffbe74081f95
+Extent,Experimental { data_check: true },level=6,Pins,lookups=166,found=46,errors=0,stopped=0,visits=1138,reads=0,pins=1138,steps=1725,hash=82b4717e43e98a8a
+Extent,Experimental { data_check: true },level=6,Mixed,lookups=80,found=19,errors=0,stopped=0,visits=536,reads=267,pins=269,steps=753,hash=f1dd8a57d07ff5bc
+Extent,Experimental { data_check: true },level=7,Homes,lookups=191,found=51,errors=0,stopped=0,visits=1500,reads=1500,pins=0,steps=2168,hash=7de556a8efaafe7a
+Extent,Experimental { data_check: true },level=7,Pins,lookups=134,found=37,errors=0,stopped=0,visits=1044,reads=0,pins=1044,steps=1527,hash=ba755044e87bdda5
+Extent,Experimental { data_check: true },level=7,Mixed,lookups=143,found=33,errors=0,stopped=0,visits=1116,reads=605,pins=511,steps=1569,hash=87d07a28a5631ddd
+Extent,Experimental { data_check: true },empty,lookups=4,found=0,errors=0,stopped=0,visits=4,reads=0,pins=4,steps=0,hash=5d9c68e7d67af51f
+Inode,damaged,level=0,lookups=12,found=2,errors=10,stopped=10,visits=12,reads=12,pins=0,steps=4,hash=babf1ef0da3f7798
+Inode,damaged,level=3,lookups=48,found=2,errors=46,stopped=46,visits=126,reads=126,pins=0,steps=136,hash=3546297afb76934e
+Inode,damaged,level=7,lookups=96,found=2,errors=94,stopped=94,visits=446,reads=446,pins=0,steps=456,hash=f8805033c9d93101
+Orphan,damaged,level=0,lookups=12,found=2,errors=10,stopped=10,visits=12,reads=12,pins=0,steps=4,hash=02caaa09c64bd6ed
+Orphan,damaged,level=3,lookups=48,found=2,errors=46,stopped=46,visits=126,reads=126,pins=0,steps=136,hash=69d80e3aa3b62954
+Orphan,damaged,level=7,lookups=96,found=2,errors=94,stopped=94,visits=446,reads=446,pins=0,steps=456,hash=286ac4c5b19aa691
+Directory,damaged,level=0,lookups=12,found=2,errors=10,stopped=10,visits=12,reads=12,pins=0,steps=4,hash=003c94b3c2cfa6ab
+Directory,damaged,level=3,lookups=48,found=2,errors=46,stopped=46,visits=126,reads=126,pins=0,steps=136,hash=2faa527d1b182ceb
+Directory,damaged,level=7,lookups=96,found=2,errors=94,stopped=94,visits=446,reads=446,pins=0,steps=456,hash=bacd519a9772875e
+Extent,damaged,level=0,lookups=12,found=2,errors=10,stopped=10,visits=12,reads=12,pins=0,steps=4,hash=f340c8d025d4dde0
+Extent,damaged,level=3,lookups=48,found=2,errors=46,stopped=46,visits=126,reads=126,pins=0,steps=136,hash=80a43c2e1d813416
+Extent,damaged,level=7,lookups=96,found=2,errors=94,stopped=94,visits=446,reads=446,pins=0,steps=456,hash=0763ae7224fae164

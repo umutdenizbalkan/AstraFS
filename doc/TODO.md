@@ -256,8 +256,49 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   between digest and device write, and verification before a folio is
   marked up to date. Verifies a build with the kernel's Rust toolchain,
   the fuzz corpus on hostile images and a design for both digest needs.
-  Excludes the module and VFS glue.
-  - [ ] Reduce the stack of the namespace operations. META2c.2 measured
+  Excludes the module and VFS glue. The [record](kcore1.md) has the order of
+  the steps and what ends each one.
+  - [x] KCORE1a: an exact lookup in a committed tree [returns to its host for each
+    read](kcore1.md#the-contract-of-a-waiting-lookup) ([core](../core/src/format2/tree/resume.rs),
+    [driver](../platform/simulator/src/delayed.rs), [tests](../platform/simulator/tests/format2_resume.rs)).
+    Verifies the same results, claims, errors and device calls as the unchanged
+    core for four trees of up to eight levels, late and foreign completions,
+    cancellation, commits, checkpoints and recoveries while a read waits.
+    Excludes plans, scans, writes and any kernel code.
+  - [x] KCORE1a: [stacks in bytes](kcore1.md#stack) for lookups, commits, checkpoints,
+    recovery and names, with ceilings, and a [map of the large
+    memory](kcore1.md#who-owns-which-memory). Measured paths, no proved bounds.
+  - [x] KCORE1a: a [compile-only probe](kcore1.md#a-compile-only-probe-with-kernel-flags) of the core with the
+    flags of a configured Linux 7.4-rc7. It needs edition 2024. Nothing was linked or loaded.
+    Its sums of frames are partial and no bounds.
+  - [x] KCORE1a, [corrections](kcore1.md#corrections-after-the-reviews): a lookup asks the device for its health
+    at each step ([tests](../platform/simulator/tests/format2_resume/health.rs)), the random schedules run real
+    checkpoints while lookups wait ([test](../platform/simulator/tests/format2_resume/schedule.rs)), and the stack
+    probe resolves calls by instruction and in any order of the code, with [tests of its own](../tools/kcore1_probe/test_run.py) in CI.
+    Excludes any use of the probe's sums as a limit.
+  - [x] KCORE1a: owner [decisions](kcore1.md#decisions-of-2026-12-30) on numbering, edition and provisional stack limits.
+  - [ ] 1b: one list of the caller in place of the two arrays of 4,000 bytes that
+    are live together in a commit. Replace the [sort](kcore1.md#a-compile-only-probe-with-kernel-flags) there, which recurses.
+  - [ ] Define what happens when the [counter](kcore1.md#decisions-of-2026-12-30) of lookups and instances runs out.
+    It wraps now. Until then uniqueness is an assumption.
+  - [ ] 1c: build format 2 without the older formats. The one dependency left is
+    [`flush_for`](kcore1.md#residual-dependencies-on-older-formats). Build with edition 2024 and the
+    [recorded flags](kcore1.md#decisions-of-2026-12-30), leave the kernel tree's own edition alone, and run
+    the probe on that build.
+  - [ ] 1e: less stack for recovery and reclamation, and a failure at every
+    reservation. Show that bad input cannot panic: 12 panicking functions are still referenced.
+  - [ ] 1f: seeks, scans, summaries and bitmaps that return for each read.
+  - [ ] 1g: preparation of a change that can wait.
+  - [ ] 1h: ordered writes and flushes with phases. Repeat the crash suites before
+    a writer switches.
+  - [ ] 1i: the same for checkpoint and recovery.
+  - [ ] 1j: a [design for data digests](kcore1.md#data-digests-against-the-kernel-source). The first check
+    against 7.4-rc7 is there. Pinned pages, direct reads, partial block
+    writes and the time until a commit are open.
+  - [ ] Meet the [provisional limits](kcore1.md#decisions-of-2026-12-30): 4,096 bytes for each call chain, 2,048 for a frame
+    and 640 for a waiting lookup. Namespace, files, orphans, commit and recovery are above the first, and the synchronous lookup is in the kernel's build.
+  - [ ] Measure the stack that callers and reclaim paths in the selected kernel leave, and set the limits again.
+  - [ ] 1d: Reduce the stack of the namespace operations. META2c.2 measured
     [13 KiB](format2-namespace.md#memory) in a release build, and META2c.3
     [14 KiB for file operations](format2-mappings.md#memory). Since META2c.4
     names take [15 KiB](format2-orphans.md#costs). Set a limit
@@ -806,6 +847,7 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
 - [ ] **AFS-CONC4** — Qualify mounted concurrency under prolonged contention,
   stalled devices, kernel cancellation at each wait and forced shutdown.
   Check writer progress, reply ownership, lock ordering and block reuse.
+  Measure contention on the [counter of lookups](kcore1.md#decisions-of-2026-12-30), here or in AFS-PERF5.
 
 ## Linux integration
 
@@ -1204,6 +1246,7 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
 - [ ] Extend native RISC-V execution. Not run there so far:
   - [ ] The short selection of `format2_crash`. By the ratio to AArch64 it needs about 6 minutes and its
     build, which is too much for the pilot. Give it a job of its own.
+  - [x] `format2_resume`, in a [job of its own](../.github/workflows/riscv.yml) since KCORE1a.
   - [ ] `format2_trees`, `format2_names`, `format2_files`, `format2_fsck` with its golden images, and `format2_check` of
     the Linux adapter.
   - [ ] Mounted tests. The runner has `/dev/fuse` for all users but no `fusermount3`, so the job has to install FUSE 3.

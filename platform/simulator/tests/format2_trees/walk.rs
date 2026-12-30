@@ -5,7 +5,10 @@
 //! boundaries, malformed trees and random shapes.
 
 use crate::{
-    grove::{Built, Kind, Shelf, ShelfError, at_rest, context, extent, leaf, node, seal, tree},
+    grove::{
+        Built, Kind, Shelf, ShelfError, at_rest, context, extent, find_later, leaf, node, seal,
+        tree,
+    },
     rig::Rng,
 };
 use astrafs_core::{
@@ -42,7 +45,8 @@ fn crc(bytes: &[u8]) -> u32 {
     })
 }
 
-/// Exact lookup of `key`: found or not, and what it cost.
+/// Exact lookup of `key`: found or not, and what it cost. The lookup that waits for its
+/// reads has to agree in everything (AFS-KCORE1a).
 fn find<K: Kind>(
     ctx: &Context,
     newest: u64,
@@ -51,15 +55,26 @@ fn find<K: Kind>(
     key: u64,
 ) -> Result<(Option<u64>, Counts), Failure> {
     let base = at_rest(ctx, newest);
+    let before = shelf.reads.len();
     let mut view = View::new(shelf, &base);
     let mut page = [0xa5; 4096];
-    let found = lookup(&mut view, root, key, &mut page)?;
-    let path: Vec<_> = found.path().map(|c| (c.address(), c.level())).collect();
+    let result = lookup(&mut view, root, key, &mut page).map(|found| {
+        let path: Vec<_> = found.path().copied().collect();
+        (found.item.as_ref().map(|i| K::key(i, ctx)), path)
+    });
+    let counts = view.counts;
+    let between = shelf.reads.len();
+    let (later, later_counts) = find_later(&base, shelf, root, key, |i| K::key(i, ctx));
+    assert_eq!((&later, later_counts), (&result, counts), "{key}");
+    assert_eq!(shelf.reads[between..], shelf.reads[before..between]);
+    // The callers count those of one lookup.
+    shelf.reads.truncate(between);
+    let (item, path) = result?;
+    let path: Vec<_> = path.iter().map(|c| (c.address(), c.level())).collect();
     assert_eq!(path[0], (root.address(), root.level()));
     assert!(path.is_sorted_by(|a, b| a.1 == b.1 + 1));
-    let item = found.item.map(|i| K::key(&i, ctx));
-    assert_eq!(path.len() as u64, view.counts.visits);
-    Ok((item, view.counts))
+    assert_eq!(path.len() as u64, counts.visits);
+    Ok((item, counts))
 }
 
 /// All keys from `start` on, `step` items per call.

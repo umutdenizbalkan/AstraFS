@@ -31,7 +31,8 @@ use super::{
     bytes::u64_at,
     dir::{DirEntry, DirLeaf},
     envelope::{
-        Context, ENVELOPE, Envelope, Expect, MAX_LEVEL, Magic, MagicRule, Owner, Position, dynamic,
+        Context, ENVELOPE, Envelope, Expect, Generation, MAX_LEVEL, Magic, MagicRule, Owner,
+        Position, dynamic,
     },
     error::{Error, Field, Problem, Structure, range},
     inode::{FileType, InodeLeaf, InodeRecord, fork},
@@ -42,6 +43,8 @@ use super::{
 };
 use crate::{Block, ReadBlocks};
 use core::marker::PhantomData;
+
+pub mod resume;
 
 /// The most blocks on one path.
 pub const MAX_HEIGHT: usize = MAX_LEVEL as usize + 1;
@@ -462,6 +465,61 @@ impl Step {
         }
     }
 
+    /// Decoders check children, but a root can come from anywhere.
+    fn inside(&self, context: &Context) -> Result<(), Error> {
+        let (level, address) = (self.level.into(), self.address);
+        range(
+            Structure::Envelope,
+            Field::Level,
+            0,
+            MAX_LEVEL.into(),
+            level,
+        )
+        .and_then(|()| dynamic(Structure::Envelope, Field::Address, context, address))
+        .map_err(|e| e.at(address))
+    }
+
+    /// Every check of the block in `page`, whoever has read it.
+    #[inline(always)]
+    fn judge<K: Tree>(
+        &self,
+        root: &Root<K>,
+        generation: Generation,
+        page: &Block,
+        context: &Context,
+    ) -> Result<Envelope, Error> {
+        let expected = Expect {
+            magic: MagicRule::Exactly(K::MAGIC, self.level),
+            address: self.address,
+            owner: root.owner,
+            generation,
+            position: self.position,
+        };
+        if self.level > 0 {
+            let node = InternalNode::decode(page, &expected, context)?;
+            node.check_range(self.low, self.high)?;
+            Ok(*node.envelope())
+        } else {
+            let envelope = K::check(page, &expected, context)?;
+            leaf_range::<K>(page, &envelope, self)?;
+            Ok(envelope)
+        }
+    }
+
+    /// Where an exact search for `key` goes from the checked block in `page` with `count`
+    /// keys. `steps` counts comparisons.
+    fn turn<K: Tree>(&self, key: u64, page: &Block, count: usize, steps: &mut u64) -> Turn {
+        if self.level == 0 {
+            let i = rank(page, K::STRIDE, count, key, false, steps);
+            let found = i < count && key_at(page, K::STRIDE, i) == key;
+            return Turn::End(found.then_some(i));
+        }
+        match rank(page, NODE_STRIDE, count, key, true, steps).checked_sub(1) {
+            Some(i) => Turn::Down(self.child(page, count, i)),
+            None => Turn::End(None),
+        }
+    }
+
     /// The child at `index` of the checked internal node in `page`.
     fn child(&self, page: &Block, count: usize, index: usize) -> Self {
         let key = |i| key_at(page, NODE_STRIDE, i);
@@ -498,6 +556,14 @@ impl Step {
             staged: self.staged,
         }
     }
+}
+
+/// What follows a checked block in an exact search.
+enum Turn {
+    Down(Step),
+    /// The item of the leaf that has the key. Without one the tree does not have it: a
+    /// leaf does not, or it lies below every separator of a node.
+    End(Option<usize>),
 }
 
 const NODE_STRIDE: usize = 16;
@@ -539,40 +605,12 @@ fn load<K: Tree, D: ReadBlocks>(
     page: &mut Block,
 ) -> Result<Envelope, ViewError<D::Error>> {
     let context = *view.context();
-    // Decoders check children, but a root can come from anywhere.
-    let inside = range(
-        Structure::Envelope,
-        Field::Level,
-        0,
-        MAX_LEVEL.into(),
-        step.level.into(),
-    )
-    .and_then(|()| dynamic(Structure::Envelope, Field::Address, &context, step.address));
-    if let Err(e) = inside {
-        return Err(ViewError::Structure(e.at(step.address)));
-    }
+    step.inside(&context).map_err(ViewError::Structure)?;
     let (origin, generation) = view.fetch(step.address, page)?;
     view.counts.visits += 1;
     step.staged |= origin == Origin::Staged;
     let step = &*step;
-    let expected = Expect {
-        magic: MagicRule::Exactly(K::MAGIC, step.level),
-        address: step.address,
-        owner: root.owner,
-        generation,
-        position: step.position,
-    };
-    let checked = if step.level > 0 {
-        InternalNode::decode(page, &expected, &context).and_then(|node| {
-            node.check_range(step.low, step.high)?;
-            Ok(*node.envelope())
-        })
-    } else {
-        K::check(page, &expected, &context).and_then(|envelope| {
-            leaf_range::<K>(page, &envelope, step)?;
-            Ok(envelope)
-        })
-    };
+    let checked = step.judge(root, generation, page, &context);
     let error = match checked {
         Ok(envelope) => return Ok(envelope),
         Err(error) => error,
@@ -590,7 +628,7 @@ fn load<K: Tree, D: ReadBlocks>(
     ];
     let committed = source::<K, D>(view, root, step.staged, page, |view, root, page| {
         for key in keys {
-            lookup(view, root, key, page)?;
+            exact(view, root, key, page, None)?;
         }
         Ok(false)
     })?;
@@ -614,6 +652,8 @@ fn blame<D: ReadBlocks>(view: &View<'_, D>, committed: bool, error: Error) -> Vi
 ///
 /// Costs nothing without a plan, and at most a few lookups with one. Uses
 /// `page`. A read error is returned and decides nothing.
+#[cold]
+#[inline(never)]
 fn source<K: Tree, D: ReadBlocks>(
     view: &mut View<'_, D>,
     root: &Root<K>,
@@ -673,16 +713,22 @@ fn named<K: Tree, D: ReadBlocks>(
             _ => Some((anchor.inode_root, anchor.inode_root_level)),
         });
     };
-    let found = match lookup(view, &inode_root(&anchor), number, page) {
-        Ok(found) => found.item,
-        Err(TreeError::View(error)) => return Err(error),
-        Err(_) => None,
-    };
+    let found = inode(view, &anchor, number, page)?;
     let tree = |r: &InodeRecord| r.generation == generation && r.data_format == fork::TREE;
     Ok(found.filter(tree).map(|r| {
         let root = fork_root::<K>(&r);
         (root.address, root.level)
     }))
+}
+
+fn inode<D: ReadBlocks>(
+    view: &mut View<'_, D>,
+    anchor: &Anchor,
+    number: u64,
+    page: &mut Block,
+) -> Result<Option<InodeRecord>, ViewError<D::Error>> {
+    let found = exact(view, &inode_root(anchor), number, page, None)?;
+    Ok(found.and_then(|(envelope, i)| Inodes::item(page, &envelope, i, view.context())))
 }
 
 /// Whether the committed state, too, names `block` where the claim was found.
@@ -793,12 +839,8 @@ fn committed_item<D: ReadBlocks>(
         return Ok(None);
     };
     let anchor = view.anchor(page)?;
-    let record = match lookup(view, &inode_root(&anchor), number, page) {
-        Ok(found) => found.item.filter(|r| r.generation == generation),
-        Err(TreeError::View(error)) => return Err(error),
-        Err(_) => None,
-    };
-    let Some(record) = record else {
+    let record = inode(view, &anchor, number, page)?;
+    let Some(record) = record.filter(|r| r.generation == generation) else {
         return Ok(None);
     };
     match extent_root(&record) {
@@ -1112,34 +1154,42 @@ pub fn lookup<'p, K: Tree, D: ReadBlocks>(
     page: &'p mut Block,
 ) -> Result<Lookup<'p, K>, TreeError<D::Error>> {
     let mut path = [None; MAX_HEIGHT];
+    let found = exact(view, root, key, page, Some(&mut path))?;
+    let context = *view.context();
+    let page: &'p Block = page;
+    let item = found.and_then(|(envelope, i)| K::item(page, &envelope, i, &context));
+    Ok(Lookup { item, path })
+}
+
+/// The walk of [`lookup`]: the leaf, now in `page`, and the index of its item with `key`.
+/// The caller gets the path only if it has room for it, because that takes more stack than
+/// all the rest.
+fn exact<K: Tree, D: ReadBlocks>(
+    view: &mut View<'_, D>,
+    root: &Root<K>,
+    key: u64,
+    page: &mut Block,
+    mut path: Option<&mut [Option<BlockClaim>; MAX_HEIGHT]>,
+) -> Result<Option<(Envelope, usize)>, ViewError<D::Error>> {
     let mut step = Step::root(root);
     let stamp = view.stamp();
     // The level bounds the loop: it drops by one each time.
-    for claim in &mut path {
+    for depth in 0..MAX_HEIGHT {
         let envelope = load::<K, D>(view, root, &mut step, page)?;
-        *claim = Some(BlockClaim {
-            stamp,
-            trail: step.trail(root, page, envelope.count),
-            envelope,
-        });
-        let count = usize::from(envelope.count);
-        let steps = &mut view.counts.steps;
-        if step.level == 0 {
-            let i = rank(page, K::STRIDE, count, key, false, steps);
-            let found = i < count && key_at(page, K::STRIDE, i) == key;
-            let context = *view.context();
-            let page: &'p Block = page;
-            let item = found
-                .then(|| K::item(page, &envelope, i, &context))
-                .flatten();
-            return Ok(Lookup { item, path });
+        if let Some(claim) = path.as_mut().and_then(|p| p.get_mut(depth)) {
+            *claim = Some(BlockClaim {
+                stamp,
+                trail: step.trail(root, page, envelope.count),
+                envelope,
+            });
         }
-        let Some(i) = rank(page, NODE_STRIDE, count, key, true, steps).checked_sub(1) else {
-            break;
-        };
-        step = step.child(page, count, i);
+        let count = usize::from(envelope.count);
+        match step.turn::<K>(key, page, count, &mut view.counts.steps) {
+            Turn::Down(next) => step = next,
+            Turn::End(index) => return Ok(index.map(|i| (envelope, i))),
+        }
     }
-    Ok(Lookup { item: None, path })
+    Ok(None)
 }
 
 /// Find the last item whose key is at most `key`. One working page, at most 15

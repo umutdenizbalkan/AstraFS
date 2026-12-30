@@ -176,6 +176,20 @@ jobs:
           python3 -I tools/format2_vectors.py --compare "$dump"
       - name: Check what the fstests summarizer concludes from ambiguous output
         run: python3 -B platform/linux/fstests/test_summarize.py
+      - name: Check the stack analysis of the KCORE1 probe on small objects
+        run: |
+          python3 -I - tools/kcore1_probe/*.py <<'PY'
+          import sys
+          from pathlib import Path
+
+          for path in map(Path, sys.argv[1:]):
+              if path.read_text(encoding="utf-8").splitlines()[1:3] != [
+                  "# SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0",
+                  "# Copyright 2026 Umut Deniz Balkan",
+              ]:
+                  raise SystemExit(f"{path}: expected the canonical header")
+          PY
+          python3 -B -I tools/kcore1_probe/test_run.py -v
       - name: Unpack the format 2 golden images without the Rust code
         run: python3 -I tools/format2_golden.py
       - name: Verify private Linux helper discovery, flags, exit codes and systemd gates
@@ -223,10 +237,10 @@ jobs:
       - name: Run the format 2 journal matrix in release with its coverage counts
         # The workspace step of the core job runs the same tests in debug at a smaller recovery
         # depth. Rows marked LIMIT, Lost or StaleHome are known limitations.
-        run: cargo test --locked --release -p astrafs-simulator --test format2 --test format2_trees --test format2_names --test format2_files --test format2_orphans --test format2_fsck --test device -- --nocapture
+        run: cargo test --locked --release -p astrafs-simulator --test format2 --test format2_trees --test format2_resume --test format2_names --test format2_files --test format2_orphans --test format2_fsck --test device -- --nocapture
       - name: Keep the format 2 stacks within their ceilings
         # The limits are in the stack_use tests, for release builds.
-        run: cargo test --locked --release -p astrafs-simulator --test format2_names --test format2_files --test format2_orphans --test format2_fsck stack_use -- --nocapture
+        run: cargo test --locked --release -p astrafs-simulator --test format2_resume --test format2_names --test format2_files --test format2_orphans --test format2_fsck stack_use -- --nocapture
   perf2:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -682,7 +696,7 @@ jobs:
         run: |
           cargo test --locked --release -p astrafs-core
           cargo test --locked --release -p astrafs-simulator --test format2 --test format2_trees \
-            --test format2_names --test format2_files --test format2_orphans --test format2_fsck
+            --test format2_resume --test format2_names --test format2_files --test format2_orphans --test format2_fsck
           cargo test --locked --release -p astrafs-linux --test format2_check
           cargo test --locked --release -p astrafs-linux --test images modes::
           python3 -I tools/format2_golden.py

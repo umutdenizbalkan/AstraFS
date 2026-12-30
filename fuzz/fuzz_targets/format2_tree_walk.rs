@@ -34,7 +34,7 @@ use astrafs_core::{
     },
 };
 use astrafs_properties::format2::Fields;
-use grove::{Built, Kind, Shelf, at_rest, context, leaf, node, seal, tree};
+use grove::{Built, Kind, Shelf, at_rest, context, find_later, leaf, node, seal, tree};
 use libfuzzer_sys::fuzz_target;
 use plant::{Plant, chain, packed};
 use std::{collections::BTreeMap, sync::OnceLock};
@@ -136,9 +136,16 @@ fn walk<K: Kind>(ctx: &Context, built: &[Built<K>], fields: &mut Fields<'_>) {
     for probe in probes {
         let mut view = View::new(&mut shelf, &base);
         let mut page = [0xa5; 4096];
-        let found = lookup(&mut view, &built.root, probe, &mut page)
-            .map(|found| found.item.map(|item| K::raw(&item)));
-        assert!(view.counts.visits <= MAX_HEIGHT as u64);
+        let found = lookup(&mut view, &built.root, probe, &mut page).map(|found| {
+            let path: Vec<_> = found.path().copied().collect();
+            (found.item.as_ref().map(K::raw), path)
+        });
+        let counts = view.counts;
+        assert!(counts.visits <= MAX_HEIGHT as u64);
+        // The lookup that waits for its reads says and does the same.
+        let later = find_later(&base, &mut shelf, &built.root, probe, K::raw);
+        assert_eq!(later, (found.clone(), counts));
+        let found = found.map(|(item, _)| item);
         let mut view = View::new(&mut shelf, &base);
         let mut cursor = Cursor::seek(&view, &built.root, probe, &mut pages).unwrap();
         let next = cursor
