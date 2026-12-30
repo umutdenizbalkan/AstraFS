@@ -3,8 +3,14 @@
 
 //! The order of the runs in `examples/matched/run.sh`, as the script itself prints it. It
 //! runs the lines of the same function. And that no program but the pinned one can stand
-//! for v3. Nothing is mounted.
+//! for v3, and what the script does before its first trial. Nothing is mounted.
 
+#[path = "matched_order/stage.rs"]
+mod stage;
+#[path = "matched_order/work.rs"]
+mod work;
+
+use stage::executable;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -196,7 +202,6 @@ fn only_a_build_of_the_pinned_revision_stands_for_v3() {
 /// everything before the check in question passes.
 #[test]
 fn a_mislabeled_program_does_not_stand_for_v3() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let path = |name: &str| dir.path().join(name);
     fs::create_dir_all(path("target/release")).unwrap();
@@ -208,8 +213,7 @@ fn a_mislabeled_program_does_not_stand_for_v3() {
     // The same source in another build: other bytes, and it still runs.
     let mut other = fs::read(own).unwrap();
     other.push(0);
-    fs::write(path("other"), other).unwrap();
-    fs::set_permissions(path("other"), fs::Permissions::from_mode(0o755)).unwrap();
+    executable(&path("other"), &other);
 
     let pinned = "f8af307d37038dbf377583c4e2ee0487c0fe2b6a";
     let main = "1d7784167807d6e731737bfa0a04406dc7948903";
@@ -222,8 +226,7 @@ fn a_mislabeled_program_does_not_stand_for_v3() {
         let git = format!(
             "#!/bin/sh\ncase \"$*\" in\n*rev-parse*) echo {revision} ;;\n*) echo '{changes}' ;;\nesac\n"
         );
-        fs::write(path("tools/git"), git).unwrap();
-        fs::set_permissions(path("tools/git"), fs::Permissions::from_mode(0o755)).unwrap();
+        executable(&path("tools/git"), git.as_bytes());
         let path_of_all = std::env::var("PATH").unwrap();
         let tools = format!("{}:{path_of_all}", path("tools").display());
         let out = Command::new("bash")

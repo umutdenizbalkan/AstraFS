@@ -8,8 +8,11 @@
 #   bash run.sh [--v3] WORK [TRIALS]
 #   bash run.sh [--v3] --order [TRIALS]    # Print the order of the runs, and do nothing.
 #
-# WORK is an empty directory on the disk to test. The rows go to WORK/matched.csv and
-# WORK/mounts.csv. Build first:
+# WORK is an existing empty directory on the disk to test. The rows go to WORK/matched.csv
+# and WORK/mounts.csv, the file systems to WORK/mnt and their images to WORK/scratch. A run
+# takes WORK for itself: it refuses a directory that has anything in it, and of two runs that
+# start in one directory only one goes on. TRIALS is a number from 1 to 9999, or 6 if it is left
+# out. Build first:
 #
 #   cargo build --release --locked -p astrafs-linux --bins --example matched
 #
@@ -34,6 +37,11 @@
 
 set -euo pipefail
 
+die() {
+	printf 'run.sh: %s\n' "$*" >&2
+	exit 1
+}
+
 # The order of all runs: the trial, the path and the build, one line for each run. Six
 # trials are a square: each path is once at each place, each of two paths is before the
 # other in three trials, and each path follows each other one directly in one trial.
@@ -57,7 +65,7 @@ order() {
 				[ $(((t + k + t / n) % 2)) -eq 0 ] || builds="base own"
 			fi ;;
 			esac
-			for build in $builds; do echo "$((t + 1)) ${paths[$k]} $build"; done
+			for build in $builds; do echo "$((t + 1)) ${paths[$k]} $build" || return; done
 		done
 	done
 }
@@ -66,8 +74,13 @@ if [ "${1-}" = --v3 ]; then
 	with_v3=yes
 	shift
 fi
-if [ "${1-}" = --order ]; then
-	order "${2:-6}"
+usage="run.sh [--v3] WORK [TRIALS], or run.sh [--v3] --order [TRIALS]"
+[ $# -ge 1 ] && [ $# -le 2 ] || die "expected $usage"
+# The limit is far above any use. It keeps the list in memory and the arithmetic exact.
+trials=${2-6}
+[[ $trials =~ ^[1-9][0-9]{0,3}$ ]] || die "TRIALS is '$trials' and not a number from 1 to 9999. Expected $usage"
+if [ "$1" = --order ]; then
+	order "$trials" || die "cannot print the order"
 	exit
 fi
 
@@ -77,17 +90,26 @@ base=${ASTRAFS_BASE:+$ASTRAFS_BASE/release}
 cpu=$base${MATCHED_CPU-}
 matched=$own/examples/matched # The same for both builds.
 bin=$own
-work=$(cd "$1" && pwd)
+[ -d "$1" ] || die "WORK: $1 is no directory. Expected $usage"
+work=$(realpath -- "$1")
+# A dot for each entry whatever its name is, with hidden files and dangling links.
+entries() { find "$work" -mindepth 1 -maxdepth 1 "$@" -printf .; }
+found=$(entries) || die "WORK: cannot list $work"
+[ -z "$found" ] || die "WORK: $work is not empty"
+
+# The whole schedule, before anything is written.
+schedule=$(order "$trials") || die "cannot make the order of the runs"
+mapfile -t runs <<< "$schedule"
+each=5
+[ -z "$with_v3" ] || each=$((each + 1))
+[ -z "${ASTRAFS_BASE-}" ] || each=$((each + 3))
+[ ${#runs[@]} -eq $((trials * each)) ] || die "the order has ${#runs[@]} runs and not $trials times $each"
 
 # Whether ASTRAFS_V3_BIN is what it has to be: built in a clean checkout of the pinned
 # revision, no copy of the program under test, and a maker of v3 images. A checkout that has
 # moved after the build is not noticed by the first, but by the last if it lost v3.
 v3_revision=f8af307d37038dbf377583c4e2ee0487c0fe2b6a
 v3=${ASTRAFS_V3_BIN-}
-die() {
-	echo "run.sh: $*" >&2
-	exit 1
-}
 # The pinned program reads it, and it has the incremental catalog.
 is_v3() { [[ $("$v3" inspect "$1" 2>&1) == *catalog=Incremental* ]]; }
 check_v3() {
@@ -109,17 +131,27 @@ check_v3() {
 	rm -rf "$probe"
 	[ -n "$made" ] || die "ASTRAFS_V3_BIN: $v3 makes no v3 image"
 }
-if [ -n "$with_v3" ]; then
-	check_v3
-	echo "revision=$v3_revision sha256=$(sha256sum "$v3" | cut -d' ' -f1)" > "$work/v3.txt"
-fi
+[ -z "$with_v3" ] || check_v3
 
-trials=${2:-6}
-blocks=262144 # 1 GiB for all
-mkdir -p "$work/mnt"
+# This directory is the claim to WORK: mkdir gives it to one run only. What came after the
+# look above and before the claim belongs to somebody else, too.
 mnt=$work/mnt
+mkdir "$mnt" || die "WORK: cannot take $work. Another run may have it"
+found=$(entries ! -name mnt) || die "WORK: cannot list $work"
+if [ -n "$found" ]; then
+	rmdir "$mnt"
+	die "WORK: $work is not empty"
+fi
+blocks=262144 # 1 GiB for all
+scratch=$work/scratch
+mkdir -m 700 "$scratch"
+image=$scratch/image # Of this run alone, so it can go before the next one is made.
+set -o noclobber
+[ -z "$with_v3" ] ||
+	echo "revision=$v3_revision sha256=$(sha256sum "$v3" | cut -d' ' -f1)" > "$work/v3.txt"
 echo "path,trial,workload,n,elapsed_ns,ops_s,p50_ns,p99_ns${cpu:+,processor_ns,user_ns}" > "$work/matched.csv"
 echo "path,trial,mount_ns,unmount_ns,written_bytes,peak_kib" > "$work/mounts.csv"
+set +o noclobber
 
 # Leave no mount behind after an error.
 pid= loop=
@@ -130,23 +162,24 @@ now() { date +%s%N; }
 # Drop the cached pages of one file, and nothing else of the host.
 evict() { sync "$1"; dd if="$1" iflag=nocache count=0 status=none; }
 
+# Only after the unmount of the image before. If that fails, the run ends and leaves all.
 format() {
-	rm -f "$work/image"
+	rm -f "$image"
 	case $1 in
-	v3) "$v3" format "$work/image" $blocks --incremental > /dev/null ;;
-	format2) "$bin/astrafs" format "$work/image" $blocks --experimental-format2 ;;
-	format2-digests) "$bin/astrafs" format "$work/image" $blocks --experimental-format2 --experimental-digests ;;
-	format2-data-check) "$bin/astrafs" format "$work/image" $blocks --experimental-format2 --experimental-data-check ;;
+	v3) "$v3" format "$image" $blocks --incremental > /dev/null ;;
+	format2) "$bin/astrafs" format "$image" $blocks --experimental-format2 ;;
+	format2-digests) "$bin/astrafs" format "$image" $blocks --experimental-format2 --experimental-digests ;;
+	format2-data-check) "$bin/astrafs" format "$image" $blocks --experimental-format2 --experimental-data-check ;;
 	ext4 | xfs)
-		truncate -s $((blocks * 4096)) "$work/image"
+		truncate -s $((blocks * 4096)) "$image"
 		if [ "$1" = ext4 ]; then
-			mkfs.ext4 -q -F -E lazy_itable_init=0,lazy_journal_init=0 "$work/image"
+			mkfs.ext4 -q -F -E lazy_itable_init=0,lazy_journal_init=0 "$image"
 		else
-			mkfs.xfs -q -f "$work/image"
+			mkfs.xfs -q -f "$image"
 		fi
 		;;
 	esac > /dev/null 2>&1
-	[ "$1" != v3 ] || is_v3 "$work/image" || die "the image of v3 is none"
+	[ "$1" != v3 ] || is_v3 "$image" || die "the image of v3 is none"
 }
 
 # Mounts, and sets pid or loop.
@@ -154,13 +187,13 @@ start() {
 	pid= loop=
 	case $1 in
 	ext4 | xfs)
-		loop=$(losetup -f --show "$work/image")
+		loop=$(losetup -f --show "$image")
 		before=$(sectors)
 		mount -o noatime "$loop" "$mnt"
 		return
 		;;
-	v3) "$v3" mount "$work/image" "$mnt" & ;;
-	*) "$bin/astrafs" mount "$work/image" "$mnt" --experimental-format2 2> /dev/null & ;;
+	v3) "$v3" mount "$image" "$mnt" & ;;
+	*) "$bin/astrafs" mount "$image" "$mnt" --experimental-format2 2> /dev/null & ;;
 	esac
 	pid=$!
 	until mountpoint -q "$mnt"; do kill -0 "$pid"; done
@@ -195,10 +228,10 @@ rows() { sed "s/^/$1,$2,/" >> "$work/matched.csv"; }
 
 check() {
 	case $1 in
-	ext4) e2fsck -fn "$work/image" > /dev/null 2>&1 ;;
-	xfs) xfs_repair -n "$work/image" > /dev/null 2>&1 ;;
-	v3) "$v3" check "$work/image" > /dev/null ;;
-	*) "$bin/astrafs" check "$work/image" > /dev/null ;;
+	ext4) e2fsck -fn "$image" > /dev/null 2>&1 ;;
+	xfs) xfs_repair -n "$image" > /dev/null 2>&1 ;;
+	v3) "$v3" check "$image" > /dev/null ;;
+	*) "$bin/astrafs" check "$image" > /dev/null ;;
 	esac
 }
 
@@ -209,7 +242,7 @@ trial() {
 	start "$path"
 	"$matched" prepare "$mnt"
 	stop
-	evict "$work/image"
+	evict "$image"
 	t0=$(now)
 	start "$path"
 	t1=$(now)
@@ -256,7 +289,6 @@ more() {
 	check "$path"
 }
 
-mapfile -t runs < <(order "$trials")
 for run in "${runs[@]}"; do
 	read -r t path build <<< "$run"
 	sync
