@@ -65,6 +65,11 @@ impl<B: BorrowMut<Block>> DelayedReads<B> {
         }
     }
 
+    /// Whether the device has already filled the page of the request at `index`, or failed to.
+    pub fn is_served(&self, index: usize) -> bool {
+        self.reads[index].served.is_some()
+    }
+
     /// Complete the request at `index`. The device serves it now if it has not.
     pub fn complete(&mut self, device: &mut Simulator, index: usize) -> Completion<B, SimError> {
         self.serve(device, index);

@@ -50,11 +50,12 @@ pub enum Place {
 pub const PLACES: [Place; 3] = [Place::Homes, Place::Pins, Place::Mixed];
 
 /// A tree and all that a test may know about it.
+#[derive(Clone)]
 pub struct Stand<K> {
     pub root: Root<K>,
     /// The newest version of each block.
     pub blocks: BTreeMap<u64, Block>,
-    /// Those that are pinned.
+    /// Those that are pinned at first. A checkpoint ends that.
     pub pinned: Vec<u64>,
     /// The keys that a lookup must find.
     pub keys: Vec<u64>,
@@ -274,6 +275,11 @@ impl Outcome {
 
     /// Hold it against the model. Nothing here comes from the code under test.
     pub fn check<K: Kind>(&self, stand: &Stand<K>, key: u64) {
+        self.check_with(stand, key, |b| stand.pinned.contains(&b));
+    }
+
+    /// The same for the blocks that are pinned now.
+    pub fn check_with<K: Kind>(&self, stand: &Stand<K>, key: u64, pinned: impl Fn(u64) -> bool) {
         let want = model(stand, key);
         assert_eq!(self.error, None, "{key}");
         assert_eq!(self.item, want.found.then_some(key), "{key}");
@@ -282,7 +288,7 @@ impl Outcome {
         let path: Vec<_> = self.path.iter().map(claim).collect();
         assert_eq!(path, want.path, "{key}");
         let homes = want.path.iter().map(|p| p.0);
-        let homes: Vec<_> = homes.filter(|h| !stand.pinned.contains(h)).collect();
+        let homes: Vec<_> = homes.filter(|h| !pinned(*h)).collect();
         assert_eq!(
             self.reads, homes,
             "only blocks without a pin, in this order"

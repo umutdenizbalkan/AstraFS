@@ -7,8 +7,8 @@
 use crate::{
     desk::{Sheets, Writer, session},
     forest::{
-        Failure, MODES, Outcome, Place, Stand, damage, delayed, direct, model, nothing, on_stand,
-        plant, plant_at, soil,
+        Failure, MODES, Outcome, Place, Stand, damage, dated, delayed, direct, model, nothing,
+        on_stand, plant, plant_at, put, soil,
     },
     grove::{Kind, ShelfError},
     rig::Rng,
@@ -26,9 +26,10 @@ use astrafs_core::{
         view::{View, ViewError},
     },
 };
-use astrafs_simulator::{Fault, SimError, Simulator, delayed::DelayedReads};
+use astrafs_simulator::{Fault, Operation, SimError, Simulator, delayed::DelayedReads};
 use std::{
     borrow::{Borrow, BorrowMut},
+    collections::{BTreeMap, BTreeSet},
     rc::Rc,
 };
 
@@ -661,113 +662,395 @@ fn plans_and_admissions_have_no_waiting_lookups() {
     assert!(PendingLookup::new(&view, &root, 1).is_none());
 }
 
-/// Random schedules of up to six lookups with commits, checkpoints, cancellations and
-/// replies that go to the wrong lookup. Each has 160 steps and then waits for the rest.
+/// What a lookup that waits has to do next. It comes from the raw blocks of the fixture and
+/// from the test's own list of pins, and never from the code under test.
+struct Course {
+    /// Address and generation of each block of the path.
+    path: Vec<(u64, u64)>,
+    /// How many of them are visited or requested.
+    at: usize,
+    reads: u64,
+    pins: u64,
+}
+
+impl Course {
+    fn new<K: Kind>(s: &Stand<K>, key: u64) -> Self {
+        let path = model(s, key).path;
+        Self {
+            path: path.iter().map(|p| (p.0, p.2)).collect(),
+            at: 0,
+            reads: 0,
+            pins: 0,
+        }
+    }
+
+    /// The next home to request, with the pins of this moment. `None`: the end.
+    fn next(&mut self, pins: &BTreeSet<u64>) -> Option<u64> {
+        while let Some((block, _)) = self.path.get(self.at) {
+            self.at += 1;
+            if !pins.contains(block) {
+                self.reads += 1;
+                return Some(*block);
+            }
+            self.pins += 1;
+        }
+        None
+    }
+
+    fn counts(&self) -> (u64, u64, u64) {
+        (self.path.len() as u64, self.reads, self.pins)
+    }
+}
+
+/// How a lookup that has started ends. Each one has exactly one of these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Fate {
+    /// Without a read.
+    Immediate,
+    Done,
+    Stale,
+    Cancelled,
+}
+
+struct Live<K> {
+    id: usize,
+    op: PendingLookup<K>,
+    want: Outcome,
+    course: Course,
+    /// The newest transaction when it began.
+    newest: u64,
+    /// The block that it waits for.
+    block: u64,
+    /// It waited during a checkpoint, before or after its read was served.
+    crossed: [bool; 2],
+}
+
+#[derive(Debug, Default)]
+struct Tally {
+    schedules: u32,
+    started: u32,
+    fates: BTreeMap<Fate, u32>,
+    commits: u32,
+    /// Those that commit new versions of tree blocks.
+    renewals: u32,
+    /// Those that install tree blocks. No other runs here.
+    checkpoints: u32,
+    installed: usize,
+    /// With a current lookup that waits, whose read was not served, or was.
+    waiting: [u32; 2],
+    /// Lookups that waited so and then found their answer.
+    crossed: [u32; 2],
+    /// Steps after which two or more current or stale lookups wait.
+    overlaps: u32,
+    overlapping: u32,
+    /// Lookups that the shutdown found, and pages that nobody waited for in the end.
+    at_shutdown: u32,
+    drained: u32,
+}
+
+/// One schedule and all that the test knows about it.
+struct Scene<'t, 'w, 's, K> {
+    sim: &'t mut Simulator,
+    writer: &'t mut Writer<'w>,
+    ctx: &'s Context,
+    s: Stand<K>,
+    /// The tree blocks that have a pin.
+    pins: BTreeSet<u64>,
+    pool: Pool,
+    reads: DelayedReads<Page>,
+    /// The lookup of each request in `reads`.
+    owners: Vec<usize>,
+    live: Vec<Live<K>>,
+    fates: Vec<Option<Fate>>,
+    tally: &'t mut Tally,
+}
+
+impl<K: Kind> Scene<'_, '_, '_, K> {
+    fn ends(&mut self, id: usize, fate: Fate) {
+        assert_eq!(self.fates[id].replace(fate), None, "one end for each");
+        *self.tally.fates.entry(fate).or_default() += 1;
+    }
+
+    fn submit(&mut self, id: usize, request: Request<Page>) {
+        self.reads.submit(request);
+        self.owners.push(id);
+    }
+
+    fn start(&mut self, key: u64) {
+        let want = direct(self.writer, self.sim, self.ctx, &self.s.root, key);
+        want.check_with(&self.s, key, |b| self.pins.contains(&b));
+        let id = self.fates.len();
+        self.fates.push(None);
+        self.tally.started += 1;
+        let mut course = Course::new(&self.s, key);
+        let next = course.next(&self.pins);
+        let mut op = new(self.sim, self.writer, &self.s, key);
+        let now = Now::new(&*self.sim, &*self.writer);
+        match op.start::<_, SimError>(now, self.pool.page()).ok().unwrap() {
+            Ok(Progress::Read(request)) => {
+                assert_eq!(Some(request.block()), next);
+                let block = request.block();
+                self.submit(id, request);
+                self.live.push(Live {
+                    id,
+                    op,
+                    want,
+                    course,
+                    newest: self.writer.newest(),
+                    block,
+                    crossed: [false; 2],
+                });
+            }
+            Ok(Progress::Done(found)) => {
+                assert_eq!(next, None);
+                assert_eq!(found.item().map(|i| K::key(&i, self.ctx)), want.item);
+                assert_eq!(found.path().collect::<Vec<_>>(), want.path);
+                drop(found);
+                assert_eq!(op.counts, want.counts);
+                self.ends(id, Fate::Immediate);
+            }
+            Err(_) => panic!("nothing has failed"),
+        }
+    }
+
+    /// Every second time also new versions of about half of the tree blocks.
+    fn commit(&mut self, rng: &mut Rng) {
+        self.tally.commits += 1;
+        if rng.below(2) == 0 {
+            return nothing(self.writer, self.sim);
+        }
+        let generation = self.writer.next_sequence().unwrap();
+        let mut images = Vec::new();
+        for (home, block) in &mut self.s.blocks {
+            if images.is_empty() || rng.below(2) == 0 {
+                *block = dated(block, generation);
+                images.push((*home, *block));
+            }
+        }
+        put(self.writer, self.sim, &images);
+        self.pins.extend(images.iter().map(|i| i.0));
+        self.tally.renewals += 1;
+    }
+
+    /// The device serves about half of the reads just before, and the others later.
+    fn checkpoint(&mut self, rng: &mut Rng) {
+        for read in 0..self.reads.len() {
+            if rng.below(2) == 0 {
+                self.reads.serve(self.sim, read);
+            }
+        }
+        let from = self.sim.trace().len();
+        let done = self.writer.checkpoint(self.sim, Clean::Never).unwrap();
+        assert!(done.transactions > 0);
+        let writes: BTreeSet<_> = self.sim.trace()[from..]
+            .iter()
+            .filter_map(|op| match op {
+                Operation::Write(block) => Some(*block),
+                _ => None,
+            })
+            .collect();
+        assert!(!self.pins.is_empty() && self.pins.is_subset(&writes));
+        self.tally.checkpoints += 1;
+        self.tally.installed += self.pins.len();
+        self.pins.clear();
+        let mut waiting = [false; 2];
+        for live in &mut self.live {
+            if live.newest != self.writer.newest() {
+                continue;
+            }
+            assert!(!writes.contains(&live.block), "nobody waits for a pin");
+            let read = self.owners.iter().position(|o| *o == live.id).unwrap();
+            let served = usize::from(self.reads.is_served(read));
+            live.crossed[served] = true;
+            waiting[served] = true;
+        }
+        for (count, waited) in self.tally.waiting.iter_mut().zip(waiting) {
+            *count += u32::from(waited);
+        }
+    }
+
+    fn cancel(&mut self, at: usize) {
+        let mut live = self.live.remove(at);
+        // Half of them say so, the others are just dropped.
+        assert!(live.op.is_waiting());
+        if live.id.is_multiple_of(2) {
+            assert!(live.op.cancel());
+        }
+        self.ends(live.id, Fate::Cancelled);
+    }
+
+    /// Complete one read and offer it to every lookup. Only its owner takes it.
+    fn complete(&mut self, at: usize) {
+        let mut done = self.reads.complete(self.sim, at);
+        let owner = self.owners.remove(at);
+        for i in 0..self.live.len() {
+            let live = &mut self.live[i];
+            let now = Now::new(&*self.sim, &*self.writer);
+            let ran = match live.op.resume(now, done) {
+                Err(back) => {
+                    assert_ne!(live.id, owner);
+                    done = back;
+                    continue;
+                }
+                Ok(ran) => ran,
+            };
+            assert_eq!(live.id, owner);
+            let current = live.newest == self.writer.newest();
+            match ran {
+                Ok(Progress::Read(request)) => {
+                    assert!(current);
+                    // The pins of now count, not those of its start.
+                    assert_eq!(Some(request.block()), live.course.next(&self.pins));
+                    live.block = request.block();
+                    self.submit(owner, request);
+                }
+                Ok(Progress::Done(found)) => {
+                    assert!(current);
+                    assert_eq!(live.course.next(&self.pins), None);
+                    let item = found.item().map(|i| K::key(&i, self.ctx));
+                    assert_eq!(item, live.want.item);
+                    let path: Vec<_> = found.path().collect();
+                    assert_eq!(path, live.want.path);
+                    let raw = path.iter().map(|c| (c.address(), c.envelope().generation));
+                    assert!(raw.eq(live.course.path.iter().copied()));
+                    drop(found);
+                    let c = live.op.counts;
+                    assert_eq!((c.visits, c.reads, c.pin_hits), live.course.counts());
+                    for (count, crossed) in self.tally.crossed.iter_mut().zip(live.crossed) {
+                        *count += u32::from(crossed);
+                    }
+                    self.live.remove(i);
+                    self.ends(owner, Fate::Done);
+                }
+                Err(failed) => {
+                    assert_eq!(failed.error, STALE);
+                    assert!(!current);
+                    drop(failed);
+                    self.live.remove(i);
+                    self.ends(owner, Fate::Stale);
+                }
+            }
+            return;
+        }
+        let fate = self.fates[owner];
+        assert!(
+            matches!(fate, Some(Fate::Cancelled)),
+            "{fate:?}: nobody took it"
+        );
+    }
+
+    /// Every page has one owner, and every lookup that waits has one request.
+    fn check(&self) {
+        assert_eq!(self.pool.out(), self.reads.len());
+        assert_eq!(self.owners.len(), self.reads.len());
+        for live in &self.live {
+            let mine = self.owners.iter().zip(self.reads.blocks());
+            let mine: Vec<_> = mine.filter(|r| *r.0 == live.id).map(|r| r.1).collect();
+            assert_eq!(mine, [live.block]);
+        }
+    }
+
+    /// Finish or cancel what is left, in a number of steps that is known before, and then
+    /// wait for the reads that nobody wants.
+    fn shut_down(&mut self, rng: &mut Rng) {
+        self.tally.at_shutdown += self.live.len() as u32;
+        let bound = self.reads.len() + 8 * self.live.len();
+        for _ in 0..bound {
+            if self.live.is_empty() {
+                break;
+            }
+            if rng.below(8) == 0 {
+                self.cancel(rng.below(self.live.len() as u64) as usize);
+            } else {
+                self.complete(rng.below(self.reads.len() as u64) as usize);
+            }
+            self.check();
+        }
+        assert!(self.live.is_empty(), "more than {bound} steps");
+        assert!(self.fates.iter().all(Option::is_some));
+        let left = self.reads.len();
+        let pages = self.reads.drain(self.sim);
+        assert_eq!((pages.len(), self.pool.out()), (left, left));
+        drop(pages);
+        assert_eq!((self.reads.len(), self.pool.out()), (0, 0));
+        self.tally.drained += left as u32;
+    }
+}
+
+fn schedule<K: Kind + Clone>(seed: u64, tally: &mut Tally) {
+    let soil = soil(MODES[seed as usize % 3]);
+    let level = (seed % 8) as u8;
+    on_stand::<K, _>(&soil, level, Place::Mixed, |sim, writer, s| {
+        let mut rng = Rng(0x7363_6865_6475 + seed);
+        // For everything that is not a choice of the next step.
+        let mut other = Rng(0x6368_6563_6b70 + seed);
+        let mut scene = Scene {
+            sim,
+            writer,
+            ctx: &soil.1,
+            s: s.clone(),
+            pins: s.pinned.iter().copied().collect(),
+            pool: Pool::default(),
+            reads: DelayedReads::default(),
+            owners: Vec::new(),
+            live: Vec::new(),
+            fates: Vec::new(),
+            tally,
+        };
+        let mut overlapped = false;
+        for step in 0..160 {
+            let reads = scene.reads.len() as u64;
+            match rng.below(12) {
+                0..=3 if scene.live.len() < 6 => {
+                    let key = s.keys[rng.below(s.keys.len() as u64) as usize] + rng.below(2);
+                    scene.start(key);
+                }
+                4 if step % 5 == 0 => scene.commit(&mut other),
+                5 if step % 3 == 0 && !scene.pins.is_empty() => scene.checkpoint(&mut other),
+                6 if !scene.live.is_empty() && step % 2 == 0 => {
+                    let i = rng.below(scene.live.len() as u64);
+                    scene.cancel(i as usize);
+                }
+                7 if reads > 0 => {
+                    let i = rng.below(reads) as usize;
+                    scene.reads.serve(scene.sim, i);
+                }
+                _ if reads > 0 => scene.complete(rng.below(reads) as usize),
+                _ => {}
+            }
+            scene.check();
+            let two = scene.live.len() >= 2;
+            scene.tally.overlaps += u32::from(two);
+            overlapped |= two;
+        }
+        scene.shut_down(&mut rng);
+        assert!(!scene.writer.is_stopped());
+        scene.tally.schedules += 1;
+        scene.tally.overlapping += u32::from(overlapped);
+    });
+}
+
+/// 256 random schedules of up to six lookups with commits, checkpoints, cancellations and
+/// replies that go to the wrong lookup. Each has 160 steps and a shutdown.
 #[test]
 fn random_schedules() {
-    fn kind<K: Kind>(seed: u64, ends: &mut [u32; 4]) {
-        let soil = soil(MODES[seed as usize % 3]);
-        let ctx: &Context = &soil.1;
-        let level = (seed % 8) as u8;
-        on_stand::<K, _>(&soil, level, Place::Mixed, |sim, writer, s| {
-            let mut rng = Rng(0x7363_6865_6475 + seed);
-            let pool = Pool::default();
-            let mut reads: DelayedReads<Page> = DelayedReads::default();
-            let mut ops: Vec<(PendingLookup<K>, Outcome, u64)> = Vec::new();
-            for step in 0..220 {
-                let last = step >= 160;
-                if last && ops.is_empty() {
-                    break;
-                }
-                match rng.below(12) {
-                    0..=3 if !last && ops.len() < 6 => {
-                        let key = s.keys[rng.below(s.keys.len() as u64) as usize] + rng.below(2);
-                        let want = direct(writer, sim, ctx, &s.root, key);
-                        want.check(s, key);
-                        let mut op = new(sim, writer, s, key);
-                        let ran = op.start::<_, SimError>(Now::new(sim, writer), pool.page());
-                        match ran.ok().unwrap() {
-                            Ok(Progress::Read(request)) => {
-                                reads.submit(request);
-                                ops.push((op, want, writer.newest()));
-                            }
-                            Ok(Progress::Done(found)) => {
-                                let item = found.item().map(|i| K::key(&i, ctx));
-                                assert_eq!(item, want.item);
-                                ends[0] += 1;
-                            }
-                            Err(_) => panic!("nothing has failed"),
-                        }
-                    }
-                    4 if !last && step % 5 == 0 => nothing(writer, sim),
-                    5 if !last && step % 3 == 0 && writer.pinned(s.pinned[0]).is_none() => {
-                        writer.checkpoint(sim, Clean::Never).unwrap();
-                    }
-                    6 if !ops.is_empty() && step % 2 == 0 => {
-                        let i = rng.below(ops.len() as u64) as usize;
-                        assert!(ops.remove(i).0.is_waiting());
-                        ends[1] += 1;
-                    }
-                    7 if !reads.is_empty() => {
-                        let i = rng.below(reads.len() as u64) as usize;
-                        reads.serve(sim, i);
-                    }
-                    _ if !reads.is_empty() => {
-                        let i = rng.below(reads.len() as u64) as usize;
-                        let mut done = reads.complete(sim, i);
-                        // Offer it to all of them. One or none takes it.
-                        let mut i = 0;
-                        while let Some((op, want, newest)) = ops.get_mut(i) {
-                            let current = *newest == writer.newest();
-                            match op.resume(Now::new(sim, writer), done) {
-                                Err(back) => {
-                                    done = back;
-                                    i += 1;
-                                    continue;
-                                }
-                                Ok(Ok(Progress::Read(request))) => {
-                                    assert!(current);
-                                    reads.submit(request);
-                                }
-                                Ok(Ok(Progress::Done(found))) => {
-                                    assert!(current);
-                                    let item = found.item().map(|i| K::key(&i, ctx));
-                                    assert_eq!(item, want.item);
-                                    let path: Vec<_> = found.path().collect();
-                                    assert_eq!(path, want.path);
-                                    ends[2] += 1;
-                                    ops.remove(i);
-                                }
-                                Ok(Err(failed)) => {
-                                    assert_eq!(failed.error, STALE);
-                                    assert!(!current);
-                                    ends[3] += 1;
-                                    ops.remove(i);
-                                }
-                            }
-                            break;
-                        }
-                    }
-                    _ => {}
-                }
-                assert_eq!(pool.out(), reads.len(), "each page has one owner");
-                assert!(reads.len() >= ops.len());
-            }
-            assert!(!writer.is_stopped());
-            reads.drain(sim);
-            assert_eq!(pool.out(), 0);
-        });
-    }
-    let mut ends = [0; 4];
+    let mut tally = Tally::default();
     for seed in 0..64 {
-        kind::<Inodes>(seed, &mut ends);
-        kind::<Orphans>(seed, &mut ends);
-        kind::<Directory>(seed, &mut ends);
-        kind::<Extents>(seed, &mut ends);
+        schedule::<Inodes>(seed, &mut tally);
+        schedule::<Orphans>(seed, &mut tally);
+        schedule::<Directory>(seed, &mut tally);
+        schedule::<Extents>(seed, &mut tally);
     }
-    println!(
-        "SCHEDULES,at once={},cancelled={},done={},stale={}",
-        ends[0], ends[1], ends[2], ends[3]
-    );
-    assert!(ends.iter().all(|n| *n > 100), "{ends:?}");
+    println!("SCHEDULES,{tally:?}");
+    let t = &tally;
+    assert_eq!(t.schedules, 256);
+    assert_eq!(t.fates.values().sum::<u32>(), t.started);
+    let fates = [Fate::Immediate, Fate::Done, Fate::Stale, Fate::Cancelled];
+    assert!(fates.iter().all(|f| t.fates[f] > 100));
+    // Enough of everything that the schedules are for.
+    assert!(t.commits > 256 && t.renewals > 100);
+    assert!(t.checkpoints > 256 && t.installed > 1_000);
+    assert!(t.waiting.iter().chain(&t.crossed).all(|n| *n > 50));
+    assert!(t.overlapping > 200 && t.overlaps > 10_000);
+    assert!(t.at_shutdown > 100 && t.drained > 10);
 }
