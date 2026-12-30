@@ -62,7 +62,7 @@ impl Stage {
         let stage = Self {
             dir: tempfile::tempdir().unwrap(),
         };
-        for dir in ["work", "tools", "tmp", "target/release"] {
+        for dir in ["work", "tools", "tmp", "target/release/examples"] {
             fs::create_dir_all(stage.path(dir)).unwrap();
         }
         let trial = "echo \"$*\" >> \"$TRIALS_SEEN\"; exit 71";

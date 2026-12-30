@@ -110,23 +110,40 @@ each=5
 # moved after the build is not noticed by the first, but by the last if it lost v3.
 v3_revision=f8af307d37038dbf377583c4e2ee0487c0fe2b6a
 v3=${ASTRAFS_V3_BIN-}
-# The pinned program reads it, and it has the incremental catalog.
-is_v3() { [[ $("$v3" inspect "$1" 2>&1) == *catalog=Incremental* ]]; }
+# Each command has to succeed, and only then its text counts: a failed one can print
+# nothing, or something that looks right.
+#
+# The pinned program reads the image, and its report has the incremental catalog.
+is_v3() {
+	local report
+	report=$("$v3" inspect "$1" 2> /dev/null) || return
+	grep -qE '^catalog=Incremental( |$)' <<< "$report"
+}
 check_v3() {
-	local dir found probe made=
+	local dir found changes same=0 probe made=
 	[ -n "$v3" ] || die "--v3 needs ASTRAFS_V3_BIN, a build of $v3_revision"
 	[ -f "$v3" ] && [ -x "$v3" ] || die "ASTRAFS_V3_BIN: $v3 is no program"
-	v3=$(realpath "$v3")
-	dir=$(dirname "$v3")
+	v3=$(realpath -- "$v3")
+	dir=$(dirname -- "$v3")
 	found=$(git -C "$dir" -c safe.directory='*' rev-parse HEAD 2> /dev/null) ||
 		die "ASTRAFS_V3_BIN: $v3 is not in a checkout of $v3_revision"
 	[ "$found" = $v3_revision ] ||
 		die "ASTRAFS_V3_BIN: the checkout of $v3 is at $found and not at $v3_revision"
-	[ -z "$(git -C "$dir" -c safe.directory='*' status --porcelain --untracked-files=no)" ] ||
-		die "ASTRAFS_V3_BIN: the checkout of $v3 has changes"
-	# ASTRAFS_BASE can be that revision too, for its format 2.
-	! cmp -s "$v3" "$own/astrafs" || die "ASTRAFS_V3_BIN is the program under test"
-	probe=$(mktemp -d)
+	changes=$(git -C "$dir" -c safe.directory='*' status --porcelain --untracked-files=no) ||
+		die "ASTRAFS_V3_BIN: git cannot tell whether the checkout of $v3 has changes"
+	[ -z "$changes" ] || die "ASTRAFS_V3_BIN: the checkout of $v3 has changes"
+	# ASTRAFS_BASE can be that revision too, for its format 2. cmp says 1 for two different
+	# files, and more if it could not compare them.
+	cmp -s "$v3" "$own/astrafs" || same=$?
+	case $same in
+	0) die "ASTRAFS_V3_BIN is the program under test" ;;
+	1) ;;
+	*) die "ASTRAFS_V3_BIN: cannot compare $v3 with $own/astrafs" ;;
+	esac
+	digest=$(sha256sum < "$v3") || die "ASTRAFS_V3_BIN: cannot hash $v3"
+	digest=${digest%% *}
+	[[ $digest =~ ^[0-9a-f]{64}$ ]] || die "ASTRAFS_V3_BIN: no SHA-256 of $v3"
+	probe=$(mktemp -d) || die "cannot make a directory for the probe of v3"
 	! "$v3" format "$probe/image" 128 --incremental > /dev/null 2>&1 || ! is_v3 "$probe/image" || made=yes
 	rm -rf "$probe"
 	[ -n "$made" ] || die "ASTRAFS_V3_BIN: $v3 makes no v3 image"
@@ -148,7 +165,7 @@ mkdir -m 700 "$scratch"
 image=$scratch/image # Of this run alone, so it can go before the next one is made.
 set -o noclobber
 [ -z "$with_v3" ] ||
-	echo "revision=$v3_revision sha256=$(sha256sum "$v3" | cut -d' ' -f1)" > "$work/v3.txt"
+	echo "revision=$v3_revision sha256=$digest" > "$work/v3.txt"
 echo "path,trial,workload,n,elapsed_ns,ops_s,p50_ns,p99_ns${cpu:+,processor_ns,user_ns}" > "$work/matched.csv"
 echo "path,trial,mount_ns,unmount_ns,written_bytes,peak_kib" > "$work/mounts.csv"
 set +o noclobber
@@ -179,8 +196,11 @@ format() {
 		fi
 		;;
 	esac > /dev/null 2>&1
-	[ "$1" != v3 ] || is_v3 "$image" || die "the image of v3 is none"
+	identify "$1"
 }
+
+# No mount of v3 without an image that is v3. Not in the time that a trial takes.
+identify() { [ "$1" != v3 ] || is_v3 "$image" || die "the image of v3 is none"; }
 
 # Mounts, and sets pid or loop.
 start() {
@@ -242,6 +262,7 @@ trial() {
 	start "$path"
 	"$matched" prepare "$mnt"
 	stop
+	identify "$path"
 	evict "$image"
 	t0=$(now)
 	start "$path"
