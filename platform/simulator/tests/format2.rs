@@ -9,6 +9,8 @@ mod fixture;
 #[path = "format2/rig.rs"]
 mod rig;
 
+#[path = "format2/archive.rs"]
+mod archive;
 #[path = "format2/crash.rs"]
 mod crash;
 #[path = "format2/decision.rs"]
