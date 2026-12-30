@@ -33,7 +33,7 @@ use std::{
 };
 
 /// A page that tells how many of its pool are out.
-struct Page(#[expect(dead_code)] Rc<()>, Box<Block>);
+pub struct Page(#[expect(dead_code)] Rc<()>, Box<Block>);
 impl Borrow<Block> for Page {
     fn borrow(&self) -> &Block {
         &self.1
@@ -46,19 +46,19 @@ impl BorrowMut<Block> for Page {
 }
 
 #[derive(Default)]
-struct Pool(Rc<()>);
+pub struct Pool(Rc<()>);
 impl Pool {
-    fn page(&self) -> Page {
+    pub fn page(&self) -> Page {
         Page(self.0.clone(), Box::new([0x5a; 4096]))
     }
-    fn out(&self) -> usize {
+    pub fn out(&self) -> usize {
         Rc::strong_count(&self.0) - 1
     }
 }
 
-type Error = PendingError<SimError>;
-const STALE: Error = PendingError::Tree(TreeError::Stale);
-const STOPPED: Error = PendingError::Tree(TreeError::View(ViewError::Stopped));
+pub type Error = PendingError<SimError>;
+pub const STALE: Error = PendingError::Tree(TreeError::Stale);
+pub const STOPPED: Error = PendingError::Tree(TreeError::View(ViewError::Stopped));
 
 fn new<K: Kind>(
     sim: &mut Simulator,

@@ -62,6 +62,17 @@
 //! }
 //! ```
 //!
+//! The present is not kept across a read by a host with exclusive access to its device:
+//!
+//! ```compile_fail,E0502
+//! # use astrafs_core::{Block, ReadBlocks, format2::{journal::{storage::Pages, writer::*}, tree::resume::*}};
+//! fn kept<D: ReadBlocks, P: Pages>(device: &mut D, writer: &GroupWriter<P>, page: &mut Block) {
+//!     let now = Now::new(&*device, writer);
+//!     let _ = device.read(1, page);
+//!     let _ = now;
+//! }
+//! ```
+//!
 //! A waiting lookup has no copy, and its base can change while it waits:
 //!
 //! ```compile_fail,E0308
@@ -91,21 +102,37 @@ use crate::{
 };
 use core::{borrow::BorrowMut, fmt};
 
-/// What a lookup has to know about the present each time it runs. It borrows the base and
-/// is dropped before the host waits.
+/// The one question that a lookup has for a device.
+trait Health {
+    fn failed(&self) -> bool;
+}
+
+impl<D: ReadBlocks> Health for D {
+    fn failed(&self) -> bool {
+        self.requires_reopen()
+    }
+}
+
+/// Where a lookup looks at the present each time it runs. It borrows the base and the
+/// device and remembers nothing about them. So a host that keeps one hears of a failure of
+/// a shared device as well, and one with exclusive access has to drop it before it reads.
 #[derive(Clone, Copy)]
 pub struct Now<'b> {
     base: &'b dyn Committed,
-    failed: bool,
+    device: &'b dyn Health,
 }
 
 impl<'b> Now<'b> {
-    /// `device` is the one that the host reads `base` from. Only its health counts here.
-    pub fn new<D: ReadBlocks>(device: &D, base: &'b dyn Committed) -> Self {
-        Self {
-            base,
-            failed: device.requires_reopen(),
-        }
+    /// `device` is the one that the host reads `base` from. A lookup only asks
+    /// [`requires_reopen`](ReadBlocks::requires_reopen): when a completion arrives, and
+    /// before each block that it takes from a pin or requests.
+    pub fn new<D: ReadBlocks>(device: &'b D, base: &'b dyn Committed) -> Self {
+        Self { base, device }
+    }
+
+    /// Whether the group can still be read, now.
+    fn stopped(&self) -> bool {
+        self.base.stopped() || self.device.failed()
     }
 }
 
@@ -408,7 +435,7 @@ impl<K: Tree> PendingLookup<K> {
         if base.instance() != Some(self.instance) {
             return Err(PendingError::Tree(TreeError::Stale));
         }
-        if read.is_some() && (now.failed || base.stopped()) {
+        if read.is_some() && now.stopped() {
             return Err(view(ViewError::Stopped));
         }
         if Stamp::of(base) != self.stamp {
@@ -431,7 +458,7 @@ impl<K: Tree> PendingLookup<K> {
             if !arrived {
                 let inside = step.inside(&self.context);
                 inside.map_err(|e| view(ViewError::Structure(e)))?;
-                if now.failed || base.stopped() {
+                if now.stopped() {
                     return Err(view(ViewError::Stopped));
                 }
                 if !copy_pinned(base, step.address, page, &mut self.counts) {

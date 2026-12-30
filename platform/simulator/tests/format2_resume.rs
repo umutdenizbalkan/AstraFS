@@ -21,6 +21,8 @@ mod stack;
 
 #[path = "format2_resume/forest.rs"]
 mod forest;
+#[path = "format2_resume/health.rs"]
+mod health;
 #[path = "format2_resume/moving.rs"]
 mod moving;
 #[path = "format2_resume/reference.rs"]

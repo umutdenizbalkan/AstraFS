@@ -300,13 +300,14 @@ impl<'a, 's, P: Pages + ?Sized> GroupWriter<'a, 's, P> {
         self.stopped || self.faulted.load(Ordering::Relaxed)
     }
 
-    /// Whether a device failure stopped the writer. What it acknowledged
-    /// cannot be read through it any more. After a metadata error alone, the
-    /// other blocks stay readable.
+    /// See [`Committed::instance`](crate::format2::view::Committed).
     pub(crate) const fn instance(&self) -> u64 {
         self.instance
     }
 
+    /// Whether a device failure stopped the writer. What it acknowledged
+    /// cannot be read through it any more. After a metadata error alone, the
+    /// other blocks stay readable.
     pub(crate) const fn device_stopped(&self) -> bool {
         self.stopped
     }
