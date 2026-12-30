@@ -412,7 +412,7 @@ pub fn ranks(n: usize, lie: Lie) -> Vec<usize> {
         Lie::Sorted => {}
         Lie::Reversed => all.reverse(),
         Lie::Nearly => {
-            for pair in all.chunks_exact_mut(7) {
+            for pair in all.as_chunks_mut::<7>().0 {
                 pair.swap(2, 3);
             }
             all.rotate_right(1.min(n));

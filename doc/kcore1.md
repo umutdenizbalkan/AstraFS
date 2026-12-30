@@ -3,8 +3,8 @@
 The same core should serve the simulator, a Linux server in user space, a Linux kernel driver and YARM. It decides which
 bytes it needs and what they mean. The host schedules, submits, waits, cancels and stores.
 
-**KCORE1a, this record, is the first step.** An exact lookup in a committed tree of format 2 can return to its host for each
-device read and go on later. The stacks of the other operations are measured in bytes. **KCORE1 stays open.** Nothing here
+**KCORE1a is the first step.** An exact lookup in a committed tree of format 2 can return to its host for each
+device read and go on later. The stacks of the other operations are measured in bytes. **[KCORE1b](#kcore1b-a-commit-without-lists)** takes the lists and the recursive sort out of a commit. **KCORE1 stays open.** Nothing here
 is a kernel module, a stable interface or a C ABI. The format has not changed and is not frozen.
 
 - [What works now](#what-works-now)
@@ -16,6 +16,7 @@ is a kernel module, a stable interface or a C ABI. The format has not changed an
 - [A compile-only probe with kernel flags](#a-compile-only-probe-with-kernel-flags)
 - [Residual dependencies on older formats](#residual-dependencies-on-older-formats)
 - [Data digests against the kernel source](#data-digests-against-the-kernel-source)
+- [KCORE1b: a commit without lists](#kcore1b-a-commit-without-lists)
 - [What comes next](#what-comes-next)
 - [Decisions of 2026-12-30](#decisions-of-2026-12-30)
 - [Corrections after the reviews](#corrections-after-the-reviews)
@@ -202,6 +203,8 @@ All 18 changes of the core and the 4 of the random schedules were noticed.
 
 ## Stack
 
+This is the record of KCORE1a. [KCORE1b](#results) has newer numbers for commits and lookups.
+
 **Base:** `3b7ba56`, the merge of PR #60. Nothing came between it and this work. The harness was added first, in `acaa7af`, with the core unchanged.
 Both sides ran it with this command, on x86-64 Linux, in the default release profile without other flags, with stable Rust 1.97.0 and 1.101.0:
 
@@ -242,7 +245,7 @@ of data that `DATA_CHECK` allows, in 4 runs of 64.
 
 **The two arrays overlap.** `Allocator::commit` has a frame of 4,320 bytes and `GroupWriter::stage` one of 4,272. Each has an array of 250 entries of
 16 bytes, and the first calls the second. The disassembly shows the calls `Allocator::commit`, `GroupWriter::commit`, `stage`, so
-both frames are live at once. Together they are 8.6 of the 9.7 KB. One list that the caller owns would save about 8 KB.
+both frames are live at once. Together they are 8.6 of the 9.7 KB. KCORE1b removed both.
 
 **The recovery has more room under its ceiling**, because its value depends on how the compiler splits the crate. It is generic and so compiled into the test program. New tests
 alone moved it from 10,368 to 8,829 with 1.101, and changes to the lookup up to 11,178. With
@@ -288,8 +291,8 @@ The largest, to choose the next reductions.
 | `alloc::Buffers`: summary, bitmap, mask | 12,288 | The caller, for the life of an allocator | As above |
 | `Pages` of the pins | At most `R - K` pages for a ring of `R` blocks | The caller. `reserve(count)` may fail and must keep earlier pages | It asks for a total and never gives back. A kernel has to be able to fail here and to shrink |
 | `Pages` of a plan | At most 250 | The caller, until the commit | The same trait |
-| Array in `Allocator::commit` | 4,000 | Frame, during the whole commit | **First to go**, with the next |
-| Array in `GroupWriter::stage` | 4,000 | Frame, before the first write | One list from the caller |
+| Array in `Allocator::commit` | 4,000 | Frame, during the whole commit | **Gone** since [KCORE1b](#the-order-in-one-byte-for-each-image). The order is in the mask page of `alloc::Buffers` |
+| Array in `GroupWriter::stage` | 4,000 | Frame, before the first write | **Gone** |
 | `Lookup` by value | 1,432 to 1,672 | Frame of each caller | Fill the path of the caller, or keep none |
 | `recover_observed`, `scan::classify` | 3,584, 3,072 | Frames, one above the other | Move their tables to `Storage` |
 | `Plan`, `Allocator` | 504, 304 | The caller | - |
@@ -347,7 +350,7 @@ not in any sum. The probe's `Dev` is a stub. The panics end in the kernel's `cor
   around at most once more. With each function twice the sum is 20,920. Without a plan `source` returns the first time, so the plain lookup has at most the 7,760 on known edges.
 - **The sort in `Allocator::commit`.** `sort_unstable_by_key` calls its `quicksort`, with 864 bytes a level. The library of 1.101.0 allows `2 * log2(n)` levels before it changes to heapsort. That is 14 for 250 images, so 15 frames and about
   17,400 bytes with the commit's own. The measured commit does not show it, since six levels still take less than the path through `stage`. No input is known that goes deep, but nothing in the core rules it out.
-  Step 1b has to replace it.
+  [KCORE1b](#kcore1b-a-commit-without-lists) replaced it.
 
 They say this much: **the kernel thread of x86-64 and AArch64 has 16 KiB, and a create alone may not fit.** The kernel also warns above 2,048 bytes in
 one frame (`CONFIG_FRAME_WARN`), and ten frames are larger, three of them the probe's own. No frame of the waiting lookup is.
@@ -392,13 +395,144 @@ traits and CRC32C stay shared. The userspace build stays as it is.
 
 Costs to measure: waits of writers for stable pages, the bounce copy, and the digest in a completion.
 
+## KCORE1b: a commit without lists
+
+**Base:** `c22c19e`, the merge of PR #61, with nothing in between. A commit made two lists of 250 entries on the stack, sorted the first with a recursive
+quicksort, and checked its images below both. It took 9,792 bytes. **It takes 1,782 now**, and writes the same bytes to the same addresses in the
+same order. No public interface, no format and no memory of a caller has changed.
+
+### The order in one byte for each image
+
+A plan keeps its images in slots, in the order in which they were staged. [`by_home`](../core/src/format2/journal/images.rs) writes the slot numbers in
+ascending home order into the first bytes of the allocator's mask page, `alloc::Buffers::mask`. Slots stay where they are, and so does everything that uses their numbers: homes, pages, the released extents.
+
+- **Capacity.** At most 250 images fit into a transaction, so a slot fits into a byte. The compiler checks that, and `by_home` refuses more homes than a transaction or its output has room for.
+- **Sort.** Heapsort in a loop, with a few integers of its own and at most `2 n (log2 n + 1)` comparisons for any input. The most in 7,000 lists was 3,363 for 250 images.
+  Equal homes would go by slot. A plan has none, and the last check of the descriptor refuses them as before.
+- **The writer** reads images through a small private trait. [`GroupWriter::commit`](../core/src/format2/journal/writer.rs) passes the list of its caller, whose order stays. The allocator passes homes, order and pages. Both then run the same code.
+- **The descriptor** is encoded into its output page from the records that the pins just got. The public `Descriptor::encode` calls the same code with a slice, so the rules exist once.
+
+**Lifetimes of the borrowed page:**
+
+| When | Who uses the mask page |
+| --- | --- |
+| Begin, allocations and releases of any plan | Each use fills it before it reads it |
+| `check_backing`, at the start of a commit | One bit for each new block. Its last pass is over before the seal |
+| `seal` | Not used. It clears released bits in the images of the plan and restamps them |
+| `by_home`, after the seal | Writes the order. It borrows the page until the writer returns |
+| The writer | Reads the order. It has pages of its own for the descriptor and the data |
+| After it, also after `CheckpointRequired` | Free again. Another plan can use it |
+
+So **every call of `commit` makes the order again**, also for a plan that is already sealed. Its images cannot change any more, but the page can. The seal happens once, and so do the releases: a sealed plan skips it.
+
+**Each page is looked at five times** where it was two: for the backing, for its presence, to check it, to pin it and to write it. `Pages` now says that `page` gives the same bytes until `page_mut`, and the commit holds a shared
+reference to the store in all that time. If a store breaks this rule before the first write, the commit is a refusal and the plan stays usable. If it does so after a write, a part of the transaction may be out. Then the
+error is `WriteError::Structure`, the writer stops and nothing is pinned. It is never a clean refusal.
+
+### The checks below the lists
+
+Without the lists a commit still took 3,114 bytes, most of them for the checks of an inode leaf. A decoded record of 256 bytes was on the stack three times, and the compiler had put the steps of a commit into one frame.
+
+- The fields of a record are checked, then its type, then its fork, one after the other. The copy of the record is gone when the items of the fork are read. The order of all checks and each error are the same.
+- The steps of a commit are functions that the compiler may not merge, so only one of them is on the stack at a time.
+- In the writer, the items of an image are read right after its check, and the same check of the same bytes does not run a second time. The allocator's own check, before the seal, is still there. That check of
+  the writer is where most of the CPU time went that a commit saves.
+
+### Results
+
+Release build, the [harness above](#stack), on one machine. Bytes with Rust 1.97, then 1.101.
+
+| Operation | `c22c19e` | Now | Ceiling |
+| --- | ---: | ---: | ---: |
+| Commit, 250 images | 9,792, 9,648 | **1,728, 1,728** | 1,880, was 9,860 |
+| Commit, 200 blocks in 50 runs of 4 | 9,792, 9,693 | **1,782, 1,728** | 1,880, was 9,860 |
+| Commit, 250 images that are not in order, three orders | 9,792, 9,648 | 1,728, 1,728 | 1,880, new |
+| Commit, 256 blocks in 4 runs with `DATA_CHECK` | 9,792, 9,648 | 1,782, 1,683 | 1,880, new |
+| Lookup, synchronous | 3,843, 3,699 | 3,456, 3,312 | 3,550, was 3,920 |
+| Lookup that returns for each read | 1,971 | 1,584 | 1,680, was 2,048 |
+| Checkpoint | 2,061, 2,016 | 2,016 | 2,100 |
+| Recovery | 10,368, 8,829 | 9,891, 8,586 | 11,264 |
+| Namespace | 15,552 | 15,165, 14,976 | 15,840 |
+| Files | 13,446 | 13,446, 13,581 | 14,224 |
+| Orphans | 14,355 | 13,968, 13,770 | 14,656 |
+| Check and summary repair | 13,824 | 13,590, 13,626 | 13,952 |
+| Making the three kinds of buffers, apart from any commit | 243, 234 | 243, 234 | 340, new |
+
+These are marks of real runs and no bounds, as [before](#stack). For the last four base values only 1.97 was run again. An unoptimized build still copies whole buffers: 196,740 bytes for the last row. That is as before, and no commit does it.
+
+**With the kernel's flags**, on the same tree and compiler as the [probe](#a-compile-only-probe-with-kernel-flags):
+
+| | `c22c19e` | Now |
+| --- | ---: | ---: |
+| Commit, sum on known edges | 9,720, partial | 1,984, partial |
+| Largest frame in it | 4,368 | 416 |
+| Recursion in it | The sort | None. No sort of the library is left in the object |
+| Not known below it | `dyn` in 8 functions, `memcpy`, `memset`, panics | `dyn` in 9, the same and `bcmp` |
+| Waiting lookup, sum | 2,416 | 1,808 |
+| Recovery, sum | 6,256 | 5,096 |
+| Lookup, checkpoint, create | 8,120, 1,384, 18,744 | The same |
+| Frames above 2,048 bytes | 10 | 8. `stage` and the commit are gone |
+| Cycles in the whole object | 4 | 2: the pair in a failed check under a plan, and four functions for inodes |
+
+The path: probe 224, `commit_finished` 416, `check_items` 224, `NewItems::check` 208, `check_metadata_image` 256, `check_records` 288, `DataFork::check` 112, `parse` 176, `read` 48, `read_payload` 48.
+
+**CPU time** of a commit against a device that costs nothing: ten pairs of runs in alternating order, Rust 1.97, nothing beside them. Medians in µs, and the median of the ratios.
+
+| Images | `c22c19e` | Now | Ratio |
+| ---: | ---: | ---: | ---: |
+| 3 | 18.0 | 15.3 | 0.85 |
+| 22 | 135.4 | 109.6 | 0.81 |
+| 250, in order | 1,555.9 | 1,240.8 | 0.80 |
+| 250, shuffled | 1,549.3 | 1,242.6 | 0.80 |
+
+| Other costs | Before | Now |
+| --- | --- | --- |
+| Writes and flushes, metadata alone | 1 for each image and 1, one flush | The same |
+| Calls of `Pages::page`, `page_mut` | 2 for each image, 1 | 5 for each image, 1 |
+| Allocations in the core | None | None. It has no allocator |
+| Memory of the caller | - | The same. Up to 250 of the 4,096 bytes of a page that was there |
+| Stack | 8,000 bytes for two lists | None for lists |
+
+### Tests
+
+The answers come from the code before the change. The [tests](../platform/simulator/tests/format2_commits.rs) were written and committed first (`4983b1a`), with the core unchanged. That run wrote [18 files](../platform/simulator/tests/format2_commits/main),
+with one line for each result: the value or typed error, hashes of the operations and of all bytes written, also of those overwritten later, the state of writer, ledger and pins, and what a recovery makes of the bytes.
+The candidate is compared with these files and cannot write them in a normal run. In addition, 232 MB of full operations and bytes of both sides were compared once and are equal. That copy is not in the repository.
+
+A second check does not depend on any run: `Follower` computes from the format where each block of a commit goes and what its descriptor says, with its own CRC32C.
+
+| Requirement | Test |
+| --- | --- |
+| Every count from 1 to 250 in seven orders and four kinds of addresses, exact permutation, dirty output, limits, comparisons | Unit tests of [`images.rs`](../core/src/format2/journal/images.rs). The reference counts smaller homes and sorts nothing |
+| Direct transactions keep their order: 1, 2, 3, 17, 249 and 250 images, five orders, three modes. High addresses | [`direct`](../platform/simulator/tests/format2_commits/direct.rs) `the_order_of_the_caller_stays`, `homes_above_four_billion_blocks` |
+| Ring wrap, later pins, a long transaction before a short one, padding | `around_the_ring`, `a_long_plan_and_then_short_ones` |
+| Plans go out in home order, entry by entry against ring, home, checksum and pin | [`plans`](../platform/simulator/tests/format2_commits/plans.rs) `a_plan_goes_out_in_home_order` |
+| Bitmap images changed by the seal in the last slots, a sealed retry behind a checkpoint, another plan in between, releases once | `a_sealed_plan_waits_for_a_checkpoint`, `a_plan_that_waited_counts_its_releases_once` |
+| 200 blocks in 50 runs, 256 in 4 runs, 257 refused, a wait for `DataCount` | `plans_with_data` |
+| Refusals write nothing: counts, duplicates, bad images and data, freed and held blocks, limits, missing pages, a stopped device | [`refusals`](../platform/simulator/tests/format2_commits/refusals.rs) |
+| A store that loses a page between two looks: 20 refusals before the first write, 5 uncertain commits behind it | `a_page_goes_away_between_two_looks`. It has no counterpart in the old code |
+| Each device operation fails before and after its effect, as an I/O error and as a power cut | [`crash`](../platform/simulator/tests/format2_commits/crash.rs), every operation of representative commits |
+| Power fails at each flush | `power_fails_at_every_flush`. Survivors of whole blocks are exhaustive for the two-flush order. Torn blocks and part of the `DATA_CHECK` cases are samples |
+| Real names and a clean check by format 2's FSCK | `names_and_a_clean_check` |
+| Page accesses and device calls | [`costs`](../platform/simulator/tests/format2_commits/costs.rs) |
+
+**Can a seal add an image?** The task assumed so. In the present code it cannot: only a release adds to the table of released extents, and it stages the bitmap block at once. The seal changes the bytes of such images and of the anchor.
+The order is still made after it, from the complete plan.
+
+**Sensitivity.** Sixteen mistakes, one at a time, against these tests and an unchanged control that passed. Fifteen made at least one test fail: two slots swapped, the page of another slot, the last image left out, an order kept from before the checkpoint, a direct
+transaction sorted, padding kept, a pin published before the flush, releases counted twice, no supersede, a clean refusal after writes, no sort, only the low 32 bits of a home, entries of older pins, a wrong checksum, new data not matched. **The first run missed one:**
+releases counted twice. The test read a counter that does not reach the anchor, and a new test now does. **One stays unseen, and is no mistake:** a second seal clears the same bits again and changes nothing.
+
+**Not covered.** The device tests are in memory, and no kernel ran this code. A bound for the stack does not exist. The `DATA_CHECK` survivors are samples, as the baseline's are. The stack ceilings hold for x86-64 release builds. The AArch64 and RISC-V jobs
+run the same tests with debug assertions, where the limit is 128 KiB.
+
 ## What comes next
 
 Each step is a PR of its own. The order can change when a number says so.
 
 | Step | Contents | It is done when |
 | --- | --- | --- |
-| **1b. Commit lists** | The two arrays of 4,000 bytes become one list of the caller, in home order without a recursive sort. No other change of the journal | The commit takes less than 2,048 bytes in this harness, with the same writes, flushes and crash results |
+| **1b. Commit lists.** [Done](#kcore1b-a-commit-without-lists) | The two arrays of 4,000 bytes become one list of the caller, in home order without a recursive sort. No other change of the journal | The commit takes less than 2,048 bytes in this harness, with the same writes, flushes and crash results |
 | **1c. Format 2 alone** | A feature for the older formats, on by default. Edition 2024, with the flags [below](#decisions-of-2026-12-30). The probe in CI or as a documented manual run | A build without them compiles with the kernel's flags, and the userspace tests are unchanged |
 | **1d. Paths and namespace** | No path by value. Large frames of the editor split. Buffers initialized in place | Each chain meets the [limits below](#decisions-of-2026-12-30), and no frame is above 2,048 bytes |
 | **1e. Recovery and reclamation** | Their tables go to caller storage. Failure of each reservation is tested | The same, plus a failure at each reservation leaves a state that is known |
@@ -431,12 +565,12 @@ enough", once. With `--edition=2024` in its place, it compiles. The rest of the 
 
 | Limit | Value | Meets it now | Above it |
 | --- | ---: | --- | --- |
-| One complete call chain of the core, for each invocation | 4,096 | Waiting lookup 1,971. Checkpoint 2,016. Synchronous lookup 3,843 | Namespace 15,552. Orphans 14,355. Files 13,491. Recovery 10,368. Commit 9,747 |
-| One frame, with the kernel's flags | 2,048 | All of the waiting lookup and the checkpoint | `Editor::next_number` 7,152. `prepare::<Directory>` 5,440. `Editor::create` 5,280. `GroupWriter::stage` 4,288. `tree::lookup` 3,552. `live_directory` 2,272. `Allocator::commit` and the recovery inside the probe's 4,368 and 4,592. `mkfs::group_block` 4,256, formatter only |
+| One complete call chain of the core, for each invocation | 4,096 | Waiting lookup 1,584. **Commit 1,782.** Checkpoint 2,016. Synchronous lookup 3,456 | Namespace 15,165. Orphans 13,968. Files 13,581. Recovery 9,891 |
+| One frame, with the kernel's flags | 2,048 | All of the waiting lookup, the checkpoint and the commit | `Editor::next_number` 7,152. `prepare::<Directory>` 5,440. `Editor::create` 5,280. `tree::lookup` 3,552. `live_directory` 2,272. The recovery inside the probe's 4,016. `mkfs::group_block` 4,256, formatter only |
 | State of a waiting lookup | 640 | 592 | - |
 
-The chains are the measured high-water marks of the [stack section](#stack), the larger of two compilers. They do not prove that a chain fits. **In the kernel's build the synchronous lookup has a sum of 7,760 on known edges, so it does not meet the first limit there.**
-Tighter ceilings stay: 2,048 for the waiting lookup, 2,100 for the checkpoint and 3,920 for the synchronous lookup. The basis of 4,096 is a simple division of the kernel's 16 KiB, which VFS, writeback, reclaim and the block layer share with an adapter. The limits have
+The chains are the measured high-water marks of the [stack section](#stack), the larger of two compilers. They were updated by KCORE1b and do not prove that a chain fits. **In the kernel's build the synchronous lookup has a sum of 7,760 on known edges, so it does not meet the first limit there.**
+Tighter ceilings stay: 1,680 for the waiting lookup, 1,880 for a commit, 2,100 for the checkpoint and 3,550 for the synchronous lookup. The basis of 4,096 is a simple division of the kernel's 16 KiB, which VFS, writeback, reclaim and the block layer share with an adapter. The limits have
 to be looked at again with real callers in the selected kernel, above all chains that start in reclaim.
 
 **Still open:**
