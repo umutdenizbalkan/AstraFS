@@ -18,7 +18,7 @@ is a kernel module, a stable interface or a C ABI. The format has not changed an
 - [Data digests against the kernel source](#data-digests-against-the-kernel-source)
 - [What comes next](#what-comes-next)
 - [Decisions of 2026-12-30](#decisions-of-2026-12-30)
-- [Corrections after the first review](#corrections-after-the-first-review)
+- [Corrections after the reviews](#corrections-after-the-reviews)
 
 ## What works now
 
@@ -60,7 +60,7 @@ One of the lookups looks for an inode and two for extents. So 518 is read twice.
 - `Offline::at` is no longer a `const fn`, because each value gets a number of its own.
 
 The first review changed one signature within the pilot: `Now::new(device, base)` borrows the device for as long as the `Now` lives. It used to copy the
-device's answer. See [corrections](#corrections-after-the-first-review).
+device's answer. See [corrections](#corrections-after-the-reviews).
 
 **What did not change:** planned and quiet views, searches in order, scans, and every write, publication, checkpoint and recovery. They
 are synchronous. So are seeks and scans of a committed tree.
@@ -92,7 +92,7 @@ before it looks at returned bytes.
   of pins, the summaries and the tail, and none of them is this block. So the read gives the same bytes before, during and
   after it. The path is still that of the same committed tree. Blocks that the walk still needs may have lost their pin. Then their home is
   current, and it asks for them.
-- A **stop of the device**, `requires_reopen`, is final and concerns every group on it. Each run asks the device when it begins, and again before it copies a pin or
+- A **stop of the device**, `requires_reopen`, is final and concerns every group on it. A run asks the device before it looks at a page that has arrived, and before it copies a pin or
   requests a block. It ends as `Stopped`, also when everything is in memory, and a page that has arrived is not looked at. So its bytes
   never count as damage of the group.
 - A **stop of the writer** after a failed write or flush does the same for the lookups of its group.
@@ -101,8 +101,13 @@ before it looks at returned bytes.
 - `Now` borrows the writer and the device and copies no answer. A host can keep one and still learn of a failure on a shared device. With exclusive access to
   the device, Rust makes it drop the `Now` before the next read.
 
-The order of the checks is: ticket, read error, instance, stop, sequence, block and length, contents. So a read error is never bad metadata, and
-only damage in a block of the current state stops the group.
+**The order of the checks** is not the same for the two entries:
+
+- **`resume`**, which delivers a completion: ticket, read error, instance, stop, sequence, block and length, contents. So a read error is never bad metadata, and only
+  damage in a block of the current state stops the group.
+- **`start`**, which has no ticket and no read: instance, sequence, stop. An old sequence and a failed device at once give `Stale`.
+
+After that, both ask for a stop again before each pin and each request. `health::a_failed_device_keeps_the_order_of_the_checks` verifies both orders.
 
 **Pages.** The page is a value of the host's type that moves: `&mut Block`, a box, or a handle of a kernel page. The request
 owns it while the backend can touch it. Nobody else can use it before. The core never holds it while the host runs. The crate documentation
@@ -349,7 +354,12 @@ one frame (`CONFIG_FRAME_WARN`), and ten frames are larger, three of them the pr
 
 **How the script reads the code.** It uses the relocations that belong to a `call` or a jump, and finds the target by section, addend and the symbols of that object. An address that is only loaded is not a call. It follows
 every path through a function with the depth of the stack. A jump to another function gives the frame back first. Indirect calls, recursion, undefined functions and changes of the stack pointer that it does not understand are
-reported at every caller, and the result says `PARTIAL`. [Fourteen tests](../tools/kcore1_probe/test_run.py) with small objects run in CI. Each of eleven mistakes put into the script made at least one of them fail.
+reported at every caller, and the result says `PARTIAL`.
+
+The code after a call counts only if the callee can return. The script begins with no function that returns and repeats until no answer changes. Each round uses the answers of the round before, so
+the order of functions and branches has no effect. A cycle without a base case never returns. A function with an end that the script does not understand may return.
+
+[Nineteen tests](../tools/kcore1_probe/test_run.py) with small objects run in CI. Each of fifteen mistakes put into the script made at least one of them fail.
 
 **Panics.** Twelve functions that panic are still referenced: index checks, overflow, `unwrap`. The fuzz targets have not reached one with bad input. That is no proof, and a kernel would stop at one.
 
@@ -434,13 +444,14 @@ to be looked at again with real callers in the selected kernel, above all chains
 - **The kernel** to build for. `v7.4-rc7` was the newest tag on 2026-12-30. KERNEL1 should name a release.
 - **The boundary** between C and Rust stays provisional until RFC1.
 
-## Corrections after the first review
+## Corrections after the reviews
 
-The review of PR #61 looked at `9fda562`. Each point was reproduced there before the change.
+The first review of PR #61 looked at `9fda562`, and the second, T2a, at `f1e2e33`. Each point was reproduced there before the change.
 
 | Point | At `9fda562` | Now |
 | --- | --- | --- |
 | **F1.** A `Now` that the host kept had an old answer of the device | A lookup from pins gave its result on a failed device. A completion with damaged bytes blamed the group (`Structure`). Even a new `Now` missed a failure inside a run | `Now` borrows the device and asks at each step. All of these are `Stopped` |
 | **T1.** The random schedules never ran a checkpoint | 716 commits, 0 checkpoints. The guard asked for the first pin to be absent, and nothing could remove it. "At once" counted lookups without a read, not two that wait | 432 checkpoints with work. During 160 a lookup waited for a read that was not served yet, and during 196 for one that was. Separate counts and names |
 | **T2.** The stack probe dropped relocations to a section and took addresses for calls | 8 instead of 1,040 bytes, and 3,088 instead of 8, in the two cases of the review | Both are right, and unknown edges are reported. The earlier 18,384 for a create, and the other sums, are withdrawn |
+| **T2a**, second review, at `f1e2e33`. A recursive call could hide the next call | A function whose base case came first in the code lost every call after its call of itself: 16 instead of 1,048 bytes. The script used an answer about that function that was not final | The same result for both orders of the code. **No number of the core changed:** the report for the same kernel tree is identical, and so are the sums, edges and cycles of all 396 functions |
 | **D1.** This page | Two rows of the trace had the wrong state. `View::settled` was listed as public. The commit fixture was described with the extents of the recovery fixture | Corrected above |

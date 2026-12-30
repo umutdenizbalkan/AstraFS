@@ -271,10 +271,10 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
   - [x] KCORE1a: a [compile-only probe](kcore1.md#a-compile-only-probe-with-kernel-flags) of the core with the
     flags of a configured Linux 7.4-rc7. It needs edition 2024. Nothing was linked or loaded.
     Its sums of frames are partial and no bounds.
-  - [x] KCORE1a, [corrections](kcore1.md#corrections-after-the-first-review): a lookup asks the device for its health
+  - [x] KCORE1a, [corrections](kcore1.md#corrections-after-the-reviews): a lookup asks the device for its health
     at each step ([tests](../platform/simulator/tests/format2_resume/health.rs)), the random schedules run real
     checkpoints while lookups wait ([test](../platform/simulator/tests/format2_resume/schedule.rs)), and the stack
-    probe resolves calls by instruction, with [tests of its own](../tools/kcore1_probe/test_run.py) in CI.
+    probe resolves calls by instruction and in any order of the code, with [tests of its own](../tools/kcore1_probe/test_run.py) in CI.
     Excludes any use of the probe's sums as a limit.
   - [x] KCORE1a: owner [decisions](kcore1.md#decisions-of-2026-12-30) on numbering, edition and provisional stack limits.
   - [ ] 1b: one list of the caller in place of the two arrays of 4,000 bytes that
