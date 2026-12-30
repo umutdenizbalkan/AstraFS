@@ -11,7 +11,10 @@ use super::{
     place::Place,
     start::Start,
 };
-use astrafs_core::{BLOCK_SIZE, format2::namespace::NewInode};
+use astrafs_core::{
+    BLOCK_SIZE,
+    format2::{dir::MAX_NAME, namespace::NewInode},
+};
 use fuser::{
     BsdFileFlags, Errno, FileHandle, Filesystem, FopenFlags, Generation, INodeNo, KernelConfig,
     LockOwner, OpenFlags, Owner, RenameFlags, ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory,
@@ -86,11 +89,7 @@ fn copy(bytes: &[u8], limit: usize, code: i32) -> Result<Vec<u8>> {
 }
 
 fn name(name: &OsStr) -> Result<Vec<u8>> {
-    copy(
-        name.as_bytes(),
-        astrafs_core::MAX_NAME_LEN,
-        libc::ENAMETOOLONG,
-    )
+    copy(name.as_bytes(), MAX_NAME, libc::ENAMETOOLONG)
 }
 
 /// Linux offsets are signed.
@@ -577,7 +576,7 @@ impl Filesystem for Server {
                 inodes.saturating_add(available),
                 available,
                 size,
-                astrafs_core::MAX_NAME_LEN as u32,
+                MAX_NAME as u32,
                 size,
             );
         });

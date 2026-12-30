@@ -1,5 +1,10 @@
 # AFS-FSCK2 · Offline repair on an image copy
 
+> **Retired on 2026-12-30.** [AFS-KCORE1c.1](kcore1.md#kcore1c1-format-2-alone) removed the engine that this page
+> describes. The page is kept as a record, and what it says in the present tense was true at the [last revision that
+> has this engine](https://github.com/umutdenizbalkan/AstraFS/tree/f8af307d37038dbf377583c4e2ee0487c0fe2b6a). Source links go there, and its commands and examples work only there.
+> The one repair of today is [that of summaries](format2-fsck.md#summary-repair).
+
 **Keep the original offline and untouched.** Use a private, independent
 copy of a disposable test image. Stop all mounts and other writers first.
 [FSCK1](fsck.md) remains read-only. The separate `repair` command previews
@@ -58,7 +63,7 @@ repair in that group.
 Versions 2–4 bind each logged metadata home to the CRC32C of its contents
 before the embedded checksum. After checkpoint, log slots can be reused.
 The selected slot must still match that binding and its own checksum.
-The [portable implementation](../core/src/journal/repair.rs) substitutes
+The [portable implementation](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/journal/repair.rs) substitutes
 just that block during a read-only check of the proposed result. The
 checker must actually use it, validate the catalog and namespace, and
 account for the whole data partition in every group. A stale slot,
@@ -120,10 +125,10 @@ cannot resolve uncertain host cache persistence after a failed sync.
 
 ## Verification
 
-[Linux tests](../platform/linux/tests/images/repair.rs) exercise all four
+[Linux tests](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/images/repair.rs) exercise all four
 journal versions, preview, option errors, conflicting headers, stale
 previews, locking, exact restoration, group selection and interrupted replay
-on a copy. [Simulator tests](../platform/simulator/tests/paged/repair.rs)
+on a copy. [Simulator tests](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/paged/repair.rs)
 inject I/O errors and power cuts before and after every operation in three
 representative repairs and tear every write at six prefix lengths. They
 reopen only durable bytes, compare against the expected complete image and

@@ -2,10 +2,23 @@
 // Copyright 2026 Umut Deniz Balkan
 
 //! The order of the runs in `examples/matched/run.sh`, as the script itself prints it. It
-//! runs the lines of the same function. Nothing is mounted.
+//! runs the lines of the same function. And that no program but the pinned one can stand
+//! for v3, and what the script does before its first trial. Nothing is mounted.
 
+#[path = "matched_order/paths.rs"]
+mod paths;
+#[path = "matched_order/reference.rs"]
+mod reference;
+#[path = "matched_order/stage.rs"]
+mod stage;
+#[path = "matched_order/work.rs"]
+mod work;
+
+use stage::executable;
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
     process::Command,
 };
 
@@ -19,10 +32,15 @@ const PATHS: [&str; 6] = [
     "xfs",
 ];
 
-/// Path and build of each run, by trial.
+/// Path and build of each run, by trial, with v3 and all others.
 fn order(trials: usize, base: bool) -> Vec<Vec<(String, String)>> {
+    listed(&["--v3"], trials, base)
+}
+
+fn listed(options: &[&str], trials: usize, base: bool) -> Vec<Vec<(String, String)>> {
     let mut command = Command::new("bash");
-    command.args([SCRIPT, "--order", &trials.to_string()]);
+    command.arg(SCRIPT).args(options);
+    command.args(["--order", &trials.to_string()]);
     command.env_remove("ASTRAFS_BASE");
     if base {
         command.env("ASTRAFS_BASE", "/nowhere");
@@ -87,7 +105,7 @@ fn both_builds_go_first_equally_often() {
     let trials = order(12, true);
     let mut first = BTreeSet::new();
     for (t, trial) in trials.iter().enumerate() {
-        assert_eq!(trial.len(), 10);
+        assert_eq!(trial.len(), 9);
         let row = paths(trial);
         for (i, path) in row.iter().enumerate() {
             let builds: Vec<_> = trial
@@ -95,7 +113,7 @@ fn both_builds_go_first_equally_often() {
                 .filter(|r| r.0 == *path)
                 .map(|r| &r.1)
                 .collect();
-            if ["ext4", "xfs"].contains(path) {
+            if ["v3", "ext4", "xfs"].contains(path) {
                 assert_eq!(builds, ["own"]);
             } else {
                 let mut sorted = builds.clone();
@@ -105,7 +123,7 @@ fn both_builds_go_first_equally_often() {
             }
         }
     }
-    for path in &PATHS[..4] {
+    for path in &PATHS[1..4] {
         for build in ["own", "base"] {
             let of = |half: Option<usize>| -> Vec<usize> {
                 let hit = |f: &&(String, String, usize, usize)| {
@@ -120,14 +138,114 @@ fn both_builds_go_first_equally_often() {
     }
 }
 
-/// The run of CI: every path once.
+/// The run of CI: every path once, without v3.
 #[test]
-fn one_trial_has_every_path() {
-    let trials = order(1, false);
+fn one_trial_without_v3_has_every_other_path() {
+    let trials = listed(&[], 1, false);
     let runs: Vec<_> = trials[0]
         .iter()
         .map(|r| (r.0.as_str(), r.1.as_str()))
         .collect();
-    assert_eq!(runs.len(), 6);
-    assert!(PATHS.iter().all(|p| runs.contains(&(p, "own"))));
+    assert_eq!(runs.len(), 5);
+    assert!(PATHS[1..].iter().all(|p| runs.contains(&(p, "own"))));
+}
+
+/// Leaving v3 out changes nothing about the others: the same order, so that each path is
+/// before each other one in three of six trials.
+#[test]
+fn the_other_paths_keep_their_order_without_v3() {
+    for base in [false, true] {
+        let mut with = order(12, base);
+        for trial in &mut with {
+            let count = trial.len();
+            trial.retain(|run| run.0 != "v3");
+            assert_eq!(trial.len(), count - 1);
+        }
+        assert_eq!(listed(&[], 12, base), with);
+    }
+}
+
+/// A request for v3 fails before anything is written if the program is not there, is no
+/// program, or is a build of another revision, such as the one under test.
+#[test]
+fn only_a_build_of_the_pinned_revision_stands_for_v3() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    let copy = dir.path().join("astrafs");
+    let own = env!("CARGO_BIN_EXE_astrafs");
+    fs::create_dir(&work).unwrap();
+    fs::copy(own, &copy).unwrap();
+    let nothing = dir.path().join("nothing");
+    // The program of these tests can be in the checkout of its source or outside of any.
+    let revision = "f8af307d37038dbf377583c4e2ee0487c0fe2b6a";
+    for (program, reason) in [
+        (None, "--v3 needs ASTRAFS_V3_BIN"),
+        (Some(nothing.as_path()), "is no program"),
+        (Some(work.as_path()), "is no program"),
+        (Some(copy.as_path()), "is not in a checkout"),
+        (Some(Path::new(own)), "checkout of"),
+    ] {
+        let mut command = Command::new("bash");
+        command.args([SCRIPT, "--v3"]).arg(&work).arg("1");
+        command.env_remove("ASTRAFS_V3_BIN");
+        command.env("GIT_CEILING_DIRECTORIES", dir.path());
+        if let Some(program) = program {
+            command.env("ASTRAFS_V3_BIN", program);
+        }
+        let out = command.output().unwrap();
+        let said = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(1), "{said}");
+        assert!(said.contains(reason), "{said}");
+        assert_eq!(said.contains("is no program"), !said.contains(revision));
+        assert!(out.stdout.is_empty());
+        assert_eq!(fs::read_dir(&work).unwrap().count(), 0, "{said}");
+    }
+}
+
+/// Each check of the program alone. A `git` of this test names the revision, so that
+/// everything before the check in question passes.
+#[test]
+fn a_mislabeled_program_does_not_stand_for_v3() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name);
+    fs::create_dir_all(path("target/release")).unwrap();
+    fs::create_dir(path("work")).unwrap();
+    fs::create_dir(path("tools")).unwrap();
+    let own = env!("CARGO_BIN_EXE_astrafs");
+    fs::copy(own, path("target/release/astrafs")).unwrap();
+    fs::copy(own, path("copy")).unwrap();
+    // The same source in another build: other bytes, and it still runs.
+    let mut other = fs::read(own).unwrap();
+    other.push(0);
+    executable(&path("other"), &other);
+
+    let pinned = "f8af307d37038dbf377583c4e2ee0487c0fe2b6a";
+    let main = "1d7784167807d6e731737bfa0a04406dc7948903";
+    for (program, revision, changes, reason) in [
+        ("other", main, "", "is at 1d77841"),
+        ("other", pinned, " M core/src/lib.rs", "has changes"),
+        ("copy", pinned, "", "is the program under test"),
+        ("other", pinned, "", "makes no v3 image"),
+    ] {
+        let git = format!(
+            "#!/bin/sh\ncase \"$*\" in\n*rev-parse*) echo {revision} ;;\n*) echo '{changes}' ;;\nesac\n"
+        );
+        executable(&path("tools/git"), git.as_bytes());
+        let path_of_all = std::env::var("PATH").unwrap();
+        let tools = format!("{}:{path_of_all}", path("tools").display());
+        let out = Command::new("bash")
+            .args([SCRIPT, "--v3"])
+            .arg(path("work"))
+            .arg("1")
+            .env("PATH", tools)
+            .env("ASTRAFS_TARGET", path("target"))
+            .env("ASTRAFS_V3_BIN", path(program))
+            .output()
+            .unwrap();
+        let said = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(1), "{said}");
+        assert!(said.contains(reason), "{said}");
+        assert!(out.stdout.is_empty());
+        assert_eq!(fs::read_dir(path("work")).unwrap().count(), 0, "{said}");
+    }
 }

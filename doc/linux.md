@@ -1,5 +1,10 @@
 # AFS-LINUX1 · Linux file images and FUSE
 
+> **Retired on 2026-12-30.** [AFS-KCORE1c.1](kcore1.md#kcore1c1-format-2-alone) removed the engine that this page
+> describes. The page is kept as a record, and what it says in the present tense was true at the [last revision that
+> has this engine](https://github.com/umutdenizbalkan/AstraFS/tree/f8af307d37038dbf377583c4e2ee0487c0fe2b6a). Source links go there, and its commands and examples work only there.
+> For the mount of today see [the Linux mount](format2-mount.md) and [the commands](management.md).
+
 AstraFS can mount a disposable regular file through an unprivileged FUSE
 daemon. The [Linux crate](../platform/linux) uses the existing [file
 engine](files.md) with either older header version. [Format
@@ -93,7 +98,7 @@ After a daemon crash, detach a disconnected test mount with
   final symlinks, devices and non-regular files. The backend uses checked
   signed-offset geometry, whole-block positional transfers, size checks and
   `sync_all`. A write or flush error may follow a partial effect.
-- [Inspection](../core/src/journal.rs) takes only `ReadBlocks`. It checks the
+- [Inspection](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/journal.rs) takes only `ReadBlocks`. It checks the
   headers, controls, selected catalog and every pending redo payload. It
   reports redundancy, volume ID, journal sequence, metadata generation,
   inode and free-block counts.
@@ -122,7 +127,7 @@ After a daemon crash, detach a disconnected test mount with
 
 ## Linux behavior
 
-The [adapter](../platform/linux/src/mount.rs) uses one FUSE event loop,
+The [adapter](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/src/mount.rs) uses one FUSE event loop,
 a [scoped dispatcher](harden4.md#ownership-and-cleanup) and
 [four read workers](conc1.md) per mounted root in both cache modes. File reads may overlap
 each other and read-only metadata queries. A mutation waits for all earlier
@@ -198,8 +203,8 @@ cargo test --locked -p astrafs-linux --test mounted -- --ignored --test-threads=
 ```
 
 The ordinary suite runs [image and recovery tests](../platform/linux/tests/images.rs)
-and [adapter tests](../platform/linux/src/mount/tests.rs) without FUSE access.
-The second command runs 32 [kernel mount tests](../platform/linux/tests/mounted.rs).
+and [adapter tests](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/src/mount/tests.rs) without FUSE access.
+The second command runs 32 [kernel mount tests](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/mounted.rs).
 The backing fault tests require two simultaneous user FUSE mounts.
 [Linux CI](../.github/workflows/linux.yml) runs these in a dedicated job.
 They cover both cache modes, replacement of an open file, cross-directory

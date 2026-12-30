@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 // Copyright 2026 Umut Deniz Balkan
 
-//! Provisional format 2 on a disposable image file: the same bytes as on the
-//! simulator, a first writable open, and no reaction from the legacy tools.
+//! A volume on a disposable image file: the same bytes as on the simulator, and a first
+//! writable open.
 
 use super::*;
 use astrafs_core::format2::{
@@ -73,15 +73,4 @@ fn format_and_first_open_on_a_file() {
         drop(image);
         sim = same(sim);
     }
-
-    // The existing tools and paths do not know the format.
-    let before = fs::read(&path).unwrap();
-    assert!(inspect(&path).is_err());
-    let output = Command::new(BIN)
-        .arg("inspect")
-        .arg(&path)
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert_eq!(fs::read(&path).unwrap(), before);
 }

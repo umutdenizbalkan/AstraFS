@@ -161,7 +161,7 @@ pub fn free(dir: &Path) -> u64 {
 }
 
 /// Wait for the background work.
-pub fn until(what: &str, done: impl Fn() -> bool) {
+pub fn until(what: &str, mut done: impl FnMut() -> bool) {
     let start = Instant::now();
     while !done() {
         assert!(

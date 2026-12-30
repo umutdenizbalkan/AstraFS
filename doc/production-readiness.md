@@ -88,6 +88,10 @@ track](roadmap.md#mainline-track) adds the [kernel entry gates](#mainline-entry)
   resolved before hybrid is enabled
   ([requirement](format1.md#raw-hybrid-images-at-the-expected-cursor)). The
   models are not evidence for any implementation.
+> **Retired formats.** The formats before format 2 [left the source](kcore1.md#kcore1c1-format-2-alone) on 2026-12-30. Checked
+> entries below that name v0 to v4, the older mount, its writeback mode or the PERF and READ1 experiments are history and qualify nothing of today. Gates that
+> only those formats had are out of scope. All open gates below are about format 2.
+
 - [x] Ship [read-only consistency diagnosis](fsck.md#verification) for
   single-group v1–v3 images.
 - [x] Check [v4 group ownership](group1.md#verification) in read-only
@@ -141,20 +145,18 @@ system. A kernel module depends on `64BIT`.
   [for the experimental mount only](format2-mount.md#admission-and-outcomes). To close
   this, change the library or receive requests in another way, and measure again.
 - [ ] **A server must never unmount what is not its own.** The format 2 mount [knows its mounts by a source
-  of their own](format2-mount.md#which-mount-is-ours) and leaves others alone. Two things are open:
-  - The kernel has no unmount under a condition. A mount that comes in the moment between the last look and the
+  of their own](format2-mount.md#which-mount-is-ours) and leaves others alone. One thing is open. The kernel has no unmount under a condition. A mount that comes in the moment between the last look and the
     unmount goes too, and for an ordinary user a path can change while `fusermount3` follows it. The owner accepts this
     [for the experimental mount only](format2-mount.md#source-and-children), with mountpoints that nobody else changes. Changes
     of mounts during a start or an end stay unsupported.
-  - The mount of the older formats still unmounts by path.
+  The mount of the older formats, which unmounted by path, is [gone](kcore1.md#kcore1c1-format-2-alone).
 
 ## Linux semantics and concurrency
 
 - [ ] Persist POSIX metadata: owners, modes with file type, link counts,
   sizes, nanosecond access, modification, change and birth times, and
   inode generations. Support symlinks, FIFOs, sockets and device nodes.
-  The mount of the older formats has fixed modes, the daemon's owner and the
-  epoch for every time. The experimental format 2 mount [does all
+  The experimental format 2 mount [does all
   of it](posix1.md) since AFS-POSIX1, with tests for restarts, crashes and
   refusals. The gate stays open: that format is not frozen and not
   supported for production, and other users do not reach the mount.
@@ -186,10 +188,10 @@ system. A kernel module depends on `64BIT`.
   cross-group changes, mutation interruption, fairness and progress under
   prolonged stalls remain open. [Read cancellation](harden5.md#read-cancellation)
   releases a waiting client while the worker still drains.
-- [x] Provide [unified image management](management.md#status-and-verification)
+- [x] Provide [unified image management](management.md#the-astrafs-command)
   with the same offline checks, explicit repair consent and exclusive
   mount ownership as the existing Linux executable.
-- [x] Validate [private image helpers](management.md#compatibility-gate)
+- [x] Validate [private image helpers](management.md#the-linux-helpers)
   through util-linux. Check generated unit dependencies and systemd's
   refusal of regular files. [Barrier tests](crash-contract.md) distinguish
   actionable replay from ambiguous controls that require refusal.
@@ -205,7 +207,7 @@ system. A kernel module depends on `64BIT`.
   Keep [trial-level evidence](perf1.csv) with the measured source revision.
 - [x] [Measure the five barriers](perf2.md) and test grouped publication
   and deferred drain in isolation against the original control. See the
-  [fault matrix](../platform/simulator/tests/paged/perf2.rs) and [guest trials](perf2.csv).
+  [fault matrix](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/paged/perf2.rs) and [guest trials](perf2.csv).
 - [x] Check [isolated queue failures](perf3.md#crash-and-concurrency-checks)
   across a group, an explicit sync and a trailing request in the simulator.
 - [x] Collect [hosted Linux measurements](perf3.md#findings-on-hosted-linux)
@@ -225,8 +227,7 @@ system. A kernel module depends on `64BIT`.
 - [x] Compare the opt-in [deferred-admission candidate](read1.md#candidate-comparison)
   with the unchanged dispatcher in twelve balanced counters-off pairs on a
   hosted VM. It failed its registered guardrail and stays off by default.
-- [ ] Repeat READ1 on dedicated hardware before changing mounted read
-  dispatch. Judge any candidate by counters-off latency, throughput and CPU.
+- **Cancelled, 2026-12-30:** a repetition of READ1 on dedicated hardware. Its dispatcher and its candidate [are gone](kcore1.md#kcore1c1-format-2-alone).
 - [ ] Qualify queued requests under contention, cancellation and delayed
   errors before changing acknowledgement timing on any mount.
 - [ ] Compare [matched POSIX and separate library workloads](xfs-review.md#experiments-and-gates)

@@ -1,17 +1,21 @@
 # AFS-CORE6 filesystem recovery
 
+> **Retired on 2026-12-30.** [AFS-KCORE1c.1](kcore1.md#kcore1c1-format-2-alone) removed the engine that this page
+> describes. The page is kept as a record, and what it says in the present tense was true at the [last revision that
+> has this engine](https://github.com/umutdenizbalkan/AstraFS/tree/f8af307d37038dbf377583c4e2ee0487c0fe2b6a). Source links go there, and its commands and examples work only there.
+
 [CORE8](core8.md) extends this protocol with a fixed root and checksummed
 pages. [CORE9](core9.md) describes version 3, where recovery combines
 logged changes with validated, unchanged homes. The example and compact
 layout below describe version 1.
 
-Use [`Journal::recover`](../core/src/journal.rs) to reopen a filesystem
+Use [`Journal::recover`](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/journal.rs) to reopen a filesystem
 from its [CORE5 catalog](journal.md#metadata-catalog). It rebuilds an
 editable [namespace](metadata.md) and the exact free map in caller-owned
 memory. It never initializes a missing catalog or infers free space from
 device size.
 
-[FileSystem::reopen_if](../core/src/fs.rs) lets a caller check the validated
+[FileSystem::reopen_if](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/fs.rs) lets a caller check the validated
 layout and metadata before the first replay write or flush. Rejection returns
 `RecoveryError::RejectedSnapshot`. The Linux backend uses
 `FileSystem::reopen_with_policy` to combine [admission budgets](harden3.md)
@@ -91,7 +95,7 @@ assert_eq!(fs.free_space().free_blocks(), 8);
    shares the descriptor and payload checks with physical replay. It selects
    the image addressed to the first metadata home, regardless of staging
    order. It never substitutes an older home catalog for a missing log image.
-3. [Decode and validate](../core/src/metadata/recovery.rs) into private
+3. [Decode and validate](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/metadata/recovery.rs) into private
    storage. Malformed metadata and short buffers stop recovery before any
    home write or flush. Only a fully validated pending transaction proceeds
    through the journal's fence, installation and checkpoint barriers.
@@ -142,7 +146,7 @@ scratch contents on every failure.
 
 Only the v0 headers have redundant copies. Neither probe nor filesystem
 recovery repairs them. With exclusive access, inspect the header and compare
-it with the intended volume before calling [`repair_header`](../core/src/volume.rs).
+it with the intended volume before calling [`repair_header`](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/volume.rs).
 The function re-probes and requires the expected identity, geometry and
 generation. Two valid copies are left alone, even across generations.
 Conflicts, unsupported checksummed formats, two damaged copies and device
@@ -156,12 +160,12 @@ of a damaged catalog, journal control or payload.
 
 ## Evidence and limits
 
-[Crash tests](../platform/simulator/tests/journal_crash.rs) check the live
+[Crash tests](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/journal_crash.rs) check the live
 namespace and durable bytes across 52 commit boundary faults, 32,776 write
-prefixes and 64 interruptions during recovery. [Catalog tests](../platform/simulator/tests/recovery.rs)
+prefixes and 64 interruptions during recovery. [Catalog tests](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/recovery.rs)
 include independently encoded records, resealed corruptions, capacity
 failures, full and sparse volumes, and 257 consecutive recovery and commit
-cycles. [Repair tests](../platform/simulator/tests/header_repair.rs) cover
+cycles. [Repair tests](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/header_repair.rs) cover
 both targets, 8,194 torn prefixes, lost acknowledgements and failed readback.
 
 These checks establish structural consistency under the [simulator fault

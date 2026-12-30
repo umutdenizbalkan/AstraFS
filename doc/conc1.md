@@ -1,12 +1,16 @@
 # AFS-CONC1 shared reads in one storage group
 
+> **Retired on 2026-12-30.** [AFS-KCORE1c.1](kcore1.md#kcore1c1-format-2-alone) removed the engine that this page
+> describes. The page is kept as a record, and what it says in the present tense was true at the [last revision that
+> has this engine](https://github.com/umutdenizbalkan/AstraFS/tree/f8af307d37038dbf377583c4e2ee0487c0fe2b6a). Source links go there, and its commands and examples work only there.
+
 A single mounted session can service **four file reads at once**. Writes
 and namespace or handle mutations remain exclusive. All three disk formats
 use the same coordination. There is no format change or new mount flag.
 
 ## What a reader sees
 
-[FileSystem::read_at_shared](../core/src/fs/io.rs) takes a shared session
+[FileSystem::read_at_shared](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/fs/io.rs) takes a shared session
 borrow, a handle, a byte offset, an output slice and a private 4096-byte
 scratch block. It checks the session and handle serial, denies write-only
 handles and leaves the cursor alone. The shared and exclusive entry points
@@ -37,7 +41,7 @@ The caller owns the buffers until the call returns. The portable core
 uses no OS primitives, allocator or unsafe code. The shared entry point
 requires byte atomics. Other targets retain the exclusive API.
 
-The [journal](../core/src/journal.rs) permits shared file reads only on
+The [journal](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/journal.rs) permits shared file reads only on
 a clean session and only inside the data range. A device error latches
 `ReopenRequired` in the read phase. The failing caller gets the source error.
 Readers check the latch before each transfer and again before returning a
@@ -55,7 +59,7 @@ failure flag protects direct image users as well. These checks retain the
 
 Since [HARDEN4](harden4.md#receiving-a-request), one FUSE event loop
 transfers owned commands in order to the scoped dispatcher. The
-[dispatcher](../platform/linux/src/mount/readers.rs) hands each read
+[dispatcher](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/src/mount/readers.rs) hands each read
 to a worker through a second channel with zero queue capacity. At saturation
 the dispatcher waits for a free worker. A worker releases the receive
 mutex **before** taking the shared session guard.
@@ -118,21 +122,21 @@ They do not establish starvation freedom under arbitrary scheduling.
 
 ## Verification
 
-- [Simulator tests](../platform/simulator/tests/files/concurrent.rs) pause
+- [Simulator tests](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/files/concurrent.rs) pause
   two transfers on an unlinked file, verify distinct buffers, finish in
   reverse order and force block reuse. They compare both read APIs across
   versions 1–3 and inject an error while another completion is pending.
-- [Linux image stress](../platform/linux/tests/concurrent.rs) runs four
+- [Linux image stress](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/concurrent.rs) runs four
   readers and two competing writers for 32 rounds. Every participant must
   finish each round. The 1,024 shared views check atomic cross-parent rename,
   file data and free-space accounting. The 192 mutations include truncation,
   allocation by a second inode, reclamation, extension and overwrite on
   a two-data-block volume. Reopen verifies the sequence and final bytes.
-- [Worker tests](../platform/linux/src/mount/readers/tests.rs) check
+- [Worker tests](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/src/mount/readers/tests.rs) check
   saturation, separate buffers, a waiting writer, abandoned replies, stale
   handles and draining on both normal and error exits. [Backing tests](../platform/linux/src/image/tests.rs)
   hold a short read across another reader's failure.
-- [Mounted test](../platform/linux/tests/mounted/backing.rs) holds two
+- [Mounted test](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/mounted/backing.rs) holds two
   actual backing reads before releasing either. The lower test filesystem
   bypasses its cache for this case. It checks both physical offsets and
   replies in reverse order under both AstraFS cache modes.

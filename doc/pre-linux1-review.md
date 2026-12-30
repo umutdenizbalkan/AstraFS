@@ -14,7 +14,7 @@ backend or a kernel port after measuring where time goes.
 ## What one operation costs today
 
 The table counts [simulator operations](../platform/simulator/src/lib.rs) using the
-[CORE7 fixture](../platform/simulator/tests/files.rs). Repeat each row in a
+[CORE7 fixture](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/files.rs). Repeat each row in a
 fresh 32-block image with five journal slots and five image buffers. Create
 a file, populate four blocks at offset zero in one call, then count just
 the next operation in that same session. Offsets and lengths are bytes.
@@ -30,18 +30,18 @@ the next operation in that same session. Offsets and lengths are bytes.
 | Write 16 KiB at 1, rejected as too large | 0 | 0 | 0 |
 | Overwrite 4 KiB at 0 and call `fsync` | 0 | 6 | 5 |
 
-For **N** changed data blocks, [commit](../core/src/journal/transaction.rs)
+For **N** changed data blocks, [commit](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/journal/transaction.rs)
 writes N data images plus one catalog to the log, writes a descriptor,
 installs N data images plus the catalog at home, then writes a checkpoint.
 That costs **2N + 4 block writes**. Four flushes separate these phases.
-The first mutation after reopen can add a [fence](../core/src/journal.rs).
+The first mutation after reopen can add a [fence](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/journal.rs).
 An aligned 4 KiB overwrite therefore submits **24 KiB** to the device
 interface. A host filesystem may combine or amplify that traffic. Physical
 NAND writes require independent device telemetry.
 
-[Reads](../core/src/fs/io.rs) issue a synchronous call per mapped block and
+[Reads](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/fs/io.rs) issue a synchronous call per mapped block and
 copy the requested bytes out of scratch. Every edit also copies the
-[metadata bank](../core/src/metadata/catalog.rs), including the page and
+[metadata bank](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/metadata/catalog.rs), including the page and
 inode arrays, and serializes a single 4 KiB catalog. A faster submission
 mechanism alone cannot overlap these serial dependencies. Measure copying,
 checksum CPU time and barrier latency separately. The catalog can fill
@@ -53,7 +53,7 @@ long before the device runs out of space.
 
 The [core](../core/src/lib.rs) forbids unsafe Rust. It checks geometry,
 explicit little-endian fields, CRC32C, counts, graph structure and the
-free/allocated partition. [Corruption tests](../platform/simulator/tests/recovery.rs)
+free/allocated partition. [Corruption tests](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/recovery.rs)
 include malformed records with valid checksums. These checks bound many
 failure modes, but CRCs cannot establish who supplied an image. Ordinary
 file reads do not verify persistent per-data-block checksums.
@@ -65,7 +65,7 @@ flushing or repairing anything. Report recovery required if the requested
 view cannot safely be served. Never expose a mix of old and new homes.
 Keep repair explicit and operate on a copy first.
 
-The current [crash tests](../platform/simulator/tests/files/crash.rs) cover
+The current [crash tests](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/files/crash.rs) cover
 612 fault cases across six operations. The control records assume ordered
 successful flushes and a single persisted prefix on a torn write. Test
 reordering *within* an unflushed interval separately from a device that
@@ -83,7 +83,7 @@ optimization must preserve both obligations where required.
 
 ### Who keeps an inode alive?
 
-[CORE7](../core/src/fs.rs) keeps a zero-link regular file alive while open.
+[CORE7](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/fs.rs) keeps a zero-link regular file alive while open.
 Linux [FUSE lookup references](https://libfuse.github.io/doxygen/structfuse__lowlevel__ops.html)
 can outlive a name even without an open file. Track lookup counts, file and
 directory opens, and in-flight operations separately. Provide inode-based

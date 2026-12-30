@@ -1,5 +1,9 @@
 # AFS-CONC2 · Concurrent storage group writers
 
+> **Retired on 2026-12-30.** [AFS-KCORE1c.1](kcore1.md#kcore1c1-format-2-alone) removed the engine that this page
+> describes. The page is kept as a record, and what it says in the present tense was true at the [last revision that
+> has this engine](https://github.com/umutdenizbalkan/AstraFS/tree/f8af307d37038dbf377583c4e2ee0487c0fe2b6a). Source links go there, and its commands and examples work only there.
+
 Two processes can now change separate [GROUP1](group1.md) roots in parallel
 through one Linux daemon. The daemon holds one exclusive image lock.
 Each group has one writer, its own journal, allocator, metadata banks and
@@ -40,7 +44,7 @@ the first terminal. There should be two clean groups with a file each.
 
 Supply 2–64 distinct ID and empty directory pairs. Order is arbitrary.
 Append `--writeback` to opt into experimental writeback on all roots.
-The [launcher](../platform/linux/src/mount/groups.rs) checks mountpoint
+The [launcher](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/src/mount/groups.rs) checks mountpoint
 identity, reserves the set and opens each group in ID order. Recovery
 can change an image even if a later open or mount fails. Each FUSE
 session completes its handshake before the daemon enables dispatch.
@@ -89,7 +93,7 @@ std::fs::remove_file(path).unwrap();
 ## Admission and lock order
 
 1. Open the backing file once under its advisory lock. Validate the shared
-   directory. [GroupVolume::try_claim](../platform/linux/src/image/groups.rs)
+   directory. [GroupVolume::try_claim](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/src/image/groups.rs)
    checks every ID and reserves the whole set under a short mutex using a
    64-bit mask. Duplicate IDs fail. Contention returns `WouldBlock` with
    no partial grant. Permits are handed out by increasing stable ID.
@@ -133,7 +137,7 @@ syscalls may have effects. Late completions cannot clear the flag.
 Operations already past their final check can succeed. Kernel-cached
 reads and dirty pages may outlive daemon admission.
 
-[Journal state](../core/src/journal.rs) preserves the failing group's
+[Journal state](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/journal.rs) preserves the failing group's
 local phase. A peer with no local error reports `SharedDevice`, including
 on cached core lookups. A failed publication is ambiguous. A transaction
 that reached installation was already committed. **Never retry a mutation
@@ -151,18 +155,18 @@ escape detection. Only cooperating processes honor advisory locks.
 
 ## Verification
 
-- [Descriptor schedules](../platform/linux/src/image/groups/tests.rs)
+- [Descriptor schedules](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/src/image/groups/tests.rs)
   withhold a short transfer after 128 bytes while a peer checkpoints.
   They also delay an unsuccessful publish acknowledgement, queue a
   sibling barrier, force a late transfer and recover two commits covered
   by a failed sync. Other checks reject foreign handles and block access.
-- [Contention tests](../platform/linux/tests/group_writers.rs) race
+- [Contention tests](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/group_writers.rs) race
   opposite ID orders for 64 rounds, exercise ID 64 and drive four writers
   through 16 rounds on two data blocks per group. Reopen checks bytes,
   sequences, space accounting and an unchanged fifth group.
-- [Mounted tests](../platform/linux/tests/mounted.rs) check both cache
+- [Mounted tests](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/mounted.rs) check both cache
   modes, exclusive locking, alias rejection, separate unmounts, independent
-  contents and cross-root refusal. A [controlled backing filesystem](../platform/linux/tests/mounted/backing.rs)
+  contents and cross-root refusal. A [controlled backing filesystem](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/mounted/backing.rs)
   returns the same failed sync after either retaining or losing a commit.
   Both mounts must stop, including cached directory enumeration. Restart
   uses only the chosen surviving bytes.

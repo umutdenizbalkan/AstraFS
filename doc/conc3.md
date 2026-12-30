@@ -1,5 +1,9 @@
 # AFS-CONC3 · Fair writer admission and burst grouping
 
+> **Retired on 2026-12-30.** [AFS-KCORE1c.1](kcore1.md#kcore1c1-format-2-alone) removed the engine that this page
+> describes. The page is kept as a record, and what it says in the present tense was true at the [last revision that
+> has this engine](https://github.com/umutdenizbalkan/AstraFS/tree/f8af307d37038dbf377583c4e2ee0487c0fe2b6a). Source links go there, and its commands and examples work only there.
+
 This is an isolated Linux image experiment. The mounted path, portable
 core, disk format, barriers, acknowledgement timing and recovery rules
 are unchanged. See the [PERF4 baseline](perf4.md) and the
@@ -94,7 +98,7 @@ XFS remain open.
 
 ## Admission order
 
-[Registration](../platform/linux/examples/perf/targets/queue/admission.rs)
+[Registration](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/examples/perf/targets/queue/admission.rs)
 assigns a monotonically increasing arrival number at the first acquisition
 of the queue mutex. A later acquisition assigns the admission number for
 a blocked producer. An uncontended submission receives both numbers
@@ -129,7 +133,7 @@ PERF4 seals the prefix visible on the first worker wakeup. Four producers
 with one due time rarely acquire the mutex together. An early worker can
 therefore seal part of the burst and pay for another commit.
 
-[CONC3](../platform/linux/examples/perf/targets/queue.rs) dispatches a
+[CONC3](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/examples/perf/targets/queue.rs) dispatches a
 singleton immediately. Two or three compatible pending requests may wait
 until 100 µs from the **first admission**, reserving less than half the
 PERF3 window. The clock never restarts. Wakeups reconsider the whole
@@ -140,12 +144,12 @@ one request cannot predict future arrivals. Some splits remain possible.
 
 ## Verification
 
-The [controlled tests](../platform/linux/examples/perf/targets/queue/tests/fair.rs)
+The [controlled tests](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/examples/perf/targets/queue/tests/fair.rs)
 cover head and middle cancellation, dropped registrations, a descheduled
 expired sync, promotion before sealing, unequal producer rates and
 forced shutdown or a drain failure while an install flush is blocked.
 A synthetic clock checks that a singleton never starts a wait. The shared
-[queue tests](../platform/linux/examples/perf/targets/queue/tests.rs)
+[queue tests](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/examples/perf/targets/queue/tests.rs)
 also cover expiry after admission, receiver loss and a seal race.
 
 For each initial width one through four, exercise a group, an explicit

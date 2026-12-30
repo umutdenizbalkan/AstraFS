@@ -1,5 +1,9 @@
 # AFS-HARDEN1
 
+> **Retired on 2026-12-30.** [AFS-KCORE1c.1](kcore1.md#kcore1c1-format-2-alone) removed the engine that this page
+> describes. The page is kept as a record, and what it says in the present tense was true at the [last revision that
+> has this engine](https://github.com/umutdenizbalkan/AstraFS/tree/f8af307d37038dbf377583c4e2ee0487c0fe2b6a). Source links go there, and its commands and examples work only there.
+
 This page records the original milestone. [HARDEN2](harden2.md) supersedes
 the mounted sparse-seek policy below and adds Linux writeback error tests.
 
@@ -9,14 +13,14 @@ admission, backing I/O errors, interrupted flushes and sparse seeks.
 
 ## Image admission
 
-The [Linux workspace](../platform/linux/src/workspace.rs) checks the same
-validated metadata that [recovery](../core/src/journal.rs) will install.
+The [Linux workspace](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/src/workspace.rs) checks the same
+validated metadata that [recovery](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/journal.rs) will install.
 A pending transaction supplies the catalog, even when home blocks still
 describe an older namespace. Rejection happens before the replay fence.
 Acceptance reuses the verified buffers. There is no second parse.
 
 - Require at least three log slots for one misaligned 4 KiB request and
-  the catalog. A [two-slot fixture](../platform/simulator/tests/files.rs)
+  the catalog. A [two-slot fixture](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/files.rs)
   shows that a rejecting caller issues only reads and capacity queries.
 - Reject any file larger than `i64::MAX` bytes. A [regular-file test](../platform/linux/tests/images.rs)
   accepts that exact limit, interrupts installation of a one-byte extension
@@ -54,7 +58,7 @@ further access. Reopening a separate copy for each cut gives these results.
 | Checkpoint flush | New checkpoint | Same replacement without redo |
 
 A real failed sync may leave an unknown durable state. The injected errors
-exercise lost acknowledgements only. In a separate [mounted test](../platform/linux/tests/mounted.rs)
+exercise lost acknowledgements only. In a separate [mounted test](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/mounted.rs)
 another descriptor changes a free block and forces a distinct timestamp.
 File and directory sync both report `EIO`. The daemon exits unsuccessfully
 on unmount and no subsequent write changes the image. The test reopens only
@@ -70,7 +74,7 @@ The simulator cuts power and discards volatile state without acknowledging
 the barrier. [Device tests](../platform/simulator/tests/device.rs) check
 all 256 masks and reject invalid schedules before changing stable bytes.
 
-The [extension tests](../platform/simulator/tests/files/crash.rs) compare
+The [extension tests](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/files/crash.rs) compare
 the recovered bytes, names, inode IDs, sequence and free space. They try
 all eight whole-block subsets and 256 correlated sector patterns for each
 three-block log and home flush. The two control flushes each use all 256
@@ -108,7 +112,7 @@ can increase the size of a sparse copy. HARDEN1 left shared writable
 mappings and concurrent truncation unverified. [AFS-F01](harden2.md#sparse-copy-correctness)
 showed that a dirty shared mapping also affects write-through.
 
-The [mounted suite](../platform/linux/tests/mounted.rs) exercises both
+The [mounted suite](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/mounted.rs) exercises both
 cache modes before sync, after sync and after remount. It also checks
 exclusive creation and two independent appenders writing 16 four-byte
 records each. Each writer's records must appear once and in order. On

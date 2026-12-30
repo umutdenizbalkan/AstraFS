@@ -1,5 +1,9 @@
 # AFS-CORE9 incremental catalog
 
+> **Retired on 2026-12-30.** [AFS-KCORE1c.1](kcore1.md#kcore1c1-format-2-alone) removed the engine that this page
+> describes. The page is kept as a record, and what it says in the present tense was true at the [last revision that
+> has this engine](https://github.com/umutdenizbalkan/AstraFS/tree/f8af307d37038dbf377583c4e2ee0487c0fe2b6a). Source links go there, and its commands and examples work only there.
+
 ## Publication contract
 
 Version 3 is opt-in for fresh images. The [version 2 layout](core8.md)
@@ -64,7 +68,7 @@ Sequence zero requires zero bindings and mask. The first publication uses
 a zero prior binding. Equal complete controls must agree on both bindings
 and mask. A pending successor must name the complete checkpoint's selected
 binding as its prior binding. If a control is torn, only its intact sibling
-supplies the bindings. The [control decoder](../core/src/journal/record.rs)
+supplies the bindings. The [control decoder](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/journal/record.rs)
 also checks entry types, uniqueness, homes and reserved bytes.
 
 An update lists up to C − 5 data blocks, then exactly the marked pages in
@@ -77,17 +81,17 @@ The root magic is `AFSROOT3`. Bytes 8–15 hold G. Each reference starting
 at byte 128 now takes 24 bytes, with the same home, checksum and four
 zero bytes as before, followed by P as a u64. Pages use `AFSPAGE3` and
 store P at bytes 8–15. Unused references and page padding are zero.
-The [reader](../core/src/metadata/pages.rs) checks every referenced
+The [reader](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/metadata/pages.rs) checks every referenced
 generation, home, volume, index, used length and embedded checksum.
 Never substitute an already installed page for a missing log entry.
 
 ## Write path and bounds
 
-- [File operations](../core/src/fs.rs) read the live bank until the first
+- [File operations](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/fs.rs) read the live bank until the first
   metadata modification. Overwrites inside visible mappings skip copying
   the bank and encoding the catalog. Filling a hole or revealing a hidden
   tail can change metadata even when the file length stays constant.
-- Metadata edits serialize a private restart view. The [encoder](../core/src/metadata/pages.rs)
+- Metadata edits serialize a private restart view. The [encoder](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/metadata/pages.rs)
   compares the exact page contents and length against cached active pages.
   Only the candidate generation and checksum are excluded. Comparing
   checksums alone could miss changes. A shrinking root drops unused tail
@@ -109,7 +113,7 @@ Never substitute an already installed page for a missing log entry.
 
 ## Verification
 
-The [simulator tests](../platform/simulator/tests/paged/incremental.rs)
+The [simulator tests](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/paged/incremental.rs)
 compare independent bytes and count full 4096-byte writes on a four-page
 catalog. Counts include payloads, controls and home writes. Each operation
 still uses four transaction flushes plus one fence on first mutation after
@@ -140,9 +144,9 @@ cargo test --locked -p astrafs-simulator --test paged incremental
 ```
 
 The [Linux image test](../platform/linux/tests/images.rs) checks the CLI and
-33-block request. [Mount tests](../platform/linux/tests/mounted.rs) cover
-both cache modes, including [ambiguous backing syncs](../platform/linux/tests/mounted/backing.rs).
-The [publication property](../fuzz/fuzz_targets/publication.rs) compares
+33-block request. [Mount tests](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/mounted.rs) cover
+both cache modes, including [ambiguous backing syncs](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/mounted/backing.rs).
+The [publication property](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/fuzz/fuzz_targets/publication.rs) compares
 overwrites and extensions with a byte vector on either side of the commit
 flush. Run the [HARDEN3 commands](harden3.md#evidence) with `paged` and
 `publication` added to the target list.

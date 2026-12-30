@@ -1,6 +1,10 @@
 # AFS-CORE2 free-space allocator
 
-The [allocator](../core/src/allocator.rs) manages a single in-memory map of
+> **Retired on 2026-12-30.** [AFS-KCORE1c.1](kcore1.md#kcore1c1-format-2-alone) removed the engine that this page
+> describes. The page is kept as a record, and what it says in the present tense was true at the [last revision that
+> has this engine](https://github.com/umutdenizbalkan/AstraFS/tree/f8af307d37038dbf377583c4e2ee0487c0fe2b6a). Source links go there, and its commands and examples work only there.
+
+The [allocator](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/allocator.rs) manages a single in-memory map of
 free logical blocks. It performs no I/O and uses caller-provided storage.
 The [v0 volume format](v0.md) remains unchanged. A header identifies a volume
 and its capacity. **It cannot tell you which blocks are free.**
@@ -89,13 +93,13 @@ number of free runs, independent of the volume's byte size. The table remains au
 [CORE3](btree.md) adds borrowed address and size indexes for repeated queries.
 Allocations and releases still modify the table directly.
 
-- [Boundary tests](../core/tests/allocator.rs) cover the largest legal volume,
+- [Boundary tests](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/tests/allocator.rs) cover the largest legal volume,
   overflow, reserved blocks, fragmentation, merging, invalid imports and growth.
-- [Bitmap tests](../core/tests/allocator_model.rs) enumerate all 256 maps of
+- [Bitmap tests](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/tests/allocator_model.rs) enumerate all 256 maps of
   eight data blocks and all meaningful table capacities. They check 78,848
   transitions across alignment choices and exact ranges, then run 40,000
   deterministic operations on longer-lived maps. Each step compares the result,
   free blocks, sorted runs and total accounting.
-- [Simulator test](../platform/simulator/tests/allocator.rs) writes through
+- [Simulator test](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/allocator.rs) writes through
   allocated ranges, reuses every data block, flushes and checks both headers
   and every payload after reopening. Only raw block contents survive.

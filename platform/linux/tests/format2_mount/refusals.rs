@@ -5,11 +5,14 @@
 //! requests that format 2 does not support.
 
 use crate::{ASTRAFS, Mounted, OPT_IN, PLAIN, clean, format};
-use astrafs_core::{BLOCK_SIZE, format2::layout::TailSlot};
+use astrafs_core::{
+    BLOCK_SIZE,
+    format2::{fsck::Status, layout::TailSlot},
+};
 use nix::errno::Errno;
 use std::{
     fs::{self, File, OpenOptions},
-    os::unix::fs::FileExt,
+    os::unix::fs::{FileExt, MetadataExt},
     path::Path,
     process::Command,
 };
@@ -27,7 +30,7 @@ fn refused(args: &[&str], image: &Path, rest: &[&str]) -> String {
 
 #[test]
 #[ignore = "requires FUSE"]
-fn both_formats_name_the_right_option() {
+fn a_mount_needs_the_opt_in_and_a_volume() {
     let dir = tempdir().unwrap();
     let (image, root) = (dir.path().join("image"), dir.path().join("root"));
     fs::create_dir(&root).unwrap();
@@ -43,16 +46,7 @@ fn both_formats_name_the_right_option() {
     assert!(log.contains("threads"), "{log}");
     clean(&image);
 
-    let older = dir.path().join("older");
-    let made = Command::new(ASTRAFS)
-        .arg("format")
-        .arg(&older)
-        .arg("9000")
-        .status();
-    assert!(made.unwrap().success());
-    let log = refused(&["mount"], &older, &[root, OPT_IN]);
-    assert!(log.contains("no format 2 image"), "{log}");
-    let log = refused(&["format"], &older, &["9000", OPT_IN]);
+    let log = refused(&["format"], &image, &["9000", OPT_IN]);
     assert!(log.contains("exists"), "{log}");
     // No image is left behind.
     let small = dir.path().join("small");
@@ -62,6 +56,53 @@ fn both_formats_name_the_right_option() {
         .args(["100", OPT_IN])
         .output();
     assert!(!made.unwrap().status.success() && !small.exists());
+}
+
+/// Other versions, pairs of versions, blank and damaged headers: the same cases as offline.
+/// The device has its counters in the simulator tests. Here the bytes, the time of the last
+/// write and the directory show that nothing has happened.
+#[test]
+#[ignore = "requires FUSE"]
+fn no_foreign_or_mixed_volume_is_mounted() {
+    let dir = tempdir().unwrap();
+    let (image, root) = (dir.path().join("image"), dir.path().join("root"));
+    fs::create_dir(&root).unwrap();
+    let at = root.to_str().unwrap();
+    let device = root.metadata().unwrap().dev();
+    let all = crate::cases::cases();
+    for case in &all {
+        fs::write(&image, &case.image).unwrap();
+        let time = image.metadata().unwrap().modified().unwrap();
+        for options in [
+            &[at, OPT_IN][..],
+            &[at, "--group", "1", OPT_IN],
+            &["--groups", "1", at, OPT_IN],
+        ] {
+            let log = refused(&["mount"], &image, options);
+            assert!(log.contains(&case.mount), "{}: {log}", case.name);
+        }
+        assert_eq!(image.metadata().unwrap().modified().unwrap(), time);
+        assert_eq!(root.metadata().unwrap().dev(), device);
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+    }
+    println!("REFUSED,mounts={}", 3 * all.len());
+    // A volume of this user without a foreign copy, and with one copy that is damaged.
+    fs::remove_file(&image).unwrap();
+    format(&image, 3_000, PLAIN);
+    let good = fs::read(&image).unwrap();
+    let mut half = good.clone();
+    half[99] ^= 1;
+    for (bytes, warned) in [(good, false), (half, true)] {
+        fs::write(&image, bytes).unwrap();
+        let mounted = Mounted::start(&image, &root, &[]);
+        fs::write(root.join("file"), "x").unwrap();
+        let log = mounted.finish();
+        assert_eq!(log.contains("one header copy is damaged"), warned, "{log}");
+        let checked = crate::report(&image);
+        let status = [Status::Clean, Status::Degraded][usize::from(warned)];
+        assert_eq!(checked.report.status(), status);
+        assert_eq!(checked.groups[0].files, 1);
+    }
 }
 
 #[test]

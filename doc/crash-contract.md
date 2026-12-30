@@ -1,7 +1,12 @@
 # Restart and acknowledgement contract
 
+> **Retired on 2026-12-30.** [AFS-KCORE1c.1](kcore1.md#kcore1c1-format-2-alone) removed the engine that this page
+> describes. The page is kept as a record, and what it says in the present tense was true at the [last revision that
+> has this engine](https://github.com/umutdenizbalkan/AstraFS/tree/f8af307d37038dbf377583c4e2ee0487c0fe2b6a). Source links go there, and its commands and examples work only there.
+> For format 2 see the [crash qualification](format2-crash.md).
+
 AstraFS can test a candidate commit policy by predicting the allowed restart
-view **before** decoding the crashed image. The [executable test](../platform/linux/tests/images/barriers.rs)
+view **before** decoding the crashed image. The [executable test](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/images/barriers.rs)
 uses one clean v3 image, a four-block mapped overwrite and its explicit
 sync. It compares an ordinary write with a single opt-in group of four
 non-overlapping writes. Each case starts from the same checkpoint.
@@ -67,7 +72,7 @@ At each of six flushes inject an I/O error and a power cut on both sides
 of the effect, then two alternating 512-byte sector masks (`0x55`, `0xaa`)
 over pending blocks. Only the first and last control sectors change in
 this fixture. Reopen from durable bytes alone. Compare the legacy and
-primary checks with [Linux status translation](management.md#compatibility-gate),
+primary checks with [Linux status translation](management.md#the-linux-helpers),
 verify byte identity across all three, then try writable reopen twice.
 Check every file byte on success and recheck the image. For contradictory
 controls require the specific conflict twice and unchanged bytes.

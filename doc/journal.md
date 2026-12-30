@@ -1,8 +1,12 @@
 # AFS-CORE5 single-group redo journal
 
-A [transaction](../core/src/journal/transaction.rs) commits a bounded set of
+> **Retired on 2026-12-30.** [AFS-KCORE1c.1](kcore1.md#kcore1c1-format-2-alone) removed the engine that this page
+> describes. The page is kept as a record, and what it says in the present tense was true at the [last revision that
+> has this engine](https://github.com/umutdenizbalkan/AstraFS/tree/f8af307d37038dbf377583c4e2ee0487c0fe2b6a). Source links go there, and its commands and examples work only there.
+
+A [transaction](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/journal/transaction.rs) commits a bounded set of
 complete 4096-byte data and metadata images. Each image has one final
-destination, its **home block**. The [journal](../core/src/journal.rs) stores
+destination, its **home block**. The [journal](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/journal.rs) stores
 a copy of every new image before allowing any home write. One group admits
 one writer and one outstanding transaction.
 
@@ -155,7 +159,7 @@ use a geometry-only allocator on a journaled group.
 | 4+C+M..volume end | File data homes |
 
 C is 1–251. M and the file data area each contain at least one block.
-All integers are unsigned little-endian. The [control codec](../core/src/journal/record.rs)
+All integers are unsigned little-endian. The [control codec](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/journal/record.rs)
 uses explicit offsets. All unused bytes are zero.
 
 | Bytes, inclusive | Field |
@@ -185,7 +189,7 @@ checks. In particular a generic checksum failure cannot authorize rollback.
 
 ## Metadata catalog
 
-The [catalog encoder](../core/src/metadata/catalog.rs) writes one experimental
+The [catalog encoder](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/metadata/catalog.rs) writes one experimental
 block. An oversized catalog aborts staging. The following sections are
 packed without alignment padding. All numbers are u64 except where noted.
 
@@ -204,9 +208,9 @@ packed without alignment padding. All numbers are u64 except where noted.
 
 ## Verification and limits
 
-[Protocol tests](../platform/simulator/tests/journal.rs) check independent
+[Protocol tests](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/journal.rs) check independent
 bytes and checksums, failure handling, binding, capacity and log reuse.
-[Crash tests](../platform/simulator/tests/journal_crash.rs) replace an
+[Crash tests](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/journal_crash.rs) replace an
 existing file's catalog and two data blocks. They exercise 52 before/after
 I/O errors and cuts, all 32,776 prefixes across eight writes, interrupted
 replay, repeated torn attempts and live reopen after lost acknowledgements.

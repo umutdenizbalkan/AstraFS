@@ -1,5 +1,10 @@
 # AFS-FSCK1 · Offline consistency diagnosis
 
+> **Retired on 2026-12-30.** [AFS-KCORE1c.1](kcore1.md#kcore1c1-format-2-alone) removed the engine that this page
+> describes. The page is kept as a record, and what it says in the present tense was true at the [last revision that
+> has this engine](https://github.com/umutdenizbalkan/AstraFS/tree/f8af307d37038dbf377583c4e2ee0487c0fe2b6a). Source links go there, and its commands and examples work only there.
+> For the checker of today see [FSCK](format2-fsck.md).
+
 Run `astrafs check IMAGE` on a private, unmounted regular file. It
 checks the filesystem that would be visible after recovery. **The image
 stays unchanged, even when the journal needs replay.** No FUSE mount,
@@ -34,7 +39,7 @@ exit code before using a result in a script, especially under `set -e`.
 ## Results
 
 These exit codes belong to the AstraFS subcommand. The dedicated
-[Linux helper](management.md#compatibility-gate) translates unresolved
+[Linux helper](management.md#the-linux-helpers) translates unresolved
 states to 4 and operational failures to 8. Do not install it as
 a system boot-time checker. Scripts can use the code and `status` token.
 Other fields and detailed Rust error names may evolve.
@@ -72,8 +77,8 @@ An unsupported or incomplete check gives no assurance about the rest of the imag
 
 ## What gets checked
 
-The [portable checker](../core/src/journal/check.rs) accepts only
-`ReadBlocks`. It shares [selection and validation](../core/src/journal.rs)
+The [portable checker](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/journal/check.rs) accepts only
+`ReadBlocks`. It shares [selection and validation](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/journal.rs)
 with inspection. Both read the two headers, compare the selected identity,
 geometry and generation with both journal controls, then select the
 checkpoint or a complete pending transaction. A pending commit requires
@@ -101,7 +106,7 @@ cannot independently identify the catalog contents.
 Recovery validation checks record framing, inode identities, next ID,
 parent chains, link counts, logical mappings, EOF, physical ownership,
 block counts and the encoded free map. Diagnosis then consumes the private
-decoded tables for two [independent checks](../core/src/metadata/check.rs).
+decoded tables for two [independent checks](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/metadata/check.rs).
 
 1. Walk forward from the root. Count each reachable name, verify directory
    parents, visit each directory once and compare incoming links with every
@@ -126,7 +131,7 @@ their destinations without inventing a persistent owner.
   16-bit entries for the directory queue and link counts. The physical
   sort uses the disposable mapping table. No heap, device-sized bitmap,
   recursive directory walk or extra block reads are required.
-- [Workspace::fsck](../platform/linux/src/workspace.rs) honors
+- [Workspace::fsck](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/src/workspace.rs) honors
   `set_recovery_limits`. [astrafs_linux::fsck](../platform/linux/src/lib.rs)
   uses the default workspace and a [read-only image](../platform/linux/src/image.rs)
   with a shared advisory lock. A cooperating writer prevents opening.
@@ -145,21 +150,21 @@ their destinations without inventing a persistent owner.
 
 ## Verification
 
-- [Compact simulator tests](../platform/simulator/tests/recovery.rs) check
+- [Compact simulator tests](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/recovery.rs) check
   independently encoded catalogs, resealed structural errors, the largest
   sparse geometry, a full volume and resource shortages. Injected failures
   before and after each capacity query and read retain their original cause.
-- [Paged](../platform/simulator/tests/paged.rs) and [incremental](../platform/simulator/tests/paged/incremental.rs)
+- [Paged](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/paged.rs) and [incremental](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/paged/incremental.rs)
   crash tests compare diagnosis with inspection before writable recovery.
   They check the exact operation trace and durable bytes across commit and
   replay interruptions, reused pages and invalid generation bindings.
-- [Linux command tests](../platform/linux/tests/images/fsck.rs) compare
+- [Linux command tests](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/images/fsck.rs) compare
   bytes before and after checks, including repeated pending and degraded
   results, mixed homes, stale log bytes, truncation, locks and invalid options.
   [Image tests](../platform/linux/tests/images.rs) compare results, read counts
   and zero writes or flushes across 512 deterministic mutations.
 - [Grouped image tests](group1.md#verification) cover resealed foreign
   records, interrupted recovery, status aggregation and physical locations.
-- The [catalog](../fuzz/fuzz_targets/catalog.rs) and [incremental publication](../fuzz/fuzz_targets/publication.rs)
+- The [catalog](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/fuzz/fuzz_targets/catalog.rs) and [incremental publication](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/fuzz/fuzz_targets/publication.rs)
   properties also exercise diagnosis in Linux CI. These bounded runs do
   not qualify arbitrary untrusted images or physical storage.

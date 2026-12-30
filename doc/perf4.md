@@ -1,5 +1,9 @@
 # AFS-PERF4 · Group only writes already waiting
 
+> **Retired on 2026-12-30.** [AFS-KCORE1c.1](kcore1.md#kcore1c1-format-2-alone) removed the engine that this page
+> describes. The page is kept as a record, and what it says in the present tense was true at the [last revision that
+> has this engine](https://github.com/umutdenizbalkan/AstraFS/tree/f8af307d37038dbf377583c4e2ee0487c0fe2b6a). Source links go there, and its commands and examples work only there.
+
 ## Findings on hosted Linux
 
 **Keep ready-only as the next experimental baseline.** Under sustained
@@ -87,7 +91,7 @@ with XFS, general fairness or performance on dedicated NVMe.
 
 ## Experiment
 
-The [queue](../platform/linux/examples/perf/targets/queue.rs) runs only
+The [queue](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/examples/perf/targets/queue.rs) runs only
 in the opt-in performance example. One worker owns a v3 file and its
 journal. The FIFO holds eight waiting writes and the worker holds at
 most four active writes. Admission, cancellation and sealing use one
@@ -109,7 +113,7 @@ the [failure and cancellation contract](perf3.md#queue-contract).
 
 ## Matched trials
 
-[queue4](../platform/linux/examples/perf/targets/queue/bench/ready.rs)
+[queue4](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/examples/perf/targets/queue/bench/ready.rs)
 uses the same seed for all policies in a trial. Each run creates a fresh
 16 MiB regular image, fills a 4 MiB file and warms the writer before
 timing. Overwrite each mapped 4 KiB block once in a seeded permutation.
@@ -150,7 +154,7 @@ alone gives no bound on that wait. `g1` through `g4` count commits by size.
 
 ## Restart and cancellation checks
 
-[Tests](../platform/linux/examples/perf/targets/queue/tests.rs) check
+[Tests](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/examples/perf/targets/queue/tests.rs) check
 the decision at admission without relying on timing thresholds. They
 exercise full admission, expiry, cancellation against sealing, repeated
 offsets, a lost receiver and closure. For each ready prefix length 1–4,

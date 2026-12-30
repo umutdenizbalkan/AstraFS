@@ -128,7 +128,7 @@ Test files are [header.rs](../core/tests/format2/header.rs) (H),
 [rules.rs](../core/tests/format2/rules.rs) (R),
 [decoders.rs](../core/tests/format2/decoders.rs) (D),
 [fixtures.rs](../core/tests/format2/fixtures.rs) (F) and
-[legacy.rs](../core/tests/format2/legacy.rs) (L). Three tests in B cut
+[legacy.rs](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/tests/format2/legacy.rs) (L). Three tests in B cut
 across structures. `single_bit_flips_are_refused` flips one bit in every
 byte of each fixture and golden, and every bit of the masked record CRC
 fields, and requires a refusal each time. `wrong_context_is_refused` decodes
@@ -478,11 +478,14 @@ same review found that refusals of the caller's input, such as too many
 records, named no block address; they now name it.
 
 The [fuzz table in format1.md](format1.md#untrusted-images) also lists
-`format2_tree_walk`, `format2_xattr` and `format2_migrate`. They need tree
+`format2_tree_walk` and `format2_xattr`, and at the time `format2_migrate`, since [cancelled](format1.md#o6-legacy-cutover). They need tree
 traversal (META2c), attributes (POSIX2) and migration, which belong to
 later stages, and are not part of META2a.
 
 ## Legacy path
+
+**Until 2026-12-30.** The older probe [left the source](kcore1.md#kcore1c1-format-2-alone). Now
+[versions.rs](../core/tests/format2/versions.rs) checks the other direction: this code refuses every other version, also beside a good copy.
 
 `legacy_probe_and_discover_refuse_version_2` writes two valid version-2
 header copies and checks that the existing `probe`, `discover` and

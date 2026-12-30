@@ -7,7 +7,7 @@
 # out of the image CLI. The harness copies it to /sbin/mount.fuse.astrafs.
 #
 # mount(8) runs: mount.fuse.astrafs IMAGE DIR [-sfnv] [-o OPTIONS] [-t TYPE]
-# The helper starts `astrafs mount IMAGE DIR` in its own session with the
+# The helper starts `astrafs mount IMAGE DIR --experimental-format2` in its own session with the
 # mount-source shim preloaded, so the mount reports IMAGE as its source.
 # It waits until DIR is mounted and returns 0, or 32 when the mount fails.
 #
@@ -67,7 +67,6 @@ IFS=, read -r -a list <<< "$opts"
 for opt in "${list[@]}"; do
 	case $opt in
 	''|rw|defaults|nosuid|nodev|noexec|noatime) ;;
-	writeback) flags+=(--writeback) ;;
 	group=*)
 		id=${opt#group=}
 		[[ $id =~ ^[0-9]+$ ]] || fail "invalid option $opt"
@@ -76,8 +75,8 @@ for opt in "${list[@]}"; do
 	*) fail "unsupported option $opt" ;;
 	esac
 done
-# The root comes before the option of format 2, and its limits after it.
-[ "${ASTRAFS_FSTESTS_MODE:-}" = format2 ] && flags+=(--experimental-format2)
+# The group comes before the opt-in, and limits would come after it.
+flags+=(--experimental-format2)
 [ $fake -eq 1 ] && exit 0
 
 mkdir -p "$ASTRAFS_FSTESTS_LOGS" || fail "cannot create $ASTRAFS_FSTESTS_LOGS"

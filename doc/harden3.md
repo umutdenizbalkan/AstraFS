@@ -1,5 +1,9 @@
 # AFS-HARDEN3
 
+> **Retired on 2026-12-30.** [AFS-KCORE1c.1](kcore1.md#kcore1c1-format-2-alone) removed the engine that this page
+> describes. The page is kept as a record, and what it says in the present tense was true at the [last revision that
+> has this engine](https://github.com/umutdenizbalkan/AstraFS/tree/f8af307d37038dbf377583c4e2ee0487c0fe2b6a). Source links go there, and its commands and examples work only there.
+
 This page records HARDEN3 on the original compact catalog. See
 [CORE8](core8.md#bounds-and-recovery) for the current defaults, page
 limits and additional coverage target.
@@ -10,11 +14,11 @@ Continue to use private, disposable images.
 
 ## Admission limits
 
-Use [`RecoveryLimits`](../core/src/metadata/recovery/limits.rs) with
-[`journal::inspect_with_limits` or `Journal::recover_with_limits`](../core/src/journal.rs).
-[`FileSystem::reopen_with_policy`](../core/src/fs.rs) also takes a predicate
+Use [`RecoveryLimits`](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/metadata/recovery/limits.rs) with
+[`journal::inspect_with_limits` or `Journal::recover_with_limits`](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/journal.rs).
+[`FileSystem::reopen_with_policy`](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/fs.rs) also takes a predicate
 for platform checks on the validated snapshot. On Linux, set the limits
-once with [`Workspace::set_recovery_limits`](../platform/linux/src/workspace.rs)
+once with [`Workspace::set_recovery_limits`](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/src/workspace.rs)
 to apply them to both inspection and writable reopen.
 
 At HARDEN3 the entry points and CLI used `RecoveryLimits::V0`. Each limit is
@@ -31,7 +35,7 @@ one block. They cannot all be reached together.
 | `free_runs` | 249 | 16-byte free extents |
 | `directory_depth` | 82 | Parent edges to root, with root at depth zero |
 
-The [decoder](../core/src/metadata/recovery.rs) reserves 96 bytes for the
+The [decoder](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/metadata/recovery.rs) reserves 96 bytes for the
 catalog prefix and four for CRC32C. It checks counts by dividing the
 remaining space by each record width before multiplying. A separate scan
 checks name lengths against the space left after reserving all minimum
@@ -74,7 +78,7 @@ block transactions and has no filesystem admission policy.
 
 ## Evidence
 
-- [Simulator tests](../platform/simulator/tests/recovery.rs) exercise exact
+- [Simulator tests](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/recovery.rs) exercise exact
   and one-below limits, equal inspection and recovery traces, retry with
   the same journal, a full catalog with 215 links to inode `u64::MAX`,
   depth 59 in both ID orders and a disconnected cycle.

@@ -317,8 +317,8 @@ fn each_group_is_scanned_once() {
                 assert_eq!(group.data != 0, checked, "{state:?}");
                 assert!(group.summaries <= 1 && group.bitmaps == 0);
             }
-            // The headers are read to find the format and again to open the volume.
-            assert_eq!(seen.repeated.keys().collect::<Vec<_>>(), [&"header"]);
+            // Both copies of the header are read once, and so is everything else.
+            assert_eq!((seen.discovery, seen.repeated.len()), (2, 0));
             volume.holds(&ids);
             mounted.finish();
             fs::copy(recorder.image(), &volume.image).unwrap();
@@ -649,7 +649,7 @@ fn no_group_is_there_before_the_last_has_recovered() {
     let volume = Volume::new(1_212, 512, PLAIN, &[Files(5), Files(5), Files(5)]);
     let recorder = Recorder::start(&volume.image);
     let block = volume.layouts[2].ring_address(400) as usize;
-    recorder.arm(Fault::Hold { block });
+    recorder.arm(Fault::Hold { block, count: 1 });
     let ids = [1, 2, 3];
     // A look at a root could wait for a server that is not there. This list cannot.
     let mounts = || {

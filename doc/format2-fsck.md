@@ -5,8 +5,7 @@ provisional.** `astrafs check` and `fsck.astrafs` judge a whole format 2 volume 
 writing to it. `astrafs repair COPY --summaries` rewrites summary blocks and nothing
 else. Ten small volumes are stored in the repository with the report they must give.
 
-Nothing mounts format 2 and no public command formats it. To try the checker, unpack a
-[golden image](#golden-images):
+To try the checker, unpack a [golden image](#golden-images) or [make a volume](format2-mount.md#use):
 
 ```sh
 python3 tools/format2_golden.py orphans /tmp/orphans.afs
@@ -20,9 +19,9 @@ The checker judges **the state that recovery would leave**. It runs the same
 would install in memory, and reads every home through them. It never replays: the core
 function takes a reader without a write, and the Linux command holds a shared lock.
 
-Both commands choose by the header. A copy with a good checksum decides. If neither copy
-has one, a copy that still names version 2 does. All other images go to the
-[legacy checker](fsck.md), with the same output as before.
+The [header selector](format1.md#volume-header) decides whether there is a volume. Until [AFS-KCORE1c.1](kcore1.md#kcore1c1-format-2-alone) other images
+went to the older checker. Now another version, a blank image and a damaged header [each have an answer of their
+own](management.md#images-that-are-not-format-2).
 
 For each group, in this order:
 
@@ -48,7 +47,7 @@ nothing left to free, which the next step of [reclamation](format2-orphans.md) r
 
 ## Results
 
-The exit codes are [those of the legacy checker](fsck.md#results).
+The exit codes were taken over from the [older checker](fsck.md#results).
 
 | Status | `astrafs check` | `fsck.astrafs` | When |
 | --- | --- | --- | --- |
@@ -56,7 +55,7 @@ The exit codes are [those of the legacy checker](fsck.md#results).
 | `degraded` | 1 | 4 | Only a redundant or derived block is wrong |
 | `replay_required` | 2 | 4 | The ring has transactions to install, or one to discard. The state after recovery is right |
 | `replay_required_degraded` | 3 | 4 | Both |
-| `unsupported` | 8 | 8 | Unknown features or a hybrid image, and nothing worse |
+| `unsupported` | 8 | 8 | Unknown features, a hybrid image or a header of another version, and nothing worse |
 | `resource_limit` | 16 | 8 | Memory did not suffice, and no broken rule was found before that |
 | `corrupt` | 4 | 4 | Any other rule is broken, also if memory ran out |
 | `io_error` | 32 | 8 | A read failed. The partial report is not shown |
@@ -84,7 +83,7 @@ At most 8 findings of one rule in one group are shown. `omitted_findings` then c
 the rest, and one `count` line for each rule gives the totals. The status rests on
 all of them. `--data` also compares each written file block with its digest. An image without digests has nothing to compare, and
 then no file block is read.
-It exits with 64 on an image of an older format. `fsck.astrafs` has no such option.
+`fsck.astrafs` has no such option.
 
 A digest finding also names the block in the file, here block 7 of inode 3:
 
@@ -298,7 +297,7 @@ each with another kind of damage:
 
 **Not in this milestone**, each with an entry in the [checklist](TODO.md): header
 repair, replay, bitmap rebuild, the free count and orphan reclamation for format 2.
-The legacy actions `--header`, `--replay` and `--catalog` refuse a format 2 image.
+The older actions `--header`, `--replay` and `--catalog` are gone, and using one is a usage error.
 
 ## Golden images
 

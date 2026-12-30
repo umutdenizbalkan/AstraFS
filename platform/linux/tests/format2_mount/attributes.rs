@@ -7,6 +7,7 @@
 
 use crate::{
     DIGESTS, MODES, Mounted, PLAIN, Rng, clean, format,
+    mapped::{LEN, MARK, Mapping},
     raw::{Raw, all_shown, place_of, records, same, shown},
     recorder::{Fault, Recorder},
     seeds, sound,
@@ -41,16 +42,6 @@ use tempfile::{TempDir, tempdir};
 
 const OMIT: TimeSpec = TimeSpec::UTIME_OMIT;
 const NOW: TimeSpec = TimeSpec::UTIME_NOW;
-
-/// The guard for shared mappings of the HARDEN5 tests, over three pages here.
-#[allow(dead_code)]
-#[path = "../mounted/mapping.rs"]
-mod mapping;
-const MARK: usize = 10;
-const SECOND: usize = 5_000;
-const SHORT: usize = 9_000;
-const TAIL: usize = 12_000;
-const LEN: usize = 3 * 4096;
 
 fn is_root() -> bool {
     geteuid().is_root()
@@ -769,7 +760,7 @@ fn times_of_each_operation() {
     // Nobody sees a mapped write before it is written back.
     file.set_len(LEN as u64).unwrap();
     check("mapped write", [NONE, NONE, BOTH, NONE], &|| {
-        let map = mapping::Mapping::dirty(&file).unwrap();
+        let map = Mapping::dirty(&file).unwrap();
         map.sync().unwrap();
         drop(map);
         file.sync_all().unwrap();
@@ -1034,7 +1025,7 @@ fn contents_and_attributes_together() {
             .open(&path)
             .unwrap();
         // The mapping, then a mode without a new write.
-        let map = mapping::Mapping::dirty(&file).unwrap();
+        let map = Mapping::dirty(&file).unwrap();
         bytes[MARK] = b'Z';
         map.sync().unwrap();
         drop(map);

@@ -2,16 +2,8 @@
 // Copyright 2026 Umut Deniz Balkan
 
 use super::*;
-use crate::Workspace;
-use astrafs_core::{
-    InodeId,
-    fs::{Access, FileError},
-    journal::{JournalError, JournalState, Phase},
-};
 use std::{collections::VecDeque, sync::Mutex};
 use tempfile::tempdir;
-
-const ROOT: InodeId = InodeId::ROOT;
 
 std::thread_local! {
     /// The transfers and syncs that this thread asks for, failed ones included, while a
@@ -221,86 +213,6 @@ fn no_progress_is_an_error_and_partial_write_requires_reopen() {
 }
 
 #[test]
-fn failed_partial_log_write_does_not_publish_a_name() {
-    let tmp = tempdir().unwrap();
-    let path = tmp.path().join("image");
-    crate::format(&path, 80, [1; 16]).unwrap();
-    let mut image = Image::open(&path).unwrap();
-    image
-        .backing
-        .faults
-        .queue(Call::Write, &[Ok(511), Err(libc::EIO)]);
-    let mut work = Workspace::default();
-    let mut fs = work.reopen(&mut image).unwrap();
-    assert!(matches!(fs.create(ROOT, b"x", Access::Write),
-        Err(FileError::Journal(JournalError::Io { phase: Phase::Log, source }))
-        if source.raw_os_error() == Some(libc::EIO)));
-    assert!(fs.sync().is_err());
-    drop(image);
-    let report = crate::inspect(&path).unwrap();
-    assert_eq!(report.state, JournalState::Clean { sequence: 1 });
-    assert_eq!(report.inodes, 1);
-}
-
-#[test]
-fn sync_error_after_each_barrier_of_cross_parent_replacement() {
-    let tmp = tempdir().unwrap();
-    let path = tmp.path().join("image");
-    let mut work = Workspace::default();
-    crate::format(&path, 80, [1; 16]).unwrap();
-    let mut image = Image::open(&path).unwrap();
-    let mut fs = work.reopen(&mut image).unwrap();
-    let dir = fs.mkdir(ROOT, b"sub").unwrap();
-    let src = fs.create(ROOT, b"a", Access::Write).unwrap();
-    let dst = fs.create(dir, b"b", Access::Write).unwrap();
-    fs.write(src, b"source").unwrap();
-    fs.write(dst, b"target").unwrap();
-    let before = fs.free_blocks().unwrap();
-    drop(image);
-
-    for (i, phase) in [
-        Phase::Fence,
-        Phase::Log,
-        Phase::Publish,
-        Phase::Install,
-        Phase::Checkpoint,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let copy = tmp.path().join(format!("case-{i}"));
-        std::fs::copy(&path, &copy).unwrap();
-        let mut image = Image::open(&copy).unwrap();
-        image.backing.faults.queue(Call::Sync, &vec![Ok(0); i]);
-        image.backing.faults.queue(Call::Sync, &[Err(libc::EIO)]);
-        let mut fs = work.reopen(&mut image).unwrap();
-        let old = fs.open(dir, b"b", Access::Read).unwrap();
-        assert!(matches!(fs.rename(ROOT, b"a", dir, b"b"),
-            Err(FileError::Journal(JournalError::Io {phase: p, source}))
-            if p == phase && source.raw_os_error() == Some(libc::EIO)));
-        assert_eq!(fs.state(), JournalState::ReopenRequired { phase });
-        assert!(fs.read(old, &mut [0]).is_err());
-        assert!(fs.sync().is_err());
-        assert!(image.capacity().is_err());
-        drop(image);
-        let report = crate::inspect(&copy).unwrap();
-        assert_eq!(
-            matches!(report.state, JournalState::Committed { .. }),
-            matches!(phase, Phase::Publish | Phase::Install)
-        );
-        let committed = matches!(phase, Phase::Publish | Phase::Install | Phase::Checkpoint);
-        let mut image = Image::open(&copy).unwrap();
-        let mut fs = work.reopen(&mut image).unwrap();
-        assert_eq!(fs.lookup(ROOT, b"a").is_err(), committed);
-        assert_eq!(fs.free_blocks().unwrap(), before + u64::from(committed));
-        let f = fs.open(dir, b"b", Access::Read).unwrap();
-        let mut buf = [0; 6];
-        assert_eq!(fs.read(f, &mut buf).unwrap(), 6);
-        assert_eq!(&buf, if committed { b"source" } else { b"target" });
-    }
-}
-
-#[test]
 fn an_overlapping_short_read_cannot_clear_another_readers_failure() {
     use std::{sync::mpsc, thread, time::Duration};
     let tmp = tempdir().unwrap();
@@ -331,4 +243,126 @@ fn an_overlapping_short_read_cannot_clear_another_readers_failure() {
     assert!(image.read_shared(2, &mut [0; BLOCK_SIZE]).is_err());
     assert!(image.write(3, &[9; BLOCK_SIZE]).is_err());
     assert!(image.flush().is_err());
+}
+
+/// How long a schedule may wait. Only messages decide its order.
+const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Stop the next call of this kind until the sender speaks. The other end learns that it
+/// has come.
+fn pause(
+    image: &Image,
+    at: Call,
+    then: Response,
+) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    let (entered, ready) = std::sync::mpsc::channel();
+    let (release, go) = std::sync::mpsc::channel();
+    image.backing.faults.on(at, move || {
+        entered.send(()).unwrap();
+        go.recv_timeout(WAIT).expect("nobody goes on");
+        then
+    });
+    (ready, release)
+}
+
+fn new(dir: &tempfile::TempDir) -> Image {
+    Image::create(dir.path().join("shared"), 4).unwrap()
+}
+
+#[test]
+fn a_sibling_writes_and_flushes_while_a_transfer_stands() {
+    let dir = tempdir().unwrap();
+    let mut first = new(&dir);
+    let mut second = first.share();
+    first.backing.faults.queue(Call::Write, &[Ok(128)]);
+    let (ready, release) = pause(&first, Call::Write, Ok(BLOCK_SIZE));
+    std::thread::scope(|scope| {
+        let stands = scope.spawn(|| first.write(2, &[1; BLOCK_SIZE]));
+        ready.recv_timeout(WAIT).unwrap();
+        second.write(3, &[7; BLOCK_SIZE]).unwrap();
+        second.flush().unwrap();
+        assert!(!stands.is_finished());
+        release.send(()).unwrap();
+        stands.join().unwrap().unwrap();
+    });
+    first.flush().unwrap();
+    let bytes = std::fs::read(dir.path().join("shared")).unwrap();
+    assert!(bytes[2 * BLOCK_SIZE..3 * BLOCK_SIZE] == [1; BLOCK_SIZE]);
+    assert!(bytes[3 * BLOCK_SIZE..] == [7; BLOCK_SIZE]);
+}
+
+/// The error of one flush comes late. A second flush that waits for its turn must not reach
+/// the file, since Linux could then report success.
+#[test]
+fn a_late_flush_error_stops_the_next_flush_before_its_call() {
+    let dir = tempdir().unwrap();
+    let mut first = new(&dir);
+    let mut second = first.share();
+    let backing = Arc::clone(&first.backing);
+    first.write(2, &[1; BLOCK_SIZE]).unwrap();
+    let (ready, release) = pause(&first, Call::Sync, Err(libc::EIO));
+    std::thread::scope(|scope| {
+        let fails = scope.spawn(|| first.flush());
+        ready.recv_timeout(WAIT).unwrap();
+        let (queued, waiting) = std::sync::mpsc::channel();
+        backing.faults.on(Call::EnterSync, move || {
+            queued.send(()).unwrap();
+            Ok(0)
+        });
+        backing
+            .faults
+            .on(Call::Sync, || panic!("a flush after the failure"));
+        let waits = scope.spawn(|| second.flush());
+        waiting.recv_timeout(WAIT).unwrap();
+        assert!(backing.barrier.try_lock().is_err());
+        release.send(()).unwrap();
+        let error = fails.join().unwrap().unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::EIO));
+        assert!(waits.join().unwrap().is_err());
+    });
+    for image in [&mut first, &mut second] {
+        assert!(image.requires_reopen());
+        assert!(image.write(2, &[2; BLOCK_SIZE]).is_err());
+        assert!(image.read(2, &mut [0; BLOCK_SIZE]).is_err());
+    }
+}
+
+#[test]
+fn a_late_transfer_cannot_clear_the_failure_of_a_sibling() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("shared");
+    let mut first = new(&dir);
+    let mut second = first.share();
+    first.backing.faults.queue(Call::Write, &[Ok(128)]);
+    let (ready, release) = pause(&first, Call::Write, Ok(BLOCK_SIZE));
+    std::thread::scope(|scope| {
+        let stands = scope.spawn(|| first.write(2, &[1; BLOCK_SIZE]));
+        ready.recv_timeout(WAIT).unwrap();
+        second.backing.faults.queue(Call::Sync, &[Err(libc::EIO)]);
+        assert!(second.flush().is_err());
+        let stopped = std::fs::read(&path).unwrap();
+        release.send(()).unwrap();
+        assert!(stands.join().unwrap().is_err());
+        // The rest of the block is not written after the failure.
+        assert!(std::fs::read(&path).unwrap() == stopped);
+    });
+    assert!(first.flush().is_err() && second.write(3, &[1; BLOCK_SIZE]).is_err());
+}
+
+#[test]
+fn a_change_from_outside_stops_every_sibling() {
+    let dir = tempdir().unwrap();
+    let mut first = new(&dir);
+    let mut second = first.share();
+    second.write(3, &[7; BLOCK_SIZE]).unwrap();
+    second.flush().unwrap();
+    let other = OpenOptions::new()
+        .write(true)
+        .open(dir.path().join("shared"))
+        .unwrap();
+    other.set_modified(std::time::UNIX_EPOCH).unwrap();
+    assert_eq!(first.flush().unwrap_err().kind(), ErrorKind::InvalidData);
+    assert!(second.requires_reopen());
+    assert!(second.read(3, &mut [0; BLOCK_SIZE]).is_err());
+    assert!(second.flush().is_err());
 }

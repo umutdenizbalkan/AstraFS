@@ -8,9 +8,9 @@
 use super::Rng;
 use astrafs_core::{BLOCK_SIZE, Block};
 use fuser::{
-    Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation, INodeNo, LockOwner,
-    MountOption, OpenFlags, ReplyAttr, ReplyData, ReplyEmpty, ReplyEntry, ReplyOpen, ReplyWrite,
-    Request, WriteFlags,
+    BsdFileFlags, Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation,
+    INodeNo, InitFlags, KernelConfig, LockOwner, MountOption, OpenFlags, ReplyAttr, ReplyData,
+    ReplyEmpty, ReplyEntry, ReplyOpen, ReplyWrite, Request, TimeOrNow, WriteFlags,
 };
 use nix::unistd::{getegid, geteuid};
 use std::{
@@ -20,7 +20,7 @@ use std::{
     os::unix::fs::FileExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::{Duration, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tempfile::TempDir;
 
@@ -48,14 +48,21 @@ pub enum Fault {
     Flush {
         skip: usize,
     },
+    /// The same for a write, and the reason is a full device.
+    #[allow(dead_code)]
+    Space {
+        skip: usize,
+    },
     /// Every read of this block, until another fault is armed.
     Read {
         block: usize,
     },
-    /// Every read of this block gets no answer until [`Recorder::release`].
+    /// Every read of one of these blocks gets no answer until [`Recorder::release`]. All
+    /// other requests go on.
     #[allow(dead_code)]
     Hold {
         block: usize,
+        count: usize,
     },
 }
 
@@ -100,25 +107,40 @@ struct Media {
     log: Vec<Event>,
     trace: Vec<Op>,
     fault: Option<Fault>,
+    /// Reads without an answer.
+    held: Vec<(Range<usize>, ReplyData)>,
 }
 
 impl Media {
-    fn fails(&mut self, write: bool) -> bool {
-        let skip = match &mut self.fault {
-            Some(Fault::Write { skip }) if write => skip,
-            Some(Fault::Flush { skip }) if !write => skip,
-            _ => return false,
+    fn fails(&mut self, write: bool) -> Option<Errno> {
+        let (skip, error) = match &mut self.fault {
+            Some(Fault::Write { skip }) if write => (skip, Errno::EIO),
+            Some(Fault::Space { skip }) if write => (skip, Errno::ENOSPC),
+            Some(Fault::Flush { skip }) if !write => (skip, Errno::EIO),
+            _ => return None,
         };
         if *skip == 0 {
             self.fault = None;
-            return true;
+            return Some(error);
         }
         *skip -= 1;
-        false
+        None
+    }
+
+    fn answer(&self, bytes: Range<usize>, reply: ReplyData) {
+        let end = self.now.blocks() * BLOCK_SIZE;
+        match self.now.read(bytes.start.min(end)..bytes.end.min(end)) {
+            Ok(bytes) => reply.data(&bytes),
+            Err(_) => reply.error(Errno::EIO),
+        }
     }
 }
 
-struct Server(Arc<Mutex<Media>>);
+struct Server {
+    media: Arc<Mutex<Media>>,
+    /// The kernel keeps the writes, and they come with the next flush.
+    cached: bool,
+}
 
 fn lock(media: &Mutex<Media>) -> MutexGuard<'_, Media> {
     media.lock().unwrap_or_else(PoisonError::into_inner)
@@ -130,7 +152,7 @@ impl Server {
         let size = if dir {
             0
         } else {
-            lock(&self.0).now.blocks() * BLOCK_SIZE
+            lock(&self.media).now.blocks() * BLOCK_SIZE
         };
         FileAttr {
             ino: INodeNo(ino),
@@ -160,6 +182,14 @@ impl Server {
 const TTL: Duration = Duration::ZERO;
 
 impl Filesystem for Server {
+    fn init(&mut self, _: &Request, config: &mut KernelConfig) -> std::io::Result<()> {
+        if self.cached {
+            let wanted = config.add_capabilities(InitFlags::FUSE_WRITEBACK_CACHE);
+            wanted.map_err(|_| std::io::Error::from(std::io::ErrorKind::Unsupported))?;
+        }
+        Ok(())
+    }
+
     fn lookup(&self, _: &Request, _: INodeNo, name: &OsStr, reply: ReplyEntry) {
         if name == "image" {
             reply.entry(&TTL, &self.attr(2), Generation(1));
@@ -172,9 +202,40 @@ impl Filesystem for Server {
         reply.attr(&TTL, &self.attr(ino));
     }
 
+    /// Kept writes bring their times with the flush.
+    fn setattr(
+        &self,
+        _: &Request,
+        INodeNo(ino): INodeNo,
+        _: Option<u32>,
+        _: Option<u32>,
+        _: Option<u32>,
+        size: Option<u64>,
+        _: Option<TimeOrNow>,
+        _: Option<TimeOrNow>,
+        _: Option<SystemTime>,
+        _: Option<FileHandle>,
+        _: Option<SystemTime>,
+        _: Option<SystemTime>,
+        _: Option<SystemTime>,
+        _: Option<BsdFileFlags>,
+        _: bool,
+        reply: ReplyAttr,
+    ) {
+        if size.is_some() || !self.cached {
+            return reply.error(Errno::EINVAL);
+        }
+        reply.attr(&TTL, &self.attr(ino));
+    }
+
     fn open(&self, _: &Request, _: INodeNo, _: OpenFlags, _: bool, reply: ReplyOpen) {
-        // Every transfer of the server becomes a request of its own.
-        reply.opened(FileHandle(0), FopenFlags::FOPEN_DIRECT_IO);
+        let flags = if self.cached {
+            FopenFlags::empty()
+        } else {
+            // Every transfer of the server becomes a request of its own.
+            FopenFlags::FOPEN_DIRECT_IO
+        };
+        reply.opened(FileHandle(0), flags);
     }
 
     fn read(
@@ -188,28 +249,23 @@ impl Filesystem for Server {
         _: Option<LockOwner>,
         reply: ReplyData,
     ) {
-        let mut media = lock(&self.0);
+        let mut media = lock(&self.media);
         let first = offset as usize / BLOCK_SIZE;
         let last = (offset as usize + size as usize).div_ceil(BLOCK_SIZE);
         media.trace.extend((first..last).map(Op::Read));
-        while let Some(Fault::Hold { block }) = media.fault
-            && (first..last).contains(&block)
+        let bytes = offset as usize..offset as usize + size as usize;
+        if let Some(Fault::Hold { block, count }) = media.fault
+            && first < block + count
+            && block < last
         {
-            drop(media);
-            std::thread::sleep(Duration::from_millis(2));
-            media = lock(&self.0);
+            return media.held.push((bytes, reply));
         }
         if let Some(Fault::Read { block }) = media.fault
             && (first..last).contains(&block)
         {
             return reply.error(Errno::EIO);
         }
-        let end = media.now.blocks() * BLOCK_SIZE;
-        let start = (offset as usize).min(end);
-        match media.now.read(start..(start + size as usize).min(end)) {
-            Ok(bytes) => reply.data(&bytes),
-            Err(_) => reply.error(Errno::EIO),
-        }
+        media.answer(bytes, reply);
     }
 
     fn write(
@@ -224,30 +280,35 @@ impl Filesystem for Server {
         _: Option<LockOwner>,
         reply: ReplyWrite,
     ) {
-        let mut media = lock(&self.0);
+        let mut media = lock(&self.media);
         let at = offset as usize / BLOCK_SIZE;
-        let Ok(block) = <&Block>::try_from(data) else {
+        let (blocks, rest) = data.as_chunks::<BLOCK_SIZE>();
+        let whole = (offset as usize).is_multiple_of(BLOCK_SIZE) && rest.is_empty();
+        if !whole || at + blocks.len() > media.now.blocks() {
             return reply.error(Errno::EINVAL);
-        };
-        if !(offset as usize).is_multiple_of(BLOCK_SIZE) || at >= media.now.blocks() {
-            return reply.error(Errno::EINVAL);
         }
-        media.trace.push(Op::Write(at));
-        if media.fails(true) {
-            return reply.error(Errno::EIO);
+        assert!(self.cached || blocks.len() == 1);
+        // A request of several blocks fails as one.
+        for i in 0..blocks.len() {
+            media.trace.push(Op::Write(at + i));
+            if let Some(error) = media.fails(true) {
+                return reply.error(error);
+            }
         }
-        if media.now.write(at, block).is_err() {
-            return reply.error(Errno::EIO);
+        for (i, block) in blocks.iter().enumerate() {
+            if media.now.write(at + i, block).is_err() {
+                return reply.error(Errno::EIO);
+            }
+            media.log.push(Event::Write(at + i, Box::new(*block)));
         }
-        media.log.push(Event::Write(at, Box::new(*block)));
         reply.written(data.len() as u32);
     }
 
     fn fsync(&self, _: &Request, _: INodeNo, _: FileHandle, _: bool, reply: ReplyEmpty) {
-        let mut media = lock(&self.0);
+        let mut media = lock(&self.media);
         media.trace.push(Op::Flush);
-        if media.fails(false) {
-            return reply.error(Errno::EIO);
+        if let Some(error) = media.fails(false) {
+            return reply.error(error);
         }
         media.log.push(Event::Flush);
         reply.ok();
@@ -270,7 +331,16 @@ impl Recorder {
         let bytes = std::fs::read(image).unwrap();
         let (blocks, rest) = bytes.as_chunks::<BLOCK_SIZE>();
         assert!(rest.is_empty());
-        Self::serve(blocks.to_vec(), Place::Memory(blocks.to_vec()))
+        Self::serve(blocks.to_vec(), Place::Memory(blocks.to_vec()), false)
+    }
+
+    /// The same, and the kernel keeps the writes until a flush. An error of one then comes
+    /// late, as on a disk.
+    #[allow(dead_code)]
+    pub fn cached(image: &Path) -> Self {
+        let bytes = std::fs::read(image).unwrap();
+        let blocks = bytes.as_chunks::<BLOCK_SIZE>().0.to_vec();
+        Self::serve(blocks.clone(), Place::Memory(blocks), true)
     }
 
     /// Serve `image` itself, without a copy. Writes go to it. It takes no memory for the
@@ -280,21 +350,26 @@ impl Recorder {
         let file = File::options().read(true).write(true).open(image).unwrap();
         let size = file.metadata().unwrap().len() as usize;
         assert!(size.is_multiple_of(BLOCK_SIZE));
-        Self::serve(Vec::new(), Place::File(file, size / BLOCK_SIZE))
+        Self::serve(Vec::new(), Place::File(file, size / BLOCK_SIZE), false)
     }
 
-    fn serve(first: Vec<Block>, now: Place) -> Self {
+    fn serve(first: Vec<Block>, now: Place, cached: bool) -> Self {
         let media = Arc::new(Mutex::new(Media {
             first,
             now,
             log: Vec::new(),
             trace: Vec::new(),
             fault: None,
+            held: Vec::new(),
         }));
         let dir = tempfile::tempdir().unwrap();
         let mut config = fuser::Config::default();
         config.mount_options = vec![MountOption::NoDev, MountOption::NoSuid, MountOption::NoExec];
-        let session = fuser::spawn_mount(Server(media.clone()), dir.path(), &config).unwrap();
+        let server = Server {
+            media: media.clone(),
+            cached,
+        };
+        let session = fuser::spawn_mount(server, dir.path(), &config).unwrap();
         Self {
             session: Some(session),
             media,
@@ -325,10 +400,20 @@ impl Recorder {
         lock(&self.media).fault = Some(fault);
     }
 
-    /// End a [`Fault::Hold`].
+    /// End a [`Fault::Hold`]. The newest read gets its answer first.
     #[allow(dead_code)]
     pub fn release(&self) {
-        lock(&self.media).fault = None;
+        let mut media = lock(&self.media);
+        media.fault = None;
+        while let Some((bytes, reply)) = media.held.pop() {
+            media.answer(bytes, reply);
+        }
+    }
+
+    /// Reads that wait for [`Recorder::release`].
+    #[allow(dead_code)]
+    pub fn held(&self) -> usize {
+        lock(&self.media).held.len()
     }
 
     /// Everything that the server asked for so far.

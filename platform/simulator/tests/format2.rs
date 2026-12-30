@@ -9,6 +9,8 @@ mod fixture;
 #[path = "format2/rig.rs"]
 mod rig;
 
+#[path = "format2/archive.rs"]
+mod archive;
 #[path = "format2/crash.rs"]
 mod crash;
 #[path = "format2/decision.rs"]
@@ -23,6 +25,8 @@ mod limits;
 mod mkfs;
 #[path = "format2/observer.rs"]
 mod observer;
+#[path = "format2/other_versions.rs"]
+mod other_versions;
 #[path = "format2/overlap.rs"]
 mod overlap;
 #[path = "format2/preflight.rs"]
@@ -37,5 +41,7 @@ mod resources;
 mod restart;
 #[path = "format2/summaries.rs"]
 mod summaries;
+#[path = "format2/versions.rs"]
+mod versions;
 #[path = "format2/writer.rs"]
 mod writer;

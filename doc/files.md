@@ -1,6 +1,10 @@
 # AFS-CORE7 file operations
 
-[`FileSystem`](../core/src/fs.rs) gives one caller exclusive access to a
+> **Retired on 2026-12-30.** [AFS-KCORE1c.1](kcore1.md#kcore1c1-format-2-alone) removed the engine that this page
+> describes. The page is kept as a record, and what it says in the present tense was true at the [last revision that
+> has this engine](https://github.com/umutdenizbalkan/AstraFS/tree/f8af307d37038dbf377583c4e2ee0487c0fe2b6a). Source links go there, and its commands and examples work only there.
+
+[`FileSystem`](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/fs.rs) gives one caller exclusive access to a
 journaled group. A persistent change reaches a durable checkpoint before
 success under the [device contract](v0.md). The caller supplies all storage.
 The core uses neither a heap nor an OS.
@@ -14,7 +18,7 @@ and all mounted operations retain the original contract.
 
 This example creates a file with a three-byte hole, renames it while open
 and reads it back after a simulated power cycle. Run `cargo test --workspace`
-for the [simulator suite](../platform/simulator/tests/files.rs). Linux CI also
+for the [simulator suite](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/files.rs). Linux CI also
 compiles and runs this example.
 
 ```rust
@@ -97,7 +101,7 @@ for fresh in [true, false] {
 
 ## Byte I/O
 
-[`read` and `write`](../core/src/fs/io.rs) advance the cursor by the returned
+[`read` and `write`](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/core/src/fs/io.rs) advance the cursor by the returned
 byte count. `read_at` and `write_at` leave it unchanged. `seek` sets an
 absolute offset, even beyond EOF. Reads stop at EOF and leave the rest of
 the caller's buffer untouched on success. Discard the output on an I/O error.
@@ -186,11 +190,11 @@ even if the caller never received success.
 
 ## Verification
 
-The [file tests](../platform/simulator/tests/files.rs) compare 400 deterministic
+The [file tests](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/files.rs) compare 400 deterministic
 edits with a byte vector across 19 reopens. They also cover stale and foreign
 handles, replacement, reclamation, overflow, capacity failures and block reuse.
 
-The [crash suite](../platform/simulator/tests/files/crash.rs) checks the exact
+The [crash suite](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/simulator/tests/files/crash.rs) checks the exact
 device trace for create, overwrite, extension, truncate, rename over an open
 file and unlink. It injects power loss and I/O failures on both sides of all
 65 device operations and samples 11 persistent prefixes at each of 32 writes.

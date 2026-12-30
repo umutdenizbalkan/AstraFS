@@ -3,7 +3,7 @@
 Format 2 has had a place for owners, permissions, four times, a device number and a generation in each
 [inode record](format1.md#inodes) from the start. Since this milestone the [opt-in mount](format2-mount.md)
 stores them, shows them and changes them. The layout is the same, and the format stays **experimental and not
-frozen**. The mount of the older formats has not changed.
+frozen**.
 
 - [Before and after](#before-and-after)
 - [Who decides, and who supplies what](#who-decides-and-who-supplies-what)

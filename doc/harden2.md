@@ -1,5 +1,9 @@
 # AFS-HARDEN2
 
+> **Retired on 2026-12-30.** [AFS-KCORE1c.1](kcore1.md#kcore1c1-format-2-alone) removed the engine that this page
+> describes. The page is kept as a record, and what it says in the present tense was true at the [last revision that
+> has this engine](https://github.com/umutdenizbalkan/AstraFS/tree/f8af307d37038dbf377583c4e2ee0487c0fe2b6a). Source links go there, and its commands and examples work only there.
+
 This milestone closes AFS-F01 for both Linux mount modes and tests how
 backing errors reach applications. It keeps the portable core, v0 format,
 journal order and dependencies unchanged. Use private disposable images.
@@ -11,7 +15,7 @@ only in Linux's page cache. The daemon cannot see that change by looking
 at its extent table or syncing the backing image. This also affects the
 default write-through mount.
 
-The [regression](../platform/linux/tests/mounted/sparse.rs) creates a
+The [regression](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/mounted/sparse.rs) creates a
 32 KiB file with a byte at 24,576, syncs it and stores `Z` at 8,209 through
 `MAP_SHARED`. A separate open descriptor reads the whole file and copies
 only intervals reported by `SEEK_DATA` and `SEEK_HOLE` into a zero-filled
@@ -29,7 +33,7 @@ observed the following results on Linux 6.12 with 4 KiB pages.
 | Next hole from 8,209 | 8,209 | 32,768 |
 | Byte at 8,209 in the copy | 0 | 90 (Z) |
 
-The [FUSE callback](../platform/linux/src/mount/callbacks.rs) returns
+The [FUSE callback](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/src/mount/callbacks.rs) returns
 `ENOSYS` in both modes. [Linux FUSE](https://codebrowser.dev/linux/linux/fs/fuse/file.c.html#fuse_lseek)
 uses its generic seek implementation for the connection. The application
 sees data at every offset below EOF and an implicit hole at EOF. A query
@@ -39,11 +43,11 @@ sync to a seek. Exact [core queries](files.md#byte-io) remain available
 for callers that control the full data view.
 
 [Linux page-cache writes](https://codebrowser.dev/linux/linux/fs/fuse/file.c.html#fuse_writepage_args_setup)
-can arrive with a guessed handle. The [adapter](../platform/linux/src/mount.rs)
+can arrive with a guessed handle. The [adapter](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/src/mount.rs)
 uses the retained target inode for kernel-marked delayed writes in either
 mode. A missing pin gives `ESTALE`. Ordinary requests must match the open
 handle and access mode. Only writeback permits a partial-page read through
-a write-only handle. [Adapter tests](../platform/linux/src/mount/tests.rs)
+a write-only handle. [Adapter tests](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/src/mount/tests.rs)
 include a guessed handle that belongs to a different file.
 
 Additional mounted checks cover closing the writer with the mapping still
@@ -54,7 +58,7 @@ mapped access remains unqualified.
 
 ## Backing errors
 
-The [backing fixture](../platform/linux/tests/mounted/backing.rs) mounts a
+The [backing fixture](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/mounted/backing.rs) mounts a
 separate, one-file FUSE filesystem with Linux writeback enabled. The
 unmodified AstraFS daemon opens that file as its image. This fixture
 controls which bytes survive a failed sync. The errors cross the Linux

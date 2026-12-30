@@ -21,7 +21,6 @@
 //! the monotonic time of each timed part to standard error, for a profiler.
 #![forbid(unsafe_code)]
 
-#[path = "../perf/plan.rs"]
 mod plan;
 
 use std::{

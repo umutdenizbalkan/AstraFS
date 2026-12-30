@@ -1,5 +1,10 @@
 # AFS-PERF6 · fdatasync baseline
 
+> **Retired on 2026-12-30.** [AFS-KCORE1c.1](kcore1.md#kcore1c1-format-2-alone) removed the engine that this page
+> describes. The page is kept as a record, and what it says in the present tense was true at the [last revision that
+> has this engine](https://github.com/umutdenizbalkan/AstraFS/tree/f8af307d37038dbf377583c4e2ee0487c0fe2b6a). Source links go there, and its commands and examples work only there.
+> Its figures stay as evidence, and so do the [thresholds](format1.md#timed-limits) that refer to version 3.
+
 **On the AstraFS FUSE mount, `fdatasync` did the same image work as
 `fsync` and ran at about the same rate.** A 4 KiB random overwrite
 followed by `fdatasync` reached 446.7 operations per second. With `fsync`
@@ -53,7 +58,7 @@ little.
 ## AstraFS `fdatasync` is `fsync`
 
 The mount ignores the `datasync` flag of the FUSE `fsync` request
-([callbacks.rs](../platform/linux/src/mount/callbacks.rs)), and the core
+([callbacks.rs](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/src/mount/callbacks.rs)), and the core
 has no data-only sync. The counters confirm that both calls did the same
 work. These per-operation values were identical in all six trials:
 
@@ -88,8 +93,8 @@ first preserved their offsets and the state before them.
 
 ## What ran
 
-The [perf example](../platform/linux/examples/perf/main.rs) gained two
-rows after the PERF1 rows in [workload.rs](../platform/linux/examples/perf/workload.rs).
+The [perf example](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/examples/perf/main.rs) gained two
+rows after the PERF1 rows in [workload.rs](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/examples/perf/workload.rs).
 `overwrite4k_fdatasync` repeats `overwrite4k`: 128 random 4 KiB writes,
 each followed by `fdatasync`. `overwrite128k_fdatasync` repeats
 `overwrite128k`: 32 sequential 128 KiB writes, each followed by

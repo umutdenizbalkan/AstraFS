@@ -1,5 +1,9 @@
 # AFS-LINUX2 · Linux sync failures, dirty mappings and sparse copies
 
+> **Retired on 2026-12-30.** [AFS-KCORE1c.1](kcore1.md#kcore1c1-format-2-alone) removed the engine that this page
+> describes. The page is kept as a record, and what it says in the present tense was true at the [last revision that
+> has this engine](https://github.com/umutdenizbalkan/AstraFS/tree/f8af307d37038dbf377583c4e2ee0487c0fe2b6a). Source links go there, and its commands and examples work only there.
+
 This milestone tests how a mounted private image reports backing failures
 and how dirty shared mappings, truncation and refused hole punches reach
 the surviving bytes. It adds tests, CI steps and documentation only. The
@@ -38,7 +42,7 @@ caches or tune system-wide memory.
 
 ## One-shot lower fixture
 
-The [lower fixture](../platform/linux/tests/mounted/lower.rs) is a separate
+The [lower fixture](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/mounted/lower.rs) is a separate
 one-file FUSE filesystem. The unmodified AstraFS daemon opens that file as
 its image. An armed fault fires exactly once. Every later call succeeds
 and is recorded, so an accidental retry could turn uncertainty into
@@ -78,7 +82,7 @@ writeback write may still enter the page cache. Its sync fails.
 
 | Fault point | Affected request | Caller-visible result | Sticky state at unmount | Surviving durable bytes | Recovery | Evidence |
 | --- | --- | --- | --- | --- | --- | --- |
-| Lower rejects one cached image write | Log flush | WT: write and sync `EIO`. WB: write succeeds, sync `EIO`. | Exit 1, Log, session stopped | Old checkpoint | `before`, no replay | [one-shot](../platform/linux/tests/mounted/delivery.rs) |
+| Lower rejects one cached image write | Log flush | WT: write and sync `EIO`. WB: write succeeds, sync `EIO`. | Exit 1, Log, session stopped | Old checkpoint | `before`, no replay | [one-shot](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/mounted/delivery.rs) |
 | Lower rejects one uncached image write | Log write | Same as above | Exit 1, Log | Old checkpoint | `before`, no replay | one-shot, direct lower |
 | Log flush fails and loses its bytes | Log flush | Same as above | Exit 1, Log | Old checkpoint | `before` | one-shot |
 | Publish flush fails and loses the commit | Publish flush | Same as above | Exit 1, Publish, outcome unknown | Old checkpoint | `before` | one-shot |
@@ -86,10 +90,10 @@ writeback write may still enter the page cache. Its sync fails.
 | Install flush fails and loses homes | Install flush | Same as above | Exit 1, Install, already published | Committed redo | Replay to `after!` | one-shot |
 | Checkpoint flush fails and loses it | Checkpoint flush | Same as above | Exit 1, Checkpoint, already published | Committed redo and homes | Replay to `after!` | one-shot |
 | Caller sync after a confirmed checkpoint | Clean flush for the caller | Write succeeds. Sync `EIO`. | Exit 1, Sync, session stopped | New checkpoint | `after!`, no replay | one-shot and every durability call |
-| Final shutdown sync | Daemon's own clean flush | Every client sync succeeded | Exit 1, `Journal(Io { phase: Sync, … code: 5 })` | Already durable | No replay | [shutdown test](../platform/linux/tests/mounted/delivery.rs) |
-| Allocator exhaustion | Block write and sync | `ENOSPC`. Writes succeed after truncation frees space. | Exit 0, no latch | Clean checkpoint | Offline check finds two files and two allocated blocks | [space test](../platform/linux/tests/mounted/delivery.rs) |
+| Final shutdown sync | Daemon's own clean flush | Every client sync succeeded | Exit 1, `Journal(Io { phase: Sync, … code: 5 })` | Already durable | No replay | [shutdown test](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/mounted/delivery.rs) |
+| Allocator exhaustion | Block write and sync | `ENOSPC`. Writes succeed after truncation frees space. | Exit 0, no latch | Clean checkpoint | Offline check finds two files and two allocated blocks | [space test](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/mounted/delivery.rs) |
 | Lower returns `ENOSPC` once | Log write or flush | First error `ENOSPC`, later sync and create `EIO` | Exit 1, Log | Old checkpoint | `before` | space test, cached and direct lower |
-| Group 2 publish flush fails, commit lost or kept | Group 2 write and sync, then group 1 barriers | Group 2 `EIO`. Group 1 file sync, directory sync, write, data sync and create `EIO`. | Exit 1. Group 2 Publish. Group 1 SharedDevice. | Group 1 old checkpoint with its synced record. Group 2 old or redo. | Old and old, or old and replay | [group test](../platform/linux/tests/mounted/delivery.rs) |
+| Group 2 publish flush fails, commit lost or kept | Group 2 write and sync, then group 1 barriers | Group 2 `EIO`. Group 1 file sync, directory sync, write, data sync and create `EIO`. | Exit 1. Group 2 Publish. Group 1 SharedDevice. | Group 1 old checkpoint with its synced record. Group 2 old or redo. | Old and old, or old and replay | [group test](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/mounted/delivery.rs) |
 
 A write-through write returns the commit error. Writeback defers the same
 commit to the sync. The group test's sibling write fails in write-through
@@ -117,7 +121,7 @@ control does not change the state under test.
 
 ## Durability calls
 
-The [per-call test](../platform/linux/tests/mounted/delivery.rs) repeats
+The [per-call test](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/mounted/delivery.rs) repeats
 two faults in both cache modes for data-only sync, file sync, directory
 sync after rename and `msync` of a dirty shared mapping. A publish failure
 keeps the commit. A caller-sync failure follows a confirmed checkpoint.
@@ -170,7 +174,7 @@ contents match the oracle without either refused byte.
 
 ## Two roots
 
-The [group test](../platform/linux/tests/mounted/delivery.rs) formats two
+The [group test](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/mounted/delivery.rs) formats two
 groups and mounts both roots in one daemon. It writes and syncs a record
 in group 1, then fails group 2's publish flush. Both cache modes run with
 the commit lost and kept.
@@ -193,7 +197,7 @@ review, a sibling read in that window would report `Read`, not
 
 ## Predicted recovery
 
-Before AstraFS reopens anything, [the verifier](../platform/linux/tests/mounted/delivery.rs)
+Before AstraFS reopens anything, [the verifier](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/mounted/delivery.rs)
 predicts each root's restart view from the snapshot taken when the fault
 was armed and the fixture's stable bytes. A moved checkpoint predicts the
 new state. A moved commit block predicts a pending redo. Otherwise the
@@ -219,8 +223,8 @@ writes the same full block, which also changes the metadata generation.
 
 ## Combined sparse schedule
 
-The [schedule](../platform/linux/tests/mounted/schedule.rs) uses the
-[sparse fixture](../platform/linux/tests/mounted/sparse.rs) offsets on a
+The [schedule](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/mounted/schedule.rs) uses the
+[sparse fixture](https://github.com/umutdenizbalkan/AstraFS/blob/f8af307d37038dbf377583c4e2ee0487c0fe2b6a/platform/linux/tests/mounted/sparse.rs) offsets on a
 fresh incremental image in each cache mode. A byte oracle tracks the
 expected contents up to EOF and the blocks written since their last
 discard. Each of six rounds uses a deterministic seed and these steps:

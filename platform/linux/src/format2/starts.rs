@@ -673,7 +673,7 @@ enum Fault {
 fn waiting(volume: &Volume, wanted: impl FnOnce(&[u64]) -> bool) -> bool {
     let copy = volume.dir.path().join("copy");
     fs::copy(&volume.image, &copy).unwrap();
-    let Ok(Some(checked)) = super::check(&copy, Options::default()) else {
+    let Ok(checked) = super::check(&copy, Options::default()) else {
         return false;
     };
     let sound = matches!(

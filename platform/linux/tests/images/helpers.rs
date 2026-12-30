@@ -18,7 +18,7 @@ fn expect(cmd: &mut Command, code: i32) -> Output {
 fn modes_are_exclusive_and_even_yes_leaves_replay_pending() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("copy");
-    pending(&path);
+    fs::write(&path, golden("pending-plain")).unwrap();
     let bytes = fs::read(&path).unwrap();
     for opts in [
         &[][..],
@@ -30,7 +30,7 @@ fn modes_are_exclusive_and_even_yes_leaves_replay_pending() {
         &["-af"],
     ] {
         let out = expect(Command::new(FSCK).args(opts).arg(&path), 4);
-        assert!(out.stdout.starts_with(b"status=replay_required\n"));
+        assert!(out.stdout.starts_with(b"status=replay_required format=2\n"));
         assert_eq!(fs::read(&path).unwrap(), bytes);
     }
     for opts in [
@@ -59,41 +59,34 @@ fn helper_grammar_preserves_raw_paths_and_never_forces_a_target() {
     let raw = OsStr::from_bytes(b"-raw-\xff");
     let path = dir.path().join(raw);
     for opts in [
-        &["-F"][..],
-        &["--force"],
-        &["--paged", "--incremental"],
-        &["--groups", "65"],
-        &["--groups", "-2"],
+        &["-F", OPT_IN][..],
+        &[OPT_IN, "--force"],
+        &[OPT_IN, "--groups", "65"],
+        &[OPT_IN, "--groups", "-2"],
     ] {
-        expect(Command::new(MKFS).args(opts).arg(&path).arg("192"), 1);
+        expect(Command::new(MKFS).args(opts).arg(&path).arg("600"), 1);
         assert!(!path.exists());
     }
     for n in [
         "-1",
-        "192KiB",
+        "600KiB",
         "0",
         "18446744073709551615",
         "18446744073709551616",
     ] {
-        expect(Command::new(MKFS).arg(&path).arg(n), 1);
+        expect(Command::new(MKFS).arg(OPT_IN).arg(&path).arg(n), 1);
         assert!(!path.exists());
     }
-    expect(Command::new(MKFS).arg(&path), 1);
-    expect(
-        Command::new(MKFS)
+    expect(Command::new(MKFS).arg(OPT_IN).arg(&path), 1);
+    let make = |opts: &[&str], code| {
+        let mut command = Command::new(MKFS);
+        command
             .current_dir(dir.path())
-            .arg(raw)
-            .arg("192"),
-        1,
-    );
-    expect(
-        Command::new(MKFS)
-            .current_dir(dir.path())
-            .args(["--incremental", "--"])
-            .arg(raw)
-            .arg("192"),
-        0,
-    );
+            .args([OPT_IN, "--journal", "512"]);
+        expect(command.args(opts).arg(raw).arg("600"), code);
+    };
+    make(&[], 1);
+    make(&["--"], 0);
     expect(
         Command::new(FSCK)
             .current_dir(dir.path())
@@ -105,10 +98,12 @@ fn helper_grammar_preserves_raw_paths_and_never_forces_a_target() {
     let link = dir.path().join("link");
     symlink(&path, &link).unwrap();
     for p in [&link, dir.path(), Path::new("/dev/null")] {
-        expect(Command::new(MKFS).arg(p).arg("192"), 1);
+        expect(Command::new(MKFS).arg(OPT_IN).arg(p).arg("600"), 1);
         expect(Command::new(FSCK).arg("-p").arg(p), 8);
     }
-    expect(Command::new(MKFS).arg("-F").arg(&path).arg("192"), 1);
+    for opts in [&["-F", OPT_IN][..], &[OPT_IN]] {
+        expect(Command::new(MKFS).args(opts).arg(&path).arg("600"), 1);
+    }
     assert_eq!(fs::read(&path).unwrap(), bytes);
     for bin in [MKFS, FSCK] {
         for flag in ["--help", "--version"] {
@@ -149,9 +144,9 @@ fn util_linux_dispatches_and_returns_linux_status_bits() {
     };
     let mkfs = || {
         let mut cmd = front("mkfs");
-        cmd.args(["-t", "astrafs", "--groups", "2"])
+        cmd.args(["-t", "astrafs", OPT_IN, "--groups", "2", "--journal", "512"])
             .arg(&image)
-            .arg("192");
+            .arg("1200");
         cmd
     };
     let check = |opts: &[&str], code| {
@@ -171,7 +166,11 @@ fn util_linux_dispatches_and_returns_linux_status_bits() {
     expect(&mut mkfs(), 1);
     assert_eq!(fs::read(&image).unwrap(), clean);
     let out = check(&["-n"], 0);
-    assert!(String::from_utf8(out.stdout).unwrap().contains("groups=2 "));
+    assert!(
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .contains(" groups=2 ")
+    );
     let writer = Image::open(&image).unwrap();
     check(&["-n"], 8);
     drop(writer);
@@ -180,7 +179,7 @@ fn util_linux_dispatches_and_returns_linux_status_bits() {
     fs::write(&image, &degraded).unwrap();
     for flag in ["-n", "-a", "-p", "-y", "-fn"] {
         let out = check(&[flag], 4);
-        assert!(out.stdout.starts_with(b"status=degraded\n"));
+        assert!(out.stdout.starts_with(b"status=degraded format=2\n"));
         if matches!(flag, "-a" | "-p" | "-y") {
             assert!(
                 String::from_utf8(out.stderr)
@@ -191,7 +190,7 @@ fn util_linux_dispatches_and_returns_linux_status_bits() {
     }
     check(&["-n", "-y"], 16);
     fs::remove_file(&image).unwrap();
-    pending(&image);
+    fs::write(&image, golden("pending-plain")).unwrap();
     check(&["-a", "-f"], 4);
     fs::write(&image, b"short").unwrap();
     check(&["-n"], 4);
@@ -238,7 +237,7 @@ fn systemd_discovers_staged_checker_but_cannot_boot_a_regular_image() {
         }
     }
     let path = dir.path().join("volume");
-    format(&path, BLOCKS, VOLUME).unwrap();
+    format(&path, BLOCKS).unwrap();
     let before = fs::read(&path).unwrap();
     let out = expect(
         Command::new("/usr/lib/systemd/systemd-fsck")

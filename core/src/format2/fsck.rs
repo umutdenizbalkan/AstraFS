@@ -596,7 +596,8 @@ pub fn header_status(error: &CopiesError) -> Status {
         CopiesError::Invalid(Error {
             problem: Problem::Unsupported { .. } | Problem::Features { .. },
             ..
-        }) => Status::Unsupported,
+        })
+        | CopiesError::OtherVersion { .. } => Status::Unsupported,
         _ => Status::Corrupt,
     }
 }

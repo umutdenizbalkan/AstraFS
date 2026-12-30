@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 // Copyright 2026 Umut Deniz Balkan
 
-//! The provisional format 2 on image files: the check and the repair of summary
-//! blocks, and behind an explicit opt-in the formatter and the mount.
+//! Format 2 on image files: the check and the repair of summary blocks, and behind an
+//! explicit opt-in the formatter and the mount. It is experimental and not frozen.
 
 mod attributes;
 mod disk;
@@ -39,7 +39,7 @@ use astrafs_core::{
             self, Buffers, Finding, GroupReport, InodeSlot, Memory, Options, ReadError, Repair,
             RepairError, Report, Sink, Table,
         },
-        header::{CopiesError, HeaderChoice, is_format2},
+        header::{CopiesError, HeaderChoice},
         journal::storage::{self, Damage, Exhausted, Limits, Pages, Record, Storage},
         mkfs::{OpenError, open},
     },
@@ -105,7 +105,8 @@ pub struct Checked {
 #[derive(Debug)]
 pub enum CheckError {
     Image(FsckError),
-    /// The header copies give no volume.
+    /// The header copies give no volume. They can be blank, damaged or of a version that
+    /// this program does not know.
     Header(CopiesError),
     /// The volume is larger than the image.
     Geometry(Error),
@@ -119,7 +120,6 @@ pub enum CheckError {
 pub enum SummaryError {
     /// The image is not a format 2 volume that can be opened.
     Check(CheckError),
-    NotFormat2,
     Repair(RepairError<io::Error>),
 }
 
@@ -186,15 +186,6 @@ fn with_memory<R>(
     }))
 }
 
-/// Whether the image has a header of format 2.
-pub fn detect<D: ReadBlocks>(device: &mut D) -> Result<bool, D::Error> {
-    let mut copies = [[0; BLOCK_SIZE]; 2];
-    for (block, copy) in (0..).zip(&mut copies) {
-        device.read(block, copy)?;
-    }
-    Ok(is_format2(&copies))
-}
-
 /// Check a volume through any reader. Never writes, replays or repairs.
 pub fn check_on<D: ReadBlocks<Error = io::Error>>(
     device: &mut D,
@@ -216,14 +207,10 @@ pub fn check_on<D: ReadBlocks<Error = io::Error>>(
     })
 }
 
-/// Check an image under a shared lock. `None` if it is not format 2.
-pub fn check(path: &Path, options: Options) -> Result<Option<Checked>, CheckError> {
+/// Check an image under a shared lock.
+pub fn check(path: &Path, options: Options) -> Result<Checked, CheckError> {
     let mut image: ReadOnlyImage = checked_image(path).map_err(CheckError::Image)?;
-    let failed = |e| CheckError::Image(FsckError::Open(e));
-    if !detect(&mut image).map_err(failed)? {
-        return Ok(None);
-    }
-    check_on(&mut image, options).map(Some)
+    check_on(&mut image, options)
 }
 
 /// List the summary blocks that differ from the bitmap. With `apply`, lock an
@@ -271,10 +258,6 @@ fn repair_on<D: astrafs_core::BlockDevice<Error = io::Error>>(
     device: &mut D,
     apply: bool,
 ) -> Result<SummaryRepair, SummaryError> {
-    let failed = |e| SummaryError::Check(CheckError::Image(FsckError::Open(e)));
-    if !detect(device).map_err(failed)? {
-        return Err(SummaryError::NotFormat2);
-    }
     let choice = opened(device).map_err(SummaryError::Check)?;
     let mut blocks = Vec::new();
     let result = with_memory(&choice, |memory| {
