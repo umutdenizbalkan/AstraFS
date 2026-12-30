@@ -231,7 +231,7 @@ group with a `resource` finding.
 | Owners | 1 bit for each dynamic block of the largest group | 32 KiB for each GiB of group |
 | Inodes | 32 bytes for each inode of the largest group | 32 MiB for 2^20 inodes |
 | Fixed pages | 27 pages | 108 KiB |
-| Stack, x86-64 release | [13 KiB](#stack-ceilings) | |
+| Stack, x86-64 release | [13.6 KiB](#stack-ceilings) | |
 
 Each group uses the same memory again, so the largest group decides. The need for inodes is
 exact: `too_little_memory_is_never_clean` tries every smaller table on every golden
@@ -369,18 +369,21 @@ with little memory. It runs in CI in a job of its own.
 
 ## Stack ceilings
 
-`stack_use` measures how much stack the operations take. In a release build it now fails
-above today's values. CI runs it on x86-64 in a step of its own.
+`stack_use` measures how much stack the operations take. In a release build it fails
+above these values. CI runs it on x86-64 in a step of its own.
 
-| Release build | KiB |
-| --- | --- |
-| Names | 15 |
-| Files | 13 |
-| Orphans and reclamation | 14 |
-| Check and summary repair | 13 |
+| Release build | Limit | Measured, Rust 1.97 and 1.101 |
+| --- | ---: | ---: |
+| Names | 15 KiB | 15 KiB |
+| Files | 14,224 bytes | 14,058 to 14,166 |
+| Orphans and reclamation | 14,656 bytes | 14,544 to 14,598 |
+| Check and summary repair | 13,952 bytes | 13,824 to 13,878 |
+
+Until AFS-POSIX1 all four were in whole KiB, and a value just below 14 KiB passed or failed
+[by chance](posix1.md#costs). The names still are. There the result was the same at every start of the stack that was tried.
 
 The limits stop growth. They do not make the operations fit into a kernel stack: that is
-[AFS-KCORE1](TODO.md). The measurement has steps of 1 KiB and
+[AFS-KCORE1](TODO.md). The measurement
 depends on the compiler. A new stable toolchain can fail the step without a change here.
 Measure the old code with it before you raise a limit. There were lower limits for i686
 until [64-bit became a requirement](format1.md#64-bit-targets-only).

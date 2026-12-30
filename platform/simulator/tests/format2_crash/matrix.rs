@@ -16,7 +16,12 @@ use crate::{
 };
 use astrafs_core::{
     Block,
-    format2::{Context, inode::record_crc},
+    format2::{
+        Context,
+        attributes::AttributeUpdate,
+        inode::{Device, Timestamp, record_crc},
+        namespace::NewInode,
+    },
 };
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -496,9 +501,156 @@ fn join(acts: Vec<Act>) -> Act {
         Act::Name(op) => Part::Name(op),
         Act::File(n, op) => Part::File(n, op),
         Act::Symlink(dir, name, target) => Part::Symlink(dir, name, target),
+        Act::Special(dir, name, new, word) => Part::Special(dir, name, new, word),
+        Act::Set(n, update) => Part::Set(n, update),
+        Act::Size(n, size, update) => Part::Size(n, size, update),
         _ => unreachable!(),
     };
     Act::Join(acts.into_iter().map(part).collect())
+}
+
+/// Attributes, alone and with a new size, and inodes without contents.
+fn attributes(mode: Mode) -> Vec<Case> {
+    let (cut, ctx) = small(mode);
+    let time = |seconds, nanoseconds| {
+        Some(Timestamp {
+            seconds,
+            nanoseconds,
+        })
+    };
+    let chmod = |permissions| AttributeUpdate {
+        permissions: Some(permissions),
+        ..AttributeUpdate::default()
+    };
+    let chown = |uid, gid| AttributeUpdate {
+        uid: Some(uid),
+        gid: Some(gid),
+        ..AttributeUpdate::default()
+    };
+    let early = AttributeUpdate {
+        atime: time(-1, 500_000_000),
+        mtime: time(-2_208_988_800, 999_999_999),
+        ..AttributeUpdate::default()
+    };
+    let all_of_it = AttributeUpdate {
+        permissions: Some(0o4711),
+        uid: Some(0),
+        gid: Some(u32::MAX - 1),
+        atime: time(4_102_444_800, 1),
+        mtime: time(i64::MAX, 7),
+    };
+    let device = |major, minor| Device::new(major, minor).unwrap();
+    let mut all = vec![
+        Case {
+            what: "attributes of a file, a directory, the root and a file without a name",
+            cut: cut.clone(),
+            ctx,
+            slots: SLOTS,
+            shows: |tape| commits(tape) == 10,
+            acts: vec![
+                Act::Set(4, chmod(0)),
+                Act::Set(1, all_of_it),
+                Act::Set(2, early),
+                create(2, "after"),
+                Act::Set(4, chown(1, 2)),
+                Act::Set(4, all_of_it),
+                Act::Open(5),
+                Act::Name(Op::Unlink(1, n("b"))),
+                Act::Set(5, early),
+                write(5, 0, 0x5c, 1),
+                Act::Close(5),
+                Act::Reclaim,
+            ],
+        },
+        Case {
+            what: "FIFO, socket and devices: create, attributes, link, replace, unlink",
+            cut: cut.clone(),
+            ctx,
+            slots: SLOTS,
+            shows: |tape| {
+                let last = &tape.points.last().unwrap().state;
+                commits(tape) == 10 && last.inodes.values().any(|r| r.mode >> 12 == 0o6)
+            },
+            acts: vec![
+                Act::Special(1, n("fifo"), NewInode::Fifo, 0),
+                Act::Special(2, n("sock"), NewInode::Socket, 0),
+                Act::Special(
+                    1,
+                    n("null"),
+                    NewInode::CharDevice(device(1, 3)),
+                    1 | 3 << 32,
+                ),
+                Act::Special(
+                    3,
+                    n("disk"),
+                    NewInode::BlockDevice(device(4_095, 1_048_575)),
+                    4_095 | 1_048_575 << 32,
+                ),
+                Act::Set(9, all_of_it),
+                Act::Name(Op::Link(7, 2, n("same"))),
+                rename((1, "null"), (1, "a")),
+                rename((1, "fifo"), (2, "sock")),
+                Act::Name(Op::Unlink(2, n("sock"))),
+                Act::Name(Op::Unlink(2, n("same"))),
+            ],
+        },
+        Case {
+            what: "one transaction with sizes, attributes and new names",
+            cut: cut.clone(),
+            ctx,
+            slots: SLOTS,
+            shows: |tape| commits(tape) == 3,
+            acts: vec![
+                Act::Open(4),
+                join(vec![
+                    write(4, 1, 0x79, 2),
+                    Act::Set(4, early),
+                    Act::Special(2, n("p"), NewInode::Fifo, 0),
+                    Act::Set(7, chmod(0o7777)),
+                ]),
+                join(vec![
+                    Act::Size(4, 100, all_of_it),
+                    Act::Set(2, chown(9, 9)),
+                    rename((2, "p"), (1, "b")),
+                ]),
+                // The last of several changes in one plan wins.
+                join(vec![
+                    Act::Set(4, chmod(0o600)),
+                    Act::Set(4, chmod(0o640)),
+                    Act::Size(4, 100, early),
+                ]),
+            ],
+        },
+    ];
+    let mut acts = vec![Act::Open(4), Act::Open(5)];
+    acts.extend((0..60).flat_map(|i| [4, 5].map(|f| write(f, 10 + i, i as u8, 1))));
+    let cut = prepared(&cut, &ctx, mode, &acts);
+    all.push(Case {
+        what: "a new size with attributes: equal, longer, shorter in several steps",
+        cut,
+        ctx,
+        slots: 22,
+        shows: |tape| {
+            // The first transaction of the long one has it all, and more are to come.
+            let whole = |p: &Point| {
+                let r = &p.state.inodes[&4];
+                let waits = p.state.orphans.contains_key(&4);
+                waits && (r.size, r.mode, r.uid) == (11 * BLOCK + 5, 0o104_711, 0)
+            };
+            tape.points.iter().any(whole)
+        },
+        acts: vec![
+            Act::Open(4),
+            Act::Size(4, 70 * BLOCK, chmod(0o600)),
+            Act::Size(4, 80 * BLOCK, early),
+            Act::Size(4, 11 * BLOCK + 5, all_of_it),
+            Act::Set(4, chown(3, 4)),
+            Act::Reclaim,
+            Act::Reclaim,
+            Act::Reclaim,
+        ],
+    });
+    all
 }
 
 /// Plans that combine operations.
@@ -544,6 +696,7 @@ pub fn cases(mode: Mode) -> Vec<Case> {
     all.extend(joins(mode));
     // Seeds follow the order, so new cases go behind the old ones.
     all.extend(symlinks(mode));
+    all.extend(attributes(mode));
     all
 }
 

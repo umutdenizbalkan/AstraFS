@@ -101,6 +101,8 @@ pub fn volume_with(journal: u32, blocks: u64, integrity: Integrity) -> (Image, C
         hash_key: core::array::from_fn(|i| 0xa0 + i as u8),
         label: [0; 64],
         integrity,
+        uid: 0,
+        gid: 0,
         time: Default::default(),
     };
     let mut sim = Simulator::new(blocks).unwrap();

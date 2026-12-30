@@ -305,6 +305,8 @@ The seeds and histories above stay as they were.
 The model knows a long target as a file of one block, with the same rules for its place,
 its bytes and its generations.
 
+AFS-POSIX1 added [four cases and a random history with attributes](#attributes).
+
 Results of 2026-12-26, all right:
 
 | Run | Transactions | Crashes | Of them in a recovery | Most in a row |
@@ -314,6 +316,32 @@ Results of 2026-12-26, all right:
 
 The four matrix cases have 6,199 power cuts and 679 kernel crashes in the short
 selection. No defect of the core was found.
+
+## Attributes
+
+[AFS-POSIX1](posix1.md) added these. The seeds and histories above stay as they were.
+
+- Four cases of the matrix, `0x2c600013` to `0x2c600016`: attributes of a file, a directory, the root and a file
+  without a name; FIFO, socket and devices with links, replacement and removal; several sizes, attributes and new
+  names in one transaction; and a new size with attributes, equal, longer, and shorter in several steps.
+- `long::attributes_*`: random histories in which a third of the choices are attributes, sizes with attributes, or
+  inodes without contents. Seeds from `0x2c801000`.
+- The [fuzz target](../fuzz/fuzz_targets/format2_crash.rs) makes symlinks in a third of its histories and attributes in another.
+
+The model has its own mode, owner, times and device number for each inode, and the judge compares all of them, the root's too.
+A state with a new size and old attributes is neither the one before nor the one after, so it fails.
+
+Results of 2026-12-29, short and long selection together, all right:
+
+| Run | Transactions | Crashes | Of them in a recovery | Most in a row |
+| --- | ---: | ---: | ---: | ---: |
+| Four new cases, three modes: every subset at 1,013 of 1,114 barriers, else samples | 174 | 36,768 | - | - |
+| `long::attributes_plain`, short and long | 34,535 | 3,990 | 2,634 | 16 |
+| `long::attributes_digests`, short and long | 34,499 | 3,990 | 2,585 | 18 |
+| `long::attributes_data_check`, short and long | 35,490 | 3,990 | 2,596 | 18 |
+
+The histories also read 41,294 images with one damaged journal block: 38,426 gave the right state, 2,457 were refused, and 411 lost the newest
+transaction, which is the [accepted window](q6-q7-outcome.md#policy). The whole matrix, old cases included, passed again.
 
 ## What runs where
 

@@ -58,7 +58,7 @@ mod world;
 use astrafs_properties::format2::Fields;
 use bench::MODES;
 use libfuzzer_sys::fuzz_target;
-use life::{Shape, history};
+use life::{MORE, Shape, history};
 
 fuzz_target!(|input: &[u8]| {
     let mut fields = Fields::new(input);
@@ -70,7 +70,7 @@ fuzz_target!(|input: &[u8]| {
         rounds: 5,
         acts: 5,
         faults: choice / 6 % 3,
-        links: choice / 18 % 2 == 1,
+        more: MORE[choice / 18 % 3],
     };
     let mut pick = |n: u64| u64::from(fields.u16()) % n;
     history(&shape, &mut |_| {}, &mut pick);

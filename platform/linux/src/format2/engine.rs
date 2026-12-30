@@ -10,6 +10,7 @@
 //! free between two of them.
 
 use super::{
+    attributes::{Creator, Wish, attributes, timestamp},
     disk::Disk,
     memory::{DATA, Desk, MAX_WRITE, MountLimits, One, Pool, Shortage, reserve},
     report::{self, Failures, Say},
@@ -30,7 +31,7 @@ use astrafs_core::{
         names::{
             BadName, BadTarget, InodeId, NameError, NamedInode, inode, lookup_name, read_directory,
         },
-        namespace::{Attributes, Namespace, NewInode, Renamed},
+        namespace::{Namespace, NewInode, Renamed},
         opens::{Handle, Opens},
         query::{FileData, FileError, OpenFile, read_whole},
         reclaim::{Reclaimed, Reclaimer},
@@ -38,20 +39,19 @@ use astrafs_core::{
         view::{Counts, View},
     },
 };
-use fuser::{FileAttr, FileType, INodeNo};
-use nix::{
-    libc,
-    unistd::{getegid, geteuid},
-};
+use fuser::{FileAttr, FileType};
+use nix::libc;
 use std::{
     io, mem,
     sync::{
         Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
         atomic::{AtomicUsize, Ordering},
     },
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime},
 };
 
+#[cfg(test)]
+mod replies;
 #[cfg(test)]
 mod study;
 
@@ -157,69 +157,22 @@ fn tell(group: u32, keeper: &Mutex<Keeper>, error: &Failure) {
     }
 }
 
-fn now() -> Timestamp {
-    let stamp = |seconds: u64| i64::try_from(seconds).unwrap_or(i64::MAX);
-    match SystemTime::now().duration_since(UNIX_EPOCH) {
-        Ok(after) => Timestamp {
-            seconds: stamp(after.as_secs()),
-            nanoseconds: after.subsec_nanos(),
-        },
-        Err(before) => Timestamp {
-            seconds: -stamp(before.duration().as_secs()),
-            nanoseconds: 0,
-        },
-    }
+fn now() -> Result<Timestamp> {
+    timestamp(SystemTime::now())
 }
 
-fn system_time(at: Timestamp) -> SystemTime {
-    let whole = Duration::from_secs(at.seconds.unsigned_abs());
-    let time = if at.seconds < 0 {
-        UNIX_EPOCH.checked_sub(whole)
-    } else {
-        UNIX_EPOCH.checked_add(whole)
-    };
-    time.and_then(|t| t.checked_add(Duration::from_nanos(at.nanoseconds.into())))
-        .unwrap_or(UNIX_EPOCH)
+/// What the kernel gets for a name: the attributes, and the generation of the inode. The
+/// number and the generation together never mean another inode.
+pub(super) struct Entry {
+    pub attr: FileAttr,
+    pub generation: u64,
 }
 
-/// What `stat` shows. The modes and the owner are fixed, as on a mount of the
-/// older formats, and new inodes store the same.
-fn attributes(record: &InodeRecord) -> Result<FileAttr> {
-    let (kind, perm) = match record.file_type() {
-        Some(Kind::Regular) => (FileType::RegularFile, 0o600),
-        Some(Kind::Directory) => (FileType::Directory, 0o700),
-        Some(Kind::Symlink) => (FileType::Symlink, 0o777),
-        Some(Kind::CharDevice) => (FileType::CharDevice, 0o600),
-        Some(Kind::BlockDevice) => (FileType::BlockDevice, 0o600),
-        Some(Kind::Fifo) => (FileType::NamedPipe, 0o600),
-        Some(Kind::Socket) => (FileType::Socket, 0o600),
-        None => return Err(libc::EIO),
-    };
-    Ok(FileAttr {
-        ino: INodeNo(record.number),
-        kind,
-        size: record.size,
-        nlink: record.links,
-        blocks: record.blocks.saturating_mul(BLOCK_SIZE as u64 / 512),
-        perm,
-        uid: geteuid().as_raw(),
-        gid: getegid().as_raw(),
-        atime: system_time(record.atime),
-        mtime: system_time(record.mtime),
-        ctime: system_time(record.ctime),
-        crtime: system_time(record.birth),
-        rdev: 0,
-        blksize: BLOCK_SIZE as u32,
-        flags: 0,
+fn entry(record: &InodeRecord) -> Result<Entry> {
+    Ok(Entry {
+        attr: attributes(record)?,
+        generation: record.generation,
     })
-}
-
-fn owned(permissions: u16) -> Attributes {
-    Attributes {
-        permissions,
-        uid: geteuid().as_raw(),
-        gid: getegid().as_raw(),
-    }
 }
 
 /// The work space of one thread for requests that only read.
@@ -267,6 +220,13 @@ struct State<'a> {
 struct Step<'n, 'p, 'a, 'd> {
     files: Tools<'n, 'a, 'd>,
     plan: Plan<'p, Pool>,
+    opens: &'n mut Opens<'a>,
+}
+
+/// A plan whose commit has just succeeded, before it ends.
+struct Committed<'n, 'p, 'a> {
+    writer: &'n GroupWriter<'a, 'a, Pool>,
+    plan: &'n Plan<'p, Pool>,
     opens: &'n mut Opens<'a>,
 }
 
@@ -391,10 +351,25 @@ impl<'a> State<'a> {
 
     /// Run `f` in a plan and commit it. Every checkpoint that this needs happens
     /// here.
+    ///
+    /// The value comes from the attempt that has been committed. A reply to the kernel is
+    /// made in `f`, from the record that the plan stores. After the commit nothing may
+    /// fail any more: the change is durable, and an error would deny it.
     fn transact<R>(
         &mut self,
         keeper: &Mutex<Keeper>,
-        mut f: impl FnMut(&mut Step<'_, '_, 'a, '_>) -> std::result::Result<R, Failure>,
+        f: impl FnMut(&mut Step<'_, '_, 'a, '_>) -> std::result::Result<R, Failure>,
+    ) -> std::result::Result<R, Stop> {
+        self.transact_then(keeper, f, |_, value| value)
+    }
+
+    /// The same, with `then` for the one attempt that has been committed, while its plan is
+    /// still there. A plan without a change is not committed, and `then` cannot tell.
+    fn transact_then<T, R>(
+        &mut self,
+        keeper: &Mutex<Keeper>,
+        mut f: impl FnMut(&mut Step<'_, '_, 'a, '_>) -> std::result::Result<T, Failure>,
+        mut then: impl FnMut(Committed<'_, '_, 'a>, T) -> R,
     ) -> std::result::Result<R, Stop> {
         self.healthy()?;
         if self.writer.checkpoint_due().is_some() {
@@ -402,7 +377,7 @@ impl<'a> State<'a> {
         }
         let mut checkpoints = 0;
         loop {
-            match self.attempt(keeper, &mut f) {
+            match self.attempt(keeper, &mut f, &mut then) {
                 Ok(value) => return Ok(value),
                 Err(error) => {
                     tell(self.context.group.id(), keeper, &error);
@@ -426,10 +401,11 @@ impl<'a> State<'a> {
         }
     }
 
-    fn attempt<R>(
+    fn attempt<T, R>(
         &mut self,
         keeper: &Mutex<Keeper>,
-        f: &mut impl FnMut(&mut Step<'_, '_, 'a, '_>) -> std::result::Result<R, Failure>,
+        f: &mut impl FnMut(&mut Step<'_, '_, 'a, '_>) -> std::result::Result<T, Failure>,
+        then: &mut impl FnMut(Committed<'_, '_, 'a>, T) -> R,
     ) -> std::result::Result<R, Failure> {
         let (storage, pages, table, work) = self.desk.split();
         let plan = self
@@ -481,6 +457,14 @@ impl<'a> State<'a> {
             keeper.stats.commit_flushes += done.traffic.flushes;
             Ok(value)
         });
+        let result = result.map(|value| {
+            let done = Committed {
+                writer: &self.writer,
+                plan: &plan,
+                opens: &mut self.opens,
+            };
+            then(done, value)
+        });
         self.ledger.abort(plan);
         self.opens.settle();
         result
@@ -530,11 +514,17 @@ impl<'a> State<'a> {
         })
     }
 
-    /// An inode that this mount can still show.
-    fn attr(&mut self, number: u64) -> Result<FileAttr> {
+    fn record(&mut self, number: u64) -> Result<Option<InodeRecord>> {
         let (mut view, _, page) = self.view();
-        let found = inode(&mut view, number, page).map_err(|e| name_errno(&e))?;
-        self.show(number, found)
+        inode(&mut view, number, page).map_err(|e| name_errno(&e))
+    }
+
+    /// The answer to a change has the attributes of the inode. If they cannot be shown, say
+    /// so before the change: no change makes one that can be shown into one that cannot.
+    /// Whether there is such an inode is for the change to find out.
+    fn can_show(&mut self, number: u64) -> Result<()> {
+        self.record(number)?
+            .map_or(Ok(()), |r| attributes(&r).map(drop))
     }
 
     fn show(&self, number: u64, found: Option<InodeRecord>) -> Result<FileAttr> {
@@ -560,21 +550,27 @@ impl<'a> State<'a> {
 
     /// A name of `record` is gone. If it was the last one, remember the inode, or let
     /// reclamation have it.
-    fn unnamed(&mut self, record: &InodeRecord, keeper: &Mutex<Keeper>) -> Result<()> {
+    fn unnamed(&mut self, record: &InodeRecord, now: Timestamp, keeper: &Mutex<Keeper>) {
         let is_dir = record.file_type() == Some(Kind::Directory);
         if !is_dir && record.links > 1 {
-            return Ok(());
+            return;
         }
         // An open file keeps its inode. A directory loses it with its name.
         if !is_dir && self.opens.is_open(record.number) {
-            return Ok(());
+            return;
         }
-        self.removed.add(attributes(record)?);
+        // Its last change was this one. An inode that cannot be shown is not kept.
+        let last = InodeRecord {
+            ctime: now,
+            ..*record
+        };
+        if let Ok(attr) = attributes(&last) {
+            self.removed.add(attr);
+        }
         if record.blocks != 0 {
             self.reclaimer.wake();
             lock(keeper).reclaim = true;
         }
-        Ok(())
     }
 
     /// Without [`Self::room`] before it, this can still fail. The reference then goes back.
@@ -813,13 +809,13 @@ impl<'a> Engine<'a> {
         }
     }
 
-    pub fn lookup(&self, reader: &mut Reader, parent: u64, name: &[u8]) -> Result<FileAttr> {
+    pub fn lookup(&self, reader: &mut Reader, parent: u64, name: &[u8]) -> Result<Entry> {
         let _busy = self.enter();
         let state = self.shared()?;
         let mut view = View::new(&mut reader.disk, &state.writer);
         let found = lookup_name(&mut view, parent, name, &mut reader.work);
         match found.map_err(|e| self.failed(e))? {
-            Some((_, record)) => attributes(&record),
+            Some((_, record)) => entry(&record),
             None => Err(libc::ENOENT),
         }
     }
@@ -1010,82 +1006,119 @@ impl<'a> Engine<'a> {
         parent: u64,
         name: &[u8],
         new: NewInode,
-        permissions: u16,
+        creator: Creator,
         open: bool,
-    ) -> Result<(FileAttr, u64)> {
+    ) -> Result<(Entry, u64)> {
         self.change(|state, keeper| {
             if open {
                 state.room()?;
             }
+            // Nobody can change the parent between this and the plan.
+            let dir = state.record(parent)?;
+            let new_attributes = creator.attributes(dir.as_ref(), new == NewInode::Directory);
             let parent = state.id(parent);
-            let id = state.transact(keeper, |step| {
-                step.names(|names, plan| {
-                    names.create(plan, parent, name, new, &owned(permissions), now())
-                })
-            })?;
-            let attr = state.attr(id.number)?;
-            let handle = if open {
-                let handle = state.open(id.number)?;
-                state.add_handle(Open::Inode(handle), keeper)?
-            } else {
-                0
+            let now = now()?;
+            let group = parent.group;
+            let context = state.context;
+            let make = |step: &mut Step<'_, '_, '_, '_>| {
+                let made = step.names(|names, plan| {
+                    names.create(plan, parent, name, new, &new_attributes, now)
+                })?;
+                let id = InodeId {
+                    group,
+                    number: made.number,
+                };
+                if open {
+                    // The last moment at which a refusal leaves no file behind.
+                    let place = step.opens.can_open_new(&context, &step.plan, id);
+                    place.map_err(FileError::Inode)?;
+                }
+                Ok((entry(&made), id))
             };
-            Ok((attr, handle))
-        })
-    }
-
-    pub fn create(&self, parent: u64, name: &[u8]) -> Result<(FileAttr, u64)> {
-        self.make(parent, name, NewInode::File, 0o600, true)
-    }
-
-    pub fn mkdir(&self, parent: u64, name: &[u8]) -> Result<FileAttr> {
-        Ok(self
-            .make(parent, name, NewInode::Directory, 0o700, false)?
-            .0)
-    }
-
-    pub fn symlink(&self, parent: u64, name: &[u8], target: &[u8]) -> Result<FileAttr> {
-        self.change(|state, keeper| {
-            let parent = state.id(parent);
-            let id = state.transact(keeper, |step| {
-                let made =
-                    step.files
-                        .symlink(&mut step.plan, parent, name, target, &owned(0o777), now());
-                made.map_err(FileError::Inode)
+            let (reply, first) = state.transact_then(keeper, make, |done, (reply, id)| {
+                let first = open.then(|| {
+                    done.opens
+                        .open_new::<io::Error, _, _>(done.writer, done.plan, id)
+                });
+                (reply, first)
             })?;
-            Ok(state.attr(id.number)?)
+            let handle = match first {
+                Some(first) => {
+                    // The plan has been asked before its commit, and `room` has been there.
+                    let first = first.map_err(|e| name_errno(&e))?;
+                    state.add_handle(Open::Inode(first), keeper)?
+                }
+                None => 0,
+            };
+            Ok((reply?, handle))
         })
     }
 
-    pub fn link(&self, number: u64, parent: u64, name: &[u8]) -> Result<FileAttr> {
+    pub fn create(&self, parent: u64, name: &[u8], creator: Creator) -> Result<(Entry, u64)> {
+        self.make(parent, name, NewInode::File, creator, true)
+    }
+
+    /// A directory, or an inode of `mknod`.
+    pub fn add(&self, parent: u64, name: &[u8], new: NewInode, by: Creator) -> Result<Entry> {
+        Ok(self.make(parent, name, new, by, false)?.0)
+    }
+
+    pub fn symlink(
+        &self,
+        parent: u64,
+        name: &[u8],
+        target: &[u8],
+        creator: Creator,
+    ) -> Result<Entry> {
         self.change(|state, keeper| {
+            let dir = state.record(parent)?;
+            let new = creator.attributes(dir.as_ref(), false);
+            let parent = state.id(parent);
+            let now = now()?;
+            let reply = state.transact(keeper, |step| {
+                let made = step
+                    .files
+                    .symlink(&mut step.plan, parent, name, target, &new, now);
+                made.map(|made| entry(&made)).map_err(FileError::Inode)
+            })?;
+            Ok(reply?)
+        })
+    }
+
+    pub fn link(&self, number: u64, parent: u64, name: &[u8]) -> Result<Entry> {
+        self.change(|state, keeper| {
+            let now = now()?;
+            state.can_show(number)?;
             let (file, parent) = (state.id(number), state.id(parent));
             let linked = state.transact(keeper, |step| {
-                step.names(|names, plan| names.link(plan, file, parent, name, now()))
+                step.names(|names, plan| {
+                    let linked = names.link(plan, file, parent, name, now)?;
+                    Ok(entry(&linked))
+                })
             });
             match linked {
-                Err(Stop::Errno(libc::EISDIR)) => return Err(libc::EPERM.into()),
-                other => other?,
+                Err(Stop::Errno(libc::EISDIR)) => Err(libc::EPERM.into()),
+                reply => Ok(reply??),
             }
-            Ok(state.attr(number)?)
         })
     }
 
     pub fn unlink(&self, parent: u64, name: &[u8], is_dir: bool) -> Result<()> {
         self.change(|state, keeper| {
             let parent = state.id(parent);
+            let now = now()?;
             let old = state.named(parent, name)?;
             state.transact(keeper, |step| {
                 step.names(|names, plan| {
                     if is_dir {
-                        names.rmdir(plan, parent, name, now())
+                        names.rmdir(plan, parent, name, now)
                     } else {
-                        names.unlink(plan, parent, name, now())
+                        names.unlink(plan, parent, name, now)
                     }
                 })
             })?;
             if let Some(old) = old {
-                state.unnamed(&old, keeper)?;
+                state.unnamed(&old, now, keeper);
             }
             Ok(())
         })
@@ -1094,12 +1127,13 @@ impl<'a> Engine<'a> {
     pub fn rename(&self, from: u64, old: &[u8], to: u64, new: &[u8], replace: bool) -> Result<()> {
         self.change(|state, keeper| {
             let (from, to) = (state.id(from), state.id(to));
+            let now = now()?;
             let victim = state.named(to, new)?;
             let renamed = state.transact(keeper, |step| {
-                step.names(|names, plan| names.rename(plan, from, old, to, new, replace, now()))
+                step.names(|names, plan| names.rename(plan, from, old, to, new, replace, now))
             })?;
             if let (Some(victim), Renamed::Moved) = (victim, renamed) {
-                state.unnamed(&victim, keeper)?;
+                state.unnamed(&victim, now, keeper);
             }
             Ok(())
         })
@@ -1111,8 +1145,9 @@ impl<'a> Engine<'a> {
         let mut done = 0;
         while done < bytes.len() {
             let part = self.change(|state, keeper| {
+                let now = now()?;
                 state.on_file(number, fh, keeper, |files, plan, file| {
-                    files.write(plan, file, offset + done as u64, &bytes[done..], now())
+                    files.write(plan, file, offset + done as u64, &bytes[done..], now)
                 })
             });
             match part {
@@ -1129,8 +1164,9 @@ impl<'a> Engine<'a> {
         let mut done = 0;
         loop {
             let part = self.change(|state, keeper| {
+                let now = now()?;
                 state.on_file(number, fh, keeper, |files, plan, file| {
-                    files.punch(plan, file, offset + done, length - done, now())
+                    files.punch(plan, file, offset + done, length - done, now)
                 })
             })?;
             done += part;
@@ -1143,9 +1179,39 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// Set the size, by an open reference or by the inode alone.
-    pub fn resize(&self, number: u64, fh: Option<u64>, size: u64) -> Result<FileAttr> {
+    /// Change attributes of an inode of any type, all in one transaction.
+    pub fn set(&self, number: u64, wish: &Wish) -> Result<FileAttr> {
         self.change(|state, keeper| {
+            let id = state.id(number);
+            let now = now()?;
+            let update = wish.update(now)?;
+            state.can_show(number)?;
+            let done = state.transact(keeper, |step| {
+                step.names(|names, plan| {
+                    let changed = names.set_attributes(plan, id, &update, now)?;
+                    Ok(attributes(&changed))
+                })
+            });
+            match done {
+                // The kernel had it, so it is gone.
+                Err(Stop::Errno(libc::ENOENT)) => Err(libc::ESTALE.into()),
+                reply => Ok(reply??),
+            }
+        })
+    }
+
+    /// Set the size, by an open reference or by the inode alone, and `wish` with it. The
+    /// first transaction has the new size and all of the attributes.
+    pub fn resize(&self, number: u64, fh: Option<u64>, size: u64, wish: &Wish) -> Result<FileAttr> {
+        self.change(|state, keeper| {
+            let now = now()?;
+            let mut update = wish.update(now)?;
+            if fh.is_some() || size == 0 {
+                // `ftruncate` and `O_TRUNC` set the time also if the size stays, unlike
+                // `truncate`. The kernel leaves that to the server, without a word. The
+                // request of `O_TRUNC` has no handle, and looks like `truncate` to 0.
+                update.mtime = update.mtime.or(Some(now));
+            }
             let own = match fh {
                 Some(_) => None,
                 None => {
@@ -1155,16 +1221,20 @@ impl<'a> Engine<'a> {
             };
             let fh = own.or(fh).unwrap_or(0);
             let done = state.on_file(number, fh, keeper, |files, plan, file| {
-                files.truncate(plan, file, size, now())
+                let (done, changed) = files.truncate_with(plan, file, size, &update, now)?;
+                Ok((done, attributes(&changed)))
             });
             if let Some(Open::Inode(handle)) = own.and_then(|fh| state.handles.remove(fh)) {
-                state.close(handle, keeper);
+                // The file had a name when this reference began, under the same lock. So
+                // its end leaves nothing to reclaim, and nothing has to be read for it.
+                state.opens.close(handle);
             }
-            if done? == Truncated::Pending {
+            let (done, reply) = done?;
+            if done == Truncated::Pending {
                 state.reclaimer.wake();
                 lock(keeper).reclaim = true;
             }
-            Ok(state.attr(number)?)
+            Ok(reply?)
         })
     }
 
@@ -1246,5 +1316,30 @@ impl<'a> Engine<'a> {
             }
             keeper = lock(&self.keeper);
         }
+    }
+}
+
+/// For tests to which owners and modes do not matter.
+#[cfg(test)]
+impl Engine<'_> {
+    /// The user of the test, who may then use the files on a mount.
+    pub fn me() -> Creator {
+        Creator {
+            owner: fuser::Owner {
+                uid: nix::unistd::geteuid().as_raw(),
+                gid: nix::unistd::getegid().as_raw(),
+            },
+            mode: 0o700,
+        }
+    }
+
+    pub fn file(&self, parent: u64, name: &[u8]) -> Result<(FileAttr, u64)> {
+        let (entry, fh) = self.create(parent, name, Self::me())?;
+        Ok((entry.attr, fh))
+    }
+
+    pub fn mkdir(&self, parent: u64, name: &[u8]) -> Result<FileAttr> {
+        let made = self.add(parent, name, NewInode::Directory, Self::me())?;
+        Ok(made.attr)
     }
 }

@@ -57,7 +57,7 @@ in its row.
 | unsupported operations | untracked | 4 | 0 | 0 | 0 | 0 |
 | total | | 57 | 660 | 4 | 0 | 0 |
 
-- **Missing POSIX metadata (POSIX1).** Setting times returns `EOPNOTSUPP`
+- **Missing POSIX metadata (POSIX1).** The format 2 mount [has it now](posix1.md#fstests), and this one does not. Setting times returns `EOPNOTSUPP`
   and every time reads as the epoch, so tests of `mtime`, `ctime` and
   `atime` updates fail. `chmod` and `chown` are refused. There are no
   symlinks, special files or birth times. The mount is always `noexec`

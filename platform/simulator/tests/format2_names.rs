@@ -20,6 +20,8 @@ mod rig;
 
 #[path = "format2_names/accept.rs"]
 mod accept;
+#[path = "format2_names/attributes.rs"]
+mod attributes;
 #[path = "format2_names/buckets.rs"]
 mod buckets;
 #[path = "format2_names/costs.rs"]
@@ -45,6 +47,8 @@ mod review;
 mod scale;
 #[path = "format2_names/shared.rs"]
 mod shared;
+#[path = "format2_names/verdicts.rs"]
+mod verdicts;
 #[path = "format2_names/volume.rs"]
 mod volume;
 #[path = "format2_names/world.rs"]

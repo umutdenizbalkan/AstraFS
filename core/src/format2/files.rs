@@ -59,6 +59,7 @@ use super::{
     alloc::{
         Allocation, Allocator, Content, Mark, Need, Operation, Plan, PlanError, Purpose, Request,
     },
+    attributes::AttributeUpdate,
     envelope::Context,
     error::{Error, Field, Problem},
     inode::{FORK, FileType, InodeRecord, MAX_SIZE, Timestamp, fork},
@@ -73,13 +74,13 @@ use super::{
         MAX_ITEM_BLOCKS, MAX_LOGICAL, State,
     },
     mutate::{Add, Editor, Gone, Pool, Workspace},
-    names::{Judged, NameError, agrees, inode, record_error, recount, sound_directory},
+    names::{Judged, NameError, agrees, inode, record_error, recount},
     namespace::{check_time, slots_for},
     opens::Opens,
     orphan::{OrphanKind, OrphanRecord},
     query::{
         self, BLOCK, FileData, FileError, Intent, Mapping, OpenFile, load, map, read, sound_file,
-        stored_file,
+        sound_inode, stored_file,
     },
     reclaim::{Reclaimed, Reclaimer, Search},
     tree::{
@@ -446,6 +447,11 @@ where
     /// Where the last run ended.
     goal: u64,
     changed: bool,
+    /// Attributes that change with the contents, in the same record. Only a truncate has
+    /// some, so the others do not carry them on the stack.
+    update: Option<&'j AttributeUpdate>,
+    /// Where a truncate wants the record that the plan has in the end.
+    told: Option<&'j mut InodeRecord>,
 }
 
 fn records<E>(limit: usize, needed: usize) -> FileError<E> {
@@ -475,18 +481,6 @@ fn item_at<'x>(
             .ok()?
             .item(index, context),
     }
-}
-
-/// Whether the record of an inode with an orphan record agrees with itself. A directory
-/// has lost its two links, and nothing else.
-fn sound_orphan(record: &InodeRecord, horizon: u64, context: &Context) -> Judged<()> {
-    if record.file_type() == Some(FileType::Directory) {
-        return sound_directory(&InodeRecord {
-            links: 2,
-            ..*record
-        });
-    }
-    sound_file(record, horizon, context)
 }
 
 /// Hold the blocks of a file against its mapping, as far as a recount goes.
@@ -1024,12 +1018,12 @@ where
     /// without a step through its mapping would take the contradiction with it.
     fn check_record(&mut self) -> Outcome<(), D> {
         let number = self.record.number;
-        let sound = sound_orphan(&self.record, self.e.plan.sequence(), &self.context);
+        let sound = sound_inode(&self.record, self.e.plan.sequence(), &self.context);
         sound.map_err(|error| {
             let ask = |view: &mut View<'_, D>, work: &mut Workspace| {
                 let record = inode(view, number, &mut work.near)?.ok_or(NameError::NotFound)?;
                 let (horizon, context) = (view.horizon(), *view.context());
-                Ok(sound_orphan(&record, horizon, &context))
+                Ok(sound_inode(&record, horizon, &context))
             };
             self.e.damaged(error, ask).into()
         })
@@ -1841,14 +1835,25 @@ where
         }
         self.e.plan.settle();
         let size = if done { size } else { self.record.size };
-        if self.changed || size != self.record.size || self.after != self.orphan {
+        let contents = self.changed || size != self.record.size || self.after != self.orphan;
+        if contents || (done && self.update.is_some()) {
             file.change();
             let mut record = self.record;
             record.size = size;
-            record.stamp(now, true);
+            record.stamp(now, contents);
+            if done && let Some(update) = self.update {
+                // The explicit times come last.
+                update.apply(&mut record);
+            }
+            if let Some(told) = &mut self.told {
+                **told = record;
+            }
             let stored = self.store(record);
             self.e.finish(&self.mark, stored)?;
         } else {
+            if let Some(told) = &mut self.told {
+                **told = self.record;
+            }
             self.e.ledger.rewind(self.e.writer, self.e.plan, &self.mark);
         }
         if done {
@@ -2392,6 +2397,8 @@ where
             needs: (0, 0, 0),
             goal: 0,
             changed: false,
+            update: None,
+            told: None,
         })
     }
 
@@ -2565,7 +2572,44 @@ where
         size: u64,
         now: Timestamp,
     ) -> Outcome<Truncated, D> {
+        self.shorten(plan, file, size, (&AttributeUpdate::default(), None), now)
+    }
+
+    /// The same, and `update` with it. One record has the new size and the new attributes
+    /// in the first transaction, also if more have to follow. A refusal changes neither.
+    ///
+    /// Returns the record that this plan stores too, or the one that stays if there is
+    /// nothing to change. It is what a caller can tell about the file after the commit,
+    /// without a read that could fail then.
+    pub fn truncate_with<Q: Pages + ?Sized>(
+        &mut self,
+        plan: &mut Plan<'_, Q>,
+        file: &mut OpenFile,
+        size: u64,
+        update: &AttributeUpdate,
+        now: Timestamp,
+    ) -> Outcome<(Truncated, InodeRecord), D> {
+        let mut told = InodeRecord::default();
+        let done = self.shorten(plan, file, size, (update, Some(&mut told)), now)?;
+        Ok((done, told))
+    }
+
+    /// Both. The record goes to its place only here, so that the other operations carry
+    /// none on their stack.
+    fn shorten<Q: Pages + ?Sized>(
+        &mut self,
+        plan: &mut Plan<'_, Q>,
+        file: &mut OpenFile,
+        size: u64,
+        (update, told): (&AttributeUpdate, Option<&mut InodeRecord>),
+        now: Timestamp,
+    ) -> Outcome<Truncated, D> {
+        if !update.is_valid() {
+            return Err(NameError::Attributes.into());
+        }
         let mut job = self.start(plan, file, now)?;
+        job.update = Some(update).filter(|u| !u.is_empty());
+        job.told = told;
         if size > MAX_SIZE {
             return Err(FileError::TooLarge);
         }

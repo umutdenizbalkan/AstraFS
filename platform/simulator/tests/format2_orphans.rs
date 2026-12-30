@@ -33,6 +33,8 @@ mod plant;
 mod rig;
 #[path = "format2/stack.rs"]
 mod stack;
+#[path = "format2_names/verdicts.rs"]
+mod verdicts;
 #[path = "format2_names/volume.rs"]
 mod volume;
 #[allow(dead_code)]
@@ -41,6 +43,8 @@ mod world;
 
 #[path = "format2_orphans/accept.rs"]
 mod accept;
+#[path = "format2_orphans/attributes.rs"]
+mod attributes;
 #[path = "format2_orphans/costs.rs"]
 mod costs;
 #[path = "format2_orphans/counts.rs"]
@@ -49,6 +53,8 @@ mod counts;
 mod crash;
 #[path = "format2_orphans/damage.rs"]
 mod damage;
+#[path = "format2_orphans/firsts.rs"]
+mod firsts;
 #[path = "format2_orphans/full.rs"]
 mod full;
 #[path = "format2_orphans/homes.rs"]
@@ -63,6 +69,8 @@ mod life;
 mod limits;
 #[path = "format2_orphans/random.rs"]
 mod random;
+#[path = "format2_orphans/records.rs"]
+mod records;
 #[path = "format2_orphans/shorter.rs"]
 mod shorter;
 #[path = "format2_orphans/space.rs"]

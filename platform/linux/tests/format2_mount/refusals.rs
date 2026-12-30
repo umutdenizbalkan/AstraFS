@@ -8,11 +8,10 @@ use crate::{ASTRAFS, Mounted, OPT_IN, PLAIN, clean, format};
 use astrafs_core::{BLOCK_SIZE, format2::layout::TailSlot};
 use nix::errno::Errno;
 use std::{
-    fs::{self, File, FileTimes, OpenOptions, Permissions},
-    os::unix::fs::{FileExt, MetadataExt, PermissionsExt},
+    fs::{self, File, OpenOptions},
+    os::unix::fs::FileExt,
     path::Path,
     process::Command,
-    time::SystemTime,
 };
 use tempfile::tempdir;
 
@@ -163,16 +162,6 @@ fn unsupported_requests() {
     let before = path.metadata().unwrap();
     let code = |r: std::io::Result<()>| Errno::from_raw(r.unwrap_err().raw_os_error().unwrap());
     let file = File::options().write(true).open(&path).unwrap();
-    assert_eq!(
-        code(fs::set_permissions(&path, Permissions::from_mode(0o644))),
-        Errno::EOPNOTSUPP
-    );
-    assert_eq!(
-        code(std::os::unix::fs::chown(&path, Some(before.uid()), None)),
-        Errno::EOPNOTSUPP
-    );
-    let times = FileTimes::new().set_modified(SystemTime::UNIX_EPOCH);
-    assert_eq!(code(file.set_times(times)), Errno::EOPNOTSUPP);
     use nix::fcntl::{FallocateFlags, fallocate};
     for mode in [
         FallocateFlags::empty(),
@@ -180,8 +169,6 @@ fn unsupported_requests() {
     ] {
         assert_eq!(fallocate(&file, mode, 0, 4096), Err(Errno::EOPNOTSUPP));
     }
-    let node = nix::unistd::mkfifo(&root.join("fifo"), nix::sys::stat::Mode::S_IRWXU);
-    assert_eq!(node, Err(Errno::EOPNOTSUPP));
     let exchange = nix::fcntl::RenameFlags::RENAME_EXCHANGE;
     let cwd = nix::fcntl::AT_FDCWD;
     fs::write(root.join("two"), "").unwrap();

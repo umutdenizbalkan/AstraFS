@@ -236,6 +236,9 @@ indefinitely blocked syscall can still stall shutdown.
 
 ## Five test-only operations
 
+Since AFS-POSIX1 the [attribute tests](../platform/linux/tests/format2_mount/attributes.rs) of the format 2 mount include the same
+file for one mapping and an `msync`. No operation was added, and the CI check has not changed.
+
 Only the [private mapping guard](../platform/linux/tests/mounted/mapping.rs)
 uses explicit unsafe Rust. The sparse tests own the file exclusively for
 modification. In HARDEN5 they can shrink a mapped file while retaining

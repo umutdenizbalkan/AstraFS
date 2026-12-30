@@ -103,6 +103,8 @@ fn base(mode: Mode) -> (Image, [Context; 2]) {
         hash_key: [9; 16],
         label: [0; 64],
         integrity,
+        uid: 0,
+        gid: 0,
         time: Default::default(),
     };
     let mut sim = Simulator::new(config.blocks).unwrap();

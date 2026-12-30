@@ -166,7 +166,8 @@ META2c.4 [orphans, long truncates and reclamation](format2-orphans.md).
 META2c.5 [checks whole volumes](format2-fsck.md) offline, from the same
 commands as the older formats, and stores eleven golden images. META2c.6 [crashes
 the real operations](format2-crash.md) at every write and flush. META2c.7 adds an
-[opt-in Linux mount](format2-mount.md) for experiments. The format can still
+[opt-in Linux mount](format2-mount.md) for experiments. AFS-POSIX1 [stores owners,
+modes and times](posix1.md) there and adds FIFOs, sockets and device nodes. The format can still
 change, and the newest acknowledged transaction can be lost to
 [journal damage](q6-q7-outcome.md#policy). The owner accepted the [checksum
 coverage](format1.md#checksum-coverage) correction and [amendment
@@ -259,6 +260,9 @@ cargo test --workspace
 - [Format 2 Linux mount](format2-mount.md) records META2c.7: how to use the opt-in
   mount, its warnings, durability, memory limits, errors, recovery reports, tests,
   later corrections, fstests results and timings.
+- [Owners, modes, times and file types](posix1.md) record AFS-POSIX1: who decides about
+  access, atomic changes, the times of each operation, FIFOs, sockets and devices, older
+  images, tests, fstests, costs and limits.
 - [Reclamation, adoption and exact free space](format2-fix3.md) records
   AFS-META2c-FIX3: five findings, what the unchanged code did, the
   corrections with their tests, and what the first `statfs` of a large

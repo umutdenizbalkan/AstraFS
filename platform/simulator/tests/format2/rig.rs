@@ -40,6 +40,8 @@ pub fn config(blocks: u64, groups: u32, journal: u32, integrity: Integrity) -> M
         hash_key: *b"deterministickey",
         label,
         integrity,
+        uid: 0,
+        gid: 0,
         time: TIME,
     }
 }

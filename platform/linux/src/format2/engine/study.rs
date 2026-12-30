@@ -362,7 +362,7 @@ fn client(mut c: Client, (inode, fh): (u64, u64), stop: &AtomicBool) -> Vec<Samp
             _ => {
                 let name = format!("new{i}");
                 let (new, fh) = c.request(s, move |e, _| {
-                    let (attr, fh) = e.create(1, name.as_bytes())?;
+                    let (attr, fh) = e.file(1, name.as_bytes())?;
                     Ok((attr.ino.0, fh))
                 });
                 c.request(s, move |e, _| e.write(new, fh, 0, &[8; B]).map(drop));
@@ -402,7 +402,7 @@ fn forget(image: &Path) {
 fn one(engine: &Engine<'_>, run: Run) -> Outcome {
     let mut reader = engine.reader(ReaderMemory::new().unwrap());
     let file = {
-        let attr = engine.lookup(&mut reader, 1, b"file").unwrap();
+        let attr = engine.lookup(&mut reader, 1, b"file").unwrap().attr;
         (attr.ino.0, engine.open(attr.ino.0).unwrap())
     };
     if run.counted {
@@ -574,7 +574,7 @@ impl Scratch {
         self.image = Some(path.clone());
         mounted(&path, &[1], |ready| {
             let engine = &ready[0].engine;
-            let (attr, fh) = engine.create(1, b"file").unwrap();
+            let (attr, fh) = engine.file(1, b"file").unwrap();
             for i in 0..FILE / 32 {
                 let bytes = [i as u8; 32 * B];
                 let at = i * 32 * B as u64;

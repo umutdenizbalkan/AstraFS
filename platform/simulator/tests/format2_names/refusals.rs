@@ -151,8 +151,8 @@ fn other_groups_open_files_and_bad_attributes() {
                 ns.create(p, g, b"x", NewInode::File, &attributes(9), at(9))
                     .map(drop)
             },
-            |ns, p, g| ns.link(p, g, id(1), b"x", at(9)),
-            |ns, p, g| ns.link(p, id(2), g, b"x", at(9)),
+            |ns, p, g| ns.link(p, g, id(1), b"x", at(9)).map(drop),
+            |ns, p, g| ns.link(p, id(2), g, b"x", at(9)).map(drop),
             |ns, p, g| ns.unlink(p, g, b"file", at(9)),
             |ns, p, g| ns.rmdir(p, g, b"file", at(9)),
             |ns, p, g| ns.rename(p, g, b"file", id(1), b"x", true, at(9)).map(drop),

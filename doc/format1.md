@@ -625,7 +625,7 @@ Offset  Size  Field                 Rule
 92      4     mtime nanoseconds     < 1,000,000,000
 96      4     ctime nanoseconds     < 1,000,000,000
 100     4     birth nanoseconds     < 1,000,000,000
-104     8     change counter        increments on every change; NFS change attribute
+104     8     change counter        increments on every change and wraps; NFS change attribute
 112     8     type word             directory: parent inode; character or block
                                     device: major u32 at 112, minor u32 at 116;
                                     other types: 0
@@ -3883,7 +3883,8 @@ tests. No stage changes the default format until its guardrails pass.
    results and what is open.
 5. **POSIX1.** Persist owners, modes, timestamps, birth time and
    generations. Add symlinks, device nodes, FIFOs and sockets. Enforce
-   permissions in the mount.
+   permissions in the mount. The [record](posix1.md) gives the results and
+   what is open.
 6. **Migration.** `astrafs migrate` with a compare mode. Legacy images
    become read-only one release after migration and META2 pass their gates
    ([O6](#o6-legacy-cutover)).

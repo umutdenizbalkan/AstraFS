@@ -11,7 +11,7 @@ you need.** The mount of the older formats has not changed.
   review found [two more](#corrections-after-the-merge): zeros in place of damaged data, and silent
   losses in recovery.
 - **Durability:** every change is flushed before its reply, as on the older mount.
-- **fstests:** 98 pass, against 80 on version 3. Nothing that passed there fails here, but one test
+- **fstests:** 98 pass, against 80 on version 3, and [137 since AFS-POSIX1](posix1.md#fstests). Nothing that passed there fails here, but one test
   passed there and ran out of time here. No crash and no FSCK damage.
 - **Timings: every timed guardrail is missed** on the test machine, at 0.36 to 0.87 of version 3.
   The time goes into checksums and bitmaps, not into flushes. [Below](#timings).
@@ -137,14 +137,16 @@ time shrinks. The choice is open and belongs to the owner.
 
 | Error | When |
 | --- | --- |
-| `EIO` | Damaged or unreadable metadata, a data block that fails its digest, a tree too high for a [chunk](format2-mappings.md#the-largest-first-step), and everything after a failed write or flush |
+| `EIO` | Damaged or unreadable metadata, a [device number](posix1.md#file-types) out of range, a data block that fails its digest, a tree too high for a [chunk](format2-mappings.md#the-largest-first-step), and everything after a failed write or flush |
 | `ENOSPC` | No free space after a checkpoint and all reclamation that is due, or a full [hash bucket](format2-namespace.md) |
 | `ENFILE` | The limit of open files, `--open-files`. Also a table whose [numbers are used up](#memory), for the rest of the mount |
 | `ENOMEM` | The allocator refused a page for metadata. The transaction that needed it wrote nothing, and the group goes on. [Below](#a-shortage-during-an-operation) for operations of several transactions |
 | `ESTALE` | A file that no longer exists, or a removed inode beyond `--inode-state` |
 | `EFBIG`, `ENAMETOOLONG`, `EMLINK` | The limits of the format |
 | `EXDEV` | A rename or link between groups, each of which is a mount of its own |
-| `EOPNOTSUPP` | `chmod`, `chown`, set times, `mknod`, exchange rename, extended attributes, `O_TMPFILE`, and every `fallocate` but punching a hole |
+| `EOVERFLOW` | A time outside the signed 64-bit seconds of the format. Never replaced by another one |
+| `EACCES`, `EPERM` | Linux [decides](posix1.md#who-decides-and-who-supplies-what), from the stored owners and modes |
+| `EOPNOTSUPP` | A given change time, exchange rename, extended attributes, `O_TMPFILE`, and every `fallocate` but punching a hole |
 
 ### A shortage during an operation
 
@@ -153,7 +155,7 @@ That is one promise. How much of an operation has happened is another:
 
 | Operation | After `ENOMEM` |
 | --- | --- |
-| Create, `mkdir`, `symlink`, `link`, `unlink`, `rmdir`, `rename`, resize | One transaction. Nothing has happened |
+| Create, `mkdir`, `mknod`, `symlink`, `link`, `unlink`, `rmdir`, `rename`, `chmod`, `chown`, set times, resize also together with attributes | One transaction. Nothing has happened |
 | `write` | If a transaction before it is durable, the call returns the number of bytes up to there and no error. Otherwise `ENOMEM`, and nothing has happened |
 | Punching a hole | `fallocate` can report no number. It returns `ENOMEM`, and **the front of the range can be a hole already**, durable and in whole blocks. The same call again ends it |
 
@@ -1428,6 +1430,8 @@ test](../platform/linux/tests/format2_mount/recovery.rs) with its 36 limits runs
 
 ## fstests
 
+These are the results of 2026-12-26, before owners, modes and times. [AFS-POSIX1](posix1.md#fstests) ran the same tests again.
+
 The [harness](fstests1.md#harness-design) has a third mode, `format2`. The run used the
 pinned suite, the same 801 tests, four at a time, the limit of 900 seconds and 8 GiB
 images. The [results](format2-fstests.csv) have one row for each test. The ext4 control
@@ -1574,5 +1578,5 @@ before](format2-crash.md#deterministic-limits). The limit is 16 KiB.
   bytes. The decision is open.
 - **Recovery that writes only the newest version** of each block, as a checkpoint does.
 
-These are entries of the [work checklist](TODO.md). Owners, permissions and times wait for POSIX1.
+These are entries of the [work checklist](TODO.md). Owners, permissions, times and special files came with [AFS-POSIX1](posix1.md).
 Migration, kernel code and io_uring are out of scope.

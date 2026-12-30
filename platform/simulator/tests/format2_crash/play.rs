@@ -12,11 +12,19 @@ use crate::{
     model::FileOp,
     rig::{Event, History, Kind, Recorder, peek},
     truth::Truth,
-    world::{Done, Op, State, apply_in},
+    world::{Done, Op, State, apply_in, at, attributes},
 };
 use astrafs_core::{
     Block, BlockDevice,
-    format2::{Context, alloc::PlanError, names::NameError, query::FileError, reclaim::Reclaimed},
+    format2::{
+        Context,
+        alloc::PlanError,
+        attributes::AttributeUpdate,
+        names::{InodeId, NameError},
+        namespace::NewInode,
+        query::FileError,
+        reclaim::Reclaimed,
+    },
 };
 use astrafs_simulator::{Image, SimError, Simulator};
 use std::{collections::BTreeMap, ops::Range, sync::Arc};
@@ -26,6 +34,12 @@ pub enum Act {
     Name(Op),
     /// Directory, name, target.
     Symlink(u64, Vec<u8>, Vec<u8>),
+    /// Directory, name, what it is. The last one is the word that its record holds
+    /// for the device number.
+    Special(u64, Vec<u8>, NewInode, u64),
+    Set(u64, AttributeUpdate),
+    /// A truncate and attributes in one request.
+    Size(u64, u64, AttributeUpdate),
     Open(u64),
     Close(u64),
     /// All chunks of an operation, each in a transaction of its own.
@@ -44,6 +58,9 @@ pub enum Act {
 pub enum Part {
     Name(Op),
     Symlink(u64, Vec<u8>, Vec<u8>),
+    Special(u64, Vec<u8>, NewInode, u64),
+    Set(u64, AttributeUpdate),
+    Size(u64, u64, AttributeUpdate),
     File(u64, FileOp),
 }
 
@@ -73,6 +90,16 @@ fn act(
         Act::Symlink(dir, name, target) => {
             let part = Part::Symlink(*dir, name.clone(), target.clone());
             return act_join(l, truth, &[part]).map(|()| None);
+        }
+        Act::Special(dir, name, new, word) => {
+            let part = Part::Special(*dir, name.clone(), *new, *word);
+            return act_join(l, truth, &[part]).map(|()| None);
+        }
+        Act::Set(n, update) => {
+            return act_join(l, truth, &[Part::Set(*n, *update)]).map(|()| None);
+        }
+        Act::Size(n, size, update) => {
+            return act_join(l, truth, &[Part::Size(*n, *size, *update)]).map(|()| None);
         }
         Act::Join(parts) => return act_join(l, truth, parts).map(|()| None),
         Act::File(n, op) => {
@@ -116,6 +143,7 @@ fn act_join(
     let now = truth.clock + 1;
     let stored = l.state();
     let (opens, handles) = (&mut l.opens, &l.handles);
+    let id = |number| InodeId { group, number };
     let (done, sequence) = l.b.plan(|files, plan, _| {
         let mut done = Vec::new();
         for part in parts {
@@ -127,6 +155,28 @@ fn act_join(
                 }
                 Part::Symlink(dir, name, target) => {
                     Ok(Done::New(link_in(files, plan, *dir, name, target, now)?))
+                }
+                Part::Special(dir, name, new, _) => {
+                    let is_open = |n| opens.is_open(n);
+                    let made = names(files, &is_open).create(
+                        plan,
+                        id(*dir),
+                        name,
+                        *new,
+                        &attributes(now),
+                        at(now),
+                    )?;
+                    Ok(Done::New(made.number))
+                }
+                Part::Set(n, update) => {
+                    let is_open = |n| opens.is_open(n);
+                    names(files, &is_open).set_attributes(plan, id(*n), update, at(now))?;
+                    Ok(Done::Changed)
+                }
+                Part::Size(n, size, update) => {
+                    let file = opens.file(&handles[n][0]).unwrap();
+                    files.truncate_with(plan, file, *size, update, at(now))?;
+                    Ok(Done::Changed)
                 }
                 Part::File(n, op) => {
                     let file = opens.file(&handles[n][0]).unwrap();
@@ -146,6 +196,14 @@ fn act_join(
             }
             (Part::Symlink(dir, name, target), Ok(done)) => {
                 assert_eq!(truth.symlink(*dir, name, target, now, sequence), done);
+            }
+            (Part::Special(dir, name, new, word), Ok(done)) => {
+                assert_eq!(truth.special(*dir, name, *new, *word, now, sequence), done);
+            }
+            (Part::Set(n, update), Ok(_)) => truth.set(*n, update, now, true),
+            (Part::Size(n, size, update), Ok(_)) => {
+                let alone = !truth.file(*n, &FileOp::Truncate(*size), 0, now, sequence);
+                truth.set(*n, update, now, alone);
             }
             (Part::File(n, op), Err(done)) => {
                 // A full group or a full plan can end it early.

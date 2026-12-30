@@ -119,6 +119,79 @@ FAIL = [
 ]
 
 
+# Format 2 stores owners, modes and times since POSIX1, so there these reasons mean
+# something else. Tried before the rules above, for rows of the mode format2.
+RESTRICTED = ("mount restrictions", "kept")
+NOTRUN_FORMAT2 = [
+    (r"chattr|lsattr", ("inode flags", "untracked")),
+    (r"relatime", RESTRICTED),
+    (r"timestamp bounds", FUSE),
+]
+FAIL_FORMAT2 = [
+    (r"unsupported option ro", unsupported("untracked")),
+    (r"(?:regu|symb|dire|tree|none|char)/\w+ +-> Operation not supported",
+     unsupported("untracked")),
+]
+# These say that something was refused or did not move, and not why. A restriction of the
+# mount, a defect and a different setup look the same. Without a review of the test the
+# class is provisional. The rules of FAIL must not claim them either.
+PROVISIONAL = ("not reviewed", "provisional")
+AMBIGUOUS_FORMAT2 = [
+    (r"mmap: Operation not permitted|Permission denied|user/group.*FAIL|"
+     r"returns -1|delta1|returned 116", PROVISIONAL),
+]
+# Failures of the mode format2 that were held against the test, one by one: what the test
+# needs, and what its output has to say. With another output the review does not count. It
+# covers the first obstacle of a test and not whether the test would pass without it.
+# See doc/posix1.md#what-fails-now.
+HANDLES = unsupported("untracked")
+MMAP = "xfs_io mmap asks for PROT_EXEC, and the mount is noexec. ext4 with noexec gives the same output"
+NODEV = "opens a device node, and the mount is nodev. ext4 with nodev gives the same output"
+EVICTED = ("the test drops all caches within one mount, so the kernel has no inode for the "
+           "handle and cannot ask for it. No remount")
+REMOUNTED = ("the test remounts, so the kernel has no inode for the handle and cannot ask "
+             "for it. It drops the caches too")
+REVIEWED_FORMAT2 = {
+    "generic/%03d" % number: (cls, pattern, reason) for number, cls, pattern, reason in [
+        (80, RESTRICTED, r"mmap: Operation not permitted", MMAP),
+        (87, RESTRICTED, r"user/group.*FAIL",
+         "fs_perms sets times as user 99 or 100. strace: EACCES"),
+        (88, RESTRICTED, r"returns -1",
+         "t_access_root calls access as user 500. strace: EACCES"),
+        (120, RESTRICTED, r"lstat64: Permission denied",
+         "runs a program from the mount, which is noexec. ext4 with noexec gives the same output"),
+        (125, RESTRICTED, r"open failed: Permission denied", "ftrunc runs as fsgqa"),
+        (126, RESTRICTED, r"user/group.*FAIL",
+         "fs_perms works as users 12, 99 and 200. strace: EACCES. Three cases run a program too"),
+        (141, RESTRICTED, r"mmap: Operation not permitted", MMAP),
+        (184, RESTRICTED, r"null: Permission denied", NODEV),
+        (192, RESTRICTED, r"delta1 has value of 0",
+         "needs an access time that moves with a read, and the mount is noatime. fstests "
+         "itself refuses the test on ext4 with noatime"),
+        (193, RESTRICTED, r"cannot access .*Permission denied", "chown and chgrp run as fsgqa"),
+        (215, RESTRICTED, r"mmap: Operation not permitted", MMAP),
+        (314, RESTRICTED, r"cannot create directory .*Permission denied", "mkdir runs as fsgqa"),
+        (317, RESTRICTED, r"cannot touch .*Permission denied",
+         "touch runs in a user namespace with the user of fsgqa"),
+        (355, RESTRICTED, r"stat: Permission denied", "xfs_io writes as fsgqa"),
+        (426, HANDLES, r"returned 116", EVICTED),
+        (434, RESTRICTED, r"dev1: Permission denied", NODEV),
+        (446, RESTRICTED, r"mmap: Operation not permitted", MMAP),
+        (467, HANDLES, r"returned 116", EVICTED),
+        (477, HANDLES, r"returned 116", REMOUNTED),
+        (597, RESTRICTED, r"Permission denied", "cat and ln run as fsgqa"),
+        (598, RESTRICTED, r"Permission denied", "xfs_io opens the files as fsgqa"),
+        (680, RESTRICTED, r"open failed: Permission denied", "splice2pipe runs as fsgqa"),
+        (684, RESTRICTED, r"stat: Permission denied", "xfs_io punches as fsgqa"),
+        (696, RESTRICTED, r"setgid_create_umask - Permission denied",
+         "vfstest creates a file as group 10000. Its second part needs the mount option "
+         "noacl, which the helper refuses"),
+        (756, HANDLES, r"returned 116", EVICTED),
+        (777, HANDLES, r"returned 116", REMOUNTED),
+    ]
+}
+
+
 # Failures whose saved output names no cause, classified by reproducing them.
 REVIEWED = {
     "generic/074": (META2, "reproduced: fstest -F, a 512-byte pwrite into a "
@@ -177,19 +250,25 @@ def classify(row, control, evidence):
             and control["outcome"] not in ("pass", "notrun")):
         return (*ENVIRONMENT, f"ext4 control: {control['outcome']}")
     path = folder(evidence, row["test"])
+    is_format2 = row.get("mode") == "format2"
     if outcome == "notrun":
-        cls, line = first_match(NOTRUN, row["reason"])
+        rules = (NOTRUN_FORMAT2 if is_format2 else []) + NOTRUN
+        cls, line = first_match(rules, row["reason"])
     elif outcome == "timeout":
         # Each write-through request commits; see doc/fstests1.md#timeouts.
         return "slow synchronous writes", "untracked", row["reason"]
     elif row["test"] in REVIEWED:
         cls, line = REVIEWED[row["test"]]
     else:
-        cls, line = first_match(
-            FAIL,
-            text_of(path, ["*.out.bad", "check.log"]),
-            text_of(path, ["*.full"]),
-        )
+        texts = (text_of(path, ["*.out.bad", "check.log"]), text_of(path, ["*.full"]))
+        cls, line = None, ""
+        if is_format2 and row["test"] in REVIEWED_FORMAT2:
+            reviewed, pattern, why = REVIEWED_FORMAT2[row["test"]]
+            cls, line = first_match([(pattern, reviewed)], *texts)
+            line = f"{line} | {why}"
+        if cls is None:
+            rules = FAIL_FORMAT2 + AMBIGUOUS_FORMAT2 if is_format2 else []
+            cls, line = first_match(rules + FAIL, *texts)
     if cls is None:
         return "unknown", "unknown", row["reason"]
     return (*cls, line)

@@ -26,6 +26,7 @@ use astrafs_core::format2::{
     opens::Opens,
 };
 use fuser::MountOption;
+use nix::unistd::{getegid, geteuid};
 use std::{
     fs::File,
     io::{self, Read},
@@ -88,6 +89,9 @@ pub fn format(path: &Path, blocks: u64, options: &Format2) -> io::Result<()> {
         hash_key,
         label: [0; 64],
         integrity: options.integrity,
+        // Whoever makes the image has its roots, also if that is not the superuser.
+        uid: geteuid().as_raw(),
+        gid: getegid().as_raw(),
         time: Timestamp {
             seconds: i64::try_from(since.as_secs()).unwrap_or(i64::MAX),
             nanoseconds: since.subsec_nanos(),

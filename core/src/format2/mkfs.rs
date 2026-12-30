@@ -65,6 +65,9 @@ pub struct MkfsConfig {
     pub hash_key: [u8; 16],
     pub label: [u8; 64],
     pub integrity: Integrity,
+    /// The owner of each root directory. Its mode is 0755.
+    pub uid: u32,
+    pub gid: u32,
     /// All four times of each root directory.
     pub time: Timestamp,
 }
@@ -120,6 +123,8 @@ fn root_leaf(config: &MkfsConfig, context: &Context, out: &mut Block) -> Result<
         generation: 1,
         mode: mode::S_IFDIR | 0o755,
         links: 2,
+        uid: config.uid,
+        gid: config.gid,
         atime: config.time,
         mtime: config.time,
         ctime: config.time,

@@ -27,6 +27,9 @@ use std::{
 use tempfile::tempdir;
 
 #[allow(dead_code)]
+#[path = "../../tests/format2_mount/raw.rs"]
+pub(super) mod raw;
+#[allow(dead_code)]
 #[path = "../../tests/format2_mount/recorder.rs"]
 mod recorder;
 use recorder::{Fault, Recorder};

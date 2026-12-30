@@ -81,6 +81,19 @@ impl FileType {
         })
     }
 
+    /// The type bits of a mode.
+    pub const fn mode(self) -> u16 {
+        match self {
+            Self::Regular => mode::S_IFREG,
+            Self::Directory => mode::S_IFDIR,
+            Self::Symlink => mode::S_IFLNK,
+            Self::CharDevice => mode::S_IFCHR,
+            Self::BlockDevice => mode::S_IFBLK,
+            Self::Fifo => mode::S_IFIFO,
+            Self::Socket => mode::S_IFSOCK,
+        }
+    }
+
     /// The Linux `d_type` that a directory entry stores for this type.
     pub const fn entry_kind(self) -> u8 {
         match self {
@@ -92,6 +105,31 @@ impl FileType {
             Self::Symlink => 10,
             Self::Socket => 12,
         }
+    }
+}
+
+/// The number of a device inode, within the limits of [`InodeRecord::device`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Device {
+    major: u32,
+    minor: u32,
+}
+
+impl Device {
+    pub const MAX_MAJOR: u32 = (1 << 12) - 1;
+    pub const MAX_MINOR: u32 = (1 << 20) - 1;
+
+    /// None if a number is out of range. Nothing is cut off.
+    pub const fn new(major: u32, minor: u32) -> Option<Self> {
+        if major > Self::MAX_MAJOR || minor > Self::MAX_MINOR {
+            return None;
+        }
+        Some(Self { major, minor })
+    }
+
+    /// The major number in the low half.
+    pub(crate) const fn type_word(self) -> u64 {
+        self.major as u64 | (self.minor as u64) << 32
     }
 }
 
@@ -505,8 +543,22 @@ impl InodeRecord {
     pub fn device(&self) -> Result<(u32, u32)> {
         let major = self.type_word as u32;
         let minor = (self.type_word >> 32) as u32;
-        range(R, Field::DeviceNumber, 0, 4095, major.into()).map_err(|e| e.item(0))?;
-        range(R, Field::DeviceNumber, 0, (1 << 20) - 1, minor.into()).map_err(|e| e.item(1))?;
+        range(
+            R,
+            Field::DeviceNumber,
+            0,
+            Device::MAX_MAJOR.into(),
+            major.into(),
+        )
+        .map_err(|e| e.item(0))?;
+        range(
+            R,
+            Field::DeviceNumber,
+            0,
+            Device::MAX_MINOR.into(),
+            minor.into(),
+        )
+        .map_err(|e| e.item(1))?;
         Ok((major, minor))
     }
 }

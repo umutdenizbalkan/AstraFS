@@ -40,7 +40,7 @@ use super::{
     journal::storage::Pages,
     mapping::{Item, ItemRef, MAX_LOGICAL, State, verify_digest},
     mutate::Workspace,
-    names::{InodeId, Judged, NameError, inode, judge, record_error},
+    names::{InodeId, Judged, NameError, inode, judge, record_error, sound_directory},
     orphan::OrphanRecord,
     reclaim::stored_with_orphan,
     tree::{Cursor, Extents, FileMap, TreeError, extent_root, inline_of},
@@ -250,6 +250,21 @@ pub(crate) fn sound_file(record: &InodeRecord, horizon: u64, context: &Context) 
         computed: counted,
     };
     Err(record_error(Field::Blocks, problem))
+}
+
+/// Whether the record of an inode of any type agrees with itself. A directory that has
+/// lost its name has lost its two links as well, and nothing else.
+pub(crate) fn sound_inode(record: &InodeRecord, horizon: u64, context: &Context) -> Judged<()> {
+    if record.file_type() != Some(FileType::Directory) {
+        return sound_file(record, horizon, context);
+    }
+    if record.links != 0 {
+        return sound_directory(record);
+    }
+    sound_directory(&InodeRecord {
+        links: 2,
+        ..*record
+    })
 }
 
 /// The record of the regular file `file`, in the group of the view, and what is

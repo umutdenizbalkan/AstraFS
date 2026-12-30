@@ -109,6 +109,10 @@ permissions and the errors of a system call are the frontend's work too.
 and a record. It has no entries, takes no new ones (`NotFound`), and counts as a
 directory in the anchor until its removal. One that nobody uses goes at once.
 
+**A new file.** `Opens::open_new` gives the first reference to an inode that a plan has made with a name, without a read.
+Its proof is [the committed plan itself](posix1.md#what-the-second-pass-found), and nothing else may commit in between.
+`Opens::can_open_new` asks before the commit.
+
 **`O_TMPFILE`.** `Namespace::create_unnamed` makes an inode with links 0 and its record in
 one transaction. After the commit `Opens::adopt` turns the returned token into the first
 reference. The token is good for that plan, group and admission [alone](format2-fix3.md#f8-a-token-and-its-plan). A dropped plan leaves neither. Reclamation in
