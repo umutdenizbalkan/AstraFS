@@ -14,8 +14,8 @@
 //! [`alloc`], [`names`] and [`query`] read, on a device that the caller names
 //! explicitly. The operations of [`namespace`] and [`files`] change trees and
 //! file contents in a plan of the allocator, which commits through the
-//! journal's writer. Nothing here mounts a volume. The legacy formats, their probe and every existing
-//! path are unchanged.
+//! journal's writer. Nothing here mounts a volume. It is the only format of this crate. A header of
+//! another version is refused by name, and no code here reads what follows it.
 //!
 //! Each codec separates three kinds of check:
 //!

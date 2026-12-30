@@ -1,22 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 // Copyright 2026 Umut Deniz Balkan
 
-use Operation::{Capacity, Read};
-use astrafs_core::{
-    BLOCK_SIZE, Block, BlockDevice, Damage, Error, GeometryError, ReadBlocks, Redundancy, format,
-    probe,
-};
-use astrafs_simulator::{Edge, Fault, Operation, SimError, Simulator};
+use astrafs_core::{BLOCK_SIZE, Block, BlockDevice, FreshImage, GeometryError, ReadBlocks};
+use astrafs_simulator::{Edge, Fault, SimError, Simulator};
 
 const ZERO: Block = [0; BLOCK_SIZE];
-const ID: [u8; 16] = [42; 16];
-const PROBE: [Operation; 3] = [Capacity, Read(0), Read(1)];
-
-fn formatted() -> Simulator {
-    let mut dev = Simulator::new(2).unwrap();
-    format(&mut dev, ID, &mut [0; BLOCK_SIZE]).unwrap();
-    Simulator::reopen(dev.into_durable())
-}
 
 #[test]
 fn read_your_writes_flush_all_and_drop_only_the_unflushed_overwrite() {
@@ -87,107 +75,22 @@ fn high_block_numbers_do_not_alias_and_out_of_range_io_fails() {
 }
 
 #[test]
-fn formatting_rejects_used_and_reopened_images_even_when_both_slots_are_blank() {
+fn only_a_new_device_is_fresh_and_only_once() {
+    let mut dev = Simulator::new(4).unwrap();
+    assert_eq!(
+        (dev.claim_fresh(), dev.claim_fresh()),
+        (Ok(true), Ok(false))
+    );
+    // A write takes the claim away, flushed or not.
     let mut dev = Simulator::new(4).unwrap();
     dev.write(3, &[42; BLOCK_SIZE]).unwrap();
-    assert_eq!(
-        format(&mut dev, ID, &mut [0; BLOCK_SIZE]),
-        Err(Error::NotFresh)
-    );
+    assert_eq!(dev.claim_fresh(), Ok(false));
     dev.flush().unwrap();
-    assert_eq!(
-        format(&mut dev, ID, &mut [0; BLOCK_SIZE]),
-        Err(Error::NotFresh)
-    );
-    assert_eq!(
-        dev.trace(),
-        [Operation::Write(3), Capacity, Operation::Flush, Capacity]
-    );
-    for mut old in [
-        Simulator::reopen(dev.into_durable()),
-        Simulator::reopen(Simulator::new(4).unwrap().into_durable()),
-        formatted(),
-    ] {
-        assert_eq!(
-            format(&mut old, ID, &mut [0; BLOCK_SIZE]),
-            Err(Error::NotFresh)
-        );
-        assert_eq!(old.trace(), [Capacity]);
-    }
-}
-
-#[test]
-fn second_format_cannot_change_the_volume_id_or_issue_more_writes() {
-    let mut dev = Simulator::new(2).unwrap();
-    let mut buf = ZERO;
-    let header = format(&mut dev, ID, &mut buf).unwrap();
-    let start = dev.trace().len();
-    assert_eq!(format(&mut dev, [99; 16], &mut buf), Err(Error::NotFresh));
-    assert_eq!(&dev.trace()[start..], [Capacity]);
-    assert_eq!(probe(&mut dev, &mut buf).unwrap().header, header);
-}
-
-#[test]
-fn probe_reads_both_copies_and_never_repairs_either_one() {
-    for bad in 0..=1 {
-        for damage in [Damage::Blank, Damage::BadChecksum] {
-            let mut dev = formatted();
-            let mut bytes = ZERO;
-            if damage == Damage::BadChecksum {
-                dev.read(bad, &mut bytes).unwrap();
-                bytes[8] ^= 1; // A version-bit error is not a checksummed upgrade.
-            }
-            dev.write(bad, &bytes).unwrap();
-            dev.flush().unwrap();
-            let mut dev = Simulator::reopen(dev.into_durable());
-            let mut buf = ZERO;
-            let found = probe(&mut dev, &mut buf).unwrap();
-            assert_eq!(found.selected_block, 1 - bad);
-            assert_eq!(found.header.volume_id, ID);
-            assert_eq!(found.redundancy, Redundancy::Degraded(damage));
-            assert_eq!(dev.trace(), PROBE);
-            dev.read(bad, &mut buf).unwrap();
-            assert_eq!(buf, bytes);
-        }
-    }
-}
-
-#[test]
-fn two_corrupt_copies_cannot_be_probed() {
-    let mut dev = formatted();
-    dev.write(0, &[1; BLOCK_SIZE]).unwrap();
-    dev.write(1, &[2; BLOCK_SIZE]).unwrap();
-    dev.flush().unwrap();
-    let mut dev = Simulator::reopen(dev.into_durable());
-    assert_eq!(
-        probe(&mut dev, &mut [0; BLOCK_SIZE]),
-        Err(Error::NoValidHeader([Damage::BadChecksum; 2]))
-    );
-    assert_eq!(dev.trace(), PROBE);
-}
-
-#[test]
-fn capacity_and_read_errors_are_never_treated_as_media_damage() {
-    for edge in [Edge::Before, Edge::After] {
-        for index in 0..=2 {
-            let mut dev = formatted();
-            dev.inject_at(index, Fault::Io(edge)).unwrap();
-            assert_eq!(
-                probe(&mut dev, &mut [0; BLOCK_SIZE]),
-                Err(Error::Io(SimError::InjectedIo))
-            );
-            assert_eq!(
-                dev.trace(),
-                if index == 0 { &PROBE[..1] } else { &PROBE[..] }
-            );
-        }
-        let mut dev = Simulator::new(2).unwrap();
-        dev.inject_at(0, Fault::Io(edge)).unwrap();
-        assert_eq!(
-            format(&mut dev, ID, &mut [0; BLOCK_SIZE]),
-            Err(Error::Io(SimError::InjectedIo))
-        );
-        assert_eq!(dev.trace(), [Capacity]);
+    assert_eq!(dev.claim_fresh(), Ok(false));
+    // So does a restart, also of a device that is still blank.
+    let blank = Simulator::new(4).unwrap().into_durable();
+    for image in [dev.into_durable(), blank] {
+        assert_eq!(Simulator::reopen(image).claim_fresh(), Ok(false));
     }
 }
 
