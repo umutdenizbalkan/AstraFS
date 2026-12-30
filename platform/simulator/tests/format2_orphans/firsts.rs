@@ -13,21 +13,25 @@
 use crate::{
     bench::{MODES, Mode},
     desk::Sheets,
+    grove::seal,
     lab::{Lab, lab, lab_with, names, table, unlink},
     model::FileOp,
-    rig::{Heap, Rng},
+    rig::{Heap, Rng, peek},
     tokens::volume,
     world::{at, attributes, check::verdict, recovered},
 };
+use astrafs_core::Block;
 use astrafs_core::format2::{
     Context,
-    alloc::{Plan, PlanError},
+    alloc::{Need, Plan, PlanError},
     attributes::AttributeUpdate,
     fsck::Status,
+    inode::record_crc,
     names::{InodeId, NameError},
     namespace::{Namespace, NewInode, Renamed},
     opens::{Handle, Opens},
     reclaim::Reclaimed,
+    tree::{Inodes, inode_root, lookup},
 };
 use astrafs_simulator::{Edge, Fault, SimError, Simulator};
 
@@ -749,5 +753,212 @@ fn an_attempt_that_needs_a_checkpoint_leaves_nothing() {
             assert!(l.opens.is_empty());
         });
         assert_eq!(recovered(&image, &ctx).0.inodes.len(), 251);
+    }
+}
+
+/// Where the one leaf of the inode tree has the record of an inode.
+fn record_at(leaf: &Block, number: u64) -> usize {
+    let mut all = (0..15).map(|i| 64 + 256 * i);
+    all.find(|at| leaf[*at..*at + 8] == number.to_le_bytes())
+        .unwrap()
+}
+
+fn word(bytes: &Block, at: usize) -> u64 {
+    u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
+}
+
+/// Stage the leaf with `id` once more through the public calls, with this generation in
+/// the one record and nothing else changed.
+fn restage(
+    l: &mut L<'_, '_, '_, '_, '_, '_>,
+    plan: &mut Plan<'_, Heap>,
+    id: InodeId,
+    generation: u64,
+) {
+    l.call(|files, _, _| {
+        let mut page = [0; 4096];
+        let claim = {
+            let mut view = plan.view(files.device, files.writer).unwrap();
+            let anchor = view.anchor(&mut page).unwrap();
+            let root = inode_root(&anchor);
+            let found = lookup::<Inodes, _>(&mut view, &root, id.number, &mut page).unwrap();
+            *found.path().next().unwrap()
+        };
+        let sequence = plan.sequence();
+        assert_eq!(word(&page, 48), sequence, "the plan has changed this leaf");
+        let old = page;
+        let at = record_at(&page, id.number);
+        page[at + 8..at + 16].copy_from_slice(&generation.to_le_bytes());
+        let crc = record_crc(page[at..at + 256].try_into().unwrap());
+        page[at + 252..at + 256].copy_from_slice(&crc.to_le_bytes());
+        seal(&mut page);
+        let other = |i: &usize| {
+            let own = (at + 8..at + 16).contains(i) || (at + 252..at + 256).contains(i);
+            !own && *i < 4092 && page[*i] != old[*i]
+        };
+        assert_eq!((0..4096).find(other), None, "nothing else");
+        let need = Need::images(1);
+        files
+            .ledger
+            .join(files.device, files.writer, plan, &need)
+            .unwrap();
+        let put = files
+            .ledger
+            .put::<SimError, _, _>(files.writer, plan, &claim, &page);
+        put.unwrap();
+    });
+}
+
+/// A new inode has the generation of its transaction, which is what a handle of
+/// [`Opens::open_new`] says. The staging calls take a record with an older one, because a
+/// leaf has older inodes too, and so does the commit. Such an inode gets no handle that
+/// could not read it. The same leaf with the right generation is no problem.
+#[test]
+fn the_record_of_a_new_file_has_the_generation_of_its_plan() {
+    let mut wrong = Vec::new();
+    for mode in MODES {
+        for held in [false, true] {
+            for older in [0, 1] {
+                wrong.extend(generation(mode, held, older));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Everything is seen before anything is judged, so that a failure shows all modes.
+fn generation(mode: Mode, held: bool, older: u64) -> Vec<String> {
+    let what = format!("{mode:?},held={held},older={older}");
+    let mut wrong = Vec::new();
+    let mut hold = |good: bool, rule: &str| {
+        if !good {
+            wrong.push(format!("{what}: {rule}"));
+        }
+    };
+    let (image, [ctx, _]) = volume(mode, 1);
+    let ((number, sequence), image) = lab_with(&image, &ctx, mode, 2, |l| {
+        // An older inode in the same leaf, in use or not.
+        let old = first(l, &ctx, "old");
+        if !held {
+            l.close(old);
+        }
+        advance(l, &ctx, 0o700);
+        let entries = l.opens.len();
+        let (id, sequence, before, answer) = l.alive(|l, plan| {
+            let sequence = plan.sequence();
+            assert!(sequence > 2);
+            let id = create(l, plan, &ctx, b"new");
+            restage(l, plan, id, sequence - older);
+            let calls = l.b.w.device.trace().len();
+            let before = can(l, &ctx, plan, id);
+            hold(l.b.w.device.trace().len() == calls, "no call before");
+            // On purpose also after a refusal. Nothing here is what a mount does.
+            l.commit(plan).unwrap();
+            assert_eq!(l.b.w.writer.newest(), sequence);
+            let calls = l.b.w.device.trace().len();
+            let answer = open(l, plan, id);
+            hold(l.b.w.device.trace().len() == calls, "no call after");
+            hold(
+                l.opens.len() == entries + usize::from(answer.is_ok()),
+                "entries",
+            );
+            // The older inode is in the same images, and it is not new.
+            let other = InodeId { number: old, ..id };
+            hold(
+                can(l, &ctx, plan, other) == Err(NameError::NotFound),
+                "older",
+            );
+            hold(open(l, plan, other).is_err(), "older after the commit");
+            (id, sequence, before, answer)
+        });
+        assert!(!l.b.w.writer.is_stopped());
+        let stored = l.state().inodes[&id.number].clone();
+        assert_eq!((stored.links, stored.generation), (1, sequence - older));
+        assert_ne!(l.state().inodes[&old].generation, sequence);
+        let (opened, refused) = (
+            answer.is_ok(),
+            answer.as_ref().err() == Some(&NameError::NotFound),
+        );
+        let given = answer.as_ref().ok().map(Handle::generation);
+        let mut read = None;
+        let mut last = None;
+        if let Ok(handle) = answer {
+            l.handles.insert(id.number, vec![handle]);
+            read = Some(l.read(id.number, 0, 0, 9));
+            last = Some(
+                l.opens
+                    .close(l.handles.remove(&id.number).unwrap().remove(0)),
+            );
+        }
+        println!(
+            "GENERATION,{what},plan={sequence},stored={},before={before:?},opened={opened},handle={given:?},read={read:?},last close={last:?},entries={entries}->{}",
+            stored.generation,
+            l.opens.len()
+        );
+        hold(l.opens.len() == entries, "every place is back");
+        if older == 0 {
+            hold(
+                before == Ok(()) && given == Some(sequence),
+                "the right one opens",
+            );
+            hold(
+                read == Some(Ok(Vec::new())) && last == Some(true),
+                "it is good",
+            );
+        } else {
+            hold(
+                before == Err(NameError::NotFound),
+                "refused before the commit",
+            );
+            hold(refused, "refused after the commit");
+        }
+        assert!(!l.b.w.writer.is_stopped(), "no refusal stops the group");
+        // By its name the inode is what it says, and the older one is as it was.
+        for number in [id.number, old] {
+            l.open(number);
+            assert_eq!(l.read(number, 0, 0, 9), Ok(Vec::new()));
+        }
+        assert_eq!(l.handles[&old].len(), 1 + usize::from(held));
+        ends_well(l, &ctx, old, "old");
+        assert!(l.close(id.number));
+        assert!(l.opens.is_empty());
+        l.b.w.checkpoint();
+        (id.number, sequence)
+    });
+    // The bytes at home, without a reader of trees: a record of this generation in a leaf.
+    let anchor = peek(&image, ctx.group.start());
+    let leaf = peek(&image, word(&anchor, 64));
+    assert_eq!(word(&leaf, record_at(&leaf, number) + 8), sequence - older);
+    assert!(word(&leaf, 48) >= sequence);
+    wrong
+}
+
+/// The other way round: an older inode is not new because its record says so. The plan
+/// knows which numbers it has given out.
+#[test]
+fn an_older_inode_does_not_become_new() {
+    for mode in MODES {
+        let (image, [ctx, _]) = volume(mode, 1);
+        lab_with(&image, &ctx, mode, 2, |l| {
+            let number = first(l, &ctx, "old");
+            assert!(l.close(number));
+            let old = InodeId { group: 1, number };
+            l.alive(|l, plan| {
+                let new = create(l, plan, &ctx, b"new");
+                restage(l, plan, old, plan.sequence());
+                refused(can(l, &ctx, plan, old), "before the commit");
+                assert_eq!(can(l, &ctx, plan, new), Ok(()));
+                l.commit(plan).unwrap();
+                let calls = l.b.w.device.trace().len();
+                refused(open(l, plan, old), "after the commit");
+                assert!(l.opens.is_empty());
+                let handle = open(l, plan, new).unwrap();
+                assert_eq!(l.b.w.device.trace().len(), calls);
+                assert!(l.opens.close(handle));
+                let stored = &l.state().inodes[&number];
+                assert_eq!((stored.links, stored.generation), (1, plan.sequence()));
+            });
+            assert!(!l.b.w.writer.is_stopped());
+        });
     }
 }

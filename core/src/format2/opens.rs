@@ -37,6 +37,7 @@
 use super::{
     alloc::Plan,
     envelope::Context,
+    inode::InodeRecord,
     journal::{storage::Pages, writer::GroupWriter},
     names::{InodeId, NameError, judge},
     query::OpenFile,
@@ -194,8 +195,9 @@ impl<'o> Opens<'o> {
     /// costs nothing, and keep the table and the plan until then. Reads nothing.
     ///
     /// [`NameError::TooManyOpen`] if there is no place. [`NameError::NotFound`] if the plan
-    /// has not made the inode, has taken its last name again, or is one of another group or
-    /// admission than this table.
+    /// has not made the inode, has taken its last name again, has staged its record with a
+    /// generation other than [`Plan::sequence`], or is one of another group or admission than
+    /// this table.
     pub fn can_open_new<E, Q: Pages + ?Sized>(
         &self,
         context: &Context,
@@ -204,7 +206,9 @@ impl<'o> Opens<'o> {
     ) -> Result<(), NameError<E>> {
         let own = self.admission.same_admission(&plan.key().base);
         let here = self.admission.is_in(context) && id.group == context.group.id();
-        let lives = || plan.made(id.number, context).is_some_and(|r| r.links != 0);
+        // The staging calls take any record. A handle of another generation reads nothing.
+        let new = |r: InodeRecord| r.links != 0 && r.generation == plan.sequence();
+        let lives = || plan.made(id.number, context).is_some_and(new);
         if !own || !here || !lives() {
             return Err(NameError::NotFound);
         }

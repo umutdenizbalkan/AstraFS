@@ -220,6 +220,7 @@ another group in a request and the transfer of an older root need the superuser,
 | Records that contradict themselves, committed at home or pinned, in the plan, and with failing reads | [D](../platform/simulator/tests/format2_orphans/records.rs) `a_committed_contradiction_is_not_edited`, `a_contradiction_of_the_plan_ends_only_the_call`, `a_failed_read_decides_nothing`, `sound_inodes_change_with_one_block` |
 | The first reference to a new file: without a read, only for a name at the end of the plan, and every number of 60 plans held against the committed trees | [O](../platform/simulator/tests/format2_orphans/firsts.rs) `a_plan_can_remove_what_it_has_made`, `every_number_of_a_plan` |
 | Plans of another group, volume, admission or copy, that have not committed, or are older than the newest transaction | O `a_plan_is_for_one_group_of_one_volume`, `a_plan_that_has_not_committed_opens_nothing`, `a_later_commit_ends_the_offer`, `a_failed_commit_opens_nothing`, `a_copy_of_the_image_does_not_take_over_an_entry` |
+| A new record has the generation of its plan, or gets no handle. An older inode in the same leaf is not new | O `the_record_of_a_new_file_has_the_generation_of_its_plan`, `an_older_inode_does_not_become_new` |
 | A full table, several references, both orders of closing, a checkpoint in the middle | O `the_last_place_of_the_table`, `a_second_answer_is_a_second_reference`, `an_attempt_that_needs_a_checkpoint_leaves_nothing` |
 | Several operations in one plan | N `the_counter_counts_operations` |
 | Umask 0022, 0027, 0077, modes 0000 and with execute bits, stored and shown | M `modes_of_new_inodes` |
@@ -296,6 +297,7 @@ The correction pass of 2026-12-29 has its own copies. They ran with the unit tes
 | Damage of the plan counts as committed, or committed damage as the plan's | 1 and 2 tests in D |
 | A new file is opened with an older record | A test that the second pass has replaced, with the interface |
 | Second pass: `open_new` ignores the link count, whether the inode is still there, the commit, later commits, the admission, the group of the number, the generation of an entry, or a full table, asks for any inode of a staged leaf, or counts twice | 10 of 10 by O |
+| Third pass: `open_new` does not compare the generation of the new record | O `the_record_of_a_new_file_has_the_generation_of_its_plan` |
 
 One more came from the older tests. Two of them mount images that the core or the simulator made, with files of 0:0. As the superuser they passed. As an ordinary user they
 got `EACCES`, because stored owners count now. The images belong to the user of the test since then.
@@ -337,6 +339,15 @@ This is a flaw of the public interface of the core. **The mount could not get th
 **A mixed record passed as the old one.** The test that lets each call of a request fail compared an inode without a name by mode, size and links only. A record with only its UID changed passed, as did 6 of 18 other mixtures. No such record was ever seen
 on an image. Both states are complete now: the old one is decoded right before the request, with its `ctime` and counter, and the new one follows from that and the request. The `ctime` of a new state has to lie within the time of the
 request itself. All 19 mixtures are refused, and the runs end as before: for this case 12 old and 1 new in each mode.
+
+### What the third pass found
+
+At `8531cc1`, in the core interface only. The public staging calls take an inode leaf in which the record of a new file has an older generation than its plan, since a leaf has older inodes too. `commit` stores it. `open_new` looked at the
+links and gave a handle with the generation of the *plan*. In each of the three modes that was 4 for a stored 3, and the first read by it found nothing (`NotFound`). No operation of AstraFS stages such a record, so the mount
+could not get there.
+
+`can_open_new` now also wants the generation of the plan in the record, and `open_new` asks it. Both refuse with `NotFound`, without a device call, a change of the table or a stop of the group. The record is not corrected, and the
+decoder takes what it took. The [regression](../platform/simulator/tests/format2_orphans/firsts.rs) fails at `8531cc1` and without the comparison, and the same leaf with the right generation opens, reads and closes.
 
 ## fstests
 
