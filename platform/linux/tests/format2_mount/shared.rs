@@ -276,8 +276,8 @@ fn a_full_device_is_no_full_volume() {
         file.sync_all().unwrap();
 
         recorder.arm(Fault::Space { skip: 0 });
-        let first = file.write_all_at(b"after!", 0).unwrap_err();
-        println!("FULL,the first request after a full device: {first}");
+        // Not the `ENOSPC` of a full volume, which is an answer of the allocator alone.
+        fails(file.write_all_at(b"after!", 0), Errno::EIO);
         assert!(recorder.fired());
         let end = recorder.len();
         fails(file.sync_all(), Errno::EIO);
@@ -289,9 +289,16 @@ fn a_full_device_is_no_full_volume() {
         let log = recorder.stop();
         log.cut(log.events.len(), 4, &mut Rng::new(1), &image);
         let mounted = Mounted::start(&image, &root, &[]);
-        let bytes = fs::read(root.join("file")).unwrap();
-        assert_eq!(bytes[..6], *b"before");
-        assert!(bytes[4 * BLOCK_SIZE..].iter().all(|b| *b == 1));
+        // What the successful requests made, and nothing else: five blocks with a hole.
+        let mut expected = vec![0; 5 * BLOCK_SIZE];
+        expected[..6].copy_from_slice(b"before");
+        expected[4 * BLOCK_SIZE..].fill(1);
+        let found = fs::read(root.join("file")).unwrap();
+        assert_eq!(found.len(), expected.len());
+        let wrong = found.iter().zip(&expected).position(|(a, b)| a != b);
+        assert_eq!(wrong, None, "the first wrong byte");
+        let refused = fs::symlink_metadata(root.join("new"));
+        assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::NotFound);
         mounted.finish();
         clean(&image);
     }
