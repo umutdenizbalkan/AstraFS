@@ -72,7 +72,7 @@ jobs:
 
           # Cargo and rustc enforce the lints. Check that their configuration
           # and the small list of test exceptions stay visible in review.
-          fixture = Path("platform/linux/tests/mounted/mapping.rs")
+          fixture = Path("platform/linux/tests/format2_mount/mapping.rs")
           files = subprocess.check_output(["git", "ls-files", "-z", "--", "*.rs"])
           exceptions = []
           for raw in files.split(b"\0"):

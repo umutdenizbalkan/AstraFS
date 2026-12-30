@@ -25,7 +25,7 @@ fn code<T: std::fmt::Debug>(result: io::Result<T>) -> Errno {
 }
 
 /// Write until the group is full. Returns the length.
-fn fill(path: &Path, chunk: usize) -> u64 {
+pub fn fill(path: &Path, chunk: usize) -> u64 {
     let mut file = File::create(path).unwrap();
     let bytes = vec![5; chunk];
     loop {
@@ -39,7 +39,7 @@ fn fill(path: &Path, chunk: usize) -> u64 {
 /// Run `body` where no other test runs. A process that another test starts has a copy of
 /// every open file until its own program begins. If that is the file just read here, the
 /// file stays open after its removal and keeps its blocks, rightly.
-fn in_its_own_process(name: &str, body: impl FnOnce()) {
+pub fn in_its_own_process(name: &str, body: impl FnOnce()) {
     const ALONE: &str = "ASTRAFS_TEST_ALONE";
     if std::env::var_os(ALONE).is_some() {
         return body();

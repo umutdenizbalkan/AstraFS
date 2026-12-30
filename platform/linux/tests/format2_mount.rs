@@ -18,6 +18,8 @@ mod integrity;
 mod kill;
 #[path = "format2_mount/limits.rs"]
 mod limits;
+#[path = "format2_mount/mapped.rs"]
+mod mapped;
 #[path = "format2_mount/model.rs"]
 mod model;
 #[path = "format2_mount/power.rs"]
@@ -34,6 +36,8 @@ mod refusals;
 mod reports;
 #[path = "format2_mount/sessions.rs"]
 mod sessions;
+#[path = "format2_mount/shared.rs"]
+mod shared;
 #[path = "format2_mount/space.rs"]
 mod space;
 

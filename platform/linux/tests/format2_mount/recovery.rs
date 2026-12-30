@@ -649,7 +649,7 @@ fn no_group_is_there_before_the_last_has_recovered() {
     let volume = Volume::new(1_212, 512, PLAIN, &[Files(5), Files(5), Files(5)]);
     let recorder = Recorder::start(&volume.image);
     let block = volume.layouts[2].ring_address(400) as usize;
-    recorder.arm(Fault::Hold { block });
+    recorder.arm(Fault::Hold { block, count: 1 });
     let ids = [1, 2, 3];
     // A look at a root could wait for a server that is not there. This list cannot.
     let mounts = || {

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 // Copyright 2026 Umut Deniz Balkan
 
-//! The only raw memory operations in the AstraFS test suite. Only the
-//! sparse fixture can construct this guard. The marker pages stay below the minimum EOF.
+//! The only raw memory operations in the AstraFS test suite. Only files of the fixture's
+//! length are mapped. The marker pages stay below the minimum EOF.
 //! Never form Rust references into mapped pages.
 
 use super::{LEN, MARK, SECOND, SHORT, TAIL};
@@ -13,16 +13,16 @@ const _: () = assert!(
     MARK < SECOND && SECOND < SHORT && SHORT < TAIL && TAIL < LEN && LEN <= isize::MAX as usize
 );
 
-pub(super) struct Mapping(*mut libc::c_void);
+pub struct Mapping(*mut libc::c_void);
 
 impl Mapping {
-    pub(super) fn dirty(file: &File) -> io::Result<Self> {
+    pub fn dirty(file: &File) -> io::Result<Self> {
         let mapping = Self::map(file)?;
         mapping.store(false, b'Z');
         Ok(mapping)
     }
 
-    pub(super) fn map(file: &File) -> io::Result<Self> {
+    pub fn map(file: &File) -> io::Result<Self> {
         let meta = file.metadata()?;
         if !meta.is_file() || meta.len() != LEN as u64 {
             return Err(io::Error::new(
@@ -55,7 +55,7 @@ impl Mapping {
         Ok(mapping)
     }
 
-    pub(super) fn store(&self, second: bool, value: u8) {
+    pub fn store(&self, second: bool, value: u8) {
         let offset = if second { SECOND } else { MARK };
         // SAFETY: Each thread owns one distinct marker in the live prefix.
         // Neither marker is touched by the resizer or any concurrent reader.
@@ -65,7 +65,7 @@ impl Mapping {
         };
     }
 
-    pub(super) fn tail(&self) -> u8 {
+    pub fn tail(&self) -> u8 {
         // SAFETY: The sparse fixture calls this only at full length, before
         // shrink or after regrowth and join, with no writer to the tail.
         // The address belongs to the original live mapping in both cases.
@@ -75,7 +75,7 @@ impl Mapping {
         }
     }
 
-    pub(super) fn sync(&self) -> io::Result<()> {
+    pub fn sync(&self) -> io::Result<()> {
         // SAFETY: The borrow holds the original aligned mapping live over
         // this synchronous call. No pointer escapes to a background task.
         #[expect(unsafe_code, reason = "observe the kernel's mapping sync result")]

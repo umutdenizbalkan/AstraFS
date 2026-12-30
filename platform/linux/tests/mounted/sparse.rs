@@ -12,6 +12,7 @@ use nix::{
         lseek64,
     },
 };
+#[path = "../format2_mount/mapping.rs"]
 mod mapping;
 use mapping::Mapping;
 mod schedule;
