@@ -1,0 +1,6 @@
+true, 0|Err(Write(Stopped))|r=0,w=0,f=[],cbf29ce484222325|newest=1,ring=0,stopped=true,pinned=0,89497190e7e29f44,a109b44f574e034e,free=Some(682),ledger=415c98d820ca629a
+true, 1|Err(Closed)|r=0,w=0,f=[],cbf29ce484222325|newest=1,ring=0,stopped=true,pinned=0,89497190e7e29f44,a109b44f574e034e,free=Some(682),ledger=415c98d820ca629a
+true, 2|Err(Closed)|r=0,w=0,f=[],cbf29ce484222325|newest=1,ring=0,stopped=true,pinned=0,89497190e7e29f44,a109b44f574e034e,free=Some(682),ledger=415c98d820ca629a
+false, 0|Err(Resource(ResourceError { resource: Pages, limit: 4, needed: 2 }))|r=0,w=0,f=[],cbf29ce484222325|newest=1,ring=0,stopped=false,pinned=0,89497190e7e29f44,a109b44f574e034e,free=Some(682),ledger=415c98d820ca629a
+false, 1|Err(Write(Stopped))|r=0,w=0,f=[],cbf29ce484222325|newest=1,ring=0,stopped=true,pinned=0,89497190e7e29f44,a109b44f574e034e,free=Some(682),ledger=415c98d820ca629a
+false, 2|Err(Closed)|r=0,w=0,f=[],cbf29ce484222325|newest=1,ring=0,stopped=true,pinned=0,89497190e7e29f44,a109b44f574e034e,free=Some(682),ledger=415c98d820ca629a

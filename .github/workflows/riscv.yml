@@ -150,13 +150,22 @@ jobs:
         run: |
           set -o pipefail
           time cargo test --locked --release -p astrafs-simulator --test format2_resume -- --nocapture 2>&1 | tee lookups.log
+      - name: Test the commits against what the code before AFS-KCORE1b did
+        run: |
+          set -o pipefail
+          time cargo test --locked --release -p astrafs-core --lib format2::journal::images -- --nocapture 2>&1 | tee commits.log
+          time cargo test --locked --release -p astrafs-simulator --test format2_commits -- --nocapture 2>&1 | tee -a commits.log
       - name: Require the results that this job is for
         if: ${{ !cancelled() }}
         run: |
+          grep -E '^test result: ok\. [1-9][0-9]* passed; 0 failed; 1 ignored' commits.log
+          for name in format2::journal::images:: direct:: plans:: refusals:: crash:: costs::; do
+            grep -F "test $name" commits.log
+          done
           grep -E '^test result: ok\. [1-9][0-9]* passed; 0 failed; 1 ignored' lookups.log
           bad=0
           # With --nocapture a test can print between its name and its result.
-          for name in reference:: moving:: health:: schedule:: stacks::; do
+          for name in reference:: moving:: health:: schedule:: stacks:: inline::; do
             grep -F "test $name" lookups.log || { echo "::error::no test of $name"; bad=1; }
           done
           exit "$bad"

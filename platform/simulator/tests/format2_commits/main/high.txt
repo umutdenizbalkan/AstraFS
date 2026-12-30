@@ -1,0 +1,25 @@
+high, Sorted, checkpoint, step 0| 8876145500baab0a|r=0,w=4,f=[4],0bf4bb4f963d5526|newest=9,ring=4,stopped=false,pinned=3,973e9db604bcb9da,2761450044d71532
+high, Sorted, checkpoint, step 1| 801d91acc124a6bf|r=0,w=251,f=[251],9b89a9ff9e338e33|newest=10,ring=255,stopped=false,pinned=250,61346ef8208d275c,39bcbe02fc7ddc92
+high, Sorted, checkpoint, step 2| 3eca9687e894c1f7|r=0,w=4,f=[4],794d19e7b6c9b581|newest=11,ring=259,stopped=false,pinned=252,1d25b8f7a37ebd2b,1f3367e889e08db6
+high, Sorted, checkpoint, checkpoint|Checkpoint 5b659bf0bc819ca5|r=0,w=256,f=[2, 255, 258],67bec975e216da35|newest=11,ring=0,stopped=false,pinned=0,7ffb1745bb89a11e,7e90b1043e40d8da
+high, Sorted, checkpoint, recovery|Ok 07524b1af4a9275a|r=512,w=2,f=[512, 515],c51d55f0e238e464|image=e1f97d9906fd84b4
+high, Reversed, checkpoint, step 0| 8876145500baab0a|r=0,w=4,f=[4],753e506f9ae1d2e9|newest=9,ring=4,stopped=false,pinned=3,4512ffacf82c2f39,2761450044d71532
+high, Reversed, checkpoint, step 1| 801d91acc124a6bf|r=0,w=251,f=[251],8de6d663eb482432|newest=10,ring=255,stopped=false,pinned=250,71cbbc596101af31,39bcbe02fc7ddc92
+high, Reversed, checkpoint, step 2| 3eca9687e894c1f7|r=0,w=4,f=[4],d339b9ca248421d1|newest=11,ring=259,stopped=false,pinned=252,f2a109db8e98eb75,1f3367e889e08db6
+high, Reversed, checkpoint, checkpoint|Checkpoint 5b659bf0bc819ca5|r=0,w=256,f=[2, 255, 258],b383f3f6b02713c1|newest=11,ring=0,stopped=false,pinned=0,7d3b63854e64535e,cdc98e57565ce3af
+high, Reversed, checkpoint, recovery|Ok ed00492a30562a37|r=512,w=2,f=[512, 515],60eda660ab5775e2|image=d176a4d2a41010c3
+high, Nearly, checkpoint, step 0| 8876145500baab0a|r=0,w=4,f=[4],4cfe0f83cb5820f1|newest=9,ring=4,stopped=false,pinned=3,14bad7726965abd0,2761450044d71532
+high, Nearly, checkpoint, step 1| 801d91acc124a6bf|r=0,w=251,f=[251],75d52123f6a46ec0|newest=10,ring=255,stopped=false,pinned=250,bf5153fda3b31710,39bcbe02fc7ddc92
+high, Nearly, checkpoint, step 2| 3eca9687e894c1f7|r=0,w=4,f=[4],13ae453a47f97ba5|newest=11,ring=259,stopped=false,pinned=252,2040ed17bd605f13,1f3367e889e08db6
+high, Nearly, checkpoint, checkpoint|Checkpoint 5b659bf0bc819ca5|r=0,w=256,f=[2, 255, 258],55d98c422f7f0f70|newest=11,ring=0,stopped=false,pinned=0,12f165e5c096a893,2f912618bc35763d
+high, Nearly, checkpoint, recovery|Ok a6e4ed98e2e8b371|r=512,w=2,f=[512, 515],bb75783fa4dd61f9|image=52d7d212fc9d98ad
+high, Alternating, checkpoint, step 0| 8876145500baab0a|r=0,w=4,f=[4],9cc7dba469cd3871|newest=9,ring=4,stopped=false,pinned=3,1e8bddf372bbbae9,2761450044d71532
+high, Alternating, checkpoint, step 1| 801d91acc124a6bf|r=0,w=251,f=[251],6db4a66dba6e24d7|newest=10,ring=255,stopped=false,pinned=250,d2d7769f9fe94819,39bcbe02fc7ddc92
+high, Alternating, checkpoint, step 2| 3eca9687e894c1f7|r=0,w=4,f=[4],0eb54d0da5e1c521|newest=11,ring=259,stopped=false,pinned=252,90d3a491e638e602,1f3367e889e08db6
+high, Alternating, checkpoint, checkpoint|Checkpoint 5b659bf0bc819ca5|r=0,w=256,f=[2, 255, 258],5247ffa735ca9867|newest=11,ring=0,stopped=false,pinned=0,135517edb295aa22,5bb2258ad455a617
+high, Alternating, checkpoint, recovery|Ok ca5d5dd773e78a7e|r=512,w=2,f=[512, 515],56ed8d8c0960c2fc|image=28b3517b08ac35a8
+high, Shuffled(82752465683761), checkpoint, step 0| 8876145500baab0a|r=0,w=4,f=[4],f7e9172eba73bc06|newest=9,ring=4,stopped=false,pinned=3,771209156186d8a2,2761450044d71532
+high, Shuffled(82752465683761), checkpoint, step 1| 801d91acc124a6bf|r=0,w=251,f=[251],cefc2dd9c2300918|newest=10,ring=255,stopped=false,pinned=250,40cb9d07ec63df94,39bcbe02fc7ddc92
+high, Shuffled(82752465683761), checkpoint, step 2| 3eca9687e894c1f7|r=0,w=4,f=[4],3f1526190b8b8bf2|newest=11,ring=259,stopped=false,pinned=252,748ef6ce8e3d0c79,1f3367e889e08db6
+high, Shuffled(82752465683761), checkpoint, checkpoint|Checkpoint 5b659bf0bc819ca5|r=0,w=256,f=[2, 255, 258],4debbeeecce19f65|newest=11,ring=0,stopped=false,pinned=0,532551d86d8c84a5,06f445b28e06f265
+high, Shuffled(82752465683761), checkpoint, recovery|Ok 9920b2e8f9b1bc95|r=512,w=2,f=[512, 515],524c25a2a71057c2|image=ede22ccaf006f55a

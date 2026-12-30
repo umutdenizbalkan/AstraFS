@@ -1,0 +1,22 @@
+TwoFlush, Off, 50 runs, 0|Ok 96cb3a80eacd3210|r=0,w=203,f=[200, 204],bdd9be9cfa35cda4|newest=10,ring=3,stopped=false,pinned=1,970067373afd9bce,51b5db0f40f8ff5c,free=Some(3281),ledger=8ab1b8722d81c0d7
+TwoFlush, Off, 50 runs, recovery|Ok 48c08a8e465f30eb|r=513,w=7,f=[512, 515, 520, 523],6b22b11ab27f4e24|image=5b0f7048485233f7
+TwoFlush, Off, 4 runs, 0|Ok 2ab85abcc172f115|r=0,w=259,f=[256, 260],522d813cc2941a15|newest=10,ring=3,stopped=false,pinned=1,e79dd09ea6e05e5c,51b5db0f40f8ff5c,free=Some(3225),ledger=c366061b35099dec
+TwoFlush, Off, 4 runs, 1|Ok a7cf8ec1e7785c68|r=0,w=259,f=[256, 260],378bea5c455ae7d1|newest=11,ring=6,stopped=false,pinned=1,ae7f625a008f6bb7,bcc2e34dca6c73aa,free=Some(3225),ledger=5d16a533cbde523e
+TwoFlush, Off, 4 runs, recovery|Ok 76d291f0b6ad5a94|r=513,w=9,f=[512, 515, 522, 525],ecfdaef5506b45e7|image=6fa4cb46bfd3278d
+TwoFlush, Off, 257 blocks|Ok(())|r=0,w=260,f=[257, 261],174e2feda4c9af42|newest=10,ring=8,stopped=false,pinned=1,c28b7386e3bb5e15,eab57c9e4e2334af,free=Some(3224),ledger=97cdce73cd824a96
+257 blocks, recovery|Ok 4c5dceacd54818fa|r=513,w=11,f=[512, 515, 524, 527],f2fb4ba24d029e7f|image=df94ca8f0db26ae2
+TwoFlush, Experimental { data_check: false }, 50 runs, 0|Ok 96cb3a80eacd3210|r=0,w=203,f=[200, 204],68a64d7b7879b900|newest=10,ring=3,stopped=false,pinned=1,970067373afd9bce,51b5db0f40f8ff5c,free=Some(3281),ledger=8ab1b8722d81c0d7
+TwoFlush, Experimental { data_check: false }, 50 runs, recovery|Ok 26228052c830d165|r=513,w=7,f=[512, 515, 520, 523],15b9ebea04e91ff1|image=d543bac3b1e9a205
+TwoFlush, Experimental { data_check: false }, 4 runs, 0|Ok 2ab85abcc172f115|r=0,w=259,f=[256, 260],ba13b9c01f4458eb|newest=10,ring=3,stopped=false,pinned=1,e79dd09ea6e05e5c,51b5db0f40f8ff5c,free=Some(3225),ledger=c366061b35099dec
+TwoFlush, Experimental { data_check: false }, 4 runs, 1|Ok a7cf8ec1e7785c68|r=0,w=259,f=[256, 260],70020fd2ae54214c|newest=11,ring=6,stopped=false,pinned=1,ae7f625a008f6bb7,bcc2e34dca6c73aa,free=Some(3225),ledger=5d16a533cbde523e
+TwoFlush, Experimental { data_check: false }, 4 runs, recovery|Ok a1607ea50ad4a21c|r=513,w=9,f=[512, 515, 522, 525],3616d1fb1e797b8c|image=e04a46f59cf880be
+TwoFlush, Experimental { data_check: false }, 257 blocks|Ok(())|r=0,w=260,f=[257, 261],96ede755143c463b|newest=10,ring=8,stopped=false,pinned=1,c28b7386e3bb5e15,eab57c9e4e2334af,free=Some(3224),ledger=97cdce73cd824a96
+257 blocks, recovery|Ok bb21993c739052fb|r=513,w=11,f=[512, 515, 524, 527],3a1ea0732d383cd0|image=8a50c8a177e97c33
+DataCheck, Experimental { data_check: true }, 50 runs, 0|Ok 930afaf5b101cd48|r=0,w=203,f=[203],964a6c3e166be50c|newest=10,ring=3,stopped=false,pinned=1,970067373afd9bce,51b5db0f40f8ff5c,free=Some(3281),ledger=8ab1b8722d81c0d7
+DataCheck, Experimental { data_check: true }, 50 runs, recovery|Ok 23e4701d27a12429|r=713,w=7,f=[712, 715, 720, 723],cc5ea1f81c3c0d76|image=abe389e1335584cb
+DataCheck, Experimental { data_check: true }, 4 runs, 0|Ok 58c219c93b942402|r=0,w=259,f=[259],e18b4f6b46b18a9f|newest=10,ring=3,stopped=false,pinned=1,e79dd09ea6e05e5c,51b5db0f40f8ff5c,free=Some(3225),ledger=c366061b35099dec
+DataCheck, Experimental { data_check: true }, 4 runs, 1|Err(CheckpointRequired(DataCount))|r=0,w=0,f=[],cbf29ce484222325|newest=10,ring=3,stopped=false,pinned=1,e79dd09ea6e05e5c,51b5db0f40f8ff5c,free=Some(3225),ledger=5d16a533cbde523e
+DataCheck, Experimental { data_check: true }, 4 runs, 1, again|Ok 7408f3bd83429ede|r=0,w=259,f=[259],7e0d11d51639d6fb|newest=11,ring=3,stopped=false,pinned=1,ae7f625a008f6bb7,a4b04ceb24606336,free=Some(3225),ledger=5d16a533cbde523e
+DataCheck, Experimental { data_check: true }, 4 runs, recovery|Ok 3483a2dfbe2033eb|r=769,w=7,f=[768, 771, 776, 779],dc8f72a84a98647d|image=3ef9db878d9f4bb3
+DataCheck, Experimental { data_check: true }, 257 blocks|Err(Write(Invalid(Codec(Error { structure: Descriptor, address: None, index: None, field: DataCount, problem: Range { min: 1, max: 256, actual: 257 } }))))|r=0,w=0,f=[],cbf29ce484222325|newest=9,ring=5,stopped=false,pinned=1,bc2558eafa3196b0,e3dece49d7f643a9,free=Some(3481),ledger=97cdce73cd824a96
+257 blocks, recovery|Ok a9ffa689ecabe537|r=513,w=9,f=[512, 515, 522, 525],77273a51525e7eb7|image=479fbf7c071adbfe

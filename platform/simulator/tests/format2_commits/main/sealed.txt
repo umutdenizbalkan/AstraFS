@@ -1,0 +1,6 @@
+18446744073709551615, first|Ok d30284f938a666d0|r=0,w=5,f=[5],d88c04633e38f6c2|newest=11,ring=14,stopped=false,pinned=3,81aeef436d80f20b,d5c6ff81180bca8d,free=Some(39480),ledger=65a896c90c8fedf3
+18446744073709551615, recovery|Ok fb2e20bc5bd29f7d|r=518,w=16,f=[517, 520, 534, 537],4b1f83a8613ddfae|image=8941948d8c41311f
+3, first|Err(CheckpointRequired(Held))|r=0,w=0,f=[],cbf29ce484222325|newest=10,ring=9,stopped=false,pinned=3,432f494ed7f3cf4b,508285483e53faab,free=Some(39475),ledger=65a896c90c8fedf3
+3, checkpoint|Ok 18f75f4b4b91e563|r=5,w=10,f=[2, 10, 17],8411d7ec49b9037f|newest=10,ring=0,stopped=false,pinned=0,c85c1b00e87d5649,fe45210140e6bd11,free=Some(39475),ledger=65a896c90c8fedf3
+3, second|Ok d30284f938a666d0|r=0,w=5,f=[5],d88c04633e38f6c2|newest=11,ring=5,stopped=false,pinned=3,81aeef436d80f20b,fe45210140e6bd11,free=Some(39480),ledger=837615fed180d297
+3, recovery|Ok b8b76524be977a02|r=513,w=9,f=[512, 515, 522, 525],311c7f3070e72c67|image=1bf7999740442086

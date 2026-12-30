@@ -1,0 +1,26 @@
+no image|Err(Invalid(Codec(Error { structure: Descriptor, address: None, index: None, field: Count, problem: Range { min: 1, max: 250, actual: 0 } })))|r=0,w=0,f=[],cbf29ce484222325|newest=9,ring=3,stopped=false,pinned=2,83ac7b8861966af1,687cd8f481ac632d
+no image, recovery|Ok 8c81ee1af5e595ab|r=512,w=9,f=[512, 515, 521, 524],f1c8d6826635b258|image=5e8fd478e910100e
+251 images|Err(Invalid(Codec(Error { structure: Descriptor, address: None, index: None, field: Count, problem: Range { min: 1, max: 250, actual: 251 } })))|r=0,w=0,f=[],cbf29ce484222325|newest=9,ring=3,stopped=false,pinned=2,83ac7b8861966af1,687cd8f481ac632d
+251 images, recovery|Ok 8c81ee1af5e595ab|r=512,w=9,f=[512, 515, 521, 524],f1c8d6826635b258|image=5e8fd478e910100e
+one home twice|Err(Invalid(Codec(Error { structure: Descriptor, address: Some(22), index: Some(1), field: Home, problem: Duplicate { value: 717 } })))|r=0,w=0,f=[],cbf29ce484222325|newest=9,ring=3,stopped=false,pinned=2,83ac7b8861966af1,cc75fa1e4ed21a5a
+one home twice, recovery|Ok 8c81ee1af5e595ab|r=512,w=9,f=[512, 515, 521, 524],f1c8d6826635b258|image=5e8fd478e910100e
+twice, far apart|Err(Invalid(Codec(Error { structure: Descriptor, address: Some(22), index: Some(249), field: Home, problem: Duplicate { value: 717 } })))|r=0,w=0,f=[],cbf29ce484222325|newest=9,ring=3,stopped=false,pinned=2,83ac7b8861966af1,62267b2d8711be92
+twice, far apart, recovery|Ok 8c81ee1af5e595ab|r=512,w=9,f=[512, 515, 521, 524],f1c8d6826635b258|image=5e8fd478e910100e
+twice, downwards|Err(Invalid(Codec(Error { structure: Descriptor, address: Some(22), index: Some(1), field: Home, problem: Duplicate { value: 966 } })))|r=0,w=0,f=[],cbf29ce484222325|newest=9,ring=3,stopped=false,pinned=2,83ac7b8861966af1,62267b2d8711be92
+twice, downwards, recovery|Ok 8c81ee1af5e595ab|r=512,w=9,f=[512, 515, 521, 524],f1c8d6826635b258|image=5e8fd478e910100e
+twice, two pairs|Err(Invalid(Codec(Error { structure: Descriptor, address: Some(22), index: Some(149), field: Home, problem: Duplicate { value: 817 } })))|r=0,w=0,f=[],cbf29ce484222325|newest=9,ring=3,stopped=false,pinned=2,83ac7b8861966af1,62267b2d8711be92
+twice, two pairs, recovery|Ok 8c81ee1af5e595ab|r=512,w=9,f=[512, 515, 521, 524],f1c8d6826635b258|image=5e8fd478e910100e
+a home in the ring|Err(Invalid(Codec(Error { structure: Envelope, address: Some(12), index: None, field: Address, problem: Expected { expected: 12, actual: 717 } })))|r=0,w=0,f=[],cbf29ce484222325|newest=9,ring=3,stopped=false,pinned=2,83ac7b8861966af1,687cd8f481ac632d
+a home in the ring, recovery|Ok 8c81ee1af5e595ab|r=512,w=9,f=[512, 515, 521, 524],f1c8d6826635b258|image=5e8fd478e910100e
+a home that is no image's|Err(Invalid(Codec(Error { structure: Envelope, address: Some(723), index: None, field: Address, problem: Expected { expected: 723, actual: 722 } })))|r=0,w=0,f=[],cbf29ce484222325|newest=9,ring=3,stopped=false,pinned=2,83ac7b8861966af1,687cd8f481ac632d
+a home that is no image's, recovery|Ok 8c81ee1af5e595ab|r=512,w=9,f=[512, 515, 521, 524],f1c8d6826635b258|image=5e8fd478e910100e
+a home past the end|Err(Invalid(Codec(Error { structure: Envelope, address: Some(18446744073709551615), index: None, field: Address, problem: Expected { expected: 18446744073709551615, actual: 717 } })))|r=0,w=0,f=[],cbf29ce484222325|newest=9,ring=3,stopped=false,pinned=2,83ac7b8861966af1,687cd8f481ac632d
+a home past the end, recovery|Ok 8c81ee1af5e595ab|r=512,w=9,f=[512, 515, 521, 524],f1c8d6826635b258|image=5e8fd478e910100e
+a wrong checksum|Err(Invalid(Codec(Error { structure: Image, address: Some(718), index: None, field: Checksum, problem: Checksum { stored: 753785155, computed: 770562371 } })))|r=0,w=0,f=[],cbf29ce484222325|newest=9,ring=3,stopped=false,pinned=2,83ac7b8861966af1,687cd8f481ac632d
+a wrong checksum, recovery|Ok 8c81ee1af5e595ab|r=512,w=9,f=[512, 515, 521, 524],f1c8d6826635b258|image=5e8fd478e910100e
+a wrong byte|Err(Invalid(Codec(Error { structure: Image, address: Some(720), index: None, field: Checksum, problem: Checksum { stored: 3633950531, computed: 2061045329 } })))|r=0,w=0,f=[],cbf29ce484222325|newest=9,ring=3,stopped=false,pinned=2,83ac7b8861966af1,687cd8f481ac632d
+a wrong byte, recovery|Ok 8c81ee1af5e595ab|r=512,w=9,f=[512, 515, 521, 524],f1c8d6826635b258|image=5e8fd478e910100e
+another sequence|Err(Invalid(Codec(Error { structure: Envelope, address: Some(718), index: None, field: Generation, problem: Expected { expected: 10, actual: 11 } })))|r=0,w=0,f=[],cbf29ce484222325|newest=9,ring=3,stopped=false,pinned=2,83ac7b8861966af1,687cd8f481ac632d
+another sequence, recovery|Ok 8c81ee1af5e595ab|r=512,w=9,f=[512, 515, 521, 524],f1c8d6826635b258|image=5e8fd478e910100e
+two bad images, the second home first|Err(Invalid(Codec(Error { structure: Image, address: Some(726), index: None, field: Checksum, problem: Checksum { stored: 747348423, computed: 764125639 } })))|r=0,w=0,f=[],cbf29ce484222325|newest=9,ring=3,stopped=false,pinned=2,83ac7b8861966af1,687cd8f481ac632d
+two bad images, the second home first, recovery|Ok 8c81ee1af5e595ab|r=512,w=9,f=[512, 515, 521, 524],f1c8d6826635b258|image=5e8fd478e910100e

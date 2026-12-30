@@ -1,0 +1,10 @@
+empty|Err(Write(Invalid(Codec(Error { structure: Descriptor, address: None, index: None, field: Count, problem: Range { min: 1, max: 250, actual: 0 } }))))|r=0,w=0,f=[],cbf29ce484222325|newest=9,ring=5,stopped=false,pinned=2,30ce2641c94ed7b8,e3dece49d7f643a9,free=Some(3481),ledger=415c98d820ca629a
+no image for a new block|Err(Unused { block: 817 })|r=0,w=0,f=[],cbf29ce484222325|newest=9,ring=5,stopped=false,pinned=2,30ce2641c94ed7b8,e3dece49d7f643a9,free=Some(3481),ledger=48109110b999e30f
+foreign data|Err(Data { block: 819 })|r=0,w=0,f=[],cbf29ce484222325|newest=9,ring=5,stopped=false,pinned=2,30ce2641c94ed7b8,e3dece49d7f643a9,free=Some(3481),ledger=9afd52b809876294
+data without a mapping|Err(Write(Invalid(DataSet { block: 817 })))|r=0,w=0,f=[],cbf29ce484222325|newest=9,ring=5,stopped=false,pinned=2,30ce2641c94ed7b8,e3dece49d7f643a9,free=Some(3481),ledger=9afd52b809876294
+a part of the data|Err(Write(Invalid(DataSet { block: 817 })))|r=0,w=0,f=[],cbf29ce484222325|newest=9,ring=5,stopped=false,pinned=2,30ce2641c94ed7b8,e3dece49d7f643a9,free=Some(3481),ledger=e3da1ae22e54e0e0
+no data|Err(Write(Invalid(DataSet { block: 817 })))|r=0,w=0,f=[],cbf29ce484222325|newest=9,ring=5,stopped=false,pinned=2,30ce2641c94ed7b8,e3dece49d7f643a9,free=Some(3481),ledger=e3da1ae22e54e0e0
+turned|Err(Write(Invalid(DataOrder)))|r=0,w=0,f=[],cbf29ce484222325|newest=9,ring=5,stopped=false,pinned=2,30ce2641c94ed7b8,e3dece49d7f643a9,free=Some(3481),ledger=e3da1ae22e54e0e0
+closed|Err(Closed)|r=0,w=0,f=[],cbf29ce484222325|newest=10,ring=8,stopped=false,pinned=2,05ad51b190382028,eab57c9e4e2334af,free=Some(3477),ledger=e3da1ae22e54e0e0
+stale|Err(Stale)|r=0,w=0,f=[],cbf29ce484222325|newest=11,ring=12,stopped=false,pinned=2,f04c2555ccbf435a,78e6268ee1e281d7,free=Some(3477),ledger=97cdce73cd824a96
+all, recovery|Ok db1bcf2a89cb5ef3|r=517,w=15,f=[516, 519, 532, 535],dd8eedd9a1c85113|image=a3d473c36f78d025

@@ -704,6 +704,14 @@ impl<'a> InlineItems<'a> {
         self.count == 0
     }
 
+    /// The item, if there is just one.
+    pub(crate) fn only(&self, context: &Context) -> Option<Item> {
+        let integrity = context.features.integrity();
+        let (fork, generation) = (self.fork, self.leaf_generation);
+        let item = || Self::read(fork, fork.len(), 0, generation, context, integrity).ok();
+        (self.count == 1).then(item)?
+    }
+
     pub fn item(&self, index: usize, context: &Context) -> Option<ItemRef<'a>> {
         let integrity = context.features.integrity();
         let mut at = 0;

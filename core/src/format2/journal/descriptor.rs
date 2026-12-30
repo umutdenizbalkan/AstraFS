@@ -154,8 +154,21 @@ impl<'a> Descriptor<'a> {
         context: &Context,
         out: &mut Block,
     ) -> Result<()> {
+        let entry = |i| entries.get(i).copied();
+        Self::encode_with(header, entries.len(), entry, context, out)
+    }
+
+    /// The same for entries that lie elsewhere. Entry `i` that is missing stays zero, and
+    /// the check at the end refuses its kind.
+    pub(crate) fn encode_with(
+        header: &Header,
+        count: usize,
+        entry: impl Fn(usize) -> Option<Entry>,
+        context: &Context,
+        out: &mut Block,
+    ) -> Result<()> {
         out.fill(0);
-        range(D, Field::Count, 1, MAX_IMAGES as u64, entries.len() as u64)
+        range(D, Field::Count, 1, MAX_IMAGES as u64, count as u64)
             .map_err(|e| e.at(header.position))?;
         Envelope {
             magic: Magic::Descriptor,
@@ -163,7 +176,7 @@ impl<'a> Descriptor<'a> {
             volume_id: context.volume_id,
             group: context.group.id(),
             level: 0,
-            count: entries.len() as u16,
+            count: count as u16,
             owner: 0,
             generation: header.sequence,
             owner_generation: 0,
@@ -178,7 +191,7 @@ impl<'a> Descriptor<'a> {
         out[68..70].copy_from_slice(&flags.to_le_bytes());
         out[70..72].copy_from_slice(&header.data_count.to_le_bytes());
         out[72..80].copy_from_slice(&header.epoch.to_le_bytes());
-        for (i, e) in entries.iter().enumerate() {
+        for (i, e) in (0..count).filter_map(|i| Some((i, entry(i)?))) {
             let at = ENTRIES + ENTRY * i;
             out[at..at + 8].copy_from_slice(&e.home.to_le_bytes());
             out[at + 8..at + 12].copy_from_slice(&e.checksum.to_le_bytes());

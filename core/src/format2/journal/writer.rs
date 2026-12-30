@@ -17,7 +17,8 @@
 use super::{
     descriptor::{Descriptor, Entry, Header, Kind, MAX_DATA_CHECK, MAX_IMAGES},
     image,
-    install::{Done, Halt, Io, Step, Traffic},
+    images::Images,
+    install::{Done, Halt, Io, Step, Traffic, lost},
     recover::Admission,
     scan::missing_page,
     storage::{
@@ -65,6 +66,68 @@ pub struct Transaction<'a> {
     /// Extents that this transaction frees, first block and length.
     pub freed: &'a [(u64, u32)],
     pub order: CommitOrder,
+}
+
+/// The same with images that lie anywhere.
+pub(crate) struct Batch<'a, I> {
+    pub images: I,
+    pub data: &'a [(u64, &'a Block)],
+    pub freed: &'a [(u64, u32)],
+    pub order: CommitOrder,
+}
+
+/// The new data of a transaction, held against the items in its images.
+struct NewItems<'a> {
+    context: &'a Context,
+    data: &'a [(u64, &'a Block)],
+    /// One bit for each block of `data` that an item has named.
+    seen: &'a mut Block,
+    matched: usize,
+    /// The first block that is not in `data`, or that is named again.
+    bad: Option<u64>,
+}
+
+impl NewItems<'_> {
+    /// Check one image and match its new items.
+    #[inline(never)]
+    fn check(&mut self, home: u64, block: &Block, sequence: u64) -> Result<(), Error> {
+        let entry = Entry {
+            home,
+            checksum: envelope::stored(block),
+            kind: Kind::Metadata,
+        };
+        let context = self.context;
+        let envelope = image::check_metadata_image(&entry, block, sequence, context)?;
+        image::for_each_item_of(&envelope, block, sequence, context, &mut |found| {
+            for j in 0..found.item.item().blocks {
+                let new = found.block(j);
+                let slot = self.data.binary_search_by_key(&new.physical, |(b, _)| *b);
+                let i = match slot {
+                    Ok(i) if self.seen[i / 8] & 1 << (i % 8) == 0 => i,
+                    _ => {
+                        self.bad.get_or_insert(new.physical);
+                        return Ok(());
+                    }
+                };
+                self.seen[i / 8] |= 1 << (i % 8);
+                self.matched += 1;
+                if context.features.integrity() {
+                    new.verify(context, self.data[i].1)?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// After the last image: a block that is only in the items, or only in the data.
+    fn unmatched(&self) -> Option<u64> {
+        let named = |i: &usize| self.seen[i / 8] & 1 << (i % 8) != 0;
+        let unused = || (0..self.data.len()).find(|i| !named(i));
+        self.bad.or_else(|| {
+            let missing = self.matched != self.data.len();
+            missing.then(|| unused().map_or(0, |i| self.data[i].0))
+        })
+    }
 }
 
 /// Blocks that must keep their content: those that a live data-check transaction
@@ -137,12 +200,18 @@ pub enum WriteError<E> {
     /// A counter cannot advance far enough for this operation. Nothing was
     /// issued. No later commit can succeed.
     Exhausted(Error),
-    /// The storage cannot hold the transaction even with an empty ring.
+    /// The storage cannot hold the transaction even with an empty ring, or has no page
+    /// for one of its images. Nothing was issued.
     Resource(ResourceError),
     /// The writer stopped. The transaction is not acknowledged and may or
     /// may not be durable.
     Io { step: Step, error: E },
-    /// The writer stopped because a home it had to read is damaged.
+    /// The writer stopped because a block or page that it needed cannot be used. `step` says
+    /// where. In a checkpoint, a home that it had to read is damaged, or the store of the
+    /// writer no longer has the page of a pin. At [`Step::Commit`] no home was read: the
+    /// store of the caller no longer has the page of an image, and the descriptor, and
+    /// maybe some images, are written. Then the transaction is not
+    /// acknowledged and none of its images is pinned, as after [`Self::Io`].
     Structure { step: Step, error: Error },
 }
 
@@ -399,7 +468,65 @@ impl<'a, 's, P: Pages + ?Sized> GroupWriter<'a, 's, P> {
         device: &mut D,
         transaction: &Transaction<'_>,
     ) -> Result<Commit, WriteError<D::Error>> {
+        let Transaction {
+            images,
+            data,
+            freed,
+            order,
+        } = *transaction;
+        let batch = Batch {
+            images,
+            data,
+            freed,
+            order,
+        };
+        self.commit_batch(device, &batch)
+    }
+
+    /// [`Self::commit`] for images that need not be in one list.
+    #[inline]
+    pub(crate) fn commit_batch<D: BlockDevice, I: Images>(
+        &mut self,
+        device: &mut D,
+        transaction: &Batch<'_, I>,
+    ) -> Result<Commit, WriteError<D::Error>> {
         self.admit(device)?;
+        // Each step is a call of its own, so that the stack holds one of them at a time. The
+        // check of the images is the deepest, and so this function keeps little.
+        let (sequence, data_check) = self.check(transaction)?;
+        self.check_items(transaction, sequence)?;
+        self.write_batch(device, transaction, sequence, data_check)
+    }
+
+    /// The transaction is valid. Refuse it if the ring or the memory has no room, else
+    /// write it. Nothing before `issue` writes.
+    #[inline(never)]
+    fn write_batch<D: BlockDevice, I: Images>(
+        &mut self,
+        device: &mut D,
+        transaction: &Batch<'_, I>,
+        sequence: u64,
+        data_check: bool,
+    ) -> Result<Commit, WriteError<D::Error>> {
+        let next = self.stage(transaction, sequence, data_check)?;
+
+        let mut io = Io {
+            device,
+            traffic: Traffic::default(),
+        };
+        if let Err(halt) = self.issue(&mut io, transaction, data_check) {
+            self.stopped = true;
+            return Err(halt.into());
+        }
+        self.publish(transaction, sequence, data_check, &next);
+        Ok(Commit {
+            sequence,
+            traffic: io.traffic,
+        })
+    }
+
+    /// The sequence of the next transaction, if the counters allow a commit.
+    fn sequence_of_commit<E>(&self) -> Result<u64, WriteError<E>> {
         let sequence = self
             .next_sequence()
             .ok_or(WriteError::Exhausted(Error::new(
@@ -411,23 +538,22 @@ impl<'a, 's, P: Pages + ?Sized> GroupWriter<'a, 's, P> {
         self.tail
             .require_publications(2, false)
             .map_err(WriteError::Exhausted)?;
-        let data_check = self.check(transaction, sequence)?;
-        self.fits(transaction, data_check)?;
-        let next = self.stage(transaction, sequence, data_check)?;
+        Ok(sequence)
+    }
 
-        let mut io = Io {
-            device,
-            traffic: Traffic::default(),
-        };
-        if let Err(halt) = self.issue(&mut io, transaction, data_check) {
-            self.stopped = true;
-            return Err(halt.into());
-        }
-
+    /// The commit flush has returned: the pins and the ring count now.
+    #[inline(never)]
+    fn publish<I: Images>(
+        &mut self,
+        transaction: &Batch<'_, I>,
+        sequence: u64,
+        data_check: bool,
+        next: &TransactionRecord,
+    ) {
         let count = transaction.images.len();
         for record in &mut self.storage.records[..self.images] {
             let home = record.image().map(|r| r.home);
-            if transaction.images.iter().any(|(h, _)| Some(*h) == home) {
+            if home.is_some_and(|home| transaction.images.contains(home)) {
                 record.supersede();
             }
         }
@@ -455,10 +581,6 @@ impl<'a, 's, P: Pages + ?Sized> GroupWriter<'a, 's, P> {
             .group
             .next_descriptor(next.position, count as u64)
             .unwrap_or(self.position);
-        Ok(Commit {
-            sequence,
-            traffic: io.traffic,
-        })
     }
 
     /// Extend the newest extent that this commit holds, or add one.
@@ -475,13 +597,15 @@ impl<'a, 's, P: Pages + ?Sized> GroupWriter<'a, 's, P> {
         }
     }
 
-    /// Every rule that depends on the transaction alone. Returns whether it
-    /// is a data-check transaction: that order, with new data.
-    fn check(&mut self, t: &Transaction<'_>, sequence: u64) -> Result<bool, Invalid> {
+    /// Every rule that depends on the transaction alone, before the images. Returns
+    /// its sequence, and whether it is a data-check transaction: that order, with new data.
+    #[inline(never)]
+    fn check<E, I: Images>(&self, t: &Batch<'_, I>) -> Result<(u64, bool), WriteError<E>> {
+        let sequence = self.sequence_of_commit()?;
         let group = &self.context.group;
         let data_check = t.order == CommitOrder::DataCheck && !t.data.is_empty();
         if data_check && !self.context.features.data_check() {
-            return Err(Invalid::NoDataCheck);
+            return Err(Invalid::NoDataCheck.into());
         }
         let range = |field, max: usize, actual: usize| {
             let problem = Problem::Range {
@@ -492,20 +616,20 @@ impl<'a, 's, P: Pages + ?Sized> GroupWriter<'a, 's, P> {
             Invalid::Codec(Error::new(Structure::Descriptor, field, problem))
         };
         if !(1..=MAX_IMAGES).contains(&t.images.len()) {
-            return Err(range(Field::Count, MAX_IMAGES, t.images.len()));
+            return Err(range(Field::Count, MAX_IMAGES, t.images.len()).into());
         }
         if data_check && t.data.len() > MAX_DATA_CHECK.into() {
-            return Err(range(Field::DataCount, MAX_DATA_CHECK.into(), t.data.len()));
+            return Err(range(Field::DataCount, MAX_DATA_CHECK.into(), t.data.len()).into());
         }
         if t.data.len() > MAX_DATA || !t.data.is_sorted_by(|a, b| a.0 < b.0) {
-            return Err(Invalid::DataOrder);
+            return Err(Invalid::DataOrder.into());
         }
         for &(start, blocks) in t.freed {
             let inside = start
                 .checked_add(blocks.into())
                 .is_some_and(|end| end <= group.end());
             if blocks == 0 || !group.is_dynamic(start) || !inside {
-                return Err(Invalid::Extent { block: start });
+                return Err(Invalid::Extent { block: start }.into());
             }
         }
         let freed = |block| {
@@ -515,71 +639,57 @@ impl<'a, 's, P: Pages + ?Sized> GroupWriter<'a, 's, P> {
         };
         for &(block, _) in t.data {
             if !group.is_dynamic(block) {
-                return Err(Invalid::Extent { block });
+                return Err(Invalid::Extent { block }.into());
             }
-            if freed(block) || t.images.iter().any(|(home, _)| *home == block) {
-                return Err(Invalid::Conflict { block });
+            if freed(block) || t.images.contains(block) {
+                return Err(Invalid::Conflict { block }.into());
             }
         }
-        if let Some(&(block, _)) = t.images.iter().find(|(home, _)| freed(*home)) {
-            return Err(Invalid::Conflict { block });
+        if let Some(block) = t.images.homes().find(|home| freed(*home)) {
+            return Err(Invalid::Conflict { block }.into());
         }
-        self.check_items(t, sequence)?;
-        Ok(data_check)
+        Ok((sequence, data_check))
     }
 
     /// Check every image, and match the new items with the data: each block
     /// that an item names as new must be supplied once, and with digests its
     /// bytes must verify.
-    fn check_items(&mut self, t: &Transaction<'_>, sequence: u64) -> Result<(), Invalid> {
+    #[inline(never)]
+    fn check_items<E, I: Images>(
+        &mut self,
+        t: &Batch<'_, I>,
+        sequence: u64,
+    ) -> Result<(), WriteError<E>> {
         let context = &self.context;
         let seen = &mut self.storage.buffers.data;
         seen.fill(0);
-        let mut matched = 0;
-        let mut bad = None;
-        for &(home, block) in t.images {
-            let entry = Entry {
-                home,
-                checksum: envelope::stored(block),
-                kind: Kind::Metadata,
+        let mut items = NewItems {
+            context,
+            data: t.data,
+            seen,
+            matched: 0,
+            bad: None,
+        };
+        for (i, home) in t.images.homes().enumerate() {
+            let Some(block) = t.images.page(i) else {
+                return Err(WriteError::Resource(missing_page(i)));
             };
-            image::check_metadata_image(&entry, block, sequence, context)
-                .map_err(Invalid::Codec)?;
-            image::for_each_item_in(&entry, block, sequence, context, &mut |found| {
-                for j in 0..found.item.item().blocks {
-                    let new = found.block(j);
-                    let slot = t.data.binary_search_by_key(&new.physical, |(b, _)| *b);
-                    let i = match slot {
-                        Ok(i) if seen[i / 8] & 1 << (i % 8) == 0 => i,
-                        _ => {
-                            bad.get_or_insert(new.physical);
-                            return Ok(());
-                        }
-                    };
-                    seen[i / 8] |= 1 << (i % 8);
-                    matched += 1;
-                    if context.features.integrity() {
-                        new.verify(context, t.data[i].1)?;
-                    }
-                }
-                Ok(())
-            })
-            .map_err(Invalid::Codec)?;
+            if let Err(error) = items.check(home, block, sequence) {
+                return Err(WriteError::Invalid(Invalid::Codec(error)));
+            }
         }
-        if let Some(block) = bad {
-            return Err(Invalid::DataSet { block });
-        }
-        if matched != t.data.len() {
-            let unused = (0..t.data.len()).find(|i| seen[i / 8] & 1 << (i % 8) == 0);
-            let block = unused.map_or(0, |i| t.data[i].0);
-            return Err(Invalid::DataSet { block });
-        }
-        Ok(())
+        let block = items.unmatched();
+        block.map_or(Ok(()), |block| Err(Invalid::DataSet { block }.into()))
     }
 
     /// Every rule that depends on the live ring. A checkpoint empties the
     /// ring, so what still fails then is a resource error.
-    fn fits<E>(&mut self, t: &Transaction<'_>, data_check: bool) -> Result<(), WriteError<E>> {
+    #[inline(never)]
+    fn fits<E, I: Images>(
+        &mut self,
+        t: &Batch<'_, I>,
+        data_check: bool,
+    ) -> Result<(), WriteError<E>> {
         use WriteError::CheckpointRequired as Required;
         let ring = self.context.group.ring_len();
         if self.used + 1 + t.images.len() as u64 > ring {
@@ -591,7 +701,7 @@ impl<'a, 's, P: Pages + ?Sized> GroupWriter<'a, 's, P> {
         let held = &self.held[..self.held_count];
         let live = &self.storage.records[..self.images];
         let within = |held: &[Held], block| held.iter().any(|h| h.contains(block));
-        for &(block, _) in t.images {
+        for block in t.images.homes() {
             if within(&held[..self.kept_count], block) {
                 return Err(Required(Trigger::Reuse { block }));
             }
@@ -636,30 +746,33 @@ impl<'a, 's, P: Pages + ?Sized> GroupWriter<'a, 's, P> {
         }
     }
 
-    /// Pin the images and encode the descriptor. No device access yet, and
+    /// Hold it against the live ring, then pin the images and encode the descriptor. No device access yet, and
     /// nothing counts as live until the commit flush returns.
-    fn stage<E>(
+    #[inline(never)]
+    fn stage<E, I: Images>(
         &mut self,
-        t: &Transaction<'_>,
+        t: &Batch<'_, I>,
         sequence: u64,
         data_check: bool,
     ) -> Result<TransactionRecord, WriteError<E>> {
-        let mut entries = [Entry {
-            home: 0,
-            checksum: 0,
-            kind: Kind::Metadata,
-        }; MAX_IMAGES];
-        for (i, &(home, block)) in t.images.iter().enumerate() {
-            let slot = self.images + i;
+        self.fits(t, data_check)?;
+        let (first, count) = (self.images, t.images.len());
+        for (i, home) in t.images.homes().enumerate() {
+            let slot = first + i;
+            let block = t.images.page(i);
+            let block = block.ok_or(WriteError::Resource(missing_page(i)))?;
             let page = self
                 .storage
                 .pages
                 .page_mut(slot)
                 .ok_or(WriteError::Resource(missing_page(slot)))?;
             page.copy_from_slice(block);
-            entries[i].home = home;
-            entries[i].checksum = envelope::stored(block);
-            self.storage.records[slot] = Record::from_image(&ImageRecord::new(&entries[i]));
+            let entry = Entry {
+                home,
+                checksum: envelope::stored(page),
+                kind: Kind::Metadata,
+            };
+            self.storage.records[slot] = Record::from_image(&ImageRecord::new(&entry));
         }
         let data_count = if data_check { t.data.len() as u16 } else { 0 };
         let header = Header {
@@ -671,13 +784,16 @@ impl<'a, 's, P: Pages + ?Sized> GroupWriter<'a, 's, P> {
             epoch: self.tail.epoch,
         };
         let page = &mut self.storage.buffers.descriptors[0];
-        Descriptor::encode(&header, &entries[..t.images.len()], &self.context, page)?;
+        // The entries are those of the records just made.
+        let staged = &self.storage.records[first..first + count];
+        let entry = |i| staged.get(i).and_then(Record::entry);
+        Descriptor::encode_with(&header, count, entry, &self.context, page)?;
         let record = TransactionRecord {
             sequence,
             position: self.position,
             checksum: envelope::stored(page),
-            first_image: self.images,
-            images: t.images.len(),
+            first_image: first,
+            images: count,
             data_count: data_count.into(),
             first_damage: 0,
             damage: 0,
@@ -687,10 +803,11 @@ impl<'a, 's, P: Pages + ?Sized> GroupWriter<'a, 's, P> {
         Ok(record)
     }
 
-    fn issue<D: BlockDevice>(
+    #[inline(never)]
+    fn issue<D: BlockDevice, I: Images>(
         &self,
         io: &mut Io<'_, D>,
-        t: &Transaction<'_>,
+        t: &Batch<'_, I>,
         data_check: bool,
     ) -> Done<(), D> {
         let step = if data_check { Step::Commit } else { Step::Data };
@@ -706,8 +823,11 @@ impl<'a, 's, P: Pages + ?Sized> GroupWriter<'a, 's, P> {
             &self.storage.buffers.descriptors[0],
         )?;
         let group = &self.context.group;
-        for (i, &(home, block)) in (0..).zip(t.images) {
-            let address = group.image_address(self.position, i);
+        for (i, home) in t.images.homes().enumerate() {
+            // The page was there twice since the store was borrowed. If it is gone after
+            // all, a part of the transaction may be out, so this stops the writer.
+            let block = t.images.page(i).ok_or(lost(Step::Commit, home))?;
+            let address = group.image_address(self.position, i as u64);
             io.write(Step::Commit, address.unwrap_or(home), block)?;
         }
         io.flush(Step::CommitFlush)

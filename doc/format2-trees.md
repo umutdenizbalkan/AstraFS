@@ -408,7 +408,7 @@ this promise read no bitmap block and trusted the summaries.
 | Allocator with its three work pages | 12,592, and 24 per open run |
 | Plan | 384, and 4,104 per promised image |
 | Released extents | One slot each, given by the caller |
-| Commit | A 4,000-byte list on the stack |
+| Commit | No list of its own since [KCORE1b](kcore1.md#kcore1b-a-commit-without-lists). It was 4,000 bytes on the stack |
 
 There is no index of blocks and no copy of the bitmap. The
 [Q8 limits](format2-journal.md#fixed-reservation) are unchanged.

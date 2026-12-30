@@ -1,0 +1,124 @@
+TwoFlush, None|Ok e6160b7e26f84b7b|r=0,w=6,f=[1, 7],a219da3ce9046e4a|newest=4,ring=13,stopped=false,pinned=4,0f5accf11f30a8b4,aaf81e7a2b7345a0
+TwoFlush, None, recovery|Ok 1acc2202a12a9336|r=513,w=15,f=[512, 515, 528, 531],097a9fbe54b86412|image=5569ecde33359652
+TwoFlush, Some((0, Io(Before)))|Err(Io { step: Data, error: InjectedIo })|r=0,w=1,f=[],733b5e0cdaf3fe36|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+TwoFlush, Some((0, Io(Before))), recovery|Ok 5c45cea9291a82e8|r=513,w=11,f=[512, 515, 524, 527],ea331eaccf134e98|image=4c640800734b5a1b
+TwoFlush, Some((0, Io(After)))|Err(Io { step: Data, error: InjectedIo })|r=0,w=1,f=[],733b5e0cdaf3fe36|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+TwoFlush, Some((0, Io(After))), recovery|Ok 5c45cea9291a82e8|r=513,w=11,f=[512, 515, 524, 527],ea331eaccf134e98|image=4c640800734b5a1b
+TwoFlush, Some((0, PowerCut(Before)))|Err(Io { step: Data, error: PowerLoss })|r=0,w=1,f=[],733b5e0cdaf3fe36|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+TwoFlush, Some((0, PowerCut(Before))), recovery|Ok 5c45cea9291a82e8|r=513,w=11,f=[512, 515, 524, 527],ea331eaccf134e98|image=4c640800734b5a1b
+TwoFlush, Some((0, PowerCut(After)))|Err(Io { step: Data, error: PowerLoss })|r=0,w=1,f=[],733b5e0cdaf3fe36|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+TwoFlush, Some((0, PowerCut(After))), recovery|Ok 5c45cea9291a82e8|r=513,w=11,f=[512, 515, 524, 527],ea331eaccf134e98|image=4c640800734b5a1b
+TwoFlush, Some((1, Io(Before)))|Err(Io { step: DataFlush, error: InjectedIo })|r=0,w=1,f=[1],9d6ef0cb34d40101|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+TwoFlush, Some((1, Io(Before))), recovery|Ok 5c45cea9291a82e8|r=513,w=11,f=[512, 515, 524, 527],ea331eaccf134e98|image=4c640800734b5a1b
+TwoFlush, Some((1, Io(After)))|Err(Io { step: DataFlush, error: InjectedIo })|r=0,w=1,f=[1],9d6ef0cb34d40101|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+TwoFlush, Some((1, Io(After))), recovery|Ok 5c45cea9291a82e8|r=513,w=11,f=[512, 515, 524, 527],ea331eaccf134e98|image=e735427ef1a8c1ab
+TwoFlush, Some((1, PowerCut(Before)))|Err(Io { step: DataFlush, error: PowerLoss })|r=0,w=1,f=[1],9d6ef0cb34d40101|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+TwoFlush, Some((1, PowerCut(Before))), recovery|Ok 5c45cea9291a82e8|r=513,w=11,f=[512, 515, 524, 527],ea331eaccf134e98|image=4c640800734b5a1b
+TwoFlush, Some((1, PowerCut(After)))|Err(Io { step: DataFlush, error: PowerLoss })|r=0,w=1,f=[1],9d6ef0cb34d40101|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+TwoFlush, Some((1, PowerCut(After))), recovery|Ok 5c45cea9291a82e8|r=513,w=11,f=[512, 515, 524, 527],ea331eaccf134e98|image=e735427ef1a8c1ab
+TwoFlush, Some((2, Io(Before)))|Err(Io { step: Commit, error: InjectedIo })|r=0,w=2,f=[1],c4c79be9ae3899f1|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+TwoFlush, Some((2, Io(Before))), recovery|Ok 5c45cea9291a82e8|r=513,w=11,f=[512, 515, 524, 527],ea331eaccf134e98|image=e735427ef1a8c1ab
+TwoFlush, Some((2, Io(After)))|Err(Io { step: Commit, error: InjectedIo })|r=0,w=2,f=[1],c4c79be9ae3899f1|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+TwoFlush, Some((2, Io(After))), recovery|Ok 5c45cea9291a82e8|r=513,w=11,f=[512, 515, 524, 527],ea331eaccf134e98|image=e735427ef1a8c1ab
+TwoFlush, Some((2, PowerCut(Before)))|Err(Io { step: Commit, error: PowerLoss })|r=0,w=2,f=[1],c4c79be9ae3899f1|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+TwoFlush, Some((2, PowerCut(Before))), recovery|Ok 5c45cea9291a82e8|r=513,w=11,f=[512, 515, 524, 527],ea331eaccf134e98|image=e735427ef1a8c1ab
+TwoFlush, Some((2, PowerCut(After)))|Err(Io { step: Commit, error: PowerLoss })|r=0,w=2,f=[1],c4c79be9ae3899f1|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+TwoFlush, Some((2, PowerCut(After))), recovery|Ok 5c45cea9291a82e8|r=513,w=11,f=[512, 515, 524, 527],ea331eaccf134e98|image=e735427ef1a8c1ab
+TwoFlush, Some((3, Io(Before)))|Err(Io { step: Commit, error: InjectedIo })|r=0,w=3,f=[1],51c419c0b1215978|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+TwoFlush, Some((3, Io(Before))), recovery|Ok 5c45cea9291a82e8|r=513,w=11,f=[512, 515, 524, 527],ea331eaccf134e98|image=e735427ef1a8c1ab
+TwoFlush, Some((3, Io(After)))|Err(Io { step: Commit, error: InjectedIo })|r=0,w=3,f=[1],51c419c0b1215978|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+TwoFlush, Some((3, Io(After))), recovery|Ok 5c45cea9291a82e8|r=513,w=11,f=[512, 515, 524, 527],ea331eaccf134e98|image=e735427ef1a8c1ab
+TwoFlush, Some((3, PowerCut(Before)))|Err(Io { step: Commit, error: PowerLoss })|r=0,w=3,f=[1],51c419c0b1215978|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+TwoFlush, Some((3, PowerCut(Before))), recovery|Ok 5c45cea9291a82e8|r=513,w=11,f=[512, 515, 524, 527],ea331eaccf134e98|image=e735427ef1a8c1ab
+TwoFlush, Some((3, PowerCut(After)))|Err(Io { step: Commit, error: PowerLoss })|r=0,w=3,f=[1],51c419c0b1215978|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+TwoFlush, Some((3, PowerCut(After))), recovery|Ok 5c45cea9291a82e8|r=513,w=11,f=[512, 515, 524, 527],ea331eaccf134e98|image=e735427ef1a8c1ab
+TwoFlush, Some((4, Io(Before)))|Err(Io { step: Commit, error: InjectedIo })|r=0,w=4,f=[1],09a1891bac02fd33|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+TwoFlush, Some((4, Io(Before))), recovery|Ok 5c45cea9291a82e8|r=513,w=11,f=[512, 515, 524, 527],ea331eaccf134e98|image=e735427ef1a8c1ab
+TwoFlush, Some((4, Io(After)))|Err(Io { step: Commit, error: InjectedIo })|r=0,w=4,f=[1],09a1891bac02fd33|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+TwoFlush, Some((4, Io(After))), recovery|Ok 5c45cea9291a82e8|r=513,w=11,f=[512, 515, 524, 527],ea331eaccf134e98|image=e735427ef1a8c1ab
+TwoFlush, Some((4, PowerCut(Before)))|Err(Io { step: Commit, error: PowerLoss })|r=0,w=4,f=[1],09a1891bac02fd33|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+TwoFlush, Some((4, PowerCut(Before))), recovery|Ok 5c45cea9291a82e8|r=513,w=11,f=[512, 515, 524, 527],ea331eaccf134e98|image=e735427ef1a8c1ab
+TwoFlush, Some((4, PowerCut(After)))|Err(Io { step: Commit, error: PowerLoss })|r=0,w=4,f=[1],09a1891bac02fd33|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+TwoFlush, Some((4, PowerCut(After))), recovery|Ok 5c45cea9291a82e8|r=513,w=11,f=[512, 515, 524, 527],ea331eaccf134e98|image=e735427ef1a8c1ab
+TwoFlush, Some((5, Io(Before)))|Err(Io { step: Commit, error: InjectedIo })|r=0,w=5,f=[1],0adbf657eef3dca6|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+TwoFlush, Some((5, Io(Before))), recovery|Ok 5c45cea9291a82e8|r=513,w=11,f=[512, 515, 524, 527],ea331eaccf134e98|image=e735427ef1a8c1ab
+TwoFlush, Some((5, Io(After)))|Err(Io { step: Commit, error: InjectedIo })|r=0,w=5,f=[1],0adbf657eef3dca6|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+TwoFlush, Some((5, Io(After))), recovery|Ok 5c45cea9291a82e8|r=513,w=11,f=[512, 515, 524, 527],ea331eaccf134e98|image=e735427ef1a8c1ab
+TwoFlush, Some((5, PowerCut(Before)))|Err(Io { step: Commit, error: PowerLoss })|r=0,w=5,f=[1],0adbf657eef3dca6|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+TwoFlush, Some((5, PowerCut(Before))), recovery|Ok 5c45cea9291a82e8|r=513,w=11,f=[512, 515, 524, 527],ea331eaccf134e98|image=e735427ef1a8c1ab
+TwoFlush, Some((5, PowerCut(After)))|Err(Io { step: Commit, error: PowerLoss })|r=0,w=5,f=[1],0adbf657eef3dca6|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+TwoFlush, Some((5, PowerCut(After))), recovery|Ok 5c45cea9291a82e8|r=513,w=11,f=[512, 515, 524, 527],ea331eaccf134e98|image=e735427ef1a8c1ab
+TwoFlush, Some((6, Io(Before)))|Err(Io { step: Commit, error: InjectedIo })|r=0,w=6,f=[1],9ca25dbb1133c908|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+TwoFlush, Some((6, Io(Before))), recovery|Ok 5c45cea9291a82e8|r=513,w=11,f=[512, 515, 524, 527],ea331eaccf134e98|image=e735427ef1a8c1ab
+TwoFlush, Some((6, Io(After)))|Err(Io { step: Commit, error: InjectedIo })|r=0,w=6,f=[1],9ca25dbb1133c908|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+TwoFlush, Some((6, Io(After))), recovery|Ok 5c45cea9291a82e8|r=513,w=11,f=[512, 515, 524, 527],ea331eaccf134e98|image=e735427ef1a8c1ab
+TwoFlush, Some((6, PowerCut(Before)))|Err(Io { step: Commit, error: PowerLoss })|r=0,w=6,f=[1],9ca25dbb1133c908|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+TwoFlush, Some((6, PowerCut(Before))), recovery|Ok 5c45cea9291a82e8|r=513,w=11,f=[512, 515, 524, 527],ea331eaccf134e98|image=e735427ef1a8c1ab
+TwoFlush, Some((6, PowerCut(After)))|Err(Io { step: Commit, error: PowerLoss })|r=0,w=6,f=[1],9ca25dbb1133c908|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+TwoFlush, Some((6, PowerCut(After))), recovery|Ok 5c45cea9291a82e8|r=513,w=11,f=[512, 515, 524, 527],ea331eaccf134e98|image=e735427ef1a8c1ab
+TwoFlush, Some((7, Io(Before)))|Err(Io { step: CommitFlush, error: InjectedIo })|r=0,w=6,f=[1, 7],a219da3ce9046e4a|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+TwoFlush, Some((7, Io(Before))), recovery|Ok 5c45cea9291a82e8|r=513,w=11,f=[512, 515, 524, 527],ea331eaccf134e98|image=e735427ef1a8c1ab
+TwoFlush, Some((7, Io(After)))|Err(Io { step: CommitFlush, error: InjectedIo })|r=0,w=6,f=[1, 7],a219da3ce9046e4a|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+TwoFlush, Some((7, Io(After))), recovery|Ok 1acc2202a12a9336|r=513,w=15,f=[512, 515, 528, 531],097a9fbe54b86412|image=5569ecde33359652
+TwoFlush, Some((7, PowerCut(Before)))|Err(Io { step: CommitFlush, error: PowerLoss })|r=0,w=6,f=[1, 7],a219da3ce9046e4a|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+TwoFlush, Some((7, PowerCut(Before))), recovery|Ok 5c45cea9291a82e8|r=513,w=11,f=[512, 515, 524, 527],ea331eaccf134e98|image=e735427ef1a8c1ab
+TwoFlush, Some((7, PowerCut(After)))|Err(Io { step: CommitFlush, error: PowerLoss })|r=0,w=6,f=[1, 7],a219da3ce9046e4a|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+TwoFlush, Some((7, PowerCut(After))), recovery|Ok 1acc2202a12a9336|r=513,w=15,f=[512, 515, 528, 531],097a9fbe54b86412|image=5569ecde33359652
+DataCheck, None|Ok cf5f3209e0c83d33|r=0,w=6,f=[6],717ddef148c1f4fe|newest=4,ring=13,stopped=false,pinned=4,0f5accf11f30a8b4,aaf81e7a2b7345a0
+DataCheck, None, recovery|Ok 54307f76712e67b6|r=517,w=15,f=[516, 519, 532, 535],9895b2c0d6d973e4|image=849e9b2acd4411f2
+DataCheck, Some((0, Io(Before)))|Err(Io { step: Commit, error: InjectedIo })|r=0,w=1,f=[],733b5e0cdaf3fe36|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+DataCheck, Some((0, Io(Before))), recovery|Ok fa60a4c35954112c|r=516,w=11,f=[515, 518, 527, 530],18f61410498e6bd4|image=567d0ee1bb47c11a
+DataCheck, Some((0, Io(After)))|Err(Io { step: Commit, error: InjectedIo })|r=0,w=1,f=[],733b5e0cdaf3fe36|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+DataCheck, Some((0, Io(After))), recovery|Ok fa60a4c35954112c|r=516,w=11,f=[515, 518, 527, 530],18f61410498e6bd4|image=567d0ee1bb47c11a
+DataCheck, Some((0, PowerCut(Before)))|Err(Io { step: Commit, error: PowerLoss })|r=0,w=1,f=[],733b5e0cdaf3fe36|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+DataCheck, Some((0, PowerCut(Before))), recovery|Ok fa60a4c35954112c|r=516,w=11,f=[515, 518, 527, 530],18f61410498e6bd4|image=567d0ee1bb47c11a
+DataCheck, Some((0, PowerCut(After)))|Err(Io { step: Commit, error: PowerLoss })|r=0,w=1,f=[],733b5e0cdaf3fe36|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+DataCheck, Some((0, PowerCut(After))), recovery|Ok fa60a4c35954112c|r=516,w=11,f=[515, 518, 527, 530],18f61410498e6bd4|image=567d0ee1bb47c11a
+DataCheck, Some((1, Io(Before)))|Err(Io { step: Commit, error: InjectedIo })|r=0,w=2,f=[],44b6de2ed443c640|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+DataCheck, Some((1, Io(Before))), recovery|Ok fa60a4c35954112c|r=516,w=11,f=[515, 518, 527, 530],18f61410498e6bd4|image=567d0ee1bb47c11a
+DataCheck, Some((1, Io(After)))|Err(Io { step: Commit, error: InjectedIo })|r=0,w=2,f=[],44b6de2ed443c640|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+DataCheck, Some((1, Io(After))), recovery|Ok fa60a4c35954112c|r=516,w=11,f=[515, 518, 527, 530],18f61410498e6bd4|image=567d0ee1bb47c11a
+DataCheck, Some((1, PowerCut(Before)))|Err(Io { step: Commit, error: PowerLoss })|r=0,w=2,f=[],44b6de2ed443c640|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+DataCheck, Some((1, PowerCut(Before))), recovery|Ok fa60a4c35954112c|r=516,w=11,f=[515, 518, 527, 530],18f61410498e6bd4|image=567d0ee1bb47c11a
+DataCheck, Some((1, PowerCut(After)))|Err(Io { step: Commit, error: PowerLoss })|r=0,w=2,f=[],44b6de2ed443c640|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+DataCheck, Some((1, PowerCut(After))), recovery|Ok fa60a4c35954112c|r=516,w=11,f=[515, 518, 527, 530],18f61410498e6bd4|image=567d0ee1bb47c11a
+DataCheck, Some((2, Io(Before)))|Err(Io { step: Commit, error: InjectedIo })|r=0,w=3,f=[],f7aec78472d006ec|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+DataCheck, Some((2, Io(Before))), recovery|Ok fa60a4c35954112c|r=516,w=11,f=[515, 518, 527, 530],18f61410498e6bd4|image=567d0ee1bb47c11a
+DataCheck, Some((2, Io(After)))|Err(Io { step: Commit, error: InjectedIo })|r=0,w=3,f=[],f7aec78472d006ec|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+DataCheck, Some((2, Io(After))), recovery|Ok fa60a4c35954112c|r=516,w=11,f=[515, 518, 527, 530],18f61410498e6bd4|image=567d0ee1bb47c11a
+DataCheck, Some((2, PowerCut(Before)))|Err(Io { step: Commit, error: PowerLoss })|r=0,w=3,f=[],f7aec78472d006ec|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+DataCheck, Some((2, PowerCut(Before))), recovery|Ok fa60a4c35954112c|r=516,w=11,f=[515, 518, 527, 530],18f61410498e6bd4|image=567d0ee1bb47c11a
+DataCheck, Some((2, PowerCut(After)))|Err(Io { step: Commit, error: PowerLoss })|r=0,w=3,f=[],f7aec78472d006ec|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+DataCheck, Some((2, PowerCut(After))), recovery|Ok fa60a4c35954112c|r=516,w=11,f=[515, 518, 527, 530],18f61410498e6bd4|image=567d0ee1bb47c11a
+DataCheck, Some((3, Io(Before)))|Err(Io { step: Commit, error: InjectedIo })|r=0,w=4,f=[],19140c9a12e71cae|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+DataCheck, Some((3, Io(Before))), recovery|Ok fa60a4c35954112c|r=516,w=11,f=[515, 518, 527, 530],18f61410498e6bd4|image=567d0ee1bb47c11a
+DataCheck, Some((3, Io(After)))|Err(Io { step: Commit, error: InjectedIo })|r=0,w=4,f=[],19140c9a12e71cae|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+DataCheck, Some((3, Io(After))), recovery|Ok fa60a4c35954112c|r=516,w=11,f=[515, 518, 527, 530],18f61410498e6bd4|image=567d0ee1bb47c11a
+DataCheck, Some((3, PowerCut(Before)))|Err(Io { step: Commit, error: PowerLoss })|r=0,w=4,f=[],19140c9a12e71cae|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+DataCheck, Some((3, PowerCut(Before))), recovery|Ok fa60a4c35954112c|r=516,w=11,f=[515, 518, 527, 530],18f61410498e6bd4|image=567d0ee1bb47c11a
+DataCheck, Some((3, PowerCut(After)))|Err(Io { step: Commit, error: PowerLoss })|r=0,w=4,f=[],19140c9a12e71cae|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+DataCheck, Some((3, PowerCut(After))), recovery|Ok fa60a4c35954112c|r=516,w=11,f=[515, 518, 527, 530],18f61410498e6bd4|image=567d0ee1bb47c11a
+DataCheck, Some((4, Io(Before)))|Err(Io { step: Commit, error: InjectedIo })|r=0,w=5,f=[],7101f96f21ef7450|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+DataCheck, Some((4, Io(Before))), recovery|Ok fa60a4c35954112c|r=516,w=11,f=[515, 518, 527, 530],18f61410498e6bd4|image=567d0ee1bb47c11a
+DataCheck, Some((4, Io(After)))|Err(Io { step: Commit, error: InjectedIo })|r=0,w=5,f=[],7101f96f21ef7450|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+DataCheck, Some((4, Io(After))), recovery|Ok fa60a4c35954112c|r=516,w=11,f=[515, 518, 527, 530],18f61410498e6bd4|image=567d0ee1bb47c11a
+DataCheck, Some((4, PowerCut(Before)))|Err(Io { step: Commit, error: PowerLoss })|r=0,w=5,f=[],7101f96f21ef7450|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+DataCheck, Some((4, PowerCut(Before))), recovery|Ok fa60a4c35954112c|r=516,w=11,f=[515, 518, 527, 530],18f61410498e6bd4|image=567d0ee1bb47c11a
+DataCheck, Some((4, PowerCut(After)))|Err(Io { step: Commit, error: PowerLoss })|r=0,w=5,f=[],7101f96f21ef7450|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+DataCheck, Some((4, PowerCut(After))), recovery|Ok fa60a4c35954112c|r=516,w=11,f=[515, 518, 527, 530],18f61410498e6bd4|image=567d0ee1bb47c11a
+DataCheck, Some((5, Io(Before)))|Err(Io { step: Commit, error: InjectedIo })|r=0,w=6,f=[],37817d7759c9f9e1|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+DataCheck, Some((5, Io(Before))), recovery|Ok fa60a4c35954112c|r=516,w=11,f=[515, 518, 527, 530],18f61410498e6bd4|image=567d0ee1bb47c11a
+DataCheck, Some((5, Io(After)))|Err(Io { step: Commit, error: InjectedIo })|r=0,w=6,f=[],37817d7759c9f9e1|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+DataCheck, Some((5, Io(After))), recovery|Ok fa60a4c35954112c|r=516,w=11,f=[515, 518, 527, 530],18f61410498e6bd4|image=567d0ee1bb47c11a
+DataCheck, Some((5, PowerCut(Before)))|Err(Io { step: Commit, error: PowerLoss })|r=0,w=6,f=[],37817d7759c9f9e1|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+DataCheck, Some((5, PowerCut(Before))), recovery|Ok fa60a4c35954112c|r=516,w=11,f=[515, 518, 527, 530],18f61410498e6bd4|image=567d0ee1bb47c11a
+DataCheck, Some((5, PowerCut(After)))|Err(Io { step: Commit, error: PowerLoss })|r=0,w=6,f=[],37817d7759c9f9e1|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+DataCheck, Some((5, PowerCut(After))), recovery|Ok fa60a4c35954112c|r=516,w=11,f=[515, 518, 527, 530],18f61410498e6bd4|image=567d0ee1bb47c11a
+DataCheck, Some((6, Io(Before)))|Err(Io { step: CommitFlush, error: InjectedIo })|r=0,w=6,f=[6],717ddef148c1f4fe|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+DataCheck, Some((6, Io(Before))), recovery|Ok fa60a4c35954112c|r=516,w=11,f=[515, 518, 527, 530],18f61410498e6bd4|image=567d0ee1bb47c11a
+DataCheck, Some((6, Io(After)))|Err(Io { step: CommitFlush, error: InjectedIo })|r=0,w=6,f=[6],717ddef148c1f4fe|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+DataCheck, Some((6, Io(After))), recovery|Ok 54307f76712e67b6|r=517,w=15,f=[516, 519, 532, 535],9895b2c0d6d973e4|image=849e9b2acd4411f2
+DataCheck, Some((6, PowerCut(Before)))|Err(Io { step: CommitFlush, error: PowerLoss })|r=0,w=6,f=[6],717ddef148c1f4fe|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+DataCheck, Some((6, PowerCut(Before))), recovery|Ok fa60a4c35954112c|r=516,w=11,f=[515, 518, 527, 530],18f61410498e6bd4|image=567d0ee1bb47c11a
+DataCheck, Some((6, PowerCut(After)))|Err(Io { step: CommitFlush, error: PowerLoss })|r=0,w=6,f=[6],717ddef148c1f4fe|newest=3,ring=8,stopped=true,pinned=4,0a14d065cbca2cca,aaf81e7a2b7345a0
+DataCheck, Some((6, PowerCut(After))), recovery|Ok 54307f76712e67b6|r=517,w=15,f=[516, 519, 532, 535],9895b2c0d6d973e4|image=849e9b2acd4411f2

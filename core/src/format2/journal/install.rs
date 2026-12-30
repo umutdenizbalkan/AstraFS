@@ -135,10 +135,10 @@ impl<D: BlockDevice> Io<'_, D> {
     ) -> Done<u64, D> {
         // Every slot in range holds an image. Another kind must not be skipped.
         if let Some(i) = images.iter().position(|r| r.image().is_none()) {
-            return Err(lost(i as u64));
+            return Err(lost(Step::Homes, i as u64));
         }
         for (i, record) in installed(images) {
-            let page = pages.page(i).ok_or(lost(record.home))?;
+            let page = pages.page(i).ok_or(lost(Step::Homes, record.home))?;
             self.write(Step::Homes, record.home, page)?;
         }
         let touched = |after: Option<u64>| {
@@ -199,7 +199,7 @@ impl<D: BlockDevice> Io<'_, D> {
                 continue;
             };
             seen[e / 8] |= 1 << (e % 8);
-            let image = pages.page(i).ok_or(lost(record.home))?;
+            let image = pages.page(i).ok_or(lost(Step::Homes, record.home))?;
             let bitmap = Bitmap::decode(image, record.home, limit, context).map_err(structure)?;
             Summary::set(page, e, bitmap.summary());
         }
@@ -237,15 +237,15 @@ fn page_entry(k: u64, first: u64, count: u64) -> Option<usize> {
         .and_then(|e| usize::try_from(e).ok())
 }
 
-/// The page of a retained image is missing. The reservation excludes it.
-const fn lost<E>(home: u64) -> Halt<E> {
+/// The page of an image is missing. The reservation excludes it.
+pub(crate) const fn lost<E>(step: Step, home: u64) -> Halt<E> {
     let problem = Problem::Range {
         min: 0,
         max: 0,
         actual: home,
     };
     Halt::Structure {
-        step: Step::Homes,
+        step,
         error: Error::new(Structure::Image, Field::Home, problem),
     }
 }

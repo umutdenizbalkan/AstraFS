@@ -21,7 +21,12 @@ use crate::{
 };
 
 /// A page store that grows on request. Pages keep their content until the
-/// caller drops the store.
+/// caller drops the store. So `page` gives the same bytes for the same index until
+/// `page_mut` changes them. The core asks more than once: a commit checks, pins and writes
+/// an image of a plan with a call for each.
+///
+/// The core handles a page that is gone, which is `None`. It does not notice a store that
+/// gives other bytes without a `page_mut` in between.
 pub trait Pages {
     /// Make pages `0..count` available and keep the earlier ones. A failure
     /// changes nothing that the core relies on.
@@ -148,6 +153,20 @@ impl Record {
             checksum: self.checksum,
             kind: self.narrow.to_le_bytes()[0],
             superseded,
+        })
+    }
+
+    /// The entry of a descriptor for the image in this slot.
+    pub(crate) fn entry(&self) -> Option<Entry> {
+        let image = self.image()?;
+        Some(Entry {
+            home: image.home,
+            checksum: image.checksum,
+            kind: if image.is_metadata() {
+                Kind::Metadata
+            } else {
+                Kind::Data
+            },
         })
     }
 

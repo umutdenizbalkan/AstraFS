@@ -1,0 +1,48 @@
+[0, 99], 0|Err(Resource(ResourceError { resource: Pages, limit: 8, needed: 1 }))|r=0,w=0,f=[],cbf29ce484222325|newest=8,ring=0,stopped=false,pinned=0,eded6d0b9048e9ef,f816ceb5a9fb623b,free=Some(3482),ledger=97cdce73cd824a96
+[0, 99], 1|Err(Resource(ResourceError { resource: Pages, limit: 8, needed: 1 }))|r=0,w=0,f=[],cbf29ce484222325|newest=8,ring=0,stopped=false,pinned=0,eded6d0b9048e9ef,f816ceb5a9fb623b,free=Some(3482),ledger=97cdce73cd824a96
+[0, 99], then|Ok c59cd8d3bcc660ff|r=0,w=9,f=[9],4bbf36c3c0b96e0f|newest=9,ring=9,stopped=false,pinned=8,9b92d769eba27dcb,3d83f5e425d6daaf,free=Some(3476),ledger=97cdce73cd824a96
+[0, 99], recovery|Ok 07c4e7e6a840659e|r=513,w=13,f=[512, 515, 526, 529],019d86534a75ede8|image=97ee92518f336f63
+[1, 99], 0|Err(Resource(ResourceError { resource: Pages, limit: 8, needed: 2 }))|r=0,w=0,f=[],cbf29ce484222325|newest=8,ring=0,stopped=false,pinned=0,eded6d0b9048e9ef,f816ceb5a9fb623b,free=Some(3482),ledger=97cdce73cd824a96
+[1, 99], 1|Err(Resource(ResourceError { resource: Pages, limit: 8, needed: 2 }))|r=0,w=0,f=[],cbf29ce484222325|newest=8,ring=0,stopped=false,pinned=0,eded6d0b9048e9ef,f816ceb5a9fb623b,free=Some(3482),ledger=97cdce73cd824a96
+[1, 99], then|Ok c59cd8d3bcc660ff|r=0,w=9,f=[9],4bbf36c3c0b96e0f|newest=9,ring=9,stopped=false,pinned=8,9b92d769eba27dcb,3d83f5e425d6daaf,free=Some(3476),ledger=97cdce73cd824a96
+[1, 99], recovery|Ok 07c4e7e6a840659e|r=513,w=13,f=[512, 515, 526, 529],019d86534a75ede8|image=97ee92518f336f63
+[2, 99], 0|Err(Resource(ResourceError { resource: Pages, limit: 8, needed: 3 }))|r=0,w=0,f=[],cbf29ce484222325|newest=8,ring=0,stopped=false,pinned=0,eded6d0b9048e9ef,f816ceb5a9fb623b,free=Some(3482),ledger=97cdce73cd824a96
+[2, 99], 1|Err(Resource(ResourceError { resource: Pages, limit: 8, needed: 3 }))|r=0,w=0,f=[],cbf29ce484222325|newest=8,ring=0,stopped=false,pinned=0,eded6d0b9048e9ef,f816ceb5a9fb623b,free=Some(3482),ledger=97cdce73cd824a96
+[2, 99], then|Ok c59cd8d3bcc660ff|r=0,w=9,f=[9],4bbf36c3c0b96e0f|newest=9,ring=9,stopped=false,pinned=8,9b92d769eba27dcb,3d83f5e425d6daaf,free=Some(3476),ledger=97cdce73cd824a96
+[2, 99], recovery|Ok 07c4e7e6a840659e|r=513,w=13,f=[512, 515, 526, 529],019d86534a75ede8|image=97ee92518f336f63
+[3, 99], 0|Err(Resource(ResourceError { resource: Pages, limit: 8, needed: 4 }))|r=0,w=0,f=[],cbf29ce484222325|newest=8,ring=0,stopped=false,pinned=0,eded6d0b9048e9ef,f816ceb5a9fb623b,free=Some(3482),ledger=97cdce73cd824a96
+[3, 99], 1|Err(Resource(ResourceError { resource: Pages, limit: 8, needed: 4 }))|r=0,w=0,f=[],cbf29ce484222325|newest=8,ring=0,stopped=false,pinned=0,eded6d0b9048e9ef,f816ceb5a9fb623b,free=Some(3482),ledger=97cdce73cd824a96
+[3, 99], then|Ok c59cd8d3bcc660ff|r=0,w=9,f=[9],4bbf36c3c0b96e0f|newest=9,ring=9,stopped=false,pinned=8,9b92d769eba27dcb,3d83f5e425d6daaf,free=Some(3476),ledger=97cdce73cd824a96
+[3, 99], recovery|Ok 07c4e7e6a840659e|r=513,w=13,f=[512, 515, 526, 529],019d86534a75ede8|image=97ee92518f336f63
+[4, 99], 0|Err(Resource(ResourceError { resource: Pages, limit: 8, needed: 5 }))|r=0,w=0,f=[],cbf29ce484222325|newest=8,ring=0,stopped=false,pinned=0,eded6d0b9048e9ef,f816ceb5a9fb623b,free=Some(3482),ledger=97cdce73cd824a96
+[4, 99], 1|Err(Resource(ResourceError { resource: Pages, limit: 8, needed: 5 }))|r=0,w=0,f=[],cbf29ce484222325|newest=8,ring=0,stopped=false,pinned=0,eded6d0b9048e9ef,f816ceb5a9fb623b,free=Some(3482),ledger=97cdce73cd824a96
+[4, 99], then|Ok c59cd8d3bcc660ff|r=0,w=9,f=[9],4bbf36c3c0b96e0f|newest=9,ring=9,stopped=false,pinned=8,9b92d769eba27dcb,3d83f5e425d6daaf,free=Some(3476),ledger=97cdce73cd824a96
+[4, 99], recovery|Ok 07c4e7e6a840659e|r=513,w=13,f=[512, 515, 526, 529],019d86534a75ede8|image=97ee92518f336f63
+[5, 99], 0|Err(Resource(ResourceError { resource: Pages, limit: 8, needed: 6 }))|r=0,w=0,f=[],cbf29ce484222325|newest=8,ring=0,stopped=false,pinned=0,eded6d0b9048e9ef,f816ceb5a9fb623b,free=Some(3482),ledger=97cdce73cd824a96
+[5, 99], 1|Err(Resource(ResourceError { resource: Pages, limit: 8, needed: 6 }))|r=0,w=0,f=[],cbf29ce484222325|newest=8,ring=0,stopped=false,pinned=0,eded6d0b9048e9ef,f816ceb5a9fb623b,free=Some(3482),ledger=97cdce73cd824a96
+[5, 99], then|Ok c59cd8d3bcc660ff|r=0,w=9,f=[9],4bbf36c3c0b96e0f|newest=9,ring=9,stopped=false,pinned=8,9b92d769eba27dcb,3d83f5e425d6daaf,free=Some(3476),ledger=97cdce73cd824a96
+[5, 99], recovery|Ok 07c4e7e6a840659e|r=513,w=13,f=[512, 515, 526, 529],019d86534a75ede8|image=97ee92518f336f63
+[6, 99], 0|Err(Resource(ResourceError { resource: Pages, limit: 8, needed: 7 }))|r=0,w=0,f=[],cbf29ce484222325|newest=8,ring=0,stopped=false,pinned=0,eded6d0b9048e9ef,f816ceb5a9fb623b,free=Some(3482),ledger=97cdce73cd824a96
+[6, 99], 1|Err(Resource(ResourceError { resource: Pages, limit: 8, needed: 7 }))|r=0,w=0,f=[],cbf29ce484222325|newest=8,ring=0,stopped=false,pinned=0,eded6d0b9048e9ef,f816ceb5a9fb623b,free=Some(3482),ledger=97cdce73cd824a96
+[6, 99], then|Ok c59cd8d3bcc660ff|r=0,w=9,f=[9],4bbf36c3c0b96e0f|newest=9,ring=9,stopped=false,pinned=8,9b92d769eba27dcb,3d83f5e425d6daaf,free=Some(3476),ledger=97cdce73cd824a96
+[6, 99], recovery|Ok 07c4e7e6a840659e|r=513,w=13,f=[512, 515, 526, 529],019d86534a75ede8|image=97ee92518f336f63
+[7, 99], 0|Err(Resource(ResourceError { resource: Pages, limit: 8, needed: 8 }))|r=0,w=0,f=[],cbf29ce484222325|newest=8,ring=0,stopped=false,pinned=0,eded6d0b9048e9ef,f816ceb5a9fb623b,free=Some(3482),ledger=97cdce73cd824a96
+[7, 99], 1|Err(Resource(ResourceError { resource: Pages, limit: 8, needed: 8 }))|r=0,w=0,f=[],cbf29ce484222325|newest=8,ring=0,stopped=false,pinned=0,eded6d0b9048e9ef,f816ceb5a9fb623b,free=Some(3482),ledger=97cdce73cd824a96
+[7, 99], then|Ok c59cd8d3bcc660ff|r=0,w=9,f=[9],4bbf36c3c0b96e0f|newest=9,ring=9,stopped=false,pinned=8,9b92d769eba27dcb,3d83f5e425d6daaf,free=Some(3476),ledger=97cdce73cd824a96
+[7, 99], recovery|Ok 07c4e7e6a840659e|r=513,w=13,f=[512, 515, 526, 529],019d86534a75ede8|image=97ee92518f336f63
+[6, 2], 0|Err(Resource(ResourceError { resource: Pages, limit: 8, needed: 3 }))|r=0,w=0,f=[],cbf29ce484222325|newest=8,ring=0,stopped=false,pinned=0,eded6d0b9048e9ef,f816ceb5a9fb623b,free=Some(3482),ledger=97cdce73cd824a96
+[6, 2], 1|Err(Resource(ResourceError { resource: Pages, limit: 8, needed: 3 }))|r=0,w=0,f=[],cbf29ce484222325|newest=8,ring=0,stopped=false,pinned=0,eded6d0b9048e9ef,f816ceb5a9fb623b,free=Some(3482),ledger=97cdce73cd824a96
+[6, 2], then|Ok c59cd8d3bcc660ff|r=0,w=9,f=[9],4bbf36c3c0b96e0f|newest=9,ring=9,stopped=false,pinned=8,9b92d769eba27dcb,3d83f5e425d6daaf,free=Some(3476),ledger=97cdce73cd824a96
+[6, 2], recovery|Ok 07c4e7e6a840659e|r=513,w=13,f=[512, 515, 526, 529],019d86534a75ede8|image=97ee92518f336f63
+[5, 0], 0|Err(Resource(ResourceError { resource: Pages, limit: 8, needed: 1 }))|r=0,w=0,f=[],cbf29ce484222325|newest=8,ring=0,stopped=false,pinned=0,eded6d0b9048e9ef,f816ceb5a9fb623b,free=Some(3482),ledger=97cdce73cd824a96
+[5, 0], 1|Err(Resource(ResourceError { resource: Pages, limit: 8, needed: 1 }))|r=0,w=0,f=[],cbf29ce484222325|newest=8,ring=0,stopped=false,pinned=0,eded6d0b9048e9ef,f816ceb5a9fb623b,free=Some(3482),ledger=97cdce73cd824a96
+[5, 0], then|Ok c59cd8d3bcc660ff|r=0,w=9,f=[9],4bbf36c3c0b96e0f|newest=9,ring=9,stopped=false,pinned=8,9b92d769eba27dcb,3d83f5e425d6daaf,free=Some(3476),ledger=97cdce73cd824a96
+[5, 0], recovery|Ok 07c4e7e6a840659e|r=513,w=13,f=[512, 515, 526, 529],019d86534a75ede8|image=97ee92518f336f63
+[7, 1], 0|Err(Resource(ResourceError { resource: Pages, limit: 8, needed: 2 }))|r=0,w=0,f=[],cbf29ce484222325|newest=8,ring=0,stopped=false,pinned=0,eded6d0b9048e9ef,f816ceb5a9fb623b,free=Some(3482),ledger=97cdce73cd824a96
+[7, 1], 1|Err(Resource(ResourceError { resource: Pages, limit: 8, needed: 2 }))|r=0,w=0,f=[],cbf29ce484222325|newest=8,ring=0,stopped=false,pinned=0,eded6d0b9048e9ef,f816ceb5a9fb623b,free=Some(3482),ledger=97cdce73cd824a96
+[7, 1], then|Ok c59cd8d3bcc660ff|r=0,w=9,f=[9],4bbf36c3c0b96e0f|newest=9,ring=9,stopped=false,pinned=8,9b92d769eba27dcb,3d83f5e425d6daaf,free=Some(3476),ledger=97cdce73cd824a96
+[7, 1], recovery|Ok 07c4e7e6a840659e|r=513,w=13,f=[512, 515, 526, 529],019d86534a75ede8|image=97ee92518f336f63
+[1, 2], 0|Err(Resource(ResourceError { resource: Pages, limit: 8, needed: 2 }))|r=0,w=0,f=[],cbf29ce484222325|newest=8,ring=0,stopped=false,pinned=0,eded6d0b9048e9ef,f816ceb5a9fb623b,free=Some(3482),ledger=97cdce73cd824a96
+[1, 2], 1|Err(Resource(ResourceError { resource: Pages, limit: 8, needed: 2 }))|r=0,w=0,f=[],cbf29ce484222325|newest=8,ring=0,stopped=false,pinned=0,eded6d0b9048e9ef,f816ceb5a9fb623b,free=Some(3482),ledger=97cdce73cd824a96
+[1, 2], then|Ok c59cd8d3bcc660ff|r=0,w=9,f=[9],4bbf36c3c0b96e0f|newest=9,ring=9,stopped=false,pinned=8,9b92d769eba27dcb,3d83f5e425d6daaf,free=Some(3476),ledger=97cdce73cd824a96
+[1, 2], recovery|Ok 07c4e7e6a840659e|r=513,w=13,f=[512, 515, 526, 529],019d86534a75ede8|image=97ee92518f336f63

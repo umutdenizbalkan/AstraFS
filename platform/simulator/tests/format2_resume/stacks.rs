@@ -65,6 +65,9 @@ impl Flat {
             flushes: 0,
         }
     }
+    pub fn block(&self, block: u64) -> &Block {
+        &self.blocks[block as usize]
+    }
 }
 
 impl ReadBlocks for Flat {
@@ -91,6 +94,11 @@ impl BlockDevice for Flat {
         Ok(())
     }
 }
+
+/// The ceiling of every commit, in a release build. AFS-KCORE1b asks for less than 2,048
+/// bytes. It measured 1,782 at most with Rust 1.97 and 1,728 with 1.101, and 9,792 before.
+const COMMIT: usize = 1_880;
+const _: () = assert!(COMMIT < 2_048);
 
 /// Blocks of the volumes here.
 const BLOCKS: u64 = 4_000;
@@ -155,7 +163,7 @@ fn device_child() {
 /// The synchronous lookup, in a tree of eight levels.
 #[test]
 fn stack_use_of_a_lookup() {
-    stack::assert_within(stack::measure("stacks::lookup_child"), 3_920);
+    stack::assert_within(stack::measure("stacks::lookup_child"), 3_550);
 }
 
 #[test]
@@ -195,7 +203,7 @@ where
 fn stack_use_of_a_waiting_lookup() {
     // 1,971 with Rust 1.97 and 1.101. Provisional: a kernel build and the stack of its
     // callers are not measured.
-    stack::assert_within(stack::measure("stacks::waiting_child"), 2_048);
+    stack::assert_within(stack::measure("stacks::waiting_child"), 1_680);
 }
 
 #[test]
@@ -296,7 +304,7 @@ fn fill_plan(
 }
 
 /// Run `act` with a writer and a ledger on a flat device.
-fn flat<R>(
+pub fn flat<R>(
     integrity: astrafs_core::format2::mkfs::Integrity,
     act: impl FnOnce(&mut Flat, &mut Writer<'_>, &mut Allocator<'_>, &Context) -> R,
 ) -> R {
@@ -323,7 +331,7 @@ fn flat<R>(
 /// `Allocator::commit` with 250 images through the real writer.
 #[test]
 fn stack_use_of_a_commit() {
-    stack::assert_within(stack::measure("stacks::commit_child"), 9860);
+    stack::assert_within(stack::measure("stacks::commit_child"), COMMIT);
 }
 
 #[test]
@@ -339,6 +347,75 @@ fn commit_child() {
                 // The descriptor and all images, and one flush, because there is no data.
                 assert_eq!((done.traffic.writes, done.traffic.flushes), (251, 1));
             });
+        });
+    }
+}
+
+/// The same with the slots of the plan far from home order. That of [`commit_child`] is
+/// sorted but for the anchor, which comes last.
+#[test]
+fn stack_use_of_a_commit_out_of_order() {
+    stack::assert_within(stack::measure("stacks::disordered_commit_child"), COMMIT);
+}
+
+#[test]
+fn disordered_commit_child() {
+    if !stack::is_child() {
+        return;
+    }
+    let mut rng = crate::rig::Rng(0x4b31);
+    let mut shuffled: Vec<u64> = (0..248).collect();
+    for i in (1..248).rev() {
+        shuffled.swap(i, rng.below(i as u64 + 1) as usize);
+    }
+    let ends = |i: u64| {
+        if i.is_multiple_of(2) {
+            247 - i / 2
+        } else {
+            i / 2
+        }
+    };
+    let orders = [
+        shuffled,
+        (0..248).rev().collect(),
+        (0..248).map(ends).collect::<Vec<_>>(),
+    ];
+    for order in orders {
+        flat(MODES[1], |device, writer, ledger, ctx| {
+            let mut sheets = Sheets::new(250, 4);
+            let need = Need::images(250).with(Purpose::TreeGrowth, 248);
+            let mut plan = ledger
+                .begin(device, writer, sheets.storage(), &need)
+                .unwrap();
+            let anchor = *plan.anchor();
+            let request = metadata(ctx.group.data_start(), Purpose::TreeGrowth);
+            let homes: Vec<_> = (0..248)
+                .map(|_| {
+                    ledger
+                        .allocate(device, writer, &mut plan, &request)
+                        .unwrap()
+                })
+                .collect();
+            for i in order {
+                let home = homes[i as usize].start();
+                let keys: Vec<_> = (2..17).collect();
+                let page = leaf::<Inodes>(ctx, home, plan.sequence(), &keys);
+                ledger
+                    .put_new::<(), _, _>(writer, &mut plan, home, &page)
+                    .unwrap();
+            }
+            ledger
+                .set_anchor::<(), _, _>(writer, &mut plan, &anchor)
+                .unwrap();
+            assert_eq!(plan.images(), 250);
+            stack::on_thread(|| {
+                let order = CommitOrder::TwoFlush;
+                let done = ledger
+                    .commit(device, writer, &mut plan, &[], order)
+                    .unwrap();
+                assert_eq!((done.traffic.writes, done.traffic.flushes), (251, 1));
+            });
+            ledger.abort(plan);
         });
     }
 }
@@ -365,7 +442,7 @@ fn with_a_full_plan(
 /// [`stack_use_of_a_recovery`] and [`stack_use_of_a_commit`].
 #[test]
 fn stack_use_of_a_commit_with_data() {
-    stack::assert_within(stack::measure("stacks::data_commit_child"), 9860);
+    stack::assert_within(stack::measure("stacks::data_commit_child"), COMMIT);
 }
 
 #[test]
@@ -407,6 +484,62 @@ fn data_commit_child() {
                 assert_eq!(done.traffic.flushes, flushes);
             });
             ledger.abort(plan);
+        });
+    }
+}
+
+/// The most data that `DATA_CHECK` allows, 256 blocks in 4 runs, with few images.
+#[test]
+fn stack_use_of_a_commit_with_the_most_checked_data() {
+    stack::assert_within(stack::measure("stacks::checked_commit_child"), COMMIT);
+}
+
+#[test]
+fn checked_commit_child() {
+    if !stack::is_child() {
+        return;
+    }
+    flat(MODES[2], |device, writer, ledger, ctx| {
+        plant_file(device, writer, ledger, ctx).unwrap();
+        let change = most_data(ctx);
+        let mut sheets = Sheets::new(16, 16);
+        let need = Need::images(16).with(Purpose::Ordinary, 256);
+        let mut plan = ledger
+            .begin(device, writer, sheets.storage(), &need)
+            .unwrap();
+        let filled = fill_change(device, writer, ledger, ctx, &mut plan, &change);
+        let (_, blocks) = filled.unwrap();
+        let data: Vec<_> = blocks.iter().map(|(b, bytes)| (*b, &**bytes)).collect();
+        assert_eq!(data.len(), 256);
+        stack::on_thread(|| {
+            let done = ledger
+                .commit(device, writer, &mut plan, &data, CommitOrder::DataCheck)
+                .unwrap();
+            assert_eq!(done.traffic.flushes, 1);
+        });
+        ledger.abort(plan);
+    });
+}
+
+/// Making the buffers of a caller, apart from every operation: their `new` and `default`
+/// give them by value. No commit does this.
+#[test]
+fn stack_use_of_new_buffers() {
+    let used = stack::measure("stacks::buffers_child");
+    // Without optimization a value is made on the stack and copied, 192 KiB in all. That
+    // was so before AFS-KCORE1b, which adds this test and changes none of these types.
+    if !cfg!(debug_assertions) {
+        stack::assert_within(used, 340);
+    }
+}
+
+#[test]
+fn buffers_child() {
+    if stack::is_child() {
+        stack::on_thread(|| {
+            std::hint::black_box(Box::<Workspace>::default());
+            std::hint::black_box(Box::<Buffers>::default());
+            std::hint::black_box(Box::<alloc::Buffers>::default());
         });
     }
 }
@@ -466,17 +599,22 @@ fn recovery_child() {
     }
     flat(MODES[2], |device, writer, ledger, ctx| {
         plant_file(device, writer, ledger, ctx).unwrap();
-        let change = Change {
-            add: (0..4)
-                .map(|i| (100 * i, 64, ctx.group.data_start() + 100 + 70 * i, 64))
-                .collect(),
-            drop: Vec::new(),
-            tag: 9,
-        };
+        let change = most_data(ctx);
         let order = CommitOrder::DataCheck;
         crate::desk::change_file(device, writer, ledger, ctx, order, &change).unwrap();
         recovered(device, ctx, writer.newest());
     });
+}
+
+/// 4 runs of 64 blocks.
+fn most_data(ctx: &Context) -> Change {
+    Change {
+        add: (0..4)
+            .map(|i| (100 * i, 64, ctx.group.data_start() + 100 + 70 * i, 64))
+            .collect(),
+        drop: Vec::new(),
+        tag: 9,
+    }
 }
 
 fn recovered(device: &mut Flat, ctx: &Context, newest: u64) {

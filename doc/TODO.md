@@ -277,8 +277,13 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
     probe resolves calls by instruction and in any order of the code, with [tests of its own](../tools/kcore1_probe/test_run.py) in CI.
     Excludes any use of the probe's sums as a limit.
   - [x] KCORE1a: owner [decisions](kcore1.md#decisions-of-2026-12-30) on numbering, edition and provisional stack limits.
-  - [ ] 1b: one list of the caller in place of the two arrays of 4,000 bytes that
-    are live together in a commit. Replace the [sort](kcore1.md#a-compile-only-probe-with-kernel-flags) there, which recurses.
+  - [x] KCORE1b: [a commit without lists](kcore1.md#kcore1b-a-commit-without-lists). One byte for each image in a page of the
+    caller takes the place of two arrays of 4,000 bytes, and a heapsort that of the recursive sort
+    ([core](../core/src/format2/journal/images.rs), [tests](../platform/simulator/tests/format2_commits.rs)).
+    Verifies commits of 250 images and of 200 and 256 data blocks in 1,782 bytes of stack, and with
+    [extents in the inode leaf](../platform/simulator/tests/format2_resume/inline.rs) in 1,971, down from 9,792, with
+    the operations, bytes, errors and crash results of the code before. Excludes proved bounds, other
+    architectures' release stacks and any kernel run.
   - [ ] Define what happens when the [counter](kcore1.md#decisions-of-2026-12-30) of lookups and instances runs out.
     It wraps now. Until then uniqueness is an assumption.
   - [ ] 1c: build format 2 without the older formats. The one dependency left is
@@ -296,7 +301,7 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
     against 7.4-rc7 is there. Pinned pages, direct reads, partial block
     writes and the time until a commit are open.
   - [ ] Meet the [provisional limits](kcore1.md#decisions-of-2026-12-30): 4,096 bytes for each call chain, 2,048 for a frame
-    and 640 for a waiting lookup. Namespace, files, orphans, commit and recovery are above the first, and the synchronous lookup is in the kernel's build.
+    and 640 for a waiting lookup. Namespace, files, orphans and recovery are above the first, and the synchronous lookup is in the kernel's build.
   - [ ] Measure the stack that callers and reclaim paths in the selected kernel leave, and set the limits again.
   - [ ] 1d: Reduce the stack of the namespace operations. META2c.2 measured
     [13 KiB](format2-namespace.md#memory) in a release build, and META2c.3
@@ -1246,7 +1251,7 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
 - [ ] Extend native RISC-V execution. Not run there so far:
   - [ ] The short selection of `format2_crash`. By the ratio to AArch64 it needs about 6 minutes and its
     build, which is too much for the pilot. Give it a job of its own.
-  - [x] `format2_resume`, in a [job of its own](../.github/workflows/riscv.yml) since KCORE1a.
+  - [x] `format2_resume`, in a [job of its own](../.github/workflows/riscv.yml) since KCORE1a, and `format2_commits` there since KCORE1b.
   - [ ] `format2_trees`, `format2_names`, `format2_files`, `format2_fsck` with its golden images, and `format2_check` of
     the Linux adapter.
   - [ ] Mounted tests. The runner has `/dev/fuse` for all users but no `fusermount3`, so the job has to install FUSE 3.

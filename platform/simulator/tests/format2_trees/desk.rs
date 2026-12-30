@@ -25,6 +25,7 @@ use astrafs_core::{
         journal::{
             recover::{RecoverError, recover},
             scan::Classification,
+            storage::Pages,
             writer::{CommitOrder, GroupWriter},
         },
         mapping::{Binding, ExtentLeaf, Item, ItemSpec, State},
@@ -475,12 +476,12 @@ pub fn change_file<D: BlockDevice>(
 type Data = Vec<(u64, Bytes)>;
 
 /// The part of [`change_file`] before the commit.
-pub fn fill_change<D: BlockDevice>(
+pub fn fill_change<D: BlockDevice, P: Pages + ?Sized, Q: Pages + ?Sized>(
     device: &mut D,
-    writer: &Writer<'_>,
+    writer: &GroupWriter<'_, '_, P>,
     ledger: &mut Allocator<'_>,
     ctx: &Context,
-    plan: &mut Plan<'_, Heap>,
+    plan: &mut Plan<'_, Q>,
     change: &Change,
 ) -> Result<(Vec<Allocation>, Data), PlanError<D::Error>> {
     let sequence = plan.sequence();
