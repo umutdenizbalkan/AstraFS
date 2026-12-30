@@ -89,10 +89,12 @@ jobs:
               END { exit !found }' "$1" || { echo "::error::no result for the suite $2"; bad=1; }
           }
           bad=0
+          # Exactly the suites that the core has. The doctests have a heading of their own.
+          suites=$(sed -n 's/^ *Running \(.*\) (.*)$/\1/p' core.log)
+          test "$suites" = $'unittests src/lib.rs\ntests/format2/main.rs' ||
+            { echo "::error::the suites of the core are not the expected ones: $suites"; bad=1; }
           suite core.log "unittests src/lib.rs"
-          for name in allocator allocator_model btree format2/main metadata metadata_model v0; do
-            suite core.log "tests/$name.rs"
-          done
+          suite core.log tests/format2/main.rs
           suite simulator.log tests/format2.rs
           suite simulator.log tests/format2_orphans.rs
           # FIX3 F8b.
@@ -100,10 +102,18 @@ jobs:
           # Known CRC32C values: the core, the independent one of the tests, whole blocks.
           passed core.log checksum::tests::castagnoli_check_values checksum::tests::pieces_match_one_slice \
             support::sha256_and_crc_reference_values fixtures::fixtures_match_published_checksums_hashes_and_bytes
-          # Bitmaps and the count of free blocks.
-          passed core.log blocks::bitmap_and_summary_bodies \
-            mixed_operations_on_the_same_table_match_the_bitmap_after_every_step
+          # Bitmaps and the count of free blocks. After each generated operation the bitmap
+          # has to name the blocks that an independent walk of the trees finds.
+          passed core.log blocks::bitmap_and_summary_bodies
+          passed simulator.log generated::single_operations_plain generated::single_operations_digests \
+            generated::single_operations_data_check
           passed simulator.log space::a_count_follows_every_change summaries::a_damaged_bitmap_home_stops_a_rebuild
+          # Other versions, blank devices and mixed pairs are refused by two reads.
+          passed core.log versions::other_versions_are_unsupported_and_not_damaged \
+            versions::a_valid_copy_beside_another_version_is_refused_in_both_orders
+          passed simulator.log versions::images_of_retired_versions_are_only_looked_at \
+            versions::a_mixed_pair_is_refused_before_any_recovery \
+            versions::blank_devices_and_unknown_features_are_told_apart
           # Recovery in both commit orders.
           passed simulator.log restart::every_failed_recovery_operation limits::crashes_during_the_tail_repair \
             crash::power_loss_plain crash::power_loss_digests crash::power_loss_data_check
