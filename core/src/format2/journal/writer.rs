@@ -200,12 +200,17 @@ pub enum WriteError<E> {
     /// A counter cannot advance far enough for this operation. Nothing was
     /// issued. No later commit can succeed.
     Exhausted(Error),
-    /// The storage cannot hold the transaction even with an empty ring.
+    /// The storage cannot hold the transaction even with an empty ring, or has no page
+    /// for one of its images. Nothing was issued.
     Resource(ResourceError),
     /// The writer stopped. The transaction is not acknowledged and may or
     /// may not be durable.
     Io { step: Step, error: E },
-    /// The writer stopped because a home it had to read is damaged.
+    /// The writer stopped because a block or page that it needed cannot be used. `step` says
+    /// where. In a checkpoint, a home that it had to read is damaged. At [`Step::Commit`]
+    /// no home was read: the store of the caller no longer has the page of an image, and
+    /// the descriptor, and maybe some images, are written. Then the transaction is not
+    /// acknowledged and none of its images is pinned, as after [`Self::Io`].
     Structure { step: Step, error: Error },
 }
 

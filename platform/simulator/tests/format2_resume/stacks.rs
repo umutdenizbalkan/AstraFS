@@ -65,6 +65,9 @@ impl Flat {
             flushes: 0,
         }
     }
+    pub fn block(&self, block: u64) -> &Block {
+        &self.blocks[block as usize]
+    }
 }
 
 impl ReadBlocks for Flat {
@@ -301,7 +304,7 @@ fn fill_plan(
 }
 
 /// Run `act` with a writer and a ledger on a flat device.
-fn flat<R>(
+pub fn flat<R>(
     integrity: astrafs_core::format2::mkfs::Integrity,
     act: impl FnOnce(&mut Flat, &mut Writer<'_>, &mut Allocator<'_>, &Context) -> R,
 ) -> R {

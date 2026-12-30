@@ -17,11 +17,14 @@ use astrafs_core::{
     Block,
     format2::{
         Context,
-        alloc::{Allocator, Need, Plan, PlanError, Purpose},
+        alloc::{Allocator, Need, Plan, PlanError, PlanStorage, Purpose},
         anchor::Anchor,
         envelope::Generation,
         free::Bitmap,
-        journal::writer::{Clean, CommitOrder, Trigger},
+        journal::{
+            storage::Pages,
+            writer::{Clean, CommitOrder, Trigger},
+        },
         view::View,
     },
 };
@@ -167,7 +170,7 @@ fn bits(ctx: &Context, writer: &Writer<'_>, block: u64) -> bool {
 }
 
 /// Two extents of the file, one in each of the first two bitmap blocks.
-fn two_extents(
+pub fn two_extents(
     tape: &mut Tape,
     writer: &mut Writer<'_>,
     ledger: &mut Allocator<'_>,
@@ -194,15 +197,15 @@ fn two_extents(
 ///
 /// A release stages its bitmap block itself, and nothing else adds an entry to the table of
 /// releases. So sealing changes images and adds none.
-fn release<'p>(
+pub fn release<'p, Q: Pages + ?Sized>(
     tape: &mut Tape,
     writer: &Writer<'_>,
     ledger: &mut Allocator<'_>,
     ctx: &Context,
-    sheets: &'p mut Sheets,
-) -> Plan<'p, Heap> {
+    storage: PlanStorage<'p, Q>,
+) -> Plan<'p, Q> {
     let need = Need::images(4);
-    let mut plan = ledger.begin(tape, writer, sheets.storage(), &need).unwrap();
+    let mut plan = ledger.begin(tape, writer, storage, &need).unwrap();
     let (leaf, items) = file(&mut View::new(tape, writer), ctx).ok().unwrap();
     assert_eq!(items.len(), 2);
     let generation = leaf.envelope().owner_generation;
@@ -240,7 +243,7 @@ fn a_sealed_plan_waits_for_a_checkpoint() {
             follower.sequence += 2;
             let blocks = two_extents(tape, writer, ledger, &ctx, order);
             let mut sheets = Sheets::new(4, 4);
-            let mut plan = release(tape, writer, ledger, &ctx, &mut sheets);
+            let mut plan = release(tape, writer, ledger, &ctx, sheets.storage());
             let g = ctx.group;
             let homes = [g.start(), g.bitmap_start(), g.bitmap_start() + 1];
             // The ledger knows the count, so a release that counts twice shows.
@@ -264,9 +267,15 @@ fn a_sealed_plan_waits_for_a_checkpoint() {
                 let anchor = *plan.anchor();
                 let edit = ledger.set_anchor::<(), _, _>(writer, &mut plan, &anchor);
                 assert_eq!(edit, Err(PlanError::Closed));
-                // A second refusal seals nothing again.
+                // A second refusal seals nothing again. A seal of the same bits would leave
+                // the same bytes, but it is an edit, and each edit counts in the version.
+                let sealed = plan.view(tape, writer).unwrap().stamp();
+                let before = tape.log.len();
                 let again = ledger.commit(tape, writer, &mut plan, &[], order);
                 assert_eq!(again, first);
+                assert_eq!(tape.log.len(), before);
+                let version = plan.view(tape, writer).unwrap().stamp();
+                assert_eq!(version, sealed, "sealed again");
                 let from = tape.log.len();
                 let done = writer.checkpoint(tape, Clean::Prove);
                 let state = states(writer, ledger, &homes);
@@ -346,7 +355,7 @@ fn a_plan_that_waited_counts_its_releases_once() {
         session(&start, &ctx, held, |tape, writer, ledger| {
             two_extents(tape, writer, ledger, &ctx, order);
             let mut sheets = Sheets::new(4, 4);
-            let mut plan = release(tape, writer, ledger, &ctx, &mut sheets);
+            let mut plan = release(tape, writer, ledger, &ctx, sheets.storage());
             let free = ledger.free_blocks(tape, writer).unwrap();
             let mut done = ledger.commit(tape, writer, &mut plan, &[], order);
             if held != ALL {

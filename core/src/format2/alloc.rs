@@ -2631,7 +2631,8 @@ impl<'a> Allocator<'a> {
     /// issued and nothing is sealed.
     ///
     /// After [`WriteError::CheckpointRequired`] nothing was issued: run a
-    /// checkpoint and commit the same plan again. After success, or once the
+    /// checkpoint and commit the same plan again. It is sealed by then, so it can be
+    /// committed or dropped, but not edited. After success, or once the
     /// writer has stopped, the plan is finished. Whether an interrupted
     /// commit is durable is for the next recovery to decide.
     pub fn commit<D: BlockDevice, P: Pages + ?Sized, Q: Pages + ?Sized>(

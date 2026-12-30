@@ -24,6 +24,9 @@ use crate::{
 /// caller drops the store. So `page` gives the same bytes for the same index until
 /// `page_mut` changes them. The core asks more than once: a commit checks, pins and writes
 /// an image of a plan with a call for each.
+///
+/// The core handles a page that is gone, which is `None`. It does not notice a store that
+/// gives other bytes without a `page_mut` in between.
 pub trait Pages {
     /// Make pages `0..count` available and keep the earlier ones. A failure
     /// changes nothing that the core relies on.
