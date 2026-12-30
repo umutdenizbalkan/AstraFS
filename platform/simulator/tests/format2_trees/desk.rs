@@ -474,7 +474,8 @@ pub fn change_file<D: BlockDevice>(
 
 type Data = Vec<(u64, Bytes)>;
 
-fn fill_change<D: BlockDevice>(
+/// The part of [`change_file`] before the commit.
+pub fn fill_change<D: BlockDevice>(
     device: &mut D,
     writer: &Writer<'_>,
     ledger: &mut Allocator<'_>,

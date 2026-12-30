@@ -1,0 +1,412 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+// Copyright 2026 Umut Deniz Balkan
+
+//! How much stack one lookup, commit, checkpoint and recovery take, in bytes.
+//!
+//! Each `*_child` runs in a process of its own, on a thread that has part of its stack
+//! taken ([`stack`]). Only the measured call is on that thread. Formatting, the fixture,
+//! the plan and all memory of the caller are ready before, on the large stack of the
+//! test. Every child checks the result, so a run that does nothing is no measurement.
+//!
+//! The device is a flat array, because the simulator puts whole blocks on the stack.
+//! `device_child` measures it alone.
+//!
+//! The numbers are the most that was in use for these inputs with this compiler. They
+//! are no bound, and they do not have the frames of a caller, such as a system call.
+
+use crate::{
+    desk::{Change, Desk, Sheets, Writer, fill_change, metadata, plant_file, session, volume_with},
+    forest::{MODES, PLACES, on_stand, soil},
+    grove::{Kind, extent, leaf, mapping},
+    rig::{Heap, Memory},
+    stack,
+};
+use astrafs_core::{
+    Block, BlockDevice, ReadBlocks,
+    format2::{
+        Context,
+        alloc::{self, Allocator, Need, Plan, Purpose},
+        journal::{
+            descriptor::Entry,
+            recover::recover,
+            storage::Buffers,
+            writer::{Clean, CommitOrder, GroupWriter, Proof},
+        },
+        mapping::Item,
+        mutate::Workspace,
+        tree::{BlockClaim, Directory, Extents, Inodes, Lookup, Orphans, lookup},
+        view::View,
+    },
+};
+use astrafs_simulator::Simulator;
+
+/// A device of one array. It takes no stack of its own and allocates nothing.
+pub struct Flat {
+    blocks: Vec<Block>,
+    reads: u64,
+    writes: u64,
+    flushes: u64,
+}
+
+impl Flat {
+    pub fn of(sim: &mut Simulator) -> Self {
+        let read = |b| {
+            let mut page = [0; 4096];
+            sim.read(b, &mut page).unwrap();
+            page
+        };
+        Self {
+            blocks: (0..BLOCKS).map(read).collect(),
+            reads: 0,
+            writes: 0,
+            flushes: 0,
+        }
+    }
+}
+
+impl ReadBlocks for Flat {
+    type Error = ();
+    fn capacity(&mut self) -> Result<u64, ()> {
+        Ok(self.blocks.len() as u64)
+    }
+    fn read(&mut self, block: u64, out: &mut Block) -> Result<(), ()> {
+        self.reads += 1;
+        out.copy_from_slice(self.blocks.get(block as usize).ok_or(())?);
+        Ok(())
+    }
+}
+
+impl BlockDevice for Flat {
+    fn write(&mut self, block: u64, data: &Block) -> Result<(), ()> {
+        self.writes += 1;
+        let home = self.blocks.get_mut(block as usize).ok_or(())?;
+        home.copy_from_slice(data);
+        Ok(())
+    }
+    fn flush(&mut self) -> Result<(), ()> {
+        self.flushes += 1;
+        Ok(())
+    }
+}
+
+/// Blocks of the volumes here.
+const BLOCKS: u64 = 4_000;
+
+/// Fixed sizes, and what the caller keeps for each.
+#[test]
+fn sizes() {
+    macro_rules! size {
+        ($($what:literal $kind:ty),* $(,)?) => {
+            $(println!("SIZE,{},{},align={}", $what, size_of::<$kind>(), align_of::<$kind>());)*
+        };
+    }
+    size!(
+        "BlockClaim" BlockClaim,
+        "Lookup<Inodes>" Lookup<'_, Inodes>,
+        "Lookup<Directory>" Lookup<'_, Directory>,
+        "Lookup<Extents>" Lookup<'_, Extents>,
+        "Lookup<Orphans>" Lookup<'_, Orphans>,
+        "View" View<'_, Flat>,
+        "Context" Context,
+        "GroupWriter" GroupWriter<'_, '_, Heap>,
+        "Plan" Plan<'_, Heap>,
+        "Allocator" Allocator<'_>,
+        "alloc::Buffers" alloc::Buffers,
+        "journal Buffers" Buffers,
+        "journal Entry" Entry,
+        "commit image list element" (u64, &Block),
+        "Workspace" Workspace,
+    );
+}
+
+#[test]
+fn stack_use_of_the_device() {
+    stack::assert_within(stack::measure("stacks::device_child"), 100);
+}
+
+#[test]
+fn device_child() {
+    if !stack::is_child() {
+        return;
+    }
+    let mut device = Flat {
+        blocks: vec![[7; 4096]; 4],
+        reads: 0,
+        writes: 0,
+        flushes: 0,
+    };
+    let mut page = [[0; 4096]];
+    stack::on_thread(|| {
+        let device: &mut Flat = std::hint::black_box(&mut device);
+        device.read(1, &mut page[0]).unwrap();
+        device.write(2, &page[0]).unwrap();
+        device.flush().unwrap();
+    });
+}
+
+/// The synchronous lookup, in a tree of eight levels.
+#[test]
+fn stack_use_of_a_lookup() {
+    stack::assert_within(stack::measure("stacks::lookup_child"), 6440);
+}
+
+#[test]
+fn lookup_child() {
+    if stack::is_child() {
+        for_a_deep_tree::<Inodes>();
+        for_a_deep_tree::<Orphans>();
+        for_a_deep_tree::<Directory>();
+        for_a_deep_tree::<Extents>();
+    }
+}
+
+fn for_a_deep_tree<K: Kind>()
+where
+    astrafs_core::format2::tree::Root<K>: Send + Sync,
+{
+    let soil = soil(MODES[0]);
+    for place in PLACES {
+        on_stand::<K, _>(&soil, 7, place, |sim, writer, stand| {
+            let mut device = Flat::of(sim);
+            let key = stand.keys[3];
+            let mut page = [[0; 4096]];
+            let (writer, root) = (&*writer, &stand.root);
+            stack::on_thread(|| {
+                let mut view = View::new(&mut device, writer);
+                let found = lookup(&mut view, root, key, &mut page[0]).unwrap();
+                assert_eq!(K::raw(found.item.as_ref().unwrap()), key);
+                assert_eq!(found.path().count(), 8);
+            });
+        });
+    }
+}
+
+/// The largest plan that the format takes: 250 images. All blocks but the anchor and one
+/// bitmap block are new leaves of all kinds.
+fn fill_plan(
+    device: &mut Flat,
+    writer: &Writer<'_>,
+    ledger: &mut Allocator<'_>,
+    ctx: &Context,
+    plan: &mut Plan<'_, Heap>,
+) {
+    let sequence = plan.sequence();
+    let anchor = *plan.anchor();
+    for i in 0..248u64 {
+        let request = metadata(ctx.group.data_start(), Purpose::TreeGrowth);
+        let home = ledger.allocate(device, writer, plan, &request).unwrap();
+        let home = home.start();
+        let page = match i % 4 {
+            0 => leaf::<Inodes>(ctx, home, sequence, &(2..17).collect::<Vec<_>>()),
+            1 => leaf::<Orphans>(ctx, home, sequence, &(2..127).collect::<Vec<_>>()),
+            2 => leaf::<Directory>(ctx, home, sequence, &(1..41).collect::<Vec<_>>()),
+            _ => {
+                // Old extents behind all new blocks.
+                let old = |i| Item {
+                    physical: ctx.group.data_start() + 1_000 + i,
+                    blocks: 1,
+                    ..extent(3 * i, ctx)
+                };
+                let items: Vec<_> = (1..90).map(old).collect();
+                mapping(ctx, home, sequence, &items)
+            }
+        };
+        ledger
+            .put_new::<(), _, _>(writer, plan, home, &page)
+            .unwrap();
+    }
+    ledger
+        .set_anchor::<(), _, _>(writer, plan, &anchor)
+        .unwrap();
+}
+
+/// Run `act` with a writer and a ledger on a flat device.
+fn flat<R>(
+    integrity: astrafs_core::format2::mkfs::Integrity,
+    act: impl FnOnce(&mut Flat, &mut Writer<'_>, &mut Allocator<'_>, &Context) -> R,
+) -> R {
+    // A ring of 512 blocks takes the largest transaction.
+    let (image, ctx) = volume_with(512, BLOCKS, integrity);
+    let mut sim = Simulator::reopen(image);
+    session(&mut sim, &ctx, |sim, writer, _| {
+        while writer.newest() < 8 {
+            crate::forest::nothing(writer, sim);
+        }
+        writer.checkpoint(sim, Clean::Never).unwrap();
+    })
+    .unwrap();
+    let mut device = Flat::of(&mut sim);
+    let mut memory = Memory::new(&ctx);
+    let recovery = recover(&mut device, &ctx, &mut memory.storage()).unwrap();
+    let (storage, held) = memory.split();
+    let mut writer = GroupWriter::new(recovery.admission, storage, held);
+    let mut desk = Desk::new(300);
+    let mut ledger = desk.open(&mut writer);
+    act(&mut device, &mut writer, &mut ledger, &ctx)
+}
+
+/// `Allocator::commit` with 250 images through the real writer.
+#[test]
+fn stack_use_of_a_commit() {
+    stack::assert_within(stack::measure("stacks::commit_child"), 9860);
+}
+
+#[test]
+fn commit_child() {
+    if !stack::is_child() {
+        return;
+    }
+    for mode in MODES {
+        with_a_full_plan(mode, |device, writer, ledger, plan| {
+            stack::on_thread(|| {
+                let order = CommitOrder::TwoFlush;
+                let done = ledger.commit(device, writer, plan, &[], order).unwrap();
+                // The descriptor and all images, and one flush, because there is no data.
+                assert_eq!((done.traffic.writes, done.traffic.flushes), (251, 1));
+            });
+        });
+    }
+}
+
+fn with_a_full_plan(
+    mode: astrafs_core::format2::mkfs::Integrity,
+    act: impl FnOnce(&mut Flat, &mut Writer<'_>, &mut Allocator<'_>, &mut Plan<'_, Heap>),
+) {
+    flat(mode, |device, writer, ledger, ctx| {
+        let mut sheets = Sheets::new(250, 4);
+        let need = Need::images(250).with(Purpose::TreeGrowth, 248);
+        let mut plan = ledger
+            .begin(device, writer, sheets.storage(), &need)
+            .unwrap();
+        fill_plan(device, writer, ledger, ctx, &mut plan);
+        assert_eq!(plan.images(), 250);
+        act(device, writer, ledger, &mut plan);
+        ledger.abort(plan);
+    });
+}
+
+/// The same with file data, whose digests the writer checks. 200 blocks in 50 runs, in
+/// both orders.
+#[test]
+fn stack_use_of_a_commit_with_data() {
+    stack::assert_within(stack::measure("stacks::data_commit_child"), 9860);
+}
+
+#[test]
+fn data_commit_child() {
+    if !stack::is_child() {
+        return;
+    }
+    for (mode, order) in [
+        (MODES[0], CommitOrder::TwoFlush),
+        (MODES[1], CommitOrder::TwoFlush),
+        (MODES[2], CommitOrder::DataCheck),
+    ] {
+        flat(mode, |device, writer, ledger, ctx| {
+            plant_file(device, writer, ledger, ctx).unwrap();
+            let goal = ctx.group.data_start() + 100;
+            let change = Change {
+                add: (0..50).map(|i| (10 * i, 4, goal + 5 * i, 4)).collect(),
+                drop: Vec::new(),
+                tag: 5,
+            };
+            let mut sheets = Sheets::new(16, 16);
+            let need = Need::images(16).with(Purpose::Ordinary, 200);
+            let mut plan = ledger
+                .begin(device, writer, sheets.storage(), &need)
+                .unwrap();
+            let filled = fill_change(device, writer, ledger, ctx, &mut plan, &change);
+            let (_, blocks) = filled.unwrap();
+            let data: Vec<_> = blocks.iter().map(|(b, bytes)| (*b, &**bytes)).collect();
+            assert_eq!(data.len(), 200);
+            stack::on_thread(|| {
+                let done = ledger
+                    .commit(device, writer, &mut plan, &data, order)
+                    .unwrap();
+                let flushes = if order == CommitOrder::DataCheck {
+                    1
+                } else {
+                    2
+                };
+                assert_eq!(done.traffic.flushes, flushes);
+            });
+            ledger.abort(plan);
+        });
+    }
+}
+
+/// The checkpoint of such a transaction, with the proof of the clean flag.
+#[test]
+fn stack_use_of_a_checkpoint() {
+    stack::assert_within(stack::measure("stacks::checkpoint_child"), 2100);
+}
+
+#[test]
+fn checkpoint_child() {
+    if !stack::is_child() {
+        return;
+    }
+    with_a_full_plan(MODES[1], |device, writer, ledger, plan| {
+        ledger
+            .commit(device, writer, plan, &[], CommitOrder::TwoFlush)
+            .unwrap();
+        stack::on_thread(|| {
+            let done = writer.checkpoint(device, Clean::Prove).unwrap();
+            assert_eq!(done.transactions, 1);
+            assert!(done.traffic.writes >= 250);
+            assert!(
+                matches!(done.proof, Proof::Exact { .. }),
+                "{:?}",
+                done.proof
+            );
+        });
+    });
+}
+
+/// The recovery of a group whose ring has that transaction, or one with data under
+/// `DATA_CHECK`, and nothing at home.
+#[test]
+fn stack_use_of_a_recovery() {
+    stack::assert_within(stack::measure("stacks::recovery_child"), 10460);
+}
+
+#[test]
+fn recovery_child() {
+    if !stack::is_child() {
+        return;
+    }
+    for mode in MODES {
+        with_a_full_plan(mode, |device, writer, ledger, plan| {
+            ledger
+                .commit(device, writer, plan, &[], CommitOrder::TwoFlush)
+                .unwrap();
+            let newest = writer.newest();
+            let ctx = *View::new(device, writer).context();
+            recovered(device, &ctx, newest);
+        });
+    }
+    flat(MODES[2], |device, writer, ledger, ctx| {
+        plant_file(device, writer, ledger, ctx).unwrap();
+        let change = Change {
+            add: (0..4)
+                .map(|i| (100 * i, 64, ctx.group.data_start() + 100 + 70 * i, 64))
+                .collect(),
+            drop: Vec::new(),
+            tag: 9,
+        };
+        let order = CommitOrder::DataCheck;
+        crate::desk::change_file(device, writer, ledger, ctx, order, &change).unwrap();
+        recovered(device, ctx, writer.newest());
+    });
+}
+
+fn recovered(device: &mut Flat, ctx: &Context, newest: u64) {
+    let mut memory = Memory::new(ctx);
+    // The writer above is gone as after a crash. Its flat device has all its writes.
+    stack::on_thread(|| {
+        let recovery = recover(device, ctx, &mut memory.storage()).unwrap();
+        assert_eq!(recovery.classification.newest, newest);
+        assert!(recovery.classification.transactions > 0);
+        assert!(recovery.traffic.writes > 0);
+    });
+}
