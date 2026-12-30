@@ -1,0 +1,5 @@
+0|Commit 217d05f1e74aa871|r=0,w=251,f=[251],bb2511a8c0cdd8bc|newest=9,ring=251,stopped=false,pinned=250,3fdb7b42ae3100d9,ec68fecb5ff2e51a,free=Some(2722),ledger=0ab5f945931f2007
+1|Commit de075dfaca9f544e|r=0,w=4,f=[4],d2d6b60c3c1ae580|newest=10,ring=255,stopped=false,pinned=3,bd6653e2bb59b850,2fdb2acc890f6e70,free=Some(2721),ledger=4207d0ab11c8a1c1
+2|Commit 919068e33fcde006|r=0,w=6,f=[6],9ff6362db957958a|newest=11,ring=261,stopped=false,pinned=5,a67f60a9516497bb,207f8c00c54bd81f,free=Some(2718),ledger=65c60524b7dd8a41
+3|Commit 2e0432aa93f8af62|r=0,w=251,f=[251],2b93924a3ceabd5e|newest=12,ring=512,stopped=false,pinned=250,02bf616f183ad23a,a037058f12f30b3f,free=Some(2470),ledger=1a01803fcc2556d9
+all, recovery|Ok 41d1eb19bdb6274c|r=1025,w=513,f=[1024, 1027, 1538, 1541],7a66ac0a993cea4f|image=931b56bd44b13402

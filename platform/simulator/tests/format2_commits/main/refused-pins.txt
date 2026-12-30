@@ -1,0 +1,20 @@
+no room for the last|Err(CheckpointRequired(Pins(Pages)))|r=0,w=0,f=[],cbf29ce484222325|newest=9,ring=3,stopped=false,pinned=2,66d1115017eac6e5,687cd8f481ac632d
+no room for the last, then|Ok 9bc2c3ea5bd77aa8|r=0,w=4,f=[4],009a042618c29779|newest=10,ring=7,stopped=false,pinned=4,11402fa12d8e4d3d,ed5dc820193f0d54
+no room for the last, checkpoint|Ok e88cdac6cc14a4e9|r=0,w=8,f=[2, 7, 10],d2842b47c863efff|newest=10,ring=0,stopped=false,pinned=0,cb3a76e5f18a0fd8,f3d628f85dd54ced
+no room for the last, all|Ok 451b96d860f96824|r=0,w=6,f=[6],dbd6b8c7d481908c|newest=11,ring=6,stopped=false,pinned=5,9a13e12ab15823ab,f3d628f85dd54ced
+no room for the last, recovery|Ok 7cc9df64a15783c3|r=512,w=9,f=[512, 515, 521, 524],8229e1f5169226c0|image=1fff93b339d6b397
+the first is lost|Err(Resource(ResourceError { resource: Pages, limit: 2, needed: 3 }))|r=0,w=0,f=[],cbf29ce484222325|newest=9,ring=3,stopped=false,pinned=2,66d1115017eac6e5,0c68ddca5dc14c2c
+the first is lost, then|Ok 9bc2c3ea5bd77aa8|r=0,w=4,f=[4],009a042618c29779|newest=10,ring=7,stopped=false,pinned=4,11402fa12d8e4d3d,0c68ddca5dc14c2c
+the first is lost, checkpoint|Ok e88cdac6cc14a4e9|r=0,w=8,f=[2, 7, 10],d2842b47c863efff|newest=10,ring=0,stopped=false,pinned=0,cb3a76e5f18a0fd8,85c54d2e79ae5929
+the first is lost, all|Ok 451b96d860f96824|r=0,w=6,f=[6],dbd6b8c7d481908c|newest=11,ring=6,stopped=false,pinned=5,9a13e12ab15823ab,85c54d2e79ae5929
+the first is lost, recovery|Ok 7cc9df64a15783c3|r=512,w=9,f=[512, 515, 521, 524],8229e1f5169226c0|image=1fff93b339d6b397
+the last is lost|Err(Resource(ResourceError { resource: Pages, limit: 6, needed: 7 }))|r=0,w=0,f=[],cbf29ce484222325|newest=9,ring=3,stopped=false,pinned=2,66d1115017eac6e5,0c68ddca5dc14c2c
+the last is lost, then|Ok 9bc2c3ea5bd77aa8|r=0,w=4,f=[4],009a042618c29779|newest=10,ring=7,stopped=false,pinned=4,11402fa12d8e4d3d,0c68ddca5dc14c2c
+the last is lost, checkpoint|Ok e88cdac6cc14a4e9|r=0,w=8,f=[2, 7, 10],d2842b47c863efff|newest=10,ring=0,stopped=false,pinned=0,cb3a76e5f18a0fd8,85c54d2e79ae5929
+the last is lost, all|Ok 451b96d860f96824|r=0,w=6,f=[6],dbd6b8c7d481908c|newest=11,ring=6,stopped=false,pinned=5,9a13e12ab15823ab,85c54d2e79ae5929
+the last is lost, recovery|Ok 7cc9df64a15783c3|r=512,w=9,f=[512, 515, 521, 524],8229e1f5169226c0|image=1fff93b339d6b397
+two are lost|Err(Resource(ResourceError { resource: Pages, limit: 4, needed: 5 }))|r=0,w=0,f=[],cbf29ce484222325|newest=9,ring=3,stopped=false,pinned=2,66d1115017eac6e5,0c68ddca5dc14c2c
+two are lost, then|Ok 9bc2c3ea5bd77aa8|r=0,w=4,f=[4],009a042618c29779|newest=10,ring=7,stopped=false,pinned=4,11402fa12d8e4d3d,0c68ddca5dc14c2c
+two are lost, checkpoint|Ok e88cdac6cc14a4e9|r=0,w=8,f=[2, 7, 10],d2842b47c863efff|newest=10,ring=0,stopped=false,pinned=0,cb3a76e5f18a0fd8,85c54d2e79ae5929
+two are lost, all|Ok 451b96d860f96824|r=0,w=6,f=[6],dbd6b8c7d481908c|newest=11,ring=6,stopped=false,pinned=5,9a13e12ab15823ab,85c54d2e79ae5929
+two are lost, recovery|Ok 7cc9df64a15783c3|r=512,w=9,f=[512, 515, 521, 524],8229e1f5169226c0|image=1fff93b339d6b397

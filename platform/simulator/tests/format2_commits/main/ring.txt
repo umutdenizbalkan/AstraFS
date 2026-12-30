@@ -1,0 +1,16 @@
+0, 250 images| 673481b557d20e4a|r=0,w=251,f=[251],701837040f186fc4|newest=9,ring=251,stopped=false,pinned=250,4bf64b374831d279,2b5532e45c1f304e
+1, 1 images| ef7f430ad7b38121|r=0,w=2,f=[2],5335e514b7d64c6b|newest=10,ring=253,stopped=false,pinned=250,4e9f955edbb19fd8,97e4134c9929b6a6
+2, 97 images| 88461a9c8ba0edee|r=0,w=98,f=[98],5243ef03b1b799f5|newest=11,ring=351,stopped=false,pinned=260,0db25a875636d36c,3bbfdf6206fc304d
+3, 2 images| 775f6e61a99ee7c9|r=0,w=267,f=[2, 263, 266, 270],1c5019ef2d5e799f|newest=12,ring=3,stopped=false,pinned=2,bb7a116a4842ee2e,c692790c80fa33be
+4, 200 images| 6bde97fd0434dc24|r=0,w=201,f=[201],0e40a0dce028b144|newest=13,ring=204,stopped=false,pinned=202,cf7b814ea713f468,c692790c80fa33be
+5, 3 images| 76a753512a851b0f|r=0,w=4,f=[4],6789fd73bebd75da|newest=14,ring=208,stopped=false,pinned=202,b523025d98bd021b,c692790c80fa33be
+6, 250 images| 009059b677da4ec0|r=0,w=251,f=[251],c63fb1f4d33121da|newest=15,ring=459,stopped=false,pinned=255,67a6ec3f98d074d3,48865999bdc20469
+7, 1 images| 14b9402688cd7d93|r=0,w=261,f=[2, 258, 261, 264],cda63a357354a380|newest=16,ring=2,stopped=false,pinned=1,26fd27ebe6d21190,13d01706567ab144
+8, 64 images| 399daf38bdde9f2f|r=0,w=65,f=[65],93a1307d4ca04533|newest=17,ring=67,stopped=false,pinned=65,53e6e291a4efbffb,13d01706567ab144
+9, 250 images| aab4c2e88eeaf038|r=0,w=251,f=[251],211a5d8d529667d9|newest=18,ring=318,stopped=false,pinned=250,4cbd1323c3c0dffb,bced2c2fefa37a39
+10, 2 images| 2053b5f14c4d5dcc|r=0,w=257,f=[2, 253, 256, 260],da0be809bdca304a|newest=19,ring=3,stopped=false,pinned=2,efeb7ae97042615e,9ae19befc65a4c26
+11, 9 images| 9bb97378a3cd1fc6|r=0,w=10,f=[10],d11c628e5323f430|newest=20,ring=13,stopped=false,pinned=11,87d5ac42557d76e2,9ae19befc65a4c26
+12, 180 images| d0aab5d2b0f333f6|r=0,w=181,f=[181],08c63692b34c7dd3|newest=21,ring=194,stopped=false,pinned=182,8fde133c0dba8b06,9ae19befc65a4c26
+13, 41 images| 6c7bdd2f2a6ef27c|r=0,w=42,f=[42],9a0cb02b02501384|newest=22,ring=236,stopped=false,pinned=223,67c142aea48f6e6f,9ae19befc65a4c26
+14, 5 images| a31c9940466e99f6|r=0,w=6,f=[6],e3732a57878fc819|newest=23,ring=242,stopped=false,pinned=223,5dd2c525dca854b6,b0dbb9dd656e624b
+ring, recovery|Ok 79ff936b380a8e5a|r=512,w=241,f=[512, 515, 753, 756],440e511545e51083|image=eb55d13e6b9e7cba

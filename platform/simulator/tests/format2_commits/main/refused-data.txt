@@ -1,0 +1,44 @@
+TwoFlush, data in descending order|Err(Invalid(DataOrder))|r=0,w=0,f=[],cbf29ce484222325|newest=2,ring=5,stopped=false,pinned=4,9a0a4663a6adfe95,4d4882d376d1b4a1
+TwoFlush, data in descending order, recovery|Ok dda62205257cdf27|r=513,w=11,f=[512, 515, 524, 527],aca2afb630dbb6f3|image=c1dba5bbc5ec2cfd
+TwoFlush, one block of data twice|Err(Invalid(DataOrder))|r=0,w=0,f=[],cbf29ce484222325|newest=2,ring=5,stopped=false,pinned=4,9a0a4663a6adfe95,4d4882d376d1b4a1
+TwoFlush, one block of data twice, recovery|Ok dda62205257cdf27|r=513,w=11,f=[512, 515, 524, 527],aca2afb630dbb6f3|image=c1dba5bbc5ec2cfd
+TwoFlush, data is missing|Err(Invalid(DataSet { block: 522 }))|r=0,w=0,f=[],cbf29ce484222325|newest=2,ring=5,stopped=false,pinned=4,9a0a4663a6adfe95,4d4882d376d1b4a1
+TwoFlush, data is missing, recovery|Ok dda62205257cdf27|r=513,w=11,f=[512, 515, 524, 527],aca2afb630dbb6f3|image=c1dba5bbc5ec2cfd
+TwoFlush, data that nothing names|Err(Invalid(DataSet { block: 523 }))|r=0,w=0,f=[],cbf29ce484222325|newest=2,ring=5,stopped=false,pinned=4,9a0a4663a6adfe95,4d4882d376d1b4a1
+TwoFlush, data that nothing names, recovery|Ok dda62205257cdf27|r=513,w=11,f=[512, 515, 524, 527],aca2afb630dbb6f3|image=c1dba5bbc5ec2cfd
+TwoFlush, a digest that is wrong|Err(Invalid(Codec(Error { structure: DataDigest, address: Some(520), index: None, field: Digest, problem: Recomputed { stored: 4558914598530559878, computed: 1638068792517981394 } })))|r=0,w=0,f=[],cbf29ce484222325|newest=2,ring=5,stopped=false,pinned=4,9a0a4663a6adfe95,4d4882d376d1b4a1
+TwoFlush, a digest that is wrong, recovery|Ok dda62205257cdf27|r=513,w=11,f=[512, 515, 524, 527],aca2afb630dbb6f3|image=c1dba5bbc5ec2cfd
+TwoFlush, data on an image|Err(Invalid(Conflict { block: 517 }))|r=0,w=0,f=[],cbf29ce484222325|newest=2,ring=5,stopped=false,pinned=4,9a0a4663a6adfe95,4d4882d376d1b4a1
+TwoFlush, data on an image, recovery|Ok dda62205257cdf27|r=513,w=11,f=[512, 515, 524, 527],aca2afb630dbb6f3|image=c1dba5bbc5ec2cfd
+TwoFlush, an image is freed|Err(Invalid(Conflict { block: 517 }))|r=0,w=0,f=[],cbf29ce484222325|newest=2,ring=5,stopped=false,pinned=4,9a0a4663a6adfe95,4d4882d376d1b4a1
+TwoFlush, an image is freed, recovery|Ok dda62205257cdf27|r=513,w=11,f=[512, 515, 524, 527],aca2afb630dbb6f3|image=c1dba5bbc5ec2cfd
+TwoFlush, data is freed|Err(Invalid(Conflict { block: 521 }))|r=0,w=0,f=[],cbf29ce484222325|newest=2,ring=5,stopped=false,pinned=4,9a0a4663a6adfe95,4d4882d376d1b4a1
+TwoFlush, data is freed, recovery|Ok dda62205257cdf27|r=513,w=11,f=[512, 515, 524, 527],aca2afb630dbb6f3|image=c1dba5bbc5ec2cfd
+TwoFlush, an empty extent|Err(Invalid(Extent { block: 521 }))|r=0,w=0,f=[],cbf29ce484222325|newest=2,ring=5,stopped=false,pinned=4,9a0a4663a6adfe95,4d4882d376d1b4a1
+TwoFlush, an empty extent, recovery|Ok dda62205257cdf27|r=513,w=11,f=[512, 515, 524, 527],aca2afb630dbb6f3|image=c1dba5bbc5ec2cfd
+TwoFlush, an extent past the end|Err(Invalid(Extent { block: 521 }))|r=0,w=0,f=[],cbf29ce484222325|newest=2,ring=5,stopped=false,pinned=4,9a0a4663a6adfe95,4d4882d376d1b4a1
+TwoFlush, an extent past the end, recovery|Ok dda62205257cdf27|r=513,w=11,f=[512, 515, 524, 527],aca2afb630dbb6f3|image=c1dba5bbc5ec2cfd
+TwoFlush, too many data blocks|Err(Invalid(DataOrder))|r=0,w=0,f=[],cbf29ce484222325|newest=2,ring=5,stopped=false,pinned=4,9a0a4663a6adfe95,4d4882d376d1b4a1
+TwoFlush, too many data blocks, recovery|Ok dda62205257cdf27|r=513,w=11,f=[512, 515, 524, 527],aca2afb630dbb6f3|image=c1dba5bbc5ec2cfd
+DataCheck, data in descending order|Err(Invalid(DataOrder))|r=0,w=0,f=[],cbf29ce484222325|newest=2,ring=5,stopped=false,pinned=4,9a0a4663a6adfe95,4d4882d376d1b4a1
+DataCheck, data in descending order, recovery|Ok 187c5c4c3cc2e9a3|r=517,w=11,f=[516, 519, 528, 531],a7db04514b76d270|image=795a5b7f59201a70
+DataCheck, one block of data twice|Err(Invalid(DataOrder))|r=0,w=0,f=[],cbf29ce484222325|newest=2,ring=5,stopped=false,pinned=4,9a0a4663a6adfe95,4d4882d376d1b4a1
+DataCheck, one block of data twice, recovery|Ok 187c5c4c3cc2e9a3|r=517,w=11,f=[516, 519, 528, 531],a7db04514b76d270|image=795a5b7f59201a70
+DataCheck, data is missing|Err(Invalid(DataSet { block: 522 }))|r=0,w=0,f=[],cbf29ce484222325|newest=2,ring=5,stopped=false,pinned=4,9a0a4663a6adfe95,4d4882d376d1b4a1
+DataCheck, data is missing, recovery|Ok 187c5c4c3cc2e9a3|r=517,w=11,f=[516, 519, 528, 531],a7db04514b76d270|image=795a5b7f59201a70
+DataCheck, data that nothing names|Err(Invalid(DataSet { block: 523 }))|r=0,w=0,f=[],cbf29ce484222325|newest=2,ring=5,stopped=false,pinned=4,9a0a4663a6adfe95,4d4882d376d1b4a1
+DataCheck, data that nothing names, recovery|Ok 187c5c4c3cc2e9a3|r=517,w=11,f=[516, 519, 528, 531],a7db04514b76d270|image=795a5b7f59201a70
+DataCheck, a digest that is wrong|Err(Invalid(Codec(Error { structure: DataDigest, address: Some(520), index: None, field: Digest, problem: Recomputed { stored: 4558914598530559878, computed: 1638068792517981394 } })))|r=0,w=0,f=[],cbf29ce484222325|newest=2,ring=5,stopped=false,pinned=4,9a0a4663a6adfe95,4d4882d376d1b4a1
+DataCheck, a digest that is wrong, recovery|Ok 187c5c4c3cc2e9a3|r=517,w=11,f=[516, 519, 528, 531],a7db04514b76d270|image=795a5b7f59201a70
+DataCheck, data on an image|Err(Invalid(Conflict { block: 517 }))|r=0,w=0,f=[],cbf29ce484222325|newest=2,ring=5,stopped=false,pinned=4,9a0a4663a6adfe95,4d4882d376d1b4a1
+DataCheck, data on an image, recovery|Ok 187c5c4c3cc2e9a3|r=517,w=11,f=[516, 519, 528, 531],a7db04514b76d270|image=795a5b7f59201a70
+DataCheck, an image is freed|Err(Invalid(Conflict { block: 517 }))|r=0,w=0,f=[],cbf29ce484222325|newest=2,ring=5,stopped=false,pinned=4,9a0a4663a6adfe95,4d4882d376d1b4a1
+DataCheck, an image is freed, recovery|Ok 187c5c4c3cc2e9a3|r=517,w=11,f=[516, 519, 528, 531],a7db04514b76d270|image=795a5b7f59201a70
+DataCheck, data is freed|Err(Invalid(Conflict { block: 521 }))|r=0,w=0,f=[],cbf29ce484222325|newest=2,ring=5,stopped=false,pinned=4,9a0a4663a6adfe95,4d4882d376d1b4a1
+DataCheck, data is freed, recovery|Ok 187c5c4c3cc2e9a3|r=517,w=11,f=[516, 519, 528, 531],a7db04514b76d270|image=795a5b7f59201a70
+DataCheck, an empty extent|Err(Invalid(Extent { block: 521 }))|r=0,w=0,f=[],cbf29ce484222325|newest=2,ring=5,stopped=false,pinned=4,9a0a4663a6adfe95,4d4882d376d1b4a1
+DataCheck, an empty extent, recovery|Ok 187c5c4c3cc2e9a3|r=517,w=11,f=[516, 519, 528, 531],a7db04514b76d270|image=795a5b7f59201a70
+DataCheck, an extent past the end|Err(Invalid(Extent { block: 521 }))|r=0,w=0,f=[],cbf29ce484222325|newest=2,ring=5,stopped=false,pinned=4,9a0a4663a6adfe95,4d4882d376d1b4a1
+DataCheck, an extent past the end, recovery|Ok 187c5c4c3cc2e9a3|r=517,w=11,f=[516, 519, 528, 531],a7db04514b76d270|image=795a5b7f59201a70
+DataCheck, too many data blocks|Err(Invalid(Codec(Error { structure: Descriptor, address: None, index: None, field: DataCount, problem: Range { min: 1, max: 256, actual: 32769 } })))|r=0,w=0,f=[],cbf29ce484222325|newest=2,ring=5,stopped=false,pinned=4,9a0a4663a6adfe95,4d4882d376d1b4a1
+DataCheck, too many data blocks, recovery|Ok 187c5c4c3cc2e9a3|r=517,w=11,f=[516, 519, 528, 531],a7db04514b76d270|image=795a5b7f59201a70
