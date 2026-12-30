@@ -91,7 +91,10 @@ cpu=$base${MATCHED_CPU-}
 matched=$own/examples/matched # The same for both builds.
 bin=$own
 [ -d "$1" ] || die "WORK: $1 is no directory. Expected $usage"
-work=$(realpath -- "$1")
+# $(...) drops every newline at the end, and a name can end with one. The dot, there only
+# after a success, keeps them, and then goes together with the newline of realpath itself.
+work=$(realpath -- "$1" && printf .) || die "WORK: cannot resolve $1"
+work=${work%$'\n.'}
 # A dot for each entry whatever its name is, with hidden files and dangling links.
 entries() { find "$work" -mindepth 1 -maxdepth 1 "$@" -printf .; }
 found=$(entries) || die "WORK: cannot list $work"
@@ -123,8 +126,11 @@ check_v3() {
 	local dir found changes same=0 probe made=
 	[ -n "$v3" ] || die "--v3 needs ASTRAFS_V3_BIN, a build of $v3_revision"
 	[ -f "$v3" ] && [ -x "$v3" ] || die "ASTRAFS_V3_BIN: $v3 is no program"
-	v3=$(realpath -- "$v3")
-	dir=$(dirname -- "$v3")
+	# As for WORK. The path is absolute, so its directory needs no command.
+	v3=$(realpath -- "$v3" && printf .) || die "ASTRAFS_V3_BIN: cannot resolve $v3"
+	v3=${v3%$'\n.'}
+	dir=${v3%/*}
+	dir=${dir:-/}
 	found=$(git -C "$dir" -c safe.directory='*' rev-parse HEAD 2> /dev/null) ||
 		die "ASTRAFS_V3_BIN: $v3 is not in a checkout of $v3_revision"
 	[ "$found" = $v3_revision ] ||

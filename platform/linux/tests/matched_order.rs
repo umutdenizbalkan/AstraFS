@@ -5,6 +5,8 @@
 //! runs the lines of the same function. And that no program but the pinned one can stand
 //! for v3, and what the script does before its first trial. Nothing is mounted.
 
+#[path = "matched_order/paths.rs"]
+mod paths;
 #[path = "matched_order/reference.rs"]
 mod reference;
 #[path = "matched_order/stage.rs"]

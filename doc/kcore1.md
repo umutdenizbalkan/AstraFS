@@ -665,7 +665,7 @@ The base of the sizes was built with the feature `perf-counters`, so a small par
 | --- | ---: | ---: |
 | Linux checks | 23 | 18. `perf2`, `perf3`, `read1`, `perf4`, `conc3` and `mounted` went, and `format2-mount (shared)` came |
 | RISC-V checks | 2 | 2 |
-| Workspace tests, debug, with doc tests | 1,099 | 911, of which 13 came with the [review](#after-the-review) |
+| Workspace tests, debug, with doc tests | 1,099 | 914, of which 16 came with the [review](#after-the-review) |
 | Ignored tests of `format2_mount`, all of which run in the matrix | 82 | 97 |
 
 Two new steps compare the lists of the matrix with what exists: the 15 fuzz targets, and the modules of the mount tests. The RISC-V pilot requires exactly the two suites that the core has, named tests of this step, and
@@ -692,6 +692,8 @@ A review of `500ee5d` found four gaps in the tools and tests. The engine did not
 **The script of the [matched workloads](format2-mount.md#the-reference-v3).** It documented an empty `WORK` and never looked, so it removed an image and cleared rows that were there. That was so before this step, and `--v3` added a third file.
 Zero trials were a success. Four commands could fail without an effect: `git status`, `cmp`, `inspect` and `sha256sum`. Now the arguments, the directory and the whole order are checked before anything is written, one `mkdir` claims the
 directory, and each of the four has to succeed. The images moved from `WORK` to `WORK/scratch`.
+A second look at `7d6a602` found that a path with a newline at its end, also behind a link, lost it in the shell. The script then wrote into the neighbor without the newline, or ran and recorded another program than the one that was
+given, or looked at another checkout. It [uses exactly the given paths](../platform/linux/tests/matched_order/paths.rs) now.
 
 | Mistake, alone in a copy | Before | Now |
 | --- | --- | --- |

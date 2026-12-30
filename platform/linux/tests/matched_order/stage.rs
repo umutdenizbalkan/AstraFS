@@ -16,6 +16,17 @@ use tempfile::TempDir;
 /// The code of a run that has reached its first trial.
 pub const REACHED: Option<i32> = Some(71);
 
+const TRIAL: &str = "echo \"$*\" >> \"$TRIALS_SEEN\"; exit 71";
+
+/// A stand-in for the program of v3 that runs `first` at each call.
+pub fn reference(first: &str) -> String {
+    format!(
+        "{first}\ncase \"$1 $3\" in\n'format 128') echo probe > \"$2\" ;;\nformat*) {TRIAL} ;;\n\
+         inspect*) printf 'volume=0 blocks=128 headers=Both\\ncatalog=Incremental \
+         metadata=42..47\\n' ;;\n*) exit 95 ;;\nesac"
+    )
+}
+
 /// A program at `path`. Another process writes it: a test that starts a program at this
 /// moment would take an open file along, and then nobody can run it.
 pub fn executable(path: &Path, bytes: &[u8]) {
@@ -65,8 +76,7 @@ impl Stage {
         for dir in ["work", "tools", "tmp", "target/release/examples"] {
             fs::create_dir_all(stage.path(dir)).unwrap();
         }
-        let trial = "echo \"$*\" >> \"$TRIALS_SEEN\"; exit 71";
-        stage.script("target/release/astrafs", trial);
+        stage.script("target/release/astrafs", TRIAL);
         for name in [
             "mount",
             "umount",
@@ -87,14 +97,7 @@ impl Stage {
             "case \"$*\" in\n*rev-parse*) echo f8af307d37038dbf377583c4e2ee0487c0fe2b6a ;;\n\
              *status*) ;;\n*) exit 99 ;;\nesac",
         );
-        stage.script(
-            "v3",
-            &format!(
-                "case \"$1 $3\" in\n'format 128') echo probe > \"$2\" ;;\nformat*) {trial} ;;\n\
-                 inspect*) printf 'volume=0 blocks=128 headers=Both\\ncatalog=Incremental \
-                 metadata=42..47\\n' ;;\n*) exit 95 ;;\nesac"
-            ),
-        );
+        stage.script("v3", &reference(":"));
         stage
     }
 
