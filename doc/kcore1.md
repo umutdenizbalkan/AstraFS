@@ -216,10 +216,10 @@ Bytes. Where the two compilers differ, both values are given: 1.97, then 1.101.
 | Files | 14,112, 14,157 | 13,446, 13,491 | 14,224 |
 | Orphans | 14,544, 14,589 | 14,355, 14,157 | 14,656 |
 | Check and summary repair, offline only | 13,824, 13,869 | the same | 13,952 |
-| Commit with 250 images | 9,792, 9,693 | 9,747, 9,693 | 9,860, new |
-| Commit with 200 blocks of data | 9,792, 9,738 | 9,747, 9,738 | 9,860, new |
-| Checkpoint | 2,016 | 2,016 | 2,100, new |
-| Recovery | 10,368 | 10,269, 10,368 | 11,264, new |
+| Commit with 250 images | 9,792, 9,693 | 9,747, 9,648 | 9,860, new |
+| Commit with 200 blocks of data | 9,792, 9,738 | 9,747, 9,693 | 9,860, new |
+| Checkpoint | 2,016 | 1,728, 2,016 | 2,100, new |
+| Recovery | 10,368 | 10,368, 8,829 | 11,264, new |
 
 No older ceiling has moved. The numbers of the task were 15 KiB, 14,166, 14,598 and 13,869. They are confirmed to within a step of the measurement, and each belongs to its own test case.
 
@@ -239,7 +239,8 @@ of data that `DATA_CHECK` allows, in 4 runs of 64.
 16 bytes, and the first calls the second. The disassembly shows the calls `Allocator::commit`, `GroupWriter::commit`, `stage`, so
 both frames are live at once. Together they are 8.6 of the 9.7 KB. One list that the caller owns would save about 8 KB.
 
-**The recovery has more room under its ceiling**, because its value depends on how the compiler splits the crate. Changes to the lookup that did not touch it moved it up to 11,178. With
+**The recovery has more room under its ceiling**, because its value depends on how the compiler splits the crate. It is generic and so compiled into the test program. New tests
+alone moved it from 10,368 to 8,829 with 1.101, and changes to the lookup up to 11,178. With
 one codegen unit it was 9,603 before and after.
 
 **Why the lookup needs less.** The base built the result with its path in two frames at once. Internal searches now keep no path. A public `lookup` still
