@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 // Copyright 2026 Umut Deniz Balkan
 
-//! CPU time of single operations in the simulator, for a comparison of two builds. It is no
-//! gate and says nothing about a mount.
+//! Elapsed time of single operations in the simulator, for a comparison of two builds. The
+//! clock is `Instant`, so whatever else the machine does in the meantime counts, too. It is
+//! not CPU time, it is no gate, and it says nothing about a mount.
 //!
 //! ```sh
 //! cargo test --locked --release -p astrafs-simulator --test format2_names \
