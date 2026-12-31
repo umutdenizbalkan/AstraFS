@@ -336,7 +336,7 @@ fn change(w: &mut World<'_, '_, '_, Simulator>, host: &mut Host, call: &Act) {
 #[test]
 fn too_few_pages_are_refused() {
     let (mut pages, mut notes) = (vec![[0xa5; 4096]; WORK_PAGES], Notes::new());
-    for few in [0, 1, WORK_PAGES - 1] {
+    for few in 0..WORK_PAGES {
         let error = Work::new(&mut pages[..few], &mut notes).unwrap_err();
         assert_eq!(error.resource, Resource::Pages);
         assert_eq!((error.limit, error.needed), (few as u64, WORK_PAGES as u64));

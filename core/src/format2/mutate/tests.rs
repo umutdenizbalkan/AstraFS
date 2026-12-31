@@ -246,3 +246,42 @@ fn a_walk_in_order_begins_anew() {
         assert_eq!(scan(&sound, &whole), Ok(sound.keys.clone()));
     }
 }
+
+/// Too few pages are refused before anything has changed: neither new notes nor those of an
+/// earlier operation, nor a page. The check for the last pages is one of its own, so each
+/// length has its turn.
+#[test]
+fn too_few_pages_change_nothing() {
+    let ctx = context(4_000, 1, 512, 1);
+    let built = stand::<Inodes>(&ctx, 3, 0);
+    let mut shelf = Shelf::new(built.blocks.clone());
+    let mut pages = vec![[0xa5; 4096]; WORK_PAGES];
+    let mut notes = Notes::new();
+    let refuse = |pages: &mut Vec<Block>, notes: &mut Notes, used: bool| {
+        let before = (pages.clone(), std::format!("{notes:?}"));
+        for few in 0..WORK_PAGES {
+            let error = Work::new(&mut pages[..few], notes).unwrap_err();
+            let expected = ResourceError {
+                resource: Resource::Pages,
+                limit: few as u64,
+                needed: WORK_PAGES as u64,
+            };
+            assert_eq!(error, expected);
+            assert_eq!(matches!(notes.0, Noted::Filled(_)), used, "{few} pages");
+            assert_eq!(std::format!("{notes:?}"), before.1, "{few} pages");
+            assert!(*pages == before.0, "{few} pages");
+        }
+    };
+    refuse(&mut pages, &mut notes, false);
+    let mut work = Work::new(&mut pages, &mut notes).unwrap();
+    walk(&mut work, &ctx, &mut shelf, 0, &built.root, 141).unwrap();
+    walk(&mut work, &ctx, &mut shelf, 1, &built.root, 45).unwrap();
+    let paths = [told(&work, 0), told(&work, 1)];
+    assert_eq!(paths.each_ref().map(Vec::len), [4, 4]);
+    refuse(&mut pages, &mut notes, true);
+    // They still describe the pages, and a whole memory serves the next walk.
+    let mut work = Work::new(&mut pages, &mut notes).unwrap();
+    assert_eq!(paths, [told(&work, 0), told(&work, 1)]);
+    walk(&mut work, &ctx, &mut shelf, 0, &built.root, 340).unwrap();
+    assert_eq!(told(&work, 0), expected(&built, Inodes::STRIDE, 340));
+}

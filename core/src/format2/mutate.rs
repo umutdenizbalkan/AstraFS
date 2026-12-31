@@ -219,12 +219,15 @@ impl<'w> Work<'w> {
 
     fn carve(pages: &'w mut [Block], notes: &'w mut Notes) -> Option<Self> {
         let (paths, rest) = pages.split_at_mut_checked(2 * MAX_HEIGHT)?;
+        let paths = paths.as_chunks_mut().0.first_chunk_mut()?;
         let (near, rest) = rest.split_first_mut()?;
+        let out = rest.first_chunk_mut()?;
+        // Nothing is refused from here on, so the notes can change.
         let notes = notes.fill();
         Some(Self {
-            paths: paths.as_chunks_mut().0.first_chunk_mut()?,
+            paths,
             near,
-            out: rest.first_chunk_mut()?,
+            out,
             notes: &mut notes.marks,
             plot: Some(&mut notes.plot),
         })
