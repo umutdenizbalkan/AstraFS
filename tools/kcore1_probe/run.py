@@ -3,9 +3,10 @@
 # Copyright 2026 Umut Deniz Balkan
 """Compile the core with the rustc command line of a kernel tree, and nothing else.
 
-usage: run.py [--namespace] LINUX_TREE OUT_DIR
+usage: run.py [--namespace | --supplied] LINUX_TREE OUT_DIR
 
-With --namespace it compiles namespace.rs in the place of probe.rs, with entries of its own.
+With --namespace it compiles namespace.rs in the place of probe.rs, with entries of its own, and with
+--supplied supplied.rs.
 
 The tree has to be configured with CONFIG_RUST, CONFIG_SAMPLES_RUST and
 CONFIG_SAMPLE_RUST_MINIMAL for x86-64, and samples/rust/rust_minimal.o has to be built.
@@ -41,10 +42,13 @@ HERE = Path(__file__).resolve().parent
 CORE = HERE.parents[1] / "core/src/lib.rs"
 
 
-# The functions of probe.rs that need a report, and those of namespace.rs.
+# The functions of probe.rs that need a report, those of namespace.rs, and those of supplied.rs.
 ENTRIES = ("p_lookup", "p_start", "p_resume", "p_commit", "p_checkpoint", "p_recover", "p_create")
 NAMESPACE = ("p_inode", "p_claims", "p_floor", "p_name", "p_list", "p_file", "p_mkdir", "p_link", "p_unlink", "p_rmdir",
              "p_rename", "p_unnamed", "p_attributes", "p_symlink", "p_plan", "p_memory")
+SUPPLIED = ("p_notes", "p_work", "p_space", "p_name", "p_create", "p_link", "p_unlink", "p_rmdir", "p_rename", "p_unnamed",
+            "p_attributes", "p_symlink")
+PROBES = {"--namespace": ("namespace.rs", NAMESPACE), "--supplied": ("supplied.rs", SUPPLIED)}
 
 
 def quote(path):
@@ -644,10 +648,10 @@ def run(tree, out, source="probe.rs", wanted=ENTRIES):
 
 def main():
     args = sys.argv[1:]
-    probe = ("namespace.rs", NAMESPACE) if args[:1] == ["--namespace"] else ("probe.rs", ENTRIES)
-    args = args[probe[1] is NAMESPACE:]
+    probe = PROBES.get(args[0]) if args else None
+    args, probe = args[probe is not None:], probe or ("probe.rs", ENTRIES)
     if len(args) != 2 or args[0].startswith("--"):
-        sys.exit("usage: run.py [--namespace] LINUX_TREE OUT_DIR")
+        sys.exit("usage: run.py [--namespace | --supplied] LINUX_TREE OUT_DIR")
     try:
         run(Path(args[0]).resolve(), Path(args[1]).resolve(), *probe)
     except (Failed, Unsupported, OSError) as e:

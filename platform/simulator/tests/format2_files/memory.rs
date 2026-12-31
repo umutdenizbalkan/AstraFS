@@ -5,16 +5,19 @@
 //! against the same ones in a new `FileWork` for each.
 
 use crate::{
-    bench::{MODES, id, started},
+    bench::{DATA_CHECK, MODES, id, started},
+    desk::Sheets,
     model::{BLOCK, FileOp},
     rig::Heap,
-    world::{World, at, attributes, on},
+    stack,
+    world::{World, at, attributes, name, on, recovered},
 };
 use astrafs_core::format2::{
     alloc::Need,
     files::{FILE_PAGES, FileMemory, FileNotes, FileSpace, FileWork, Files},
     journal::storage::Resource,
     names::InodeId,
+    namespace::Namespace,
     query::{FileData, OpenFile},
     view::Counts,
 };
@@ -152,4 +155,96 @@ fn too_few_pages_are_refused() {
     }
     assert!(pages.iter().flatten().all(|b| *b == 0xa5));
     assert!(FileSpace::new(&mut pages, &mut notes).is_ok());
+}
+
+/// Symlinks of both forms, with 14 long names and 15 inodes before them, so that both roots split.
+/// The `FileSpace` is made on the thread that is measured.
+#[test]
+fn stack_use_of_symlinks_in_supplied_pages() {
+    let used = stack::measure("memory::symlink_child");
+    stack::assert_within(used, 4_096);
+}
+
+#[test]
+fn symlink_child() {
+    if !stack::is_child() {
+        return;
+    }
+    let (image, ctx) = started(300, DATA_CHECK, 1);
+    let root = InodeId {
+        group: 1,
+        number: 1,
+    };
+    let (mut pages, mut notes) = (vec![[0xa5; 4096]; FILE_PAGES], FileNotes::new());
+    for length in [112, 113] {
+        let (target, new, last) = (vec![b'x'; length], attributes(7), name(14, 255));
+        let ((made, state), after) = on(&image, &ctx, DATA_CHECK.order, |w| {
+            let (mut heap, mut table) = (Heap::default(), vec![(0, 0); 512]);
+            let mut sheets = Sheets::new(250, 128);
+            let need = Need::default();
+            let begun = w.ledger.begin(w.device, w.writer, sheets.storage(), &need);
+            let mut plan = begun.unwrap();
+            let mut data = FileData::new(&mut heap, &mut table);
+            for i in 0..13 {
+                let mut space = FileSpace::new(&mut pages, &mut notes).unwrap();
+                let mut files = Files {
+                    device: &mut *w.device,
+                    writer: &*w.writer,
+                    ledger: &mut *w.ledger,
+                    work: &mut space,
+                    data: &mut data,
+                    order: w.order,
+                    counts: Counts::default(),
+                };
+                files
+                    .symlink(&mut plan, root, &name(i, 255), b"to", &new, at(5))
+                    .unwrap();
+            }
+            let mut ns = Namespace {
+                device: &mut *w.device,
+                writer: &*w.writer,
+                ledger: &mut *w.ledger,
+                work: &mut FileSpace::new(&mut pages, &mut notes).unwrap(),
+                is_open: &|_| false,
+                counts: Counts::default(),
+            };
+            ns.link(&mut plan, id(2), root, &name(13, 255), at(5))
+                .unwrap();
+            let (device, ledger) = (&mut *w.device, &mut *w.ledger);
+            let (writer, order) = (&*w.writer, w.order);
+            let mut made = None;
+            stack::on_thread(|| {
+                let mut space = FileSpace::new(&mut pages, &mut notes).unwrap();
+                let mut files = Files {
+                    device: &mut *device,
+                    writer,
+                    ledger: &mut *ledger,
+                    work: &mut space,
+                    data: &mut data,
+                    order,
+                    counts: Counts::default(),
+                };
+                let done = files.symlink(&mut plan, root, &last, &target, &new, at(5));
+                made = done.map(|record| record.number).ok();
+            });
+            assert_eq!(made.is_none(), stack::is_idle());
+            if made.is_some() {
+                let blocks: Vec<_> = data.blocks().collect();
+                w.ledger
+                    .commit(w.device, w.writer, &mut plan, &blocks, order)
+                    .unwrap();
+            }
+            w.ledger.abort(plan);
+            (made, w.state())
+        });
+        let Some(number) = made else { continue };
+        assert_eq!(recovered(&after, &ctx).0, state, "{length}");
+        let named = state.names[&1].values().find(|n| n.name == last).unwrap();
+        assert_eq!(number, 16);
+        assert_eq!((named.inode, state.names[&1].len()), (16, 16));
+        // The short form is in the record, and the long one has a block of its own.
+        let inline = if length == 112 { target } else { Vec::new() };
+        assert_eq!(state.inodes[&number].target, inline, "{length}");
+        assert_eq!(state.inodes[&number].blocks, u64::from(length == 113));
+    }
 }

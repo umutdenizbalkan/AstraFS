@@ -11,16 +11,19 @@ use crate::{
     desk::Sheets,
     rig::Heap,
     stack,
-    world::{Done, Op, PURPOSES, World, at, attributes, on, open, recovered},
+    world::{Done, Op, PURPOSES, State, World, at, attributes, on, open, recovered},
 };
 use astrafs_core::{
     Block, ReadBlocks,
     format2::{
         Context,
-        alloc::{Need, Plan},
+        alloc::{Allocator, Need, Plan},
         attributes::AttributeUpdate,
-        files::{FileNotes, FileWork},
-        journal::{storage::Resource, writer::CommitOrder},
+        files::{FILE_PAGES, FileNotes, FileSpace, FileWork},
+        journal::{
+            storage::Resource,
+            writer::{CommitOrder, GroupWriter},
+        },
         mutate::{Memory, Notes, WORK_PAGES, Work, Workspace},
         names::{InodeId, NameError, lookup_name},
         namespace::{Namespace, NewInode, Renamed},
@@ -364,4 +367,148 @@ fn new_memory_child() {
             std::hint::black_box(Box::<FileNotes>::default());
         });
     }
+}
+
+/// The setup alone: `Work` and `FileSpace` over pages that the host has already.
+#[test]
+fn stack_use_of_supplied_pages() {
+    let used = stack::measure("memory::supplied_child");
+    stack::assert_within(used, 340);
+}
+
+#[test]
+fn supplied_child() {
+    if !stack::is_child() {
+        return;
+    }
+    let mut pages = vec![[0xa5; 4096]; FILE_PAGES];
+    let (mut notes, mut file_notes) = (Notes::new(), FileNotes::new());
+    let mut made = (false, false);
+    stack::on_thread(|| {
+        made.0 = std::hint::black_box(Work::new(&mut pages, &mut notes)).is_ok();
+        made.1 = std::hint::black_box(FileSpace::new(&mut pages, &mut file_notes)).is_ok();
+    });
+    assert_eq!(made, (!stack::is_idle(), !stack::is_idle()));
+    assert!(pages.iter().flatten().all(|b| *b == 0xa5));
+}
+
+/// The state after `call` in a plan of its own, on a thread with some of its stack taken.
+/// `call` gets the pages and has to make its working memory itself, so that this is measured
+/// with everything else that a host has on its stack. `None` if the child leaves it out.
+fn deep_call(
+    (image, ctx): (&Image, &Context),
+    mut call: impl FnMut(Desk<'_, '_, '_, '_>, &mut Plan<'_, Heap>, &mut Host) -> bool + Send,
+) -> Option<State> {
+    let ((done, state), image) = on(image, ctx, CONFIGURATIONS[0].2, |w| {
+        let (mut host, mut done) = (Host::dirty(), None);
+        let mut sheets = Sheets::new(250, 64);
+        let begun = w
+            .ledger
+            .begin(w.device, w.writer, sheets.storage(), &Need::images(20));
+        let mut plan = begun.unwrap();
+        let desk = (&mut *w.device, &*w.writer, &mut *w.ledger);
+        let mut desk = Some(desk);
+        stack::on_thread(|| done = Some(call(desk.take().unwrap(), &mut plan, &mut host)));
+        assert_eq!(done, (!stack::is_idle()).then_some(true));
+        if done.is_some() {
+            w.ledger
+                .commit(w.device, w.writer, &mut plan, &[], w.order)
+                .unwrap();
+        }
+        w.ledger.abort(plan);
+        (done, w.state())
+    });
+    done?;
+    // What a restart finds is what the call has told.
+    assert_eq!(recovered(&image, ctx).0, state);
+    Some(state)
+}
+
+type Desk<'n, 'a, 's, 'l> = (
+    &'n mut Simulator,
+    &'n GroupWriter<'a, 's, Heap>,
+    &'n mut Allocator<'l>,
+);
+
+/// A new file in the tallest trees that still grow: every block of both paths splits.
+#[test]
+fn stack_use_of_a_deep_create_in_supplied_pages() {
+    let used = stack::measure("memory::create_child");
+    stack::assert_within(used, 4_096);
+}
+
+#[test]
+fn create_child() {
+    if !stack::is_child() {
+        return;
+    }
+    let (image, ctx, next) = full_paths(6);
+    let (new, mut number) = (attributes(7), 0);
+    let root = InodeId {
+        group: 1,
+        number: 1,
+    };
+    let state = deep_call((&image, &ctx), |(device, writer, ledger), plan, host| {
+        let mut work = Work::new(&mut host.pages, &mut host.notes).unwrap();
+        let mut ns = Namespace {
+            device,
+            writer,
+            ledger,
+            work: &mut work,
+            is_open: &|_| false,
+            counts: Default::default(),
+        };
+        let made = ns.create(plan, root, &next, NewInode::File, &new, at(7));
+        made.map(|record| number = record.number).is_ok()
+    });
+    let Some(state) = state else { return };
+    let before = recovered(&image, &ctx).0;
+    let named = state.names[&1].values().find(|n| n.name == next).unwrap();
+    assert_eq!((named.inode, state.inodes[&number].links), (number, 1));
+    assert!(!before.inodes.contains_key(&number));
+    assert_eq!(state.names[&1].len(), before.names[&1].len() + 1);
+}
+
+/// A move over a file in use on the tallest trees, which needs both paths at once and keeps
+/// the victim without a name.
+#[test]
+fn stack_use_of_a_deep_replacement_in_supplied_pages() {
+    let used = stack::measure("memory::replace_child");
+    stack::assert_within(used, 4_096);
+}
+
+#[test]
+fn replace_child() {
+    if !stack::is_child() {
+        return;
+    }
+    let (image, ctx, [low, high]) = two_chains(7);
+    let root = InodeId {
+        group: 1,
+        number: 1,
+    };
+    let state = deep_call((&image, &ctx), |(device, writer, ledger), plan, host| {
+        let mut work = Work::new(&mut host.pages, &mut host.notes).unwrap();
+        let mut ns = Namespace {
+            device,
+            writer,
+            ledger,
+            work: &mut work,
+            is_open: &|number| number == 3,
+            counts: Default::default(),
+        };
+        let moved = ns.rename(plan, root, &low, root, &high, true, at(7));
+        moved == Ok(Renamed::Moved)
+    });
+    let Some(state) = state else { return };
+    let before = recovered(&image, &ctx).0;
+    let inode = |state: &State, name: &[u8]| {
+        let mut all = state.names[&1].values();
+        all.find(|n| n.name == name).map(|n| n.inode)
+    };
+    assert_eq!(inode(&before, &high), Some(3));
+    assert_eq!(inode(&state, &high), inode(&before, &low));
+    assert_eq!(inode(&state, &low), None);
+    assert!(before.orphans.is_empty() && state.orphans.contains_key(&3));
+    assert_eq!(state.inodes[&3].links, 0);
 }
