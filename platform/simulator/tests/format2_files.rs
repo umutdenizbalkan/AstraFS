@@ -59,6 +59,8 @@ mod heights;
 mod integrity;
 #[path = "format2_files/limits.rs"]
 mod limits;
+#[path = "format2_files/memory.rs"]
+mod memory;
 #[path = "format2_files/model.rs"]
 mod model;
 #[path = "format2_files/prefixes.rs"]

@@ -377,7 +377,7 @@ fn refuse(case: &Case, place: Place, fail: Option<usize>) -> Refusal {
             device: &mut *w.device,
             writer,
             ledger: &mut *w.ledger,
-            work: &mut w.work,
+            work: &mut *w.work,
             is_open: &|_| false,
             counts: Default::default(),
         };

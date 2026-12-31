@@ -61,7 +61,7 @@ pub fn planned(
         device: &mut *w.device,
         writer,
         ledger: &mut *w.ledger,
-        work: &mut w.work,
+        work: &mut *w.work,
         is_open: &|_| false,
         counts: Default::default(),
     };
@@ -89,7 +89,11 @@ fn block<K: astrafs_core::format2::tree::Tree>(
     let claim = {
         let mut view = plan.view(ns.device, ns.writer).unwrap();
         let found = lookup(&mut view, root, key, &mut page).unwrap();
-        *found.path().find(|c| c.level() == level).unwrap()
+        found
+            .path()
+            .find(|c| c.level() == level)
+            .unwrap()
+            .to_owned()
     };
     let home = claim.address();
     // The lookup leaves the leaf in the page. An upper block is read again.
@@ -557,7 +561,7 @@ fn a_returned_block_can_be_promised_again() {
                     device: &mut *w.device,
                     writer,
                     ledger: &mut *w.ledger,
-                    work: &mut w.work,
+                    work: &mut *w.work,
                     is_open: &|_| false,
                     counts: Default::default(),
                 };
@@ -693,7 +697,7 @@ fn a_shrinking_plan_leaves_other_promises_alone() {
             device: &mut *w.device,
             writer,
             ledger: &mut *w.ledger,
-            work: &mut w.work,
+            work: &mut *w.work,
             is_open: &|_| false,
             counts: Default::default(),
         };
@@ -927,7 +931,7 @@ fn a_failed_read_leaves_a_contradiction_open() {
                     device: &mut *w.device,
                     writer,
                     ledger: &mut *w.ledger,
-                    work: &mut w.work,
+                    work: &mut *w.work,
                     is_open: &|_| false,
                     counts: Default::default(),
                 };

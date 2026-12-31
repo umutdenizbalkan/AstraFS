@@ -482,7 +482,7 @@ fn a_range_is_given_back_as_a_whole_or_not_at_all() {
                         device: &mut *w.device,
                         writer: &*w.writer,
                         ledger: &mut *w.ledger,
-                        work: &mut b.work,
+                        work: &mut *b.work,
                         data: &mut table,
                         order: w.order,
                         counts: Counts::default(),

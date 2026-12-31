@@ -93,8 +93,8 @@
 //! ```
 
 use super::{
-    BlockClaim, Context, Envelope, Generation, MAX_HEIGHT, Owner, Root, Step, Trail, Tree,
-    TreeError, Turn, View, ViewError, ViewStamp,
+    BlockClaim, Context, Envelope, Generation, MAX_HEIGHT, Root, Step, Tree, TreeError, Turn, View,
+    ViewError, ViewStamp, Visited,
 };
 use crate::{
     BLOCK_SIZE, Block, ReadBlocks,
@@ -253,15 +253,6 @@ impl<K: Tree, B: BorrowMut<Block>> Found<'_, K, B> {
     }
 }
 
-/// What a [`BlockClaim`] has that does not follow from the lookup and the depth.
-#[derive(Clone, Copy)]
-struct Mark {
-    address: u64,
-    generation: u64,
-    key: u64,
-    count: u16,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
     New,
@@ -279,8 +270,7 @@ pub struct PendingLookup<K> {
     key: u64,
     /// The block to visit next, or the one that the request asks for.
     step: Step,
-    marks: [Mark; MAX_HEIGHT],
-    depth: usize,
+    visited: Visited,
     /// The ticket of the next request. The lookup gets its number with the first one.
     next: Ticket,
     state: State,
@@ -293,7 +283,7 @@ impl<K> fmt::Debug for PendingLookup<K> {
         f.debug_struct("PendingLookup")
             .field("stamp", &self.stamp)
             .field("key", &self.key)
-            .field("depth", &self.depth)
+            .field("depth", &self.visited.depth)
             .field("state", &self.state)
             .finish_non_exhaustive()
     }
@@ -318,24 +308,14 @@ impl<K: Tree> PendingLookup<K> {
     }
 
     fn at(context: Context, stamp: Stamp, instance: u64, root: &Root<K>, key: u64) -> Self {
-        let none = Mark {
-            address: 0,
-            generation: 0,
-            key: 0,
-            count: 0,
-        };
         Self {
             context,
             stamp,
             instance,
-            root: Root {
-                moved: root.moved,
-                ..Root::new(root.address, root.level, root.owner)
-            },
+            root: root.of(),
             key,
             step: Step::root(root),
-            marks: [none; MAX_HEIGHT],
-            depth: 0,
+            visited: Visited::NONE,
             next: Ticket {
                 lookup: 0,
                 request: 0,
@@ -453,7 +433,7 @@ impl<K: Tree> PendingLookup<K> {
             }
         };
         // The level bounds the loop: it drops by one each time.
-        while let Some(mark) = self.marks.get_mut(self.depth) {
+        while self.visited.depth < MAX_HEIGHT {
             let step = self.step;
             if !arrived {
                 let inside = step.inside(&self.context);
@@ -479,13 +459,7 @@ impl<K: Tree> PendingLookup<K> {
                     base.fault();
                     view(ViewError::Structure(error))
                 })?;
-            *mark = Mark {
-                address: envelope.address,
-                generation: envelope.generation,
-                key: step.trail(&self.root, page, envelope.count).key,
-                count: envelope.count,
-            };
-            self.depth += 1;
+            self.visited.add::<K>(&step, &envelope, page);
             let count = usize::from(envelope.count);
             match step.turn::<K>(self.key, page, count, &mut self.counts.steps) {
                 Turn::Down(next) => self.step = next,
@@ -497,38 +471,11 @@ impl<K: Tree> PendingLookup<K> {
 
     /// The blocks visited so far, root first.
     fn path(&self) -> impl Iterator<Item = BlockClaim> + '_ {
-        let marks = self.marks.iter().take(self.depth);
-        marks.zip((0..=self.root.level).rev()).map(|(mark, level)| {
-            // The checks have found all of this in the block.
-            let (owner, owner_generation) = match self.root.owner {
-                Owner::Inode { number, generation } => (number, generation),
-                _ => (0, 0),
-            };
-            BlockClaim {
-                stamp: ViewStamp {
-                    base: self.stamp,
-                    plan: None,
-                },
-                trail: Trail {
-                    root: (self.root.address, self.root.level),
-                    moved: self.root.moved,
-                    owner: self.root.owner,
-                    key: mark.key,
-                    staged: false,
-                },
-                envelope: Envelope {
-                    magic: K::MAGIC,
-                    address: mark.address,
-                    volume_id: self.context.volume_id,
-                    group: self.context.group.id(),
-                    level,
-                    count: mark.count,
-                    owner,
-                    generation: mark.generation,
-                    owner_generation,
-                },
-            }
-        })
+        let stamp = ViewStamp {
+            base: self.stamp,
+            plan: None,
+        };
+        self.visited.claims(self.root.of::<K>(), stamp)
     }
 }
 

@@ -166,7 +166,7 @@ pub fn claim<K: Kind>(
     let mut page = [0; 4096];
     let root = K::root(root, 1);
     let found = lookup(&mut View::new(sim, writer), &root, key, &mut page).unwrap();
-    *found.path().nth(depth).unwrap()
+    found.path().nth(depth).unwrap().to_owned()
 }
 
 /// What a plan can edit without touching what the tests compare.
@@ -728,7 +728,7 @@ fn planned<K: Kind>(
         return cursor.path().last().unwrap();
     }
     let found = lookup(view, &root, key, &mut pages[0]).unwrap();
-    *found.path().last().unwrap()
+    found.path().last().unwrap().to_owned()
 }
 
 /// The claim of the extent at or after `key` in a plan's own tree.

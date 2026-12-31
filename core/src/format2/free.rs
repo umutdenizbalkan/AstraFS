@@ -170,6 +170,17 @@ impl<'a> Bitmap<'a> {
         Self::check_body(block, &envelope, context)
     }
 
+    /// [`Self::decode`] for a caller that has its own way to read the bits.
+    #[inline(never)]
+    pub(crate) fn check(
+        block: &Block,
+        address: u64,
+        generation: Generation,
+        context: &Context,
+    ) -> Result<()> {
+        Bitmap::decode(block, address, generation, context).map(|_| ())
+    }
+
     /// Context check of the body: fixed regions and bits past the group
     /// end are set.
     pub(crate) fn check_body(

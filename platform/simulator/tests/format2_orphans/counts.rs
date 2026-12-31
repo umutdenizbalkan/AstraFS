@@ -204,7 +204,7 @@ fn stage<D: ReadBlocks>(
         let anchor = view.anchor(&mut page)?;
         let root = inode_root(&anchor);
         let found = lookup::<Inodes, _>(&mut view, &root, number, &mut page);
-        *found.ok().unwrap().path().next().unwrap()
+        found.ok().unwrap().path().next().unwrap().to_owned()
     };
     miscount(&mut page, number, by);
     page[48..56].copy_from_slice(&plan.sequence().to_le_bytes());

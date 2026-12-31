@@ -215,7 +215,7 @@ fn claims(sim: &mut Simulator, writer: &Writer<'_>) -> [BlockClaim; 3] {
     let mut page = [0; 4096];
     let mut path = |key| {
         let found = lookup(&mut view, &root, key, &mut page).unwrap();
-        let mut path = found.path().copied();
+        let mut path = found.path().map(|c| c.to_owned());
         (path.next().unwrap(), path.next().unwrap())
     };
     let ((node, first), (_, second)) = (path(10), path(40));

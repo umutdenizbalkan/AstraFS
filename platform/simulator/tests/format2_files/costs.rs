@@ -114,7 +114,6 @@ fn ordinary_operations() {
 /// blocks that one transaction may write, not with a file.
 #[test]
 fn working_memory_is_fixed() {
-    assert_eq!(size_of::<Workspace>(), 19 * 4096);
     let own = size_of::<FileWork>() - size_of::<Workspace>();
     println!(
         "MEMORY,workspace={},own parts={own},entry of the data table={},open file={},converted={}",
@@ -153,7 +152,7 @@ fn stack_child() {
                 device: &mut *w.device,
                 writer: &*w.writer,
                 ledger: &mut *w.ledger,
-                work: &mut b.work,
+                work: &mut *b.work,
                 data: &mut data,
                 order: DIGESTS.order,
                 counts: Default::default(),
@@ -178,8 +177,8 @@ fn stack_child() {
 #[test]
 fn stack_use_of_symlinks() {
     let used = stack::measure("costs::symlink_child");
-    // 15,030 with Rust 1.97 and 14,976 with 1.101, before KCORE1d.
-    stack::assert_within(used, 15_120);
+    // The target of KCORE1d. It was 15,030 with Rust 1.97 and 14,976 with 1.101 before.
+    stack::assert_within(used, 4_096);
 }
 
 #[test]
@@ -201,7 +200,7 @@ fn symlink_child() {
                 device: &mut *w.device,
                 writer: &*w.writer,
                 ledger: &mut *w.ledger,
-                work: &mut b.work,
+                work: &mut *b.work,
                 data: &mut data,
                 order: DATA_CHECK.order,
                 counts: Default::default(),

@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+// Copyright 2026 Umut Deniz Balkan
+
+//! The path of a walk in a working memory that other walks have used before. Every answer
+//! is held against the fixture's blocks and against a walk in new memory.
+
+#[allow(dead_code)]
+#[path = "../../../../platform/simulator/tests/format2_trees/grove.rs"]
+mod grove;
+
+use super::*;
+use crate::format2::{
+    envelope::Context,
+    tree::{Directory, Extents, Inodes, Orphans, settled},
+};
+use grove::{Built, Kind, Shelf, ShelfError, at_rest, context, seal, tree};
+
+type Failure = ViewError<ShelfError>;
+
+/// What a walk says about each block, root first: address, level, index, whether the key
+/// lies below every separator, whether the leaf has it, and the limit on the right.
+type Told = Vec<(u64, u8, usize, bool, bool, Option<u64>)>;
+
+fn told(work: &Work<'_>, side: usize) -> Told {
+    let of = |s: &Stop| (s.address, s.level, s.index(), s.below, s.exact, s.high);
+    work.path(side).stops().map(of).collect()
+}
+
+/// Four leaves with gaps, `height` levels of nodes above them. No separator covers keys
+/// below 20.
+fn stand<K: Kind>(ctx: &Context, height: u8, offset: u64) -> Built<K> {
+    let leaves: Vec<Vec<u64>> = (0..if height == 0 { 1 } else { 4 })
+        .map(|i| (0..3).map(|j| 40 + 100 * i + 10 * j).collect())
+        .collect();
+    let mut at = ctx.group.data_start() + offset;
+    let address = || {
+        at += 3;
+        at
+    };
+    tree(ctx, 5, &leaves, height, 2, address, |_, first| first - 20)
+}
+
+/// The same from the raw bytes alone.
+fn expected(built: &Built<impl Kind>, stride: usize, key: u64) -> Told {
+    let word = |b: &Block, at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+    let (mut at, mut high, mut out) = (built.root.address(), None, Vec::new());
+    loop {
+        let b = &built.blocks[&at];
+        let count = usize::from(u16::from_le_bytes([b[38], b[39]]));
+        let step = if b[36] == 0 { stride } else { 16 };
+        let keys: Vec<_> = (0..count).map(|i| word(b, 64 + i * step)).collect();
+        if b[36] == 0 {
+            let i = keys.iter().filter(|k| **k < key).count();
+            out.push((at, 0, i, false, keys.contains(&key), high));
+            return out;
+        }
+        let covers = keys.iter().filter(|k| **k <= key).count();
+        let i = covers.saturating_sub(1);
+        out.push((at, b[36], i, covers == 0, false, high));
+        high = keys.get(i + 1).copied().or(high);
+        at = word(b, 64 + i * 16 + 8);
+    }
+}
+
+fn walk<K: Kind>(
+    work: &mut Work<'_>,
+    ctx: &Context,
+    shelf: &mut Shelf,
+    side: usize,
+    root: &Root<K>,
+    key: u64,
+) -> Result<(), Failure> {
+    let base = at_rest(ctx, 5);
+    let mut view = View::new(shelf, &base);
+    let result = work.walk(&mut view, side, root, key);
+    settled(&mut view, work.near, result)
+}
+
+const KEYS: [u64; 9] = [0, 19, 20, 40, 45, 60, 141, 340, u64::MAX];
+
+/// Deep, shallow, absent and failed walks in one memory, then the next kind and tree.
+fn one_memory_for_all<K: Kind>(ctx: &Context, stride: usize, work: &mut Work<'_>) {
+    for height in [7, 0, 5, 1, 6, 2, 4, 3] {
+        let built = stand::<K>(ctx, height, 40 * u64::from(height));
+        let mut shelf = Shelf::new(built.blocks.clone());
+        for key in KEYS {
+            let right = expected(&built, stride, key);
+            assert_eq!(right.len(), usize::from(height) + 1);
+            walk(work, ctx, &mut shelf, 1, &built.root, key).unwrap();
+            assert_eq!(told(work, 1), right, "height {height}, key {key}");
+            // The bytes beside the path are those of its blocks.
+            for (i, stop) in right.iter().enumerate() {
+                assert_eq!(work.page(1, i), &built.blocks[&stop.0]);
+            }
+            let leaf = work.leaf(1).unwrap();
+            assert_eq!(leaf.0.address, right.last().unwrap().0);
+            assert_eq!(work.place(1), Some(leaf.0.address));
+
+            // Each block fails once, as a read and as damage. Nothing of the last walk is
+            // left, and nothing of the part that this one has done.
+            for (at, ..) in &right {
+                shelf.bad = Some(*at);
+                let failed = walk(work, ctx, &mut shelf, 1, &built.root, key);
+                assert_eq!(
+                    failed,
+                    Err(ViewError::Read {
+                        block: *at,
+                        error: ShelfError(*at)
+                    })
+                );
+                assert!(work.leaf(1).is_none() && told(work, 1).is_empty());
+                assert_eq!(work.place(1), None);
+                shelf.bad = None;
+                let block = shelf.blocks.get_mut(at).unwrap();
+                block[56] ^= 4;
+                seal(block);
+                let failed = walk(work, ctx, &mut shelf, 1, &built.root, key);
+                let Err(ViewError::Structure(error)) = failed else {
+                    panic!("{failed:?}")
+                };
+                assert_eq!(error.address, Some(*at));
+                assert_eq!(work.path(1).depth(), 0);
+                shelf.blocks.insert(*at, built.blocks[at]);
+            }
+            walk(work, ctx, &mut shelf, 1, &built.root, key).unwrap();
+            assert_eq!(told(work, 1), right, "a retry");
+        }
+    }
+}
+
+#[test]
+fn a_reused_path_is_the_path_of_its_last_walk() {
+    let ctx = context(4_000, 1, 512, 1);
+    let (mut pages, mut notes) = (vec![[0xa5; 4096]; WORK_PAGES], Notes::new());
+    let mut work = Work::new(&mut pages, &mut notes).unwrap();
+    one_memory_for_all::<Inodes>(&ctx, 256, &mut work);
+    one_memory_for_all::<Extents>(&ctx, Extents::STRIDE, &mut work);
+    one_memory_for_all::<Directory>(&ctx, Directory::STRIDE, &mut work);
+    one_memory_for_all::<Orphans>(&ctx, Orphans::STRIDE, &mut work);
+}
+
+/// Two paths of different trees at a time. A walk on one side, a failed one too, leaves the
+/// other as it was. Whoever takes the pages ends the path that they had.
+#[test]
+fn two_paths_do_not_disturb_each_other() {
+    let ctx = context(4_000, 1, 512, 1);
+    let (mut pages, mut notes) = (vec![[0; 4096]; WORK_PAGES], Notes::new());
+    let mut work = Work::new(&mut pages, &mut notes).unwrap();
+    let deep = stand::<Inodes>(&ctx, 6, 0);
+    let flat = stand::<Directory>(&ctx, 1, 3 * 40);
+    let mut shelf = Shelf::new(deep.blocks.clone());
+    shelf.blocks.extend(flat.blocks.clone());
+    let paths = |deep_key, flat_key| {
+        (
+            expected(&deep, 256, deep_key),
+            expected(&flat, Directory::STRIDE, flat_key),
+        )
+    };
+    for (i, key) in KEYS.into_iter().enumerate() {
+        let other = KEYS[KEYS.len() - 1 - i];
+        let (left, right) = paths(key, other);
+        walk(&mut work, &ctx, &mut shelf, 0, &deep.root, key).unwrap();
+        walk(&mut work, &ctx, &mut shelf, 1, &flat.root, other).unwrap();
+        assert_eq!(
+            (told(&work, 0), told(&work, 1)),
+            (left.clone(), right.clone())
+        );
+        shelf.bad = Some(right[1].0);
+        assert!(walk(&mut work, &ctx, &mut shelf, 1, &flat.root, other).is_err());
+        shelf.bad = None;
+        assert_eq!((told(&work, 0), told(&work, 1)), (left.clone(), vec![]));
+        for (i, stop) in left.iter().enumerate() {
+            assert_eq!(work.page(0, i), &deep.blocks[&stop.0]);
+        }
+        walk(&mut work, &ctx, &mut shelf, 1, &flat.root, other).unwrap();
+        work.pages(0);
+        assert_eq!((told(&work, 0), told(&work, 1)), (vec![], right));
+    }
+    // A cursor takes the place of a path. So does the page for lookups beside one.
+    let base = at_rest(&ctx, 5);
+    walk(&mut work, &ctx, &mut shelf, 0, &deep.root, 40).unwrap();
+    let mut view = View::new(&mut shelf, &base);
+    let mut cursor = work.cursor(&view, 0, &deep.root, 0);
+    let mut keys = Vec::new();
+    while let Some(item) = cursor.next(&mut view).unwrap() {
+        keys.push(Inodes::raw(&item));
+    }
+    assert_eq!(keys, deep.keys);
+    assert!(work.leaf(0).is_none() && work.leaf(1).is_some());
+    work.split(1);
+    assert!(work.leaf(1).is_none());
+}

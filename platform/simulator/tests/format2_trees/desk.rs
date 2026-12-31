@@ -237,7 +237,7 @@ pub fn root_leaf<D: ReadBlocks>(
     assert_eq!(root.level(), 0);
     let claim = {
         let found = lookup(view, &root, 1, &mut page)?;
-        *found.path().next().unwrap()
+        found.path().next().unwrap().to_owned()
     };
     Ok((anchor, claim, page))
 }
@@ -422,7 +422,7 @@ pub fn file<D: ReadBlocks>(
     let claim = {
         let mut page = [0; 4096];
         let found = lookup(view, &root, 0, &mut page)?;
-        *found.path().next().unwrap()
+        found.path().next().unwrap().to_owned()
     };
     let mut pages = [[0; 4096]];
     let mut cursor = Cursor::seek(view, &root, 0, &mut pages)?;

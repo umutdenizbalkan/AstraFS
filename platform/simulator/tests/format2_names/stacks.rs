@@ -26,17 +26,16 @@ use astrafs_core::format2::{
 };
 use astrafs_simulator::{Edge, Fault, Image};
 
-/// What any operation on names takes, from its call to its result, with everything below:
-/// 17,379 bytes with Rust 1.97 and 17,226 with 1.101 before KCORE1d. Without the failures it
-/// was 15,408 and 15,264.
-const OPERATIONS: usize = 17_470;
+/// What any operation on names takes, from its call to its result, with everything below. This
+/// is the target of KCORE1d for a chain of calls. Before it the most was 17,379 bytes with
+/// Rust 1.97 and 17,226 with 1.101, and 15,408 and 15,264 without the failures.
+const OPERATIONS: usize = 4_096;
 
 #[test]
 fn stack_use_in_bytes() {
     let used = stack::measure("stacks::child");
-    // 15,741 with Rust 1.97 and 15,786 with 1.101, before KCORE1a changed anything. The 15
-    // KiB of the other harness are the difference of two rounded numbers.
-    stack::assert_within(used, 15_840);
+    // 15,165 with Rust 1.97 and 14,976 with 1.101 before KCORE1d.
+    stack::assert_within(used, OPERATIONS);
 }
 
 #[test]
@@ -106,7 +105,7 @@ impl<'c> Call<'c> {
                 device: &mut *w.device,
                 writer,
                 ledger: &mut *w.ledger,
-                work: &mut w.work,
+                work: &mut *w.work,
                 is_open: &|_| false,
                 counts: Default::default(),
             };

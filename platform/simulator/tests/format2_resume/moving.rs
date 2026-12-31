@@ -110,7 +110,7 @@ fn check(sim: &mut Simulator, writer: &Writer<'_>, t: &Truth, homes: [bool; 2]) 
     let mut view = View::new(sim, writer);
     let found = lookup(&mut view, &root, FILE, &mut page).unwrap();
     assert_eq!(found.item, Some(record));
-    let path: Vec<_> = found.path().copied().collect();
+    let path: Vec<_> = found.path().map(|c| c.to_owned()).collect();
     assert_eq!(path, claims);
 }
 

@@ -264,7 +264,7 @@ impl InodeRecord {
         out[252..].copy_from_slice(&crc.to_le_bytes());
     }
 
-    fn read(record: &[u8]) -> Self {
+    pub(crate) fn read(record: &[u8]) -> Self {
         let r64 = |at| u64_at(record, at).unwrap_or(0);
         let r32 = |at| u32_at(record, at).unwrap_or(0);
         let time = |i: usize| Timestamp {
@@ -689,6 +689,12 @@ impl<'a> InodeLeaf<'a> {
         }
         reserved(S, ENVELOPE + RECORD * count, SLOTS_END, block)?;
         reserved(S, SLOTS_END, CHECKSUM, block)
+    }
+
+    /// The bytes of record `index`, to change them.
+    pub(crate) fn slot(block: &mut Block, index: usize) -> Option<&mut [u8; RECORD]> {
+        let body = block.get_mut(ENVELOPE..CHECKSUM)?;
+        body.as_chunks_mut().0.get_mut(index)
     }
 
     /// The view of a page that passed [`Self::decode`] and did not change.

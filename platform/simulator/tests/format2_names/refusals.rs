@@ -499,11 +499,12 @@ fn a_mistake_in_a_plan_stays_in_the_plan() {
             .unwrap();
         let claim = {
             let mut view = plan.view(w.device, writer).unwrap();
-            *lookup(&mut view, &root, 1, &mut page)
+            lookup(&mut view, &root, 1, &mut page)
                 .unwrap()
                 .path()
                 .next()
                 .unwrap()
+                .to_owned()
         };
         // Directory 5 names another parent now.
         let record = 64 + 256 * 4;
@@ -517,7 +518,7 @@ fn a_mistake_in_a_plan_stays_in_the_plan() {
             device: &mut *w.device,
             writer,
             ledger: &mut *w.ledger,
-            work: &mut w.work,
+            work: &mut *w.work,
             is_open: &|_| false,
             counts: Default::default(),
         };

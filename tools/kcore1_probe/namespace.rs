@@ -25,6 +25,7 @@ use astrafs_core::{
         view::View,
     },
 };
+use core::borrow::Borrow;
 
 pub trait Io {
     fn read(&mut self, b: u64, p: &mut Block) -> i32;
@@ -88,10 +89,11 @@ pub fn p_claims(
     page: &mut Block,
     out: &mut [Option<BlockClaim>; MAX_HEIGHT],
 ) -> bool {
-    match lookup(&mut View::new(d, w), root, key, page) {
+    match &lookup(&mut View::new(d, w), root, key, page) {
         Ok(found) => {
             for (to, claim) in out.iter_mut().zip(found.path()) {
-                *to = Some(*claim);
+                // A claim or a reference to one, so that the same source fits both cores.
+                *to = Some(*Borrow::<BlockClaim>::borrow(&claim));
             }
             found.item.is_some()
         }

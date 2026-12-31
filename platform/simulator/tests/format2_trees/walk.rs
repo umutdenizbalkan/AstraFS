@@ -59,7 +59,7 @@ fn find<K: Kind>(
     let mut view = View::new(shelf, &base);
     let mut page = [0xa5; 4096];
     let result = lookup(&mut view, root, key, &mut page).map(|found| {
-        let path: Vec<_> = found.path().copied().collect();
+        let path: Vec<_> = found.path().map(|c| c.to_owned()).collect();
         (found.item.as_ref().map(|i| K::key(i, ctx)), path)
     });
     let counts = view.counts;

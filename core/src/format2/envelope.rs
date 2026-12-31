@@ -170,6 +170,12 @@ pub(crate) fn seal(block: &mut Block) {
     block[CHECKSUM..].copy_from_slice(&value.to_le_bytes());
 }
 
+/// Give an edited block its generation and checksum.
+pub(crate) fn renew(block: &mut Block, sequence: u64) {
+    block[48..56].copy_from_slice(&sequence.to_le_bytes());
+    seal(block);
+}
+
 /// Seal `out`, then run the full decoder on it. An encoder never returns
 /// bytes its own decoder refuses: on error `out` is zeroed.
 pub(crate) fn finish<T>(out: &mut Block, decode: impl FnOnce(&Block) -> Result<T>) -> Result<T> {

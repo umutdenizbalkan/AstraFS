@@ -10,7 +10,7 @@ use crate::{
 };
 use astrafs_core::format2::{
     alloc::{PlanError, Purpose},
-    mutate::Workspace,
+    mutate::{Notes, WORK_PAGES, Workspace},
     names::NameError,
 };
 use astrafs_simulator::{Operation, Simulator};
@@ -142,10 +142,14 @@ fn operations_that_change_the_shape() {
     }
 }
 
-/// Working memory is one fixed value.
+/// Working memory is one fixed value: 19 pages, and what the operations note about them.
 #[test]
 fn working_memory_is_fixed() {
-    assert_eq!(size_of::<Workspace>(), 19 * 4096);
+    assert_eq!(WORK_PAGES, 19);
+    let notes = size_of::<Notes>();
+    assert!(notes <= 1920, "{notes}");
+    assert_eq!(size_of::<Workspace>(), WORK_PAGES * 4096 + notes);
+    println!("MEMORY,notes={notes}");
     println!("MEMORY,workspace={}", size_of::<Workspace>());
 }
 
@@ -218,7 +222,7 @@ fn stack_use() {
     println!("STACK,{build},KiB={}", idle - all);
     // The ceilings of `format2/stack.rs`. This harness stays as it was, because another
     // one moves the result by 1 KiB.
-    let ceiling = if cfg!(debug_assertions) { 128 } else { 15 };
+    let ceiling = if cfg!(debug_assertions) { 128 } else { 4 };
     assert!(idle - all <= ceiling, "{} KiB of stack", idle - all);
 }
 

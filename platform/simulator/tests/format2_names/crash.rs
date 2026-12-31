@@ -337,7 +337,7 @@ fn a_half_done_operation_cannot_be_committed() {
                     device: &mut *w.device,
                     writer,
                     ledger: &mut *w.ledger,
-                    work: &mut w.work,
+                    work: &mut *w.work,
                     is_open: &|_| false,
                     counts: Default::default(),
                 };
