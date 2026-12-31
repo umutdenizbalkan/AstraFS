@@ -5,13 +5,14 @@
 //! and STACK are the tables of `doc/format2-mappings.md`.
 
 use crate::{
-    bench::{Bench, DIGESTS, MODES, PLAIN, id, started, step, with},
+    bench::{Bench, DATA_CHECK, DIGESTS, MODES, PLAIN, id, link_in, name_in, started, step, with},
     crash::{cases, prepared},
     desk::Sheets,
     generated::bytes,
     model::{BLOCK, FileOp},
     rig::{Heap, Rng},
     stack,
+    world::{Op, name},
 };
 use astrafs_core::format2::{
     alloc::{Converted, Need, Plan},
@@ -168,6 +169,55 @@ fn stack_child() {
                 files.read(seen, &file, 9, &mut out).unwrap();
             });
             w.ledger.abort(plan);
+        });
+    }
+}
+
+/// Symlinks of both forms. They create an inode and a name like the operations that
+/// `format2_names/stacks.rs` measures, and the record of the new inode in between.
+#[test]
+fn stack_use_of_symlinks() {
+    let used = stack::measure("costs::symlink_child");
+    // 15,030 with Rust 1.97 and 14,976 with 1.101, before KCORE1d.
+    stack::assert_within(used, 15_120);
+}
+
+#[test]
+fn symlink_child() {
+    if !stack::is_child() {
+        return;
+    }
+    let (image, ctx) = started(300, DATA_CHECK, 1);
+    for length in [112, 113] {
+        with(&image, &ctx, DATA_CHECK, |b| {
+            let w = &mut *b.w;
+            let mut sheets = Sheets::new(250, 128);
+            let mut plan = w
+                .ledger
+                .begin(w.device, w.writer, sheets.storage(), &Need::default())
+                .unwrap();
+            let mut data = FileData::new(&mut b.heap, &mut b.table);
+            let mut files = Files {
+                device: &mut *w.device,
+                writer: &*w.writer,
+                ledger: &mut *w.ledger,
+                work: &mut b.work,
+                data: &mut data,
+                order: DATA_CHECK.order,
+                counts: Default::default(),
+            };
+            // 15 inodes and 14 long names, so that both roots split.
+            for i in 0..13 {
+                link_in(&mut files, &mut plan, 1, &name(i, 255), b"to", 5).unwrap();
+            }
+            name_in(&mut files, &mut plan, &Op::Link(2, 1, name(13, 255)), 5).unwrap();
+            let (target, name) = (vec![b'x'; length], name(14, 255));
+            let mut made = None;
+            stack::on_thread(|| {
+                made = Some(link_in(&mut files, &mut plan, 1, &name, &target, 5).unwrap());
+            });
+            w.ledger.abort(plan);
+            assert!(made.is_none_or(|number| number == 16));
         });
     }
 }

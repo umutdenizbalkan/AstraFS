@@ -22,6 +22,8 @@ mod rig;
 mod accept;
 #[path = "format2_names/attributes.rs"]
 mod attributes;
+#[path = "format2_names/before.rs"]
+mod before;
 #[path = "format2_names/buckets.rs"]
 mod buckets;
 #[path = "format2_names/costs.rs"]

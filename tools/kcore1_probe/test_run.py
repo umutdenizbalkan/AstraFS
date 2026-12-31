@@ -251,6 +251,8 @@ class Stack(unittest.TestCase):
 
 
 ENTRIES = ("p_lookup", "p_start", "p_resume", "p_commit", "p_checkpoint", "p_recover", "p_create")
+NAMESPACE = ("p_inode", "p_claims", "p_floor", "p_name", "p_list", "p_file", "p_mkdir", "p_link", "p_unlink", "p_rmdir",
+             "p_rename", "p_unnamed", "p_attributes", "p_symlink")
 COMMAND = "savedcmd_samples/rust/rust_minimal.o := RUST_MODFILE=x ./rustc --edition=2021 -Dwarnings --cfg MODULE --out-dir samples/rust --emit=obj=x --extern kernel samples/rust/rust_minimal.rs; ./tools/objtool/objtool x\n"
 # Assembles $FAKE/CRATE.s, or CRATE.2021.s for the comparison. Without that file it fails.
 COMPILER = """#!/bin/sh
@@ -504,6 +506,51 @@ class Run(unittest.TestCase):
                 self.assertFalse(self.out.exists())
         self.sample.unlink()
         self.bad("no command of the sample")
+
+
+class Namespace(unittest.TestCase):
+    """The second probe, with the same rules as the first."""
+    setUp, program, source, probe, fresh = Run.setUp, Run.program, Run.source, Run.probe, Run.fresh
+
+    def run_it(self, *flags):
+        self.fresh()
+        env = dict(os.environ, FAKE=str(self.fake), PATH=f"{self.bin}:{os.environ['PATH']}")
+        return subprocess.run([sys.executable, "-I", RUN, *flags, self.tree, self.out], env=env, capture_output=True, text=True)
+
+    def test_its_entries_are_the_functions_of_its_source(self):
+        text = (RUN.parent / "namespace.rs").read_text()
+        self.assertEqual(tuple(re.findall(r"^pub fn (p_\w+)", text, re.M)), NAMESPACE)
+        self.assertEqual(len(NAMESPACE), 14)
+        self.assertFalse(set(NAMESPACE) & set(ENTRIES))
+
+    def test_all_entries_in_both_spellings(self):
+        for spelling in (old, new):
+            self.probe([spelling(n) for n in reversed(NAMESPACE)])
+            done = self.run_it("--namespace")
+            self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
+            self.assertTrue(done.stdout.endswith("All 14 entries have a report\n"), done.stdout)
+            found = [m[1] for m in re.finditer(r"^ +\d+ (p_\w+): complete", done.stdout, re.M)]
+            self.assertEqual(found, list(NAMESPACE))
+        probes = [c for c in (self.fake / "calls").read_text().splitlines() if " probe " in c]
+        self.assertTrue(probes and all(c.endswith("/namespace.rs") for c in probes), probes)
+
+    def test_each_missing_entry_is_detected(self):
+        for some in [(), NAMESPACE[:1], ENTRIES, *(tuple(x for x in NAMESPACE if x != e) for e in NAMESPACE)]:
+            with self.subTest(some):
+                self.probe([new(n) for n in some])
+                done = self.run_it("--namespace")
+                self.assertNotEqual(done.returncode, 0, done.stdout)
+                self.assertNotIn("have a report", done.stdout)
+                for entry in NAMESPACE:
+                    self.assertEqual(f"{entry} is missing" in done.stderr, entry not in some, done.stderr)
+
+    def test_one_probe_is_not_the_other(self):
+        self.probe([new(n) for n in NAMESPACE])
+        self.assertIn("p_lookup is missing", self.run_it().stderr)
+        for flags in (["--names"], ["--namespace", "--namespace"], ["more"]):
+            done = self.run_it(*flags)
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn("usage: run.py", done.stderr)
 
 
 if __name__ == "__main__":
