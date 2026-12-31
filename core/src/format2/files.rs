@@ -157,13 +157,15 @@ pub struct FileWork {
 
 impl FileWork {
     pub const fn new() -> Self {
-        Self {
+        // A constant, see `Workspace::new`.
+        const EMPTY: FileWork = FileWork {
             tree: Workspace::new(),
             items: [NONE; PARTS],
             bodies: [[0; BODY]; PARTS],
             digests: [0; DIGEST * MAX_DIGEST_BLOCKS as usize],
             bitmaps: [[0; 8]; TRUNCATE_BITMAPS],
-        }
+        };
+        EMPTY
     }
 
     /// The part that namespace operations use.
@@ -184,6 +186,9 @@ pub struct FileNotes {
     tree: Notes,
     items: [Item; PARTS],
 }
+
+// A host can have both on its stack.
+const _: () = assert!(size_of::<FileNotes>() <= 2048);
 
 impl FileNotes {
     pub const fn new() -> Self {

@@ -1179,11 +1179,13 @@ pub struct Buffers {
 
 impl Default for Buffers {
     fn default() -> Self {
-        Self {
+        // A constant, see `Workspace::new`.
+        const EMPTY: Buffers = Buffers {
             summary: [0; 4096],
             bitmap: [0; 4096],
             mask: [0; 4096],
-        }
+        };
+        EMPTY
     }
 }
 

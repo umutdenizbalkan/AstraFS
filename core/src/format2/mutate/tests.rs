@@ -11,7 +11,8 @@ mod grove;
 use super::*;
 use crate::format2::{
     envelope::Context,
-    tree::{Directory, Extents, Inodes, Orphans, settled},
+    error::Problem,
+    tree::{Directory, Extents, Inodes, Orphans, TreeError, settled},
 };
 use grove::{Built, Kind, Shelf, ShelfError, at_rest, context, seal, tree};
 
@@ -189,4 +190,59 @@ fn two_paths_do_not_disturb_each_other() {
     assert!(work.leaf(0).is_none() && work.leaf(1).is_some());
     work.split(1);
     assert!(work.leaf(1).is_none());
+}
+
+/// A walk in order knows nothing of the one before it in the same pages: how far that got, the
+/// end of its last extent, and what has stopped it.
+#[test]
+fn a_walk_in_order_begins_anew() {
+    let ctx = context(4_000, 1, 512, 1);
+    let (mut pages, mut notes) = (vec![[0xa5; 4096]; WORK_PAGES], Notes::new());
+    let mut work = Work::new(&mut pages, &mut notes).unwrap();
+    let base = at_rest(&ctx, 5);
+    let mut scan = |built: &Built<Extents>, blocks: &Shelf| {
+        let mut shelf = Shelf::new(blocks.blocks.clone());
+        shelf.bad = blocks.bad;
+        let mut view = View::new(&mut shelf, &base);
+        let mut cursor = work.cursor(&view, 0, &built.root, 0);
+        let mut keys = Vec::new();
+        loop {
+            match cursor.next(&mut view) {
+                Ok(Some(item)) => keys.push(Extents::raw(&item)),
+                Ok(None) => return Ok(keys),
+                Err(error) => return Err((keys, error)),
+            }
+        }
+    };
+    let sound = stand::<Extents>(&ctx, 2, 0);
+    let whole = Shelf::new(sound.blocks.clone());
+    for _ in 0..2 {
+        // The last extent ends far behind the first one.
+        assert_eq!(scan(&sound, &whole), Ok(sound.keys.clone()));
+    }
+    // 142 is inside the extent before it, which is in another leaf.
+    let mut at = ctx.group.data_start() + 100;
+    let address = || {
+        at += 1;
+        at
+    };
+    let leaves = [vec![40, 141], vec![142, 200]];
+    let crossed = tree::<Extents>(&ctx, 5, &leaves, 1, 2, address, |_, first| first);
+    let overlap = scan(&crossed, &Shelf::new(crossed.blocks.clone())).unwrap_err();
+    assert_eq!(overlap.0, [40, 141]);
+    assert!(matches!(
+        overlap.1,
+        TreeError::View(ViewError::Structure(e)) if matches!(e.problem, Problem::Overlap { .. })
+    ));
+    assert_eq!(scan(&sound, &whole), Ok(sound.keys.clone()));
+    for home in sound.blocks.keys() {
+        let mut broken = Shelf::new(sound.blocks.clone());
+        broken.blocks.get_mut(home).unwrap()[100] ^= 1;
+        assert!(scan(&sound, &broken).is_err());
+        assert_eq!(scan(&sound, &whole), Ok(sound.keys.clone()));
+        broken = Shelf::new(sound.blocks.clone());
+        broken.bad = Some(*home);
+        assert!(scan(&sound, &broken).is_err());
+        assert_eq!(scan(&sound, &whole), Ok(sound.keys.clone()));
+    }
 }

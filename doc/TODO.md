@@ -299,6 +299,13 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
     output, and its [tests](../tools/kcore1_probe/test_run.py) run in CI without a Linux tree. Verifies real objects, equal in two
     clean runs, and the same partial sums as KCORE1b. Excludes `-Dwarnings`, `objtool`, a link, a module, other
     architectures with a kernel's flags, and any bound on the stack.
+  - [x] **AFS-KCORE1d**: [paths and names in little stack](kcore1.md#kcore1d-paths-and-names-in-little-stack). Walks fill the paths of the caller's
+    [working memory](../core/src/format2/mutate.rs) in place, operations keep their records beside them, and the search for the source of a
+    failed check begins after the walk has ended. A host can supply the pages. Every operation on names takes at most 4,032 bytes in a release build, down
+    from 17,379, with [a limit of 4,096](../platform/simulator/tests/format2_names/stacks.rs), and lookups, names, attributes and symlinks have partial sums of at most 3,856 with a
+    kernel's flags, without a frame above 1,424 or a cycle ([second probe](../tools/kcore1_probe/namespace.rs)). Verifies [the same](../platform/simulator/tests/format2_names/before.rs) results, errors, reads, writes and
+    flushes as the code before, and [reused](../core/src/format2/mutate/tests.rs) and [supplied](../platform/simulator/tests/format2_names/memory.rs) memory. Excludes proved bounds, the frames of file operations, recovery and reclamation, other
+    architectures' stacks, and any kernel run.
   - [ ] Before KERNEL1: document the public items of the core, 800 warnings with the kernel's flags, and look at 19 unreachable `pub`, or keep
     `-Dwarnings` [off](kcore1.md#the-build).
   - [ ] 1e: less stack for recovery and reclamation, and a failure at every
@@ -312,14 +319,8 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
     against 7.4-rc7 is there. Pinned pages, direct reads, partial block
     writes and the time until a commit are open.
   - [ ] Meet the [provisional limits](kcore1.md#decisions-of-2026-12-30): 4,096 bytes for each call chain, 2,048 for a frame
-    and 640 for a waiting lookup. Namespace, files, orphans and recovery are above the first, and the synchronous lookup is in the kernel's build.
+    and 640 for a waiting lookup. Files, orphans and recovery are above the first. File operations take 7,542 and are not named in any step yet. Names and lookups [meet them](kcore1.md#results-1) as far as measured.
   - [ ] Measure the stack that callers and reclaim paths in the selected kernel leave, and set the limits again.
-  - [ ] 1d: Reduce the stack of the namespace operations. META2c.2 measured
-    [13 KiB](format2-namespace.md#memory) in a release build, and META2c.3
-    [14 KiB for file operations](format2-mappings.md#memory). Since META2c.4
-    names take [15 KiB](format2-orphans.md#costs). Set a limit
-    that fits a kernel thread and test it. With the kernel's flags six frames of a create are above 2,048 bytes,
-    [in this order](kcore1.md#against-the-limits).
   - [x] Stop growth: CI fails if a release build on x86-64 takes more than [today's
     values](format2-fsck.md#stack-ceilings). This reduces nothing.
 - **Cancelled, 2026-12-30:** stage 6 of FORMAT1, `astrafs migrate` with its compare mode, `format2_migrate`, the release in which old images stay

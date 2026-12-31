@@ -4,7 +4,7 @@ The same core should serve the simulator, a Linux server in user space, a Linux 
 bytes it needs and what they mean. The host schedules, submits, waits, cancels and stores.
 
 **KCORE1a is the first step.** An exact lookup in a committed tree of format 2 can return to its host for each
-device read and go on later. The stacks of the other operations are measured in bytes. **[KCORE1b](#kcore1b-a-commit-without-lists)** takes the lists and the recursive sort out of a commit. **[KCORE1c.1](#kcore1c1-format-2-alone)** removes all formats before format 2. **[KCORE1c.2](#kcore1c2-the-kernels-flags)** compiles what is left with the flags of a Linux kernel. **KCORE1 stays open.** Nothing here
+device read and go on later. The stacks of the other operations are measured in bytes. **[KCORE1b](#kcore1b-a-commit-without-lists)** takes the lists and the recursive sort out of a commit. **[KCORE1c.1](#kcore1c1-format-2-alone)** removes all formats before format 2. **[KCORE1c.2](#kcore1c2-the-kernels-flags)** compiles what is left with the flags of a Linux kernel. **[KCORE1d](#kcore1d-paths-and-names-in-little-stack)** brings lookups and all operations on names below 4,096 bytes of stack. **KCORE1 stays open.** Nothing here
 is a kernel module, a stable interface or a C ABI. The format has not changed and is not frozen.
 
 - [What works now](#what-works-now)
@@ -19,6 +19,7 @@ is a kernel module, a stable interface or a C ABI. The format has not changed an
 - [KCORE1b: a commit without lists](#kcore1b-a-commit-without-lists)
 - [KCORE1c.1: format 2 alone](#kcore1c1-format-2-alone)
 - [KCORE1c.2: the kernel's flags](#kcore1c2-the-kernels-flags)
+- [KCORE1d: paths and names in little stack](#kcore1d-paths-and-names-in-little-stack)
 - [What comes next](#what-comes-next)
 - [Decisions of 2026-12-30](#decisions-of-2026-12-30)
 - [Corrections after the reviews](#corrections-after-the-reviews)
@@ -205,7 +206,7 @@ All 18 changes of the core and the 4 of the random schedules were noticed.
 
 ## Stack
 
-This is the record of KCORE1a. [KCORE1b](#results) has newer numbers for commits and lookups.
+This is the record of KCORE1a. [KCORE1b](#results) has newer numbers for commits and lookups, and [KCORE1d](#results-1) for lookups and names.
 
 **Base:** `3b7ba56`, the merge of PR #60. Nothing came between it and this work. The harness was added first, in `acaa7af`, with the core unchanged.
 Both sides ran it with this command, on x86-64 Linux, in the default release profile without other flags, with stable Rust 1.97.0 and 1.101.0:
@@ -285,7 +286,7 @@ live. The core allocates nothing, and it has no allocator.
 
 ## Who owns which memory
 
-The largest, to choose the next reductions.
+The largest, to choose the next reductions. This is the state of KCORE1a and KCORE1b. [KCORE1d](#who-owns-what) has the working memory of today.
 
 | Memory | Size | Owner and lifetime | For the next steps |
 | --- | ---: | --- | --- |
@@ -820,6 +821,8 @@ The targets of the first column are in the core, but the script does not follow 
 
 ### Against the limits
 
+This is the state before [KCORE1d](#kcore1d-paths-and-names-in-little-stack), which it was written for.
+
 | [Limit](#decisions-of-2026-12-30) | Now, with the kernel's flags |
 | --- | --- |
 | One chain, 4,096 bytes | **Above it already on known edges,** if an input can take these paths: synchronous lookup 8,120, or 6,344 without the entry, recovery 5,096, create 18,744. **Not decided:** waiting lookup 1,808, commit 1,984, checkpoint 1,384. Their sums are below it, and that is no proof |
@@ -870,6 +873,183 @@ too much for each push. All 14 fail with the script of `4c6304b`: those for a mi
 - The probe chooses what is compiled. Rename, unlink, writes to files, truncation, orphans and scans are not in it.
 - The report counts functions with an undefined call once now. Before it counted once for each different panic in them, so its older numbers of these are larger.
 
+## KCORE1d: paths and names in little stack
+
+An operation on names carried tree paths of 904 bytes, several inode records and its reserved blocks by value from frame to frame. Now each walk fills a path that lies in the
+caller's working memory, and the operation keeps the rest beside it. **Every operation on names takes at most 4,032 bytes of stack** in the release build, down from 17,379, and with the kernel's flags the deepest known sum is
+3,856, down from 27,064, with no recursion left in them. The disk format, order, reads, writes, flushes, reserves, budgets and errors are the same.
+
+These are measured paths and partial sums. **They are no proof and no claim that the core is ready for a kernel.** Recovery and reclamation are 1e.
+
+### Who owns what
+
+| Memory | Bytes | Owner | Filled | Can be reused when |
+| --- | ---: | --- | --- | --- |
+| Path 0 and 1: eight pages each | 2 × 32,768 | The caller's `Workspace`, or [pages of the host](#memory-from-the-host) | By a walk on that side, block by block in place | The operation is through with this path. The other one stays as it is |
+| Stops of each path: address, limits, place | 2 × 440 | `Notes`, beside the pages | By the same walk, and valid only when it has reached its leaf | At the start of each walk, or when anything else takes the pages. Then the path is empty |
+| Neighbor page | 4,096 | As above | By a point lookup, a merge, or the search for the source of an error | At once |
+| Two output pages | 8,192 | As above | By a change, which stages them | They are staged. A record is changed in a copy of its leaf here |
+| Reserved blocks, and the state of the plan before the operation | 400 | `Notes` | When the operation reserves | The operation has ended |
+| What an operation has found: inodes, places, keys | 352 | `Notes`, lent once to each operation, which clears it | As it goes | The operation has ended |
+| A failed check | 144 | `Notes` | At the check | It is explained, or the next operation begins |
+
+**Two paths at a time.** A create has the way to its inode on side 0 and the way to its name on side 1. A replacing rename has the orphan record of the victim on side 0 and the destination on side 1. Making room for the new name can
+move the root of the directory before the old name goes. So the walk to the old name starts from the new root, and takes side 1 only after the insertion there is staged. A walk that fails or ends early leaves an empty path, never the deeper one from before.
+
+**The search for the source of an error starts from the outermost frame.** A failed check in a plan can be damage or the plan's own mistake, which takes walks in the committed tree. They used to stand on top of the walk that had failed,
+with a cycle in the call graph. Now the check notes what is in doubt and returns, and the operation asks when all frames below it are gone. A read that fails during this search still decides nothing.
+
+**Lookups.** An item alone needs no path. The `Lookup` for a caller that wants the claims keeps 32 bytes for each block instead of a claim of 176, and has 632 bytes. Both use the same steps as the waiting lookup.
+
+### Memory from the host
+
+A kernel cannot put 19 pages on its stack for a moment. There are two ways now:
+
+- [`mutate::Work::new(pages, notes)`](../core/src/format2/mutate.rs) and [`files::FileSpace::new`](../core/src/format2/files.rs) take 19 or 20 pages that the host has allocated, in one piece, dirty or not. Fewer are refused with `ResourceError` before anything is read or
+  changed. `Notes` has 1,784 bytes and `FileNotes` 1,944.
+- `Workspace::default()` and `FileWork::default()` stay, for hosts that want one value. So do the buffers of the allocator and of the journal.
+
+The second way depends on the compiler: a value has to be built where it goes. With the kernel's flags it was not. The frame that made all four was 27,120 bytes at the base, of which the journal's buffers were 24,576, and 108,096 in the middle of this work. The
+release harness had shown nothing of it. The four types now come from one constant of zeros, which the compiler clears in place: 32 bytes for all four with the kernel's flags, in the new probe entry `p_memory`, and at most 243 in the release build. Whoever cannot rely on that takes the first way.
+
+Two operations at a time need two memories. That is 1,784 bytes more for each worker, or 2.3% of its pages, which take the place of what was on the stack. An operation allocates nothing, as before.
+
+### Interfaces that changed
+
+| Interface | Before | Now | Why |
+| --- | --- | --- | --- |
+| `Lookup::path()` | Yields `&BlockClaim` | Yields `BlockClaim` by value | The lookup keeps 32 bytes for a block and makes the claim when asked. Callers drop a `.copied()` |
+| `Cursor` | Holds its position | The same, with a third type parameter that has a default: `Cursor<'_, K>` still compiles. `Stops` is public and opaque | A cursor inside an operation keeps its position in the caller's memory |
+| `Namespace`, `Files` | `work: &mut Workspace`, `&mut FileWork` | `work: &mut W` with a default for the type | It takes `Workspace`, `FileWork`, `Work` or `FileSpace`. `Memory` and `FileMemory` are sealed |
+| `Workspace` | 77,824 bytes | 79,608 | The notes |
+| `FileWork` | 81,712 | 83,480 | The same |
+
+There is no compatible copy of the old `path()`: it would need the array that this work removes. The host, the simulator and the fuzz targets needed small changes of spelling and none in what they do.
+
+### Results
+
+**Release build,** x86-64, in bytes, with Rust 1.97.0 and 1.101.0. The harness, its ballast, its idle run and the compiler profile are the same on both sides. The base is `cfe1637` with the tests and probes of this work.
+
+| Case | Before | After | Limit |
+| --- | ---: | ---: | ---: |
+| The cases of KCORE1a | 15,165, 14,976 | 3,744, 3,690 | **4,096**, was 15,840 |
+| Every operation, also unnamed files and attributes | 15,408, 15,264 | 4,032, 3,978 | **4,096** |
+| Trees of seven and eight levels: splits, refusal of a ninth, collapse, a rename with both paths over an open file | 15,408, 15,264 | 4,032, 3,978 | **4,096** |
+| Failed reads, damage behind another edit, mistakes of the plan | 17,379, 17,226 | 3,888, 3,933 | **4,096** |
+| Symlinks, short and long | 15,030, 14,976 | 3,654, 3,600 | **4,096** |
+| To open the plan for one of them, `Allocator::begin` | 2,448, 2,205 | 2,691, 2,394 | 2,780, new |
+| The older harness, whole KiB | 14, 14 | 3, 3 | **4**, was 15 |
+| Synchronous lookup | 3,456, 3,312 | 2,448, 2,394 | 3,550 |
+| Waiting lookup | 1,584, 1,584 | 1,395, 1,440 | 1,680 |
+| Commit | 1,728, 1,728 | 1,782, 1,728 | 1,880 |
+| Commit with extents in the inode leaf | 1,971, 1,827 | 1,971, 1,827 | 2,040 |
+| Checkpoint | 2,016, 2,016 | 2,016, 2,016 | 2,100 |
+| New buffers | 243, 234 | 243, 234 | 340 |
+| Files, not a target of this step | 13,446, 13,581 | 7,542, 7,434 | 14,224 |
+| Orphans and reclamation, 1e | 13,968, 13,770 | 7,245, 7,200 | 14,656 |
+| Recovery, 1e | 9,837, 8,586 | 9,891, 8,586 | [Its own](#stack) |
+
+A measured case is one operation on a plan that is open. To open the plan and to commit it are calls of their own, with rows of their own. The plan costs 243 bytes more than before, because a view has room for a failed check. Setting up a group is the recovery and the new buffers. The spare 64 bytes of the operations are few. A new compiler can take them, and then the limit fails in CI as it should.
+
+**With the kernel's flags,** the deepest known sum of each call. Linux `v7.4-rc7` at `0c2bc7e77f8a`, rustc 1.101.0, edition 2024, the configuration and flags [recorded for 1c.2](#the-build). No flag changed. The second probe, [`namespace.rs`](../tools/kcore1_probe/namespace.rs), is new, and the first is as it was.
+
+| Entry | Before | After | | Entry | Before | After |
+| --- | ---: | ---: | --- | --- | ---: | ---: |
+| `p_lookup` | 8,120 | 3,616 | | `p_file`, `p_mkdir` | 20,680 | 3,856 |
+| `p_start`, `p_resume` | 1,808 | 1,536 | | `p_link` | 19,784 | 3,456 |
+| `p_commit` | 1,984 | 1,984 | | `p_unlink`, `p_rmdir` | 24,632 | 3,824 |
+| `p_checkpoint` | 1,384 | 1,384 | | `p_rename` | 27,064 | 3,456 |
+| `p_recover`, 1e | 5,096 | 5,096 | | `p_unnamed` | 15,416 | 3,472 |
+| `p_create` | 18,744 | 3,440 | | `p_attributes` | 13,864 | 3,760 |
+| `p_inode`, an item alone | 8,440 | 3,072 | | `p_symlink` | 20,920 | 3,856 |
+| `p_claims`, every claim | 8,168 | 3,760 | | `p_list`, a directory | 11,096 | 3,456 |
+| `p_floor`, a mapping | 5,384 | 2,864 | | `p_memory` | 27,120 | 32 |
+| `p_name` | 11,560 | 3,584 | | `p_plan`, to open one | 2,344 | 2,648 |
+
+| | Before | After |
+| --- | ---: | ---: |
+| Largest frame that these entries reach, without `p_memory` and recovery | 7,152 | 1,424, `p_plan` |
+| Functions above 2,048 bytes in the objects of the second probe | 30 | 1: `mkfs::group_block`, 4,256, formatter only |
+| Cycles | 4 | 0 |
+| Undefined symbols with `panick` or `_fail` in their names | 9 | The same 9 |
+
+The six frames [listed for this step](#against-the-limits), and where they are now: `Editor::create` 160, `Namespace::create` 688, `tree::lookup::<Inodes>` 400, `live_directory` 336, `next_number` 304 and `prepare::<Directory>` 96. Each deepest path ends in the search for the source of an error, with 2,300 to 2,800 bytes of it.
+**What the sums leave out** is as before, and the report names each place: calls through the host's `Pages` and device, `memcpy`, `memset`, `bcmp`, and functions that never return.
+
+**Reads, writes and flushes are equal,** in the simulator, for each of the 5,055 [recorded runs](#tests-of-1d), with the same addresses in the same order. The expected values are files that the code before this work has written.
+
+**CPU time,** in microseconds for one operation on an open plan, in the simulator alone. Rust 1.101.0, both builds in turn, 20 runs each, nothing beside them. Each run gives the median of 4,000 calls. The table has the median of the runs and the fastest run. The machine is
+virtual, and some runs took up to twice as long on both sides.
+
+| Operation | Before | After | Fastest before | Fastest after |
+| --- | ---: | ---: | ---: | ---: |
+| Look up one of 1,000 names | 25.1 | 24.2 | 24.9 | 24.1 |
+| Look up a missing name | 16.5 | 15.8 | 16.2 | 15.7 |
+| Create beside them | 74.2 | 61.9 | 64.7 | 61.7 |
+| Unlink | 72.6 | 69.7 | 72.3 | 69.2 |
+| Rename | 91.0 | 86.5 | 90.6 | 86.1 |
+| Replacing rename | 136.9 | 130.5 | 134.4 | 128.8 |
+| Set attributes | 22.9 | 21.5 | 22.9 | 21.5 |
+| Look up below full blocks, 7 levels | 45.1 | 43.2 | 45.0 | 43.0 |
+| Create there, with every block split | 655.5 | 642.8 | 647.9 | 626.6 |
+| Replacing rename in chains of 8 levels | 568.0 | 545.7 | 562.5 | 537.1 |
+| Unlink there, and both trees collapse | 367.5 | 335.0 | 345.2 | 322.5 |
+
+It got no slower. This is no result about a mount, and no new limit.
+
+### Tests of 1d
+
+| Question | Test |
+| --- | --- |
+| Does each operation do what it did? | [`before.rs`](../platform/simulator/tests/format2_names/before.rs) runs 15 scenes in three configurations, with each read failing once and the call repeated. Another part damages each tree block, and another uses trees of up to eight levels. The base wrote the expected results, counts, addresses, plan states, written bytes and flushes |
+| Is a reused path the path of its last walk? | [`mutate/tests.rs`](../core/src/format2/mutate/tests.rs): four trees, heights 1 to 8, gaps, keys below the first separator, failed and damaged blocks, a retry, two live paths, and walks in order after one that an overlap has ended |
+| Can one memory serve all operations? | [`format2_names/memory.rs`](../platform/simulator/tests/format2_names/memory.rs) and [`format2_files/memory.rs`](../platform/simulator/tests/format2_files/memory.rs): dirty pages that nobody cleans, against a new memory for each call. Also two workers, lookups from pins, homes and after a restart, too few pages, and the stack of making one |
+| Who is to blame when the search itself cannot read? | Names had [a test](../platform/simulator/tests/format2_names/review.rs), and [lookups](../platform/simulator/tests/format2_trees/source.rs) have one now |
+| Which branch was measured? | Each case of [`stacks.rs`](../platform/simulator/tests/format2_names/stacks.rs) checks its result, its reads and whether the group has stopped, outside the measured part |
+
+**Mistakes put in on purpose,** one at a time in scratch copies, beside a copy without one that passes:
+
+| Mistake | What fails |
+| --- | --- |
+| A shorter walk keeps the deeper stops of the last one | Unit test of the paths, and 15 tests of names |
+| A failed walk keeps the last path | Unit tests of the paths |
+| The walk on side 1 writes into side 0 | Unit test, 47 tests of names |
+| The leaf is always taken from side 0 | Unit tests, the recorded operations, two rename tests |
+| The last child of a node loses the limit that it inherits | Unit tests, two tests of walks, three of collapses |
+| A cursor remembers the end of the last item of another walk | 21 file tests, unit test |
+| A cursor remembers what stopped another walk | Unit test, **written after nothing else had caught it** |
+| A read that fails in the search for the source of a tree error counts as damage, or as a mistake of the plan | `a_failed_read_decides_nothing_about_a_lookup`, **written after nothing had caught either** |
+| The same for a rule between names, inodes and counters | `failed_reads_leave_wrong_counters_open`, and the stack test of failures |
+| The same in the allocator | Three tests of owners |
+| A failed check is not forgotten once it is explained | `contradictions_of_a_plan_stay_in_the_plan`, **extended after nothing had caught it** |
+| An operation begins with what the last one found | 7 tests of names |
+| A copy of a path in the frame of each walk | Four stack tests |
+| The empty notes have a byte that is not zero | `stack_use_of_new_memory` |
+| Any new entry of the second probe is missing | [`test_run.py`](../tools/kcore1_probe/test_run.py), for each of the 16 |
+
+There are two places that forget a failed check. Taking away one alone changes nothing.
+
+### To repeat it
+
+```sh
+# The release stacks. Once for each toolchain.
+cargo +1.101.0 test --locked --release -p astrafs-simulator --test format2_resume --test format2_names \
+    --test format2_files --test format2_orphans --test format2_fsck stack_use -- --nocapture
+# The kernel's flags, with a tree configured as in KCORE1c.2 and new output directories.
+export RUSTUP_TOOLCHAIN=1.101.0
+python3 -I tools/kcore1_probe/run.py LINUX_TREE NEW_DIRECTORY
+python3 -I tools/kcore1_probe/run.py --namespace LINUX_TREE ANOTHER_NEW_DIRECTORY
+# Times. Run nothing beside them.
+cargo test --locked --release -p astrafs-simulator --test format2_names times:: -- --ignored --nocapture --test-threads=1
+```
+
+### Limits of 1d
+
+- High-water marks of the tested paths and partial sums, on x86-64. Other architectures run the behavior tests and have no numbers of their own here.
+- `Files` shares the paths and got smaller, but its own frames are above the limit, as are reclamation and recovery. A symlink is in both and meets the limit.
+- The host's callbacks, its page allocator and its device come on top.
+- FSCK is offline and not in these numbers.
+
 ## What comes next
 
 Each step is a PR of its own. The order can change when a number says so.
@@ -879,7 +1059,7 @@ Each step is a PR of its own. The order can change when a number says so.
 | **1b. Commit lists.** [Done](#kcore1b-a-commit-without-lists) | The two arrays of 4,000 bytes become one list of the caller, in home order without a recursive sort. No other change of the journal | The commit takes less than 2,048 bytes in this harness, with the same writes, flushes and crash results |
 | **1c.1 Format 2 alone.** [Done](#kcore1c1-format-2-alone) | The older formats leave the source. This took the place of a feature that is on by default | Format 2 gives the same images, reports, traffic and exit codes, and the properties that only old suites tested are tested on format 2 |
 | **1c.2 The kernel's build.** [Done](#kcore1c2-the-kernels-flags) | Edition 2024 with the flags [below](#decisions-of-2026-12-30). The probe as a documented manual run, and its tests in CI | The core of 1c.1 compiles with the kernel's flags, and the report is on this page |
-| **1d. Paths and namespace** | No path by value. Large frames of the editor split. Buffers initialized in place | Each chain meets the [limits below](#decisions-of-2026-12-30), and no frame is above 2,048 bytes |
+| **1d. Paths and namespace.** [Done](#kcore1d-paths-and-names-in-little-stack) | No path by value. Large frames of the editor split. Buffers initialized in place | Each chain meets the [limits below](#decisions-of-2026-12-30), and no frame is above 2,048 bytes |
 | **1e. Recovery and reclamation** | Their tables go to caller storage. Failure of each reservation is tested | The same, plus a failure at each reservation leaves a state that is known |
 | **1f. More reads** | Seeks, scans, summaries and bitmaps return for each read, with this contract | The tests of this page for each of them, and the same traces as before |
 | **1g. Preparation** | An operation can wait in the middle of a plan | A plan that waits and is then stale changes nothing. **Decision before it:** one waiting operation for each group, or several |
@@ -910,12 +1090,12 @@ enough", once. With `--edition=2024` in its place, it compiles. The rest of the 
 
 | Limit | Value | Meets it now | Above it |
 | --- | ---: | --- | --- |
-| One complete call chain of the core, for each invocation | 4,096 | Waiting lookup 1,584. **Commit 1,971.** Checkpoint 2,016. Synchronous lookup 3,456 | Namespace 15,165. Orphans 13,968. Files 13,581. Recovery 9,891 |
-| One frame, with the kernel's flags | 2,048 | All of the waiting lookup, the checkpoint and the commit | `Editor::next_number` 7,152. `prepare::<Directory>` 5,440. `Editor::create` 5,280. `tree::lookup` 3,552. `live_directory` 2,272. The recovery inside the probe's 4,016. `mkfs::group_block` 4,256, formatter only |
+| One complete call chain of the core, for each invocation | 4,096 | Waiting lookup 1,440. **Commit 1,971.** Checkpoint 2,016. Synchronous lookup 2,448. **Namespace 4,032** | Orphans 7,245. Files 7,542. Recovery 9,891 |
+| One frame, with the kernel's flags | 2,048 | All of the lookups, the names, the checkpoint and the commit | The recovery inside the probe's 4,016. `mkfs::group_block` 4,256, formatter only. Files and reclamation are not in a probe |
 | State of a waiting lookup | 640 | 592 | - |
 
-The chains are the measured high-water marks of the [stack section](#stack), the larger of two compilers. They were updated by KCORE1b and do not prove that a chain fits. **In the kernel's build the synchronous lookup has a sum of 7,760 on known edges, so it does not meet the first limit there.**
-Tighter ceilings stay: 1,680 for the waiting lookup, 1,880 for a commit, or 2,040 if its inode leaf has extents, 2,100 for the checkpoint and 3,550 for the synchronous lookup. The basis of 4,096 is a simple division of the kernel's 16 KiB, which VFS, writeback, reclaim and the block layer share with an adapter. The limits have
+The chains are the measured high-water marks of the [stack section](#stack), the larger of two compilers. They were updated by KCORE1d and do not prove that a chain fits. In the kernel's build the largest known sums are 3,616 for the synchronous lookup and 3,856 for a name.
+Tighter ceilings stay: 1,680 for the waiting lookup, 1,880 for a commit, or 2,040 if its inode leaf has extents, 2,100 for the checkpoint and 3,550 for the synchronous lookup. KCORE1d adds 4,096 for each operation on names. The basis of 4,096 is a simple division of the kernel's 16 KiB, which VFS, writeback, reclaim and the block layer share with an adapter. The limits have
 to be looked at again with real callers in the selected kernel, above all chains that start in reclaim.
 
 **Still open:**

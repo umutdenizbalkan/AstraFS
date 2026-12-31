@@ -74,12 +74,15 @@ pub struct Workspace {
 
 impl Workspace {
     pub const fn new() -> Self {
-        Self {
+        // From one constant of zeros the compiler clears the place where the value goes. With
+        // the flags of a kernel it made the arrays one by one on the stack and copied them.
+        const EMPTY: Workspace = Workspace {
             paths: [[[0; 4096]; MAX_HEIGHT]; 2],
             near: [0; 4096],
             out: [[0; 4096]; 2],
             notes: Notes::EMPTY,
-        }
+        };
+        EMPTY
     }
 }
 

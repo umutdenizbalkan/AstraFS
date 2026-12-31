@@ -70,6 +70,40 @@ fn child() {
     }
 }
 
+/// What comes before each of the cases above: to open a plan with the largest reservation, in
+/// a group whose summaries nobody has counted yet, and in one where they are known.
+#[test]
+fn stack_use_of_a_new_plan() {
+    let used = stack::measure("stacks::plan_child");
+    // 2,448 with Rust 1.97 and 2,205 with 1.101 before KCORE1d.
+    stack::assert_within(used, 2_780);
+}
+
+#[test]
+fn plan_child() {
+    if !stack::is_child() {
+        return;
+    }
+    let (image, ctx) = fresh(200, ORDERS[0]);
+    on(&image, &ctx, ORDERS[0], |w| {
+        for _ in 0..2 {
+            let mut sheets = Sheets::new(250, 64);
+            let writer = &*w.writer;
+            let (device, ledger) = (&mut *w.device, &mut *w.ledger);
+            let mut storage = Some(sheets.storage());
+            let mut begun = None;
+            stack::on_thread(|| {
+                let storage = storage.take().unwrap();
+                begun = Some(ledger.begin(&mut *device, writer, storage, &Need::images(54)));
+            });
+            // A child that leaves the call out has no plan.
+            if let Some(plan) = begun {
+                w.ledger.abort(plan.unwrap());
+            }
+        }
+    });
+}
+
 /// One call on an open plan, on a thread with some of its stack taken.
 struct Call<'c> {
     image: &'c Image,

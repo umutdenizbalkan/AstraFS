@@ -905,6 +905,13 @@ fn contradictions_of_a_plan_stay_in_the_plan() {
         let ((), after) = on(&image, &ctx, ORDERS[0], |w| {
             let result = planned(w, &[&**edit], std::slice::from_ref(op)).remove(0);
             assert_eq!(field(&result.unwrap_err()), *wrong, "{what}");
+            // The next refusal has a reason of its own, in the same working memory.
+            let none = Op::Unlink(1, b("none"));
+            assert_eq!(
+                planned(w, &[], &[none]),
+                [Err(NameError::NotFound)],
+                "{what}"
+            );
             check_usable(w, op, what);
         });
         recovered(&after, &ctx);

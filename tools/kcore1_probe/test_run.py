@@ -252,7 +252,7 @@ class Stack(unittest.TestCase):
 
 ENTRIES = ("p_lookup", "p_start", "p_resume", "p_commit", "p_checkpoint", "p_recover", "p_create")
 NAMESPACE = ("p_inode", "p_claims", "p_floor", "p_name", "p_list", "p_file", "p_mkdir", "p_link", "p_unlink", "p_rmdir",
-             "p_rename", "p_unnamed", "p_attributes", "p_symlink")
+             "p_rename", "p_unnamed", "p_attributes", "p_symlink", "p_plan", "p_memory")
 COMMAND = "savedcmd_samples/rust/rust_minimal.o := RUST_MODFILE=x ./rustc --edition=2021 -Dwarnings --cfg MODULE --out-dir samples/rust --emit=obj=x --extern kernel samples/rust/rust_minimal.rs; ./tools/objtool/objtool x\n"
 # Assembles $FAKE/CRATE.s, or CRATE.2021.s for the comparison. Without that file it fails.
 COMPILER = """#!/bin/sh
@@ -520,7 +520,7 @@ class Namespace(unittest.TestCase):
     def test_its_entries_are_the_functions_of_its_source(self):
         text = (RUN.parent / "namespace.rs").read_text()
         self.assertEqual(tuple(re.findall(r"^pub fn (p_\w+)", text, re.M)), NAMESPACE)
-        self.assertEqual(len(NAMESPACE), 14)
+        self.assertEqual(len(NAMESPACE), 16)
         self.assertFalse(set(NAMESPACE) & set(ENTRIES))
 
     def test_all_entries_in_both_spellings(self):
@@ -528,7 +528,7 @@ class Namespace(unittest.TestCase):
             self.probe([spelling(n) for n in reversed(NAMESPACE)])
             done = self.run_it("--namespace")
             self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
-            self.assertTrue(done.stdout.endswith("All 14 entries have a report\n"), done.stdout)
+            self.assertTrue(done.stdout.endswith("All 16 entries have a report\n"), done.stdout)
             found = [m[1] for m in re.finditer(r"^ +\d+ (p_\w+): complete", done.stdout, re.M)]
             self.assertEqual(found, list(NAMESPACE))
         probes = [c for c in (self.fake / "calls").read_text().splitlines() if " probe " in c]

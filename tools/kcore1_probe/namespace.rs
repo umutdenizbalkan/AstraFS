@@ -13,11 +13,14 @@
 use astrafs_core::{
     Block, BlockDevice, ReadBlocks,
     format2::{
-        alloc::*,
+        alloc::{Buffers as LedgerBuffers, *},
         attributes::AttributeUpdate,
-        files::Files,
+        files::{FileWork, Files},
         inode::{InodeRecord, Timestamp},
-        journal::{storage::*, writer::*},
+        journal::{
+            storage::{Buffers as JournalBuffers, Pages},
+            writer::*,
+        },
         mutate::Workspace,
         names::{self, InodeId, NamedInode},
         namespace::*,
@@ -25,7 +28,7 @@ use astrafs_core::{
         view::View,
     },
 };
-use core::borrow::Borrow;
+use core::{borrow::Borrow, mem::MaybeUninit};
 
 pub trait Io {
     fn read(&mut self, b: u64, p: &mut Block) -> i32;
@@ -252,4 +255,32 @@ pub fn p_symlink(
 ) -> bool {
     let made = f.symlink(p, dir, n, target, at.0, at.1);
     made.map(|r| *out = r).is_ok()
+}
+
+/// A plan for one of the operations above, into the place of the host.
+pub fn p_plan<'p>(
+    d: &mut Dev<'_>,
+    w: &W<'_, '_>,
+    ledger: &mut Allocator<'_>,
+    storage: PlanStorage<'p, dyn Pages>,
+    need: &Need,
+    out: &mut Option<P<'p>>,
+) -> bool {
+    *out = ledger.begin(d, w, storage, need).ok();
+    out.is_some()
+}
+
+/// The working memory and the buffers of a writer and an allocator, made where the host has
+/// room for them. The compiler has to be told that this function shall exist.
+#[inline(never)]
+pub fn p_memory(
+    names: &mut MaybeUninit<Workspace>,
+    files: &mut MaybeUninit<FileWork>,
+    ledger: &mut MaybeUninit<LedgerBuffers>,
+    journal: &mut MaybeUninit<JournalBuffers>,
+) {
+    names.write(Workspace::default());
+    files.write(FileWork::default());
+    ledger.write(LedgerBuffers::default());
+    journal.write(JournalBuffers::default());
 }

@@ -22,8 +22,8 @@
 //! its edits do not hide damage.
 //!
 //! Such a check needs further walks, in the committed tree. They do not start from inside
-//! the walk that failed: this one only leaves a [`Doubt`] in its view and ends, and
-//! whoever started it calls [`settle`]. So the search runs on the stack that the walk has
+//! the walk that failed: this one only leaves a `Doubt` in its view and ends, and
+//! whoever started it calls `settle`. So the search runs on the stack that the walk has
 //! given back, and it cannot call itself: it uses quiet views, which leave no doubt.
 //!
 //! These checks cover the visited paths only. A lookup says nothing about

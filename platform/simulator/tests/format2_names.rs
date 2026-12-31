@@ -55,6 +55,8 @@ mod shared;
 mod stack;
 #[path = "format2_names/stacks.rs"]
 mod stacks;
+#[path = "format2_names/times.rs"]
+mod times;
 #[path = "format2_names/verdicts.rs"]
 mod verdicts;
 #[path = "format2_names/volume.rs"]

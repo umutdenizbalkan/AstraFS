@@ -44,7 +44,7 @@ CORE = HERE.parents[1] / "core/src/lib.rs"
 # The functions of probe.rs that need a report, and those of namespace.rs.
 ENTRIES = ("p_lookup", "p_start", "p_resume", "p_commit", "p_checkpoint", "p_recover", "p_create")
 NAMESPACE = ("p_inode", "p_claims", "p_floor", "p_name", "p_list", "p_file", "p_mkdir", "p_link", "p_unlink", "p_rmdir",
-             "p_rename", "p_unnamed", "p_attributes", "p_symlink")
+             "p_rename", "p_unnamed", "p_attributes", "p_symlink", "p_plan", "p_memory")
 
 
 def quote(path):

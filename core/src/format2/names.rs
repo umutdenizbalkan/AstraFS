@@ -18,7 +18,7 @@
 //! blocks.
 //!
 //! **Stack.** The functions behind these questions leave the failed checks of their walks
-//! to [`judge`], which asks for the source when they have returned. And they return what an
+//! to `judge`, which asks for the source when they have returned. And they return what an
 //! operation needs of an inode, not its record of 256 bytes.
 
 use super::{
