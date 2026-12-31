@@ -189,6 +189,24 @@ fn one_run_takes_the_directory() {
     }
 }
 
+/// The claim is a lock, because not every `mkdir` tells two runs of the same moment apart.
+#[test]
+fn a_run_that_goes_on_keeps_the_directory() {
+    for options in MODES {
+        let stage = Stage::new();
+        let before = stage.tree();
+        let claim = fs::File::open(stage.path("work")).unwrap();
+        claim.lock().unwrap();
+        let start = || {
+            let mut command = stage.command();
+            command.args(options).args(["work", "1"]).output().unwrap()
+        };
+        stage.refused(&start(), "cannot take", &before);
+        drop(claim);
+        assert_eq!(start().status.code(), REACHED);
+    }
+}
+
 /// The same between the look at the directory and the claim, where a test with real
 /// programs would have to be lucky.
 #[test]

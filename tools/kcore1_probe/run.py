@@ -3,7 +3,10 @@
 # Copyright 2026 Umut Deniz Balkan
 """Compile the core with the rustc command line of a kernel tree, and nothing else.
 
-usage: run.py LINUX_TREE OUT_DIR
+usage: run.py [--namespace | --supplied] LINUX_TREE OUT_DIR
+
+With --namespace it compiles namespace.rs in the place of probe.rs, with entries of its own, and with
+--supplied supplied.rs.
 
 The tree has to be configured with CONFIG_RUST, CONFIG_SAMPLES_RUST and
 CONFIG_SAMPLE_RUST_MINIMAL for x86-64, and samples/rust/rust_minimal.o has to be built.
@@ -16,7 +19,7 @@ OUT_DIR/commands.txt has the command of the sample and all that were made from i
 files have what the compiler said, and the .d files each source and crate that it read.
 
 The exit code is 0 only if the core and the probe compiled with edition 2024 and there is a
-report for each entry in ENTRIES, partial or not. Whether the sums are small enough, or whether
+report for each entry of the chosen probe, partial or not. Whether the sums are small enough, or whether
 the compiler accepts edition 2021, has no effect on it.
 
 The sum is an estimate. "PARTIAL" says that something below the probe is not known: an indirect
@@ -39,8 +42,13 @@ HERE = Path(__file__).resolve().parent
 CORE = HERE.parents[1] / "core/src/lib.rs"
 
 
-# The functions of probe.rs that need a report.
+# The functions of probe.rs that need a report, those of namespace.rs, and those of supplied.rs.
 ENTRIES = ("p_lookup", "p_start", "p_resume", "p_commit", "p_checkpoint", "p_recover", "p_create")
+NAMESPACE = ("p_inode", "p_claims", "p_floor", "p_name", "p_list", "p_file", "p_mkdir", "p_link", "p_unlink", "p_rmdir",
+             "p_rename", "p_unnamed", "p_attributes", "p_symlink", "p_plan", "p_memory")
+SUPPLIED = ("p_notes", "p_work", "p_space", "p_name", "p_create", "p_link", "p_unlink", "p_rmdir", "p_rename", "p_unnamed",
+            "p_attributes", "p_symlink")
+PROBES = {"--namespace": ("namespace.rs", NAMESPACE), "--supplied": ("supplied.rs", SUPPLIED)}
 
 
 def quote(path):
@@ -516,13 +524,13 @@ def short(name):
     return name[:90]
 
 
-def entries(graph, o):
+def entries(graph, o, wanted=ENTRIES):
     """The place of each entry in object `o`, which is the probe.
 
     Only a function `p_...` at the top of the crate `probe` is one, by its whole symbol in one of the
     two spellings of rustc. Not a longer name, a function in a module, a closure or a local symbol."""
     found = {}
-    for entry in ENTRIES:
+    for entry in wanted:
         path = f"5probe{len(entry)}{entry}"
         symbol = re.compile(f"_RNvC(?:s[0-9A-Za-z]*_)?{path}|_ZN{path}17h[0-9a-f]{{16}}E")
         found[entry] = [(name, (o, *place)) for name, *place in graph.objects[o].exported if symbol.fullmatch(name)]
@@ -604,7 +612,7 @@ def panics(paths):
     return sorted(found)
 
 
-def run(tree, out):
+def run(tree, out, source="probe.rs", wanted=ENTRIES):
     if out.exists() and (not out.is_dir() or any(out.iterdir())):
         raise Failed(f"{out} is not an empty directory. Nothing in it was changed")
     line = sample(tree)
@@ -625,24 +633,27 @@ def run(tree, out):
     if not build("The core with its own edition:", 2024, out, "astrafs_core", core):
         raise Failed("the core did not compile to an object")
     # By its path, so that it can be no other crate of this name.
-    probe = f"--extern astrafs_core={quote(out / 'libastrafs_core.rlib')} --emit=dep-info,obj {quote(HERE / 'probe.rs')}"
+    probe = f"--extern astrafs_core={quote(out / 'libastrafs_core.rlib')} --emit=dep-info,obj {quote(HERE / source)}"
     if not build("The probe:", 2024, out, "probe", probe):
         raise Failed("the probe did not compile to an object")
     paths = [out / "astrafs_core.o", out / "probe.o"]
     graph = Graph(paths)
-    report(graph, entries(graph, 1))
+    report(graph, entries(graph, 1, wanted))
     found = panics(paths)
     print(f"{len(found)} undefined symbols have `panick` or `_fail` in their names. That is a rule about names and no proof about panics")
     for name in found:
         print("   ", short(tool("c++filt", name).strip()))
-    print(f"All {len(ENTRIES)} entries have a report")
+    print(f"All {len(wanted)} entries have a report")
 
 
 def main():
-    if len(sys.argv) != 3:
-        sys.exit("usage: run.py LINUX_TREE OUT_DIR")
+    args = sys.argv[1:]
+    probe = PROBES.get(args[0]) if args else None
+    args, probe = args[probe is not None:], probe or ("probe.rs", ENTRIES)
+    if len(args) != 2 or args[0].startswith("--"):
+        sys.exit("usage: run.py [--namespace | --supplied] LINUX_TREE OUT_DIR")
     try:
-        run(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve())
+        run(Path(args[0]).resolve(), Path(args[1]).resolve(), *probe)
     except (Failed, Unsupported, OSError) as e:
         sys.stdout.flush()
         sys.exit(f"run.py: {e}")

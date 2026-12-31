@@ -290,10 +290,13 @@ const _: () = assert!(size_of::<Damage>() == DAMAGE_BYTES as usize);
 
 impl Default for Buffers {
     fn default() -> Self {
-        Self {
-            shared: [[0; BLOCK_SIZE]; 3],
-            descriptors: [[0; BLOCK_SIZE]; 2],
-            data: [0; BLOCK_SIZE],
+        // A constant, see `Workspace::new`.
+        const {
+            Self {
+                shared: [[0; BLOCK_SIZE]; 3],
+                descriptors: [[0; BLOCK_SIZE]; 2],
+                data: [0; BLOCK_SIZE],
+            }
         }
     }
 }

@@ -319,7 +319,7 @@ pub fn stage(
         let old = {
             let mut view = View::new(sim, writer);
             let found = lookup(&mut view, &root, *key, &mut page).unwrap();
-            *found.path().nth(*depth).unwrap()
+            found.path().nth(*depth).unwrap().to_owned()
         };
         let put: Result<(), Failure> = ledger.put(writer, plan, &old, block);
         put.unwrap();

@@ -1,0 +1,45 @@
+create with two root splits,damaged,0,runs=30,done=6,stopped=24,reads=126,writes=132,flushes=24,hash=262db40d076676f9
+create with two root splits,damaged,1,runs=30,done=24,stopped=24,reads=162,writes=132,flushes=24,hash=af6c8444f80f1beb
+create with two root splits,damaged,2,runs=30,done=12,stopped=24,reads=126,writes=132,flushes=24,hash=b16dbe61fefc25bd
+mkdir,damaged,0,runs=24,done=6,stopped=18,reads=78,writes=84,flushes=24,hash=268ce1197d6a6a51
+mkdir,damaged,1,runs=24,done=18,stopped=18,reads=90,writes=84,flushes=24,hash=912eba821cf6b4dd
+mkdir,damaged,2,runs=30,done=18,stopped=24,reads=120,writes=96,flushes=24,hash=b7ca2b0d377cc075
+hard link,damaged,0,runs=18,done=0,stopped=18,reads=30,writes=0,flushes=0,hash=e8895d1bc7ff24ed
+hard link,damaged,1,runs=18,done=6,stopped=18,reads=60,writes=0,flushes=0,hash=c06caec0a58ff41f
+hard link,damaged,2,runs=18,done=0,stopped=18,reads=30,writes=0,flushes=0,hash=3b73914053fe9c2d
+unlink with contraction and root collapse,damaged,0,runs=36,done=0,stopped=36,reads=175,writes=0,flushes=0,hash=f8a81780104372bd
+unlink with contraction and root collapse,damaged,1,runs=36,done=18,stopped=36,reads=271,writes=0,flushes=0,hash=67f0b44aacfdb919
+unlink with contraction and root collapse,damaged,2,runs=36,done=6,stopped=36,reads=175,writes=0,flushes=0,hash=b9da6e4c18048fc9
+rename in one directory,damaged,0,runs=18,done=0,stopped=18,reads=30,writes=0,flushes=0,hash=331a0bca6d6b432a
+rename in one directory,damaged,1,runs=18,done=6,stopped=18,reads=60,writes=0,flushes=0,hash=9cd746e1c43cffdc
+rename in one directory,damaged,2,runs=18,done=0,stopped=18,reads=30,writes=0,flushes=0,hash=efb7fd01ab1b8b98
+replacing move between directories,damaged,0,runs=42,done=0,stopped=42,reads=331,writes=0,flushes=0,hash=a26026d411f16909
+replacing move between directories,damaged,1,runs=42,done=24,stopped=42,reads=487,writes=0,flushes=0,hash=37dcbcaa541f539b
+replacing move between directories,damaged,2,runs=48,done=18,stopped=48,reads=421,writes=0,flushes=0,hash=d31346696b5b3a0c
+last entry of a directory,damaged,0,runs=24,done=0,stopped=24,reads=72,writes=0,flushes=0,hash=88038621f8b9f164
+last entry of a directory,damaged,1,runs=24,done=12,stopped=24,reads=108,writes=0,flushes=0,hash=300817eb012b7232
+last entry of a directory,damaged,2,runs=24,done=12,stopped=18,reads=60,writes=66,flushes=24,hash=6a6397fc520042b0
+replacing move over a file in use,damaged,0,runs=36,done=6,stopped=30,reads=288,writes=108,flushes=24,hash=db9944f888946718
+replacing move over a file in use,damaged,1,runs=36,done=30,stopped=30,reads=306,writes=108,flushes=24,hash=0c06ad126657a77a
+replacing move over a file in use,damaged,2,runs=42,done=30,stopped=36,reads=276,writes=120,flushes=24,hash=560a17bb61522ae5
+replacing move over a directory in use,damaged,0,runs=36,done=6,stopped=30,reads=348,writes=108,flushes=24,hash=e1dca613f67ad738
+replacing move over a directory in use,damaged,1,runs=36,done=30,stopped=30,reads=342,writes=108,flushes=24,hash=ac3e7e9e926e6b60
+replacing move over a directory in use,damaged,2,runs=42,done=30,stopped=36,reads=276,writes=120,flushes=24,hash=f0bfea9cb9f797f9
+unlink of a file in use, then of one with two names,damaged,0,runs=18,done=0,stopped=18,reads=30,writes=0,flushes=0,hash=19dfb45ee6073361
+unlink of a file in use, then of one with two names,damaged,1,runs=18,done=6,stopped=18,reads=60,writes=0,flushes=0,hash=842bf2e59ac61cbd
+unlink of a file in use, then of one with two names,damaged,2,runs=24,done=6,stopped=24,reads=78,writes=0,flushes=0,hash=b1fb8a8ac6232778
+rmdir of a directory in use,damaged,0,runs=30,done=6,stopped=24,reads=132,writes=96,flushes=24,hash=16d30a32177959c5
+rmdir of a directory in use,damaged,1,runs=30,done=24,stopped=24,reads=168,writes=96,flushes=24,hash=cfb74581253a0aa1
+rmdir of a directory in use,damaged,2,runs=36,done=24,stopped=30,reads=186,writes=108,flushes=24,hash=2deae11b0bfde762
+rename between two names of one inode,damaged,0,runs=18,done=0,stopped=18,reads=30,writes=0,flushes=0,hash=00b73fb0f91969c7
+rename between two names of one inode,damaged,1,runs=18,done=6,stopped=18,reads=60,writes=0,flushes=0,hash=2a6fbf58afca15d7
+rename between two names of one inode,damaged,2,runs=24,done=6,stopped=24,reads=78,writes=0,flushes=0,hash=298019e80f04086a
+files without names and attributes,damaged,0,runs=12,done=0,stopped=12,reads=12,writes=0,flushes=0,hash=44228c7ccb92ddb0
+files without names and attributes,damaged,1,runs=12,done=0,stopped=12,reads=12,writes=0,flushes=0,hash=3b2026391da82b50
+files without names and attributes,damaged,2,runs=18,done=0,stopped=18,reads=30,writes=0,flushes=0,hash=db307e8e1cfa6b9f
+many operations in one plan,damaged,0,runs=18,done=0,stopped=18,reads=30,writes=0,flushes=0,hash=574253310e098b0d
+many operations in one plan,damaged,1,runs=18,done=6,stopped=18,reads=72,writes=0,flushes=0,hash=bcb644b0faecaf05
+many operations in one plan,damaged,2,runs=18,done=0,stopped=18,reads=60,writes=0,flushes=0,hash=512b3b0f5d2bd8d3
+refusals,damaged,0,runs=12,done=0,stopped=12,reads=12,writes=0,flushes=0,hash=44cc0e4aaf93b434
+refusals,damaged,1,runs=12,done=0,stopped=12,reads=24,writes=0,flushes=0,hash=0ffdf55f710c91e6
+refusals,damaged,2,runs=18,done=0,stopped=18,reads=54,writes=0,flushes=0,hash=4a626c8c3382db9d

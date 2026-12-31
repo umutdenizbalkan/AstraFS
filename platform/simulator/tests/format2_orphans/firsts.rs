@@ -782,7 +782,7 @@ fn restage(
             let anchor = view.anchor(&mut page).unwrap();
             let root = inode_root(&anchor);
             let found = lookup::<Inodes, _>(&mut view, &root, id.number, &mut page).unwrap();
-            *found.path().next().unwrap()
+            found.path().next().unwrap().to_owned()
         };
         let sequence = plan.sequence();
         assert_eq!(word(&page, 48), sequence, "the plan has changed this leaf");

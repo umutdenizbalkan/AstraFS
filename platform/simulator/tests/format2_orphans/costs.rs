@@ -199,7 +199,7 @@ fn stack_child() {
                 device: &mut *w.device,
                 writer: &*w.writer,
                 ledger: &mut *w.ledger,
-                work,
+                work: &mut **work,
                 data: &mut data,
                 order: w.order,
                 counts: Default::default(),

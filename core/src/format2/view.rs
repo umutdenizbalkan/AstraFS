@@ -27,6 +27,7 @@ use super::{
         tail::Tail,
         writer::GroupWriter,
     },
+    tree::Doubt,
 };
 use crate::{Block, ReadBlocks};
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -58,6 +59,58 @@ pub(crate) fn copy_pinned(
     page.copy_from_slice(block);
     counts.pin_hits += 1;
     true
+}
+
+/// Refuse work after a failure, whether or not it would read the device.
+fn admit<D: ReadBlocks>(device: &D, base: &dyn Committed) -> Result<(), ViewError<D::Error>> {
+    if base.stopped() || device.requires_reopen() {
+        return Err(ViewError::Stopped);
+    }
+    Ok(())
+}
+
+/// Copy the current bytes of `home` into `page`, unchecked. This is [`View::fetch`] without a
+/// view, for a caller that has no other use for one.
+pub(crate) fn fetch<D: ReadBlocks>(
+    device: &mut D,
+    base: &dyn Committed,
+    plan: Option<&dyn Staged>,
+    counts: &mut Counts,
+    home: u64,
+    page: &mut Block,
+) -> Result<(Origin, Generation), ViewError<D::Error>> {
+    admit(device, base)?;
+    let newest = base.newest();
+    if let Some(block) = plan.and_then(|p| p.staged(home)) {
+        page.copy_from_slice(block);
+        counts.staged_hits += 1;
+        // A plan exists only with a next sequence.
+        return Ok((
+            Origin::Staged,
+            Generation::Exactly(newest.saturating_add(1)),
+        ));
+    }
+    let limit = Generation::AtMost(newest);
+    if copy_pinned(base, home, page, counts) {
+        return Ok((Origin::Pinned, limit));
+    }
+    read_home(device, base, counts, home, page)?;
+    Ok((Origin::Home, limit))
+}
+
+/// The same for [`View::read_home`].
+fn read_home<D: ReadBlocks>(
+    device: &mut D,
+    base: &dyn Committed,
+    counts: &mut Counts,
+    home: u64,
+    page: &mut Block,
+) -> Result<(), ViewError<D::Error>> {
+    admit(device, base)?;
+    counts.reads += 1;
+    device
+        .read(home, page)
+        .map_err(|error| ViewError::Read { block: home, error })
 }
 
 /// The acknowledged state of one group. Sealed: only the states below exist.
@@ -273,6 +326,11 @@ impl Stamp {
         self.newest
     }
 
+    /// The volume and the group.
+    pub(crate) const fn place(&self) -> ([u8; 16], u32) {
+        (self.volume_id, self.group)
+    }
+
     /// Whether this is a state of the group that `context` describes.
     pub(crate) fn is_in(&self, context: &Context) -> bool {
         self.volume_id == context.volume_id && self.group == context.group.id()
@@ -353,6 +411,10 @@ pub struct View<'v, D> {
     /// Part of the search for the source of an error, which judges for
     /// itself. Failed checks here stop nothing.
     quiet: bool,
+    /// The last failed check of a tree block, while nobody has said yet whose failure it
+    /// is. Whoever starts a walk [settles](super::tree::settle) it when the walk is over,
+    /// so that the search does not stand on top of it.
+    doubt: Option<Doubt>,
     pub counts: Counts,
 }
 
@@ -364,6 +426,7 @@ impl<'v, D: ReadBlocks> View<'v, D> {
             base,
             plan: None,
             quiet: false,
+            doubt: None,
             counts: Counts::default(),
         }
     }
@@ -397,10 +460,7 @@ impl<'v, D: ReadBlocks> View<'v, D> {
 
     /// Refuse work after a failure, whether or not it would read the device.
     pub(crate) fn admit(&self) -> Result<(), ViewError<D::Error>> {
-        if self.base.stopped() || self.device.requires_reopen() {
-            return Err(ViewError::Stopped);
-        }
-        Ok(())
+        admit(self.device, self.base)
     }
 
     /// Whether `home` has a staged or pinned version.
@@ -421,23 +481,9 @@ impl<'v, D: ReadBlocks> View<'v, D> {
         home: u64,
         page: &mut Block,
     ) -> Result<(Origin, Generation), ViewError<D::Error>> {
-        self.admit()?;
-        let newest = self.base.newest();
-        if let Some(block) = self.plan.and_then(|p| p.staged(home)) {
-            page.copy_from_slice(block);
-            self.counts.staged_hits += 1;
-            // A plan exists only with a next sequence.
-            return Ok((
-                Origin::Staged,
-                Generation::Exactly(newest.saturating_add(1)),
-            ));
-        }
-        let limit = Generation::AtMost(newest);
-        if copy_pinned(self.base, home, page, &mut self.counts) {
-            return Ok((Origin::Pinned, limit));
-        }
-        self.read_home(home, page)?;
-        Ok((Origin::Home, limit))
+        debug_assert!(self.doubt.is_none(), "a failed check was not settled");
+        let counts = &mut self.counts;
+        fetch(self.device, self.base, self.plan, counts, home, page)
     }
 
     /// The device home, even if a newer version exists. Only the summary
@@ -447,11 +493,7 @@ impl<'v, D: ReadBlocks> View<'v, D> {
         home: u64,
         page: &mut Block,
     ) -> Result<(), ViewError<D::Error>> {
-        self.admit()?;
-        self.counts.reads += 1;
-        self.device
-            .read(home, page)
-            .map_err(|error| ViewError::Read { block: home, error })
+        read_home(self.device, self.base, &mut self.counts, home, page)
     }
 
     /// The device bytes of a file data block. No image of it exists.
@@ -475,30 +517,34 @@ impl<'v, D: ReadBlocks> View<'v, D> {
 
     /// Run `f` on a quiet view of the same state, with the plan's edits or
     /// without them. Its reads count here, its visits and steps do not.
-    pub(crate) fn quietly<R>(&mut self, edits: bool, f: impl FnOnce(&mut View<'_, D>) -> R) -> R {
-        let mut view = View {
-            device: &mut *self.device,
-            base: self.base,
-            plan: self.plan.filter(|_| edits),
-            quiet: true,
-            counts: Counts::default(),
-        };
-        let result = f(&mut view);
-        let Counts {
-            reads,
-            pin_hits,
-            staged_hits,
-            ..
-        } = view.counts;
-        self.counts.reads += reads;
-        self.counts.pin_hits += pin_hits;
-        self.counts.staged_hits += staged_hits;
+    pub(crate) fn quietly<R>(&mut self, edits: bool, f: impl FnOnce(&mut Self) -> R) -> R {
+        // The same view for a while, so that the search costs no second one.
+        let plan = self.plan;
+        self.plan = plan.filter(|_| edits);
+        let quiet = core::mem::replace(&mut self.quiet, true);
+        let (visits, steps) = (self.counts.visits, self.counts.steps);
+        let result = f(self);
+        (self.plan, self.quiet) = (plan, quiet);
+        (self.counts.visits, self.counts.steps) = (visits, steps);
         result
     }
 
     /// Whether a failed check needs [`View::quietly`] to find its source.
     pub(crate) const fn edited(&self) -> bool {
         self.plan.is_some() && !self.quiet
+    }
+
+    /// Keep what a failed check of an [edited](Self::edited) view was about.
+    pub(crate) fn doubt(&mut self, doubt: Doubt) {
+        self.doubt = Some(doubt);
+    }
+
+    pub(crate) const fn has_doubt(&self) -> bool {
+        self.doubt.is_some()
+    }
+
+    pub(crate) const fn take_doubt(&mut self) -> Option<Doubt> {
+        self.doubt.take()
     }
 
     /// Turn a failed check into an error, and stop the group's writer.

@@ -1,0 +1,15 @@
+full paths,level=0,runs=40,done=45,stopped=0,reads=492,writes=697,flushes=144,hash=648affe425b6ba47
+full paths,level=1,runs=67,done=74,stopped=0,reads=1321,writes=1366,flushes=220,hash=4ee899ec47d19b82
+full paths,level=2,runs=91,done=100,stopped=0,reads=2442,writes=2174,flushes=292,hash=4ba8d49dc5236c41
+full paths,level=3,runs=115,done=126,stopped=0,reads=3905,writes=3158,flushes=364,hash=91a612fee802dd5d
+full paths,level=4,runs=139,done=152,stopped=0,reads=5710,writes=4318,flushes=436,hash=8b94d445d0ce1af4
+full paths,level=5,runs=163,done=178,stopped=0,reads=7857,writes=5654,flushes=508,hash=280ae13ecab47e45
+full paths,level=6,runs=187,done=204,stopped=0,reads=10346,writes=7166,flushes=580,hash=d8ac441ccb8aabcc
+full paths,level=7,runs=140,done=36,stopped=0,reads=6565,writes=126,flushes=72,hash=695bc75381f813b9
+collapse,level=1,runs=120,done=63,stopped=0,reads=2992,writes=1176,flushes=252,hash=93a8bc4c231a7ea0
+collapse,level=2,runs=173,done=84,stopped=0,reads=6191,writes=2020,flushes=336,hash=66f282a5346f2118
+collapse,level=3,runs=230,done=105,stopped=0,reads=10755,writes=3156,flushes=420,hash=aa39bb3f0e362f3a
+collapse,level=4,runs=287,done=126,stopped=0,reads=16570,writes=4548,flushes=504,hash=0727451ad8421730
+collapse,level=5,runs=344,done=147,stopped=0,reads=23636,writes=6196,flushes=588,hash=05c235d79514ba81
+collapse,level=6,runs=401,done=168,stopped=0,reads=31953,writes=8100,flushes=672,hash=02eacad9a8462a2f
+collapse,level=7,runs=458,done=189,stopped=0,reads=41521,writes=10260,flushes=756,hash=a0eda74565c36b88

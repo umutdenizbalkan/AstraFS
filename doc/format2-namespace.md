@@ -258,7 +258,7 @@ code checks this before the first change.
 
 | Memory | Bytes on a 64-bit target |
 | --- | --- |
-| `Workspace`, from the caller | 77,824: two paths of eight pages, one neighbor, two outputs |
+| `Workspace`, from the caller | 77,824: two paths of eight pages, one neighbor, two outputs. Since [KCORE1d](kcore1.md#who-owns-what) also 1,784 of notes, and a host can supply the pages |
 | Stack of any operation in the crash cases, release build | 13 KiB, measured by overflowing child processes in steps of 1 KiB. 61 KiB in a debug build and 12 KiB on i686 in release |
 | Allocator and plan | As in [META2c.1](format2-trees.md#costs) |
 
@@ -545,10 +545,9 @@ Given on 2026-12-22 in the first review of PR #48:
 
 ## Open
 
-- KCORE1: 13 KiB of stack in a release build, [15 since
-  META2c.4](format2-orphans.md#costs), is close to the 16 KiB that many
-  kernel configurations give a thread. A kernel build needs less. File
-  operations [take 14 KiB](format2-mappings.md#memory).
+- Stack: 13 KiB in a release build here, 15 since META2c.4, and [less than 4,096
+  bytes since KCORE1d](kcore1.md#kcore1d-paths-and-names-in-little-stack), also with a kernel's flags as far
+  as its report can see. File operations take more.
 - The [limit](#operations) for counters of large trees beside the caller's own
   edits.
 - META2c.5: [FSCK](format2-fsck.md), which recounts links, sizes, parents and buckets.

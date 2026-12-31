@@ -270,7 +270,7 @@ pub struct Outcome {
 impl Outcome {
     pub fn read<K: Kind>(found: &Lookup<'_, K>, ctx: &Context) -> (Option<u64>, Vec<BlockClaim>) {
         let item = found.item.as_ref().map(|i| K::key(i, ctx));
-        (item, found.path().copied().collect())
+        (item, found.path().map(|c| c.to_owned()).collect())
     }
 
     /// Hold it against the model. Nothing here comes from the code under test.

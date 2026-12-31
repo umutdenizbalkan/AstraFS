@@ -61,7 +61,7 @@ pub fn planned(
         device: &mut *w.device,
         writer,
         ledger: &mut *w.ledger,
-        work: &mut w.work,
+        work: &mut *w.work,
         is_open: &|_| false,
         counts: Default::default(),
     };
@@ -89,7 +89,11 @@ fn block<K: astrafs_core::format2::tree::Tree>(
     let claim = {
         let mut view = plan.view(ns.device, ns.writer).unwrap();
         let found = lookup(&mut view, root, key, &mut page).unwrap();
-        *found.path().find(|c| c.level() == level).unwrap()
+        found
+            .path()
+            .find(|c| c.level() == level)
+            .unwrap()
+            .to_owned()
     };
     let home = claim.address();
     // The lookup leaves the leaf in the page. An upper block is read again.
@@ -557,7 +561,7 @@ fn a_returned_block_can_be_promised_again() {
                     device: &mut *w.device,
                     writer,
                     ledger: &mut *w.ledger,
-                    work: &mut w.work,
+                    work: &mut *w.work,
                     is_open: &|_| false,
                     counts: Default::default(),
                 };
@@ -693,7 +697,7 @@ fn a_shrinking_plan_leaves_other_promises_alone() {
             device: &mut *w.device,
             writer,
             ledger: &mut *w.ledger,
-            work: &mut w.work,
+            work: &mut *w.work,
             is_open: &|_| false,
             counts: Default::default(),
         };
@@ -750,7 +754,7 @@ pub fn unrelated(ctx: &Context) -> [(&'static str, OwnEdit); 4] {
 }
 
 /// Damage that no plant can make, on top of the cases in `refusals`.
-fn poked(ctx: &Context) -> Vec<(&'static str, Image, Op, Field)> {
+pub fn poked(ctx: &Context) -> Vec<(&'static str, Image, Op, Field)> {
     let (new, _) = fresh(200, ORDERS[0]);
     let image = nested(ctx).image(&new);
     let anchor = |at: usize, value: u64| {
@@ -820,12 +824,8 @@ fn unrelated_edits_do_not_hide_committed_damage() {
     println!("CONTRADICTION,committed={cases},most device operations={most}");
 }
 
-/// The same contradictions, staged by the caller. The committed group is fine
-/// and stays so.
-#[test]
-fn contradictions_of_a_plan_stay_in_the_plan() {
-    let (new, ctx) = fresh(200, ORDERS[0]);
-    let image = nested(&ctx).image(&new);
+/// Contradictions that only the plan of the caller has made, in the group of [`nested`].
+pub fn staged() -> Vec<(&'static str, OwnEdit, Op, Field)> {
     let set = |number: u64, at: usize, value: u64| {
         move |ns: &mut Desk<'_, '_, '_, '_>, plan: &mut Plan<'_, Heap>| {
             edit_inode(ns, plan, number, |r| {
@@ -834,9 +834,6 @@ fn contradictions_of_a_plan_stay_in_the_plan() {
                 r[at..at + width].copy_from_slice(&bytes[..width]);
             });
         }
-    };
-    let blocks = |ns: &mut Desk<'_, '_, '_, '_>, plan: &mut Plan<'_, Heap>| {
-        set(3, 40, 8192)(ns, plan);
     };
     let few = edit_anchor(|a| (a.inodes, a.directories) = (1, 1));
     let one_dir = edit_anchor(|a| a.directories = 1);
@@ -849,38 +846,72 @@ fn contradictions_of_a_plan_stay_in_the_plan() {
             r[48..56].copy_from_slice(&2u64.to_le_bytes());
         });
     };
-    let links = set(5, 20, 3);
-    let parent_links = set(4, 20, 2);
-    let parent = set(5, 112, 2);
     let gone = |ns: &mut Desk<'_, '_, '_, '_>, plan: &mut Plan<'_, Heap>| {
         edit_inode(ns, plan, 6, |r| r[20..24].fill(0));
     };
     let away = Op::Rename(3, b("c"), 1, b("c"), true);
-    let cases: [(&str, Edit<'_>, Op, Field); 9] = [
-        ("counted inodes", &few, Op::Unlink(4, b("f")), Field::Inodes),
+    let rmdir = Op::Rmdir(4, b("d"));
+    let unlink = Op::Unlink(4, b("f"));
+    vec![
         (
-            "counted directories",
-            &one_dir,
-            Op::Rmdir(4, b("d")),
+            "counted inodes",
+            Box::new(few),
+            unlink.clone(),
             Field::Inodes,
         ),
-        ("next inode", &low, Op::Create(1, b("x")), Field::NextInode),
-        ("size", &blocks, away.clone(), Field::Blocks),
-        ("blocks", &size_and_blocks, away, Field::Blocks),
-        ("links", &links, Op::Rmdir(4, b("d")), Field::LinkCount),
         (
-            "links of the parent",
-            &parent_links,
-            Op::Rmdir(4, b("d")),
+            "counted directories",
+            Box::new(one_dir),
+            rmdir.clone(),
+            Field::Inodes,
+        ),
+        (
+            "next inode",
+            Box::new(low),
+            Op::Create(1, b("x")),
+            Field::NextInode,
+        ),
+        (
+            "size",
+            Box::new(set(3, 40, 8192)),
+            away.clone(),
+            Field::Blocks,
+        ),
+        ("blocks", Box::new(size_and_blocks), away, Field::Blocks),
+        (
+            "links",
+            Box::new(set(5, 20, 3)),
+            rmdir.clone(),
             Field::LinkCount,
         ),
-        ("parent", &parent, Op::Rmdir(4, b("d")), Field::TypeWord),
-        ("no links", &gone, Op::Unlink(4, b("f")), Field::EntryInode),
-    ];
-    for (what, edit, op, wrong) in &cases {
+        (
+            "links of the parent",
+            Box::new(set(4, 20, 2)),
+            rmdir.clone(),
+            Field::LinkCount,
+        ),
+        ("parent", Box::new(set(5, 112, 2)), rmdir, Field::TypeWord),
+        ("no links", Box::new(gone), unlink, Field::EntryInode),
+    ]
+}
+
+/// The same contradictions, staged by the caller. The committed group is fine
+/// and stays so.
+#[test]
+fn contradictions_of_a_plan_stay_in_the_plan() {
+    let (new, ctx) = fresh(200, ORDERS[0]);
+    let image = nested(&ctx).image(&new);
+    for (what, edit, op, wrong) in &staged() {
         let ((), after) = on(&image, &ctx, ORDERS[0], |w| {
-            let result = planned(w, &[*edit], std::slice::from_ref(op)).remove(0);
+            let result = planned(w, &[&**edit], std::slice::from_ref(op)).remove(0);
             assert_eq!(field(&result.unwrap_err()), *wrong, "{what}");
+            // The next refusal has a reason of its own, in the same working memory.
+            let none = Op::Unlink(1, b("none"));
+            assert_eq!(
+                planned(w, &[], &[none]),
+                [Err(NameError::NotFound)],
+                "{what}"
+            );
             check_usable(w, op, what);
         });
         recovered(&after, &ctx);
@@ -907,7 +938,7 @@ fn a_failed_read_leaves_a_contradiction_open() {
                     device: &mut *w.device,
                     writer,
                     ledger: &mut *w.ledger,
-                    work: &mut w.work,
+                    work: &mut *w.work,
                     is_open: &|_| false,
                     counts: Default::default(),
                 };

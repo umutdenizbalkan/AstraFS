@@ -467,7 +467,7 @@ as far as 250 images and the data limit allow.
 
 | Memory | Bytes on a 64-bit target |
 | --- | --- |
-| `FileWork`, from the caller | 81,712: the 77,824 of names, and 3,888 for up to four items with their digests and the survey of a truncate |
+| `FileWork`, from the caller | 81,712: the 77,824 of names, and 3,888 for up to four items with their digests and the survey of a truncate. 83,480 since [KCORE1d](kcore1.md#who-owns-what) |
 | Copies for the undo | None of their own. They use the operation's promised images |
 | `FileData`, from the caller | One page and 16 bytes for each new block of the plan. Fewer give shorter chunks |
 | `OpenFile` | 32 |

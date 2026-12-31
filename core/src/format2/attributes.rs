@@ -13,8 +13,9 @@ use super::{
     alloc::{Operation, Plan, Purpose},
     inode::{InodeRecord, Timestamp},
     journal::storage::Pages,
-    names::{InodeId, NameError, judge},
-    namespace::{Namespace, check_time},
+    mutate::{Editor, Memory},
+    names::{InodeId, NameError, ruled},
+    namespace::{Namespace, check_time, recorded},
     query::sound_inode,
     reclaim::stored_with_orphan,
 };
@@ -64,7 +65,7 @@ impl AttributeUpdate {
     }
 }
 
-impl<D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, '_, '_, '_, D, P> {
+impl<D: ReadBlocks, P: Pages + ?Sized, W: Memory> Namespace<'_, '_, '_, '_, D, P, W> {
     /// Change attributes of an inode of any type. One that has lost its last name is
     /// found while it [is open](Self::is_open).
     ///
@@ -92,32 +93,62 @@ impl<D: ReadBlocks, P: Pages + ?Sized> Namespace<'_, '_, '_, '_, D, P> {
         }
         let is_open = self.is_open;
         let mut e = self.edit(plan)?;
-        let number = e.here(id)?;
-        let mut told = e.look(|view, work| {
-            judge(view, |view| {
-                // The orphan tree is only read for an inode without a name.
-                let (record, _) = match stored_with_orphan(view, number, false, &mut work.near)? {
-                    Ok(pair) => pair,
-                    Err(error) => return Ok(Err(error)),
-                };
-                let record = record.filter(|r| r.links != 0 || is_open(number));
-                let record = record.ok_or(NameError::NotFound)?;
-                let (horizon, context) = (view.horizon(), *view.context());
-                Ok(sound_inode(&record, horizon, &context).map(|()| record))
-            })
-        })?;
+        recorded(|told| e.run(|e| e.set_attributes(id, update, now, is_open, told)))
+    }
+}
+
+impl<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized> Editor<'_, '_, '_, '_, '_, D, P, Q> {
+    /// See [`Namespace::set_attributes`]. `told` gets the record.
+    #[inline(always)]
+    fn set_attributes(
+        &mut self,
+        id: InodeId,
+        update: &AttributeUpdate,
+        now: Timestamp,
+        is_open: &dyn Fn(u64) -> bool,
+        told: &mut InodeRecord,
+    ) -> Result<(), NameError<D::Error>> {
+        let number = self.here(id)?;
+        self.find_named(number, is_open, told)?;
         if update.is_empty() {
-            return Ok(told);
+            return Ok(());
         }
-        let none = [(0, 0); 2];
-        let (mark, _) = e.reserve(Operation::AttributeChange, Purpose::Deletion, 0, none, 0)?;
-        let result = e.update(number, None, |record| {
+        self.reserve(
+            Operation::AttributeChange,
+            Purpose::Deletion,
+            0,
+            [(0, 0); 2],
+            0,
+        )?;
+        let result = self.update(number, None, |record| {
             record.stamp(now, false);
             update.apply(record);
-            told = *record;
+            *told = *record;
             Ok(())
         });
-        e.finish(&mark, result)?;
-        Ok(told)
+        self.finish(result)
+    }
+
+    /// The inode `number`, if it has a name or is open.
+    #[inline(never)]
+    fn find_named(
+        &mut self,
+        number: u64,
+        is_open: &dyn Fn(u64) -> bool,
+        told: &mut InodeRecord,
+    ) -> Result<(), NameError<D::Error>> {
+        self.look(|view, work| {
+            ruled(view, work, |view, work| {
+                // The orphan tree is only read for an inode without a name.
+                let kept = match stored_with_orphan(view, number, false, work.near, told)? {
+                    Ok(kept) => kept,
+                    Err(error) => return Ok(Err(error)),
+                };
+                if !kept.exists || !(told.links != 0 || is_open(number)) {
+                    return Err(NameError::NotFound);
+                }
+                Ok(sound_inode(told, view.horizon(), view.context()))
+            })
+        })
     }
 }

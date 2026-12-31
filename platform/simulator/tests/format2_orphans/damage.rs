@@ -365,7 +365,7 @@ fn stage(
             let anchor = view.anchor(&mut page).unwrap();
             let root = orphan_root(&anchor).unwrap();
             let found = lookup::<Orphans, _>(&mut view, &root, 3, &mut page).unwrap();
-            *found.path().next().unwrap()
+            found.path().next().unwrap().to_owned()
         };
         let old = std::mem::replace(&mut record(&mut page, 2)[8], kind);
         page[48..56].copy_from_slice(&plan.sequence().to_le_bytes());

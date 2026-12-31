@@ -60,7 +60,7 @@ use super::{
         Allocation, Allocator, Content, Mark, Need, Operation, Plan, PlanError, Purpose, Request,
     },
     attributes::AttributeUpdate,
-    envelope::Context,
+    envelope::{Context, Envelope},
     error::{Error, Field, Problem},
     inode::{FORK, FileType, InodeRecord, MAX_SIZE, Timestamp, fork},
     journal::{
@@ -73,7 +73,9 @@ use super::{
         Binding, DIGEST, INLINE_ITEMS, INLINE_KEY, ITEM_HEADER, Item, ItemRef, MAX_DIGEST_BLOCKS,
         MAX_ITEM_BLOCKS, MAX_LOGICAL, State,
     },
-    mutate::{Add, Editor, Gone, Pool, Workspace},
+    mutate::{
+        Add, Editor, Gone, Memory, Notes, Pool, WORK_PAGES, Walker, Work, Workspace, sealed::Sealed,
+    },
     names::{Judged, NameError, agrees, inode, record_error, recount},
     namespace::{check_time, slots_for},
     opens::Opens,
@@ -84,13 +86,13 @@ use super::{
     },
     reclaim::{Reclaimed, Reclaimer, Search},
     tree::{
-        Cursor, Evidence, ExtentClaim, Extents, FileMap, MAX_HEIGHT, Path, Root, Tree, descend,
-        extent_root, inline_of, inode_root, item_before, orphan_root, owner_of,
+        Evidence, ExtentClaim, Extents, FileMap, MAX_HEIGHT, Root, Tree, extent_root, inline_of,
+        inode_root, item_before, orphan_root, owner_of, settled,
     },
     view::{Counts, View, ViewError},
 };
 use crate::{Block, ReadBlocks};
-use core::ops::Range;
+use core::ops::{DerefMut, Range};
 
 /// Mapping leaves that one chunk or truncate changes at most.
 pub const CHUNK_LEAVES: usize = 32;
@@ -107,49 +109,63 @@ const BODY: usize = ITEM_HEADER + DIGEST * MAX_DIGEST_BLOCKS as usize;
 /// inode, or next to the neighbors that a part joins.
 const PARTS: usize = INLINE_ITEMS + 2;
 
+type Bodies = [[u8; BODY]; PARTS];
+type Digests = [u8; DIGEST * MAX_DIGEST_BLOCKS as usize];
+/// Numbers of bitmap blocks, in bytes so that any page can hold them.
+type Bitmaps = [[u8; 8]; TRUNCATE_BITMAPS];
+
 /// Items on their way into a leaf or an inode.
 #[derive(Debug)]
-struct Parts {
-    items: [Item; PARTS],
-    bodies: [[u8; BODY]; PARTS],
+struct Parts<'w> {
+    items: &'w mut [Item; PARTS],
+    bodies: &'w mut Bodies,
     count: usize,
     /// The digests of the new part.
-    digests: [u8; DIGEST * MAX_DIGEST_BLOCKS as usize],
+    digests: &'w mut Digests,
     /// The bitmap blocks that a truncate changes. The first `ends` are those of the
     /// tree blocks that go with the orphan and the inode record at the end.
-    bitmaps: [u64; TRUNCATE_BITMAPS],
+    bitmaps: &'w mut Bitmaps,
     ends: usize,
 }
 
+/// All zero, see [`Workspace`].
 const NONE: Item = Item {
     logical: 0,
     physical: 0,
     blocks: 0,
-    state: State::Unwritten,
+    state: State::Written,
     allocation_generation: 0,
     data_generation: 0,
 };
 
+/// Pages of the working memory of file operations, one more than for names.
+pub const FILE_PAGES: usize = WORK_PAGES + 1;
+
 /// Working memory of file operations, owned by the caller. Its size does not
 /// depend on the file or the group.
+///
+/// Like a [`Workspace`], a value of this type has all pages in it. [`FileSpace`] is the one
+/// in pages of the host.
 #[derive(Debug)]
 pub struct FileWork {
     tree: Workspace,
-    parts: Parts,
+    items: [Item; PARTS],
+    bodies: Bodies,
+    digests: Digests,
+    bitmaps: Bitmaps,
 }
 
 impl FileWork {
     pub const fn new() -> Self {
-        Self {
-            tree: Workspace::new(),
-            parts: Parts {
+        // A constant, see `Workspace::new`.
+        const {
+            Self {
+                tree: Workspace::new(),
                 items: [NONE; PARTS],
                 bodies: [[0; BODY]; PARTS],
-                count: 0,
                 digests: [0; DIGEST * MAX_DIGEST_BLOCKS as usize],
-                bitmaps: [0; TRUNCATE_BITMAPS],
-                ends: 0,
-            },
+                bitmaps: [[0; 8]; TRUNCATE_BITMAPS],
+            }
         }
     }
 
@@ -165,13 +181,132 @@ impl Default for FileWork {
     }
 }
 
-impl Parts {
+/// What file operations note about the pages of their working memory: less than 2 KiB.
+#[derive(Debug)]
+pub struct FileNotes {
+    tree: Notes,
+    items: [Item; PARTS],
+}
+
+// A host can have both on its stack.
+const _: () = assert!(size_of::<FileNotes>() <= 2048);
+
+impl FileNotes {
+    pub const fn new() -> Self {
+        Self {
+            tree: Notes::new(),
+            items: [NONE; PARTS],
+        }
+    }
+}
+
+impl Default for FileNotes {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// A working memory in pages of the host, see [`Work`]. Operations on names take it too.
+#[derive(Debug)]
+pub struct FileSpace<'w> {
+    tree: Work<'w>,
+    parts: Parts<'w>,
+}
+
+impl<'w> FileSpace<'w> {
+    /// Use the first [`FILE_PAGES`] of `pages`. Fewer are refused, before anything is read
+    /// or changed.
+    pub fn new(pages: &'w mut [Block], notes: &'w mut FileNotes) -> Result<Self, ResourceError> {
+        let few = ResourceError {
+            resource: Resource::Pages,
+            limit: pages.len() as u64,
+            needed: FILE_PAGES as u64,
+        };
+        let (tree, rest) = pages.split_at_mut_checked(WORK_PAGES).ok_or(few)?;
+        let page = rest.first_mut().ok_or(few)?;
+        Ok(Self {
+            parts: Parts::carve(page, &mut notes.items).ok_or(few)?,
+            tree: Work::new(tree, &mut notes.tree)?,
+        })
+    }
+}
+
+/// The working memory of file operations: a [`FileWork`], a [`FileSpace`], or something
+/// that leads to one.
+pub trait FileMemory: Memory {
+    fn lend_all(&mut self) -> FileSpace<'_>;
+}
+
+impl Sealed for FileWork {}
+impl Memory for FileWork {
+    fn lend(&mut self) -> Work<'_> {
+        self.tree.lend()
+    }
+}
+impl FileMemory for FileWork {
+    fn lend_all(&mut self) -> FileSpace<'_> {
+        FileSpace {
+            tree: self.tree.lend(),
+            parts: Parts {
+                items: &mut self.items,
+                bodies: &mut self.bodies,
+                count: 0,
+                digests: &mut self.digests,
+                bitmaps: &mut self.bitmaps,
+                ends: 0,
+            },
+        }
+    }
+}
+
+impl Sealed for FileSpace<'_> {}
+impl Memory for FileSpace<'_> {
+    fn lend(&mut self) -> Work<'_> {
+        self.tree.lend()
+    }
+}
+impl FileMemory for FileSpace<'_> {
+    fn lend_all(&mut self) -> FileSpace<'_> {
+        FileSpace {
+            tree: self.tree.lend(),
+            parts: Parts {
+                items: self.parts.items,
+                bodies: self.parts.bodies,
+                count: 0,
+                digests: self.parts.digests,
+                bitmaps: self.parts.bitmaps,
+                ends: 0,
+            },
+        }
+    }
+}
+
+impl<T: DerefMut<Target: FileMemory>> FileMemory for T {
+    fn lend_all(&mut self) -> FileSpace<'_> {
+        self.deref_mut().lend_all()
+    }
+}
+
+impl<'w> Parts<'w> {
+    fn carve(page: &'w mut Block, items: &'w mut [Item; PARTS]) -> Option<Self> {
+        let (bodies, rest) = page.split_at_mut_checked(size_of::<Bodies>())?;
+        let (digests, rest) = rest.split_first_chunk_mut()?;
+        Some(Self {
+            items,
+            bodies: bodies.as_chunks_mut().0.first_chunk_mut()?,
+            count: 0,
+            digests,
+            bitmaps: rest.as_chunks_mut().0.first_chunk_mut()?,
+            ends: 0,
+        })
+    }
+
     /// Append an item with its digests. It joins the one before if both may be
     /// one item.
     fn push(&mut self, item: &Item, digests: &[u8], integrity: bool) {
         append(
-            &mut self.items,
-            &mut self.bodies,
+            self.items,
+            self.bodies,
             &mut self.count,
             item,
             digests,
@@ -183,8 +318,8 @@ impl Parts {
     fn push_new(&mut self, item: &Item, integrity: bool) {
         let bytes = item.payload_len(integrity) - ITEM_HEADER;
         append(
-            &mut self.items,
-            &mut self.bodies,
+            self.items,
+            self.bodies,
             &mut self.count,
             item,
             &self.digests[..bytes],
@@ -200,7 +335,7 @@ impl Parts {
             whole.part(0, blocks),
             whole.part(blocks, whole.blocks - blocks),
         );
-        let [from, to, ..] = &mut self.bodies;
+        let [from, to, ..] = &mut *self.bodies;
         let (length, start) = (rest.payload_len(integrity), first.payload_len(integrity));
         to[ITEM_HEADER..length].copy_from_slice(&from[start..][..length - ITEM_HEADER]);
         to[..ITEM_HEADER].copy_from_slice(&rest.header());
@@ -230,8 +365,13 @@ impl Parts {
         &self.bodies[i][..self.items[i].payload_len(integrity)]
     }
 
+    /// The parts, and nothing in the slots after them. What an earlier operation has left
+    /// there can be of a volume with other digests, and has no length on this one.
     fn adds(&self, integrity: bool) -> [Add<'_>; PARTS] {
-        core::array::from_fn(|i| (self.items[i].logical, self.body(i, integrity)))
+        core::array::from_fn(|i| match self.items[..self.count].get(i) {
+            Some(item) => (item.logical, self.body(i, integrity)),
+            None => (0, &[][..]),
+        })
     }
 
     /// Bytes in a fork, if they fit there.
@@ -281,8 +421,12 @@ fn append(
 
 /// Where a logical block lies in the mapping.
 struct Place {
-    /// The path to the leaf. Empty for items in the inode.
-    path: Path,
+    /// The leaf, the last of `depth` blocks of the walk on side 1. The place is good as long
+    /// as nothing walks there again. None for items in the inode.
+    leaf: Option<Envelope>,
+    depth: usize,
+    /// The plan has staged the leaf.
+    staged: bool,
     /// Items in the leaf or in the inode.
     count: usize,
     /// The item that maps the block, else the first one after it here.
@@ -376,7 +520,7 @@ pub enum Truncated {
 
 /// What a truncate has to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Work {
+enum Amount {
     /// No block to free.
     None,
     /// One transaction can do it.
@@ -384,16 +528,15 @@ enum Work {
     Long,
 }
 
-type Found = (InodeRecord, Option<OrphanRecord>);
 type Outcome<T, D> = Result<T, FileError<<D as ReadBlocks>::Error>>;
 
 /// One group with everything that file operations need. Nothing in it grows
 /// with a file.
-pub struct Files<'n, 'a, 's, 'l, 'd, D, P: Pages + ?Sized, S: Pages + ?Sized> {
+pub struct Files<'n, 'a, 's, 'l, 'd, D, P: Pages + ?Sized, S: Pages + ?Sized, W = FileWork> {
     pub device: &'n mut D,
     pub writer: &'n GroupWriter<'a, 's, P>,
     pub ledger: &'n mut Allocator<'l>,
-    pub work: &'n mut FileWork,
+    pub work: &'n mut W,
     /// The new blocks of the open plan. A plan needs the same one until its
     /// commit.
     pub data: &'n mut FileData<'d, S>,
@@ -413,7 +556,7 @@ where
 {
     e: Editor<'e, 'a, 's, 'l, 'p, D, P, Q>,
     data: &'j mut FileData<'d, S>,
-    parts: &'j mut Parts,
+    parts: Parts<'j>,
     context: Context,
     /// The record with the changes so far. The inode tree gets it at the end.
     record: InodeRecord,
@@ -465,18 +608,15 @@ fn records<E>(limit: usize, needed: usize) -> FileError<E> {
 
 /// Item `index` of the place. The pages are those of the walk to it.
 fn item_at<'x>(
-    work: &'x Workspace,
+    work: &'x Work<'_>,
     record: &'x InodeRecord,
     horizon: u64,
     place: &Place,
     index: usize,
     context: &Context,
 ) -> Option<ItemRef<'x>> {
-    match place.path.leaf() {
-        Some(leaf) => {
-            let page = &work.paths[1][place.path.depth - 1];
-            Extents::item(page, &leaf.envelope, index, context)
-        }
+    match &place.leaf {
+        Some(leaf) => Extents::item(work.page(1, place.depth - 1), leaf, index, context),
         None => inline_of(record, horizon, context)
             .ok()?
             .item(index, context),
@@ -487,9 +627,9 @@ fn item_at<'x>(
 fn recount_file<D: ReadBlocks>(
     view: &mut View<'_, D>,
     number: u64,
-    work: &mut Workspace,
+    work: &mut Work<'_>,
 ) -> Result<Judged<()>, NameError<D::Error>> {
-    let record = match stored_file(view, number, &mut work.near)? {
+    let record = match stored_file(view, number, work.near)? {
         Ok(record) => record,
         Err(error) => return Ok(Err(error)),
     };
@@ -498,7 +638,7 @@ fn recount_file<D: ReadBlocks>(
         return Ok(Ok(()));
     };
     let mut mapped = 0;
-    let (blocks, all) = recount(view, &root, &mut work.paths[0], |item| {
+    let (blocks, all) = recount(view, &root, work, |item| {
         mapped += u64::from(item.item().blocks);
     })?;
     let agree = agrees(record.blocks, mapped + blocks, all);
@@ -530,7 +670,7 @@ where
     fn item(&self, place: &Place, index: usize) -> Option<ItemRef<'_>> {
         let horizon = self.e.plan.sequence();
         item_at(
-            self.e.work,
+            &self.e.work,
             &self.record,
             horizon,
             place,
@@ -546,32 +686,34 @@ where
         let Some(root) = self.root() else {
             return Ok(self.locate_inline(at));
         };
-        let walk = |e: &mut Editor<'_, '_, '_, '_, '_, D, P, Q>, key| {
-            e.look(|view, work| descend(view, &root, key, &mut work.paths[1]))
-        };
-        let mut path = walk(&mut self.e, at)?;
+        self.e.now(|e| e.walk(1, &root, at))?;
         let mut after = 0;
-        let first = path.leaf().is_some_and(|l| !l.exact && l.index == 0);
-        if first && (0..path.depth).any(|i| path.stop(i).is_some_and(|s| s.index > 0)) {
-            let found = self
-                .e
-                .look(|view, work| item_before(view, &root, at, &mut work.near))?;
+        let path = self.e.work.path(1);
+        let first = path.leaf().is_some_and(|l| !l.exact && l.index() == 0);
+        if first && path.stops().any(|s| s.index() > 0) {
+            let found = self.e.look(|view, work| {
+                let found = item_before(view, &root, at, work.near);
+                settled(view, work.near, found)
+            })?;
             if let Some(item) = found.filter(|i| i.end() > at) {
                 // This path ends at the item, not after it.
-                path = walk(&mut self.e, item.logical)?;
+                self.e.now(|e| e.walk(1, &root, item.logical))?;
                 after = 1;
             }
         }
+        let path = self.e.work.path(1);
         let Some(leaf) = path.leaf() else {
             return Err(PlanError::Stale.into());
         };
         let mut place = Place {
-            path,
+            leaf: Some(leaf.envelope(&root, &self.context)),
+            depth: path.depth(),
+            staged: leaf.is_staged(),
             count: leaf.count(),
-            index: leaf.index + after,
+            index: leaf.index() + after,
             item: None,
             end: 0,
-            high: leaf.high().unwrap_or(MAX_LOGICAL).min(MAX_LOGICAL),
+            high: leaf.high.unwrap_or(MAX_LOGICAL).min(MAX_LOGICAL),
         };
         self.settle(&mut place, at);
         Ok(place)
@@ -579,7 +721,9 @@ where
 
     fn locate_inline(&self, at: u64) -> Place {
         let mut place = Place {
-            path: Path::EMPTY,
+            leaf: None,
+            depth: 0,
+            staged: false,
             count: 0,
             index: 0,
             item: None,
@@ -666,7 +810,12 @@ where
         let leaves = leaves + 1 + usize::from(depth > 1);
         let own = self.parts.bitmaps[..self.parts.ends].iter();
         let ends = own
-            .filter(|k| !self.e.plan.has_touched_bitmap(**k, &self.context))
+            .filter(|k| {
+                !self
+                    .e
+                    .plan
+                    .has_touched_bitmap(u64::from_le_bytes(**k), &self.context)
+            })
             .count();
         let needs = (images + depth + frees + end, leaves, bitmaps + frees + ends);
         self.needs = (needs.0 + 1, needs.1, needs.2 + 1);
@@ -692,20 +841,20 @@ where
         // A file without a name keeps its record until the last part.
         let removes = self.orphan.is_some() && (last || self.settled().is_none());
         if let Some(root) = orphan_root(&anchor).filter(|_| removes) {
-            let gone = self.e.foresee(0, &root, number)?;
+            let gone = self.e.now(|e| e.foresee(0, &root, number))?;
             self.add_end(&gone);
         }
         if last {
-            let gone = self.e.foresee(0, &inode_root(&anchor), number)?;
+            let gone = self.e.now(|e| e.foresee(0, &inode_root(&anchor), number))?;
             self.add_end(&gone);
         }
         Ok(())
     }
 
     fn add_end(&mut self, gone: &Gone) {
-        let Parts { bitmaps, ends, .. } = &mut *self.parts;
+        let Parts { bitmaps, ends, .. } = &mut self.parts;
         for block in gone.blocks() {
-            let k = (block - self.context.group.start()) / BITS;
+            let k = ((block - self.context.group.start()) / BITS).to_le_bytes();
             if !bitmaps[..*ends].contains(&k) {
                 bitmaps[*ends] = k;
                 *ends += 1;
@@ -759,12 +908,11 @@ where
 
     fn claim(&self, place: &Place, item: &Item) -> ExtentClaim {
         let owner = (self.record.number, self.record.generation);
-        let staged = place.path.leaf().is_some_and(|l| l.is_staged());
         ExtentClaim::of(
             self.e.plan.stamp(),
             owner,
             self.root().as_ref(),
-            staged,
+            place.staged,
             item,
         )
     }
@@ -778,7 +926,7 @@ where
             plan,
             ..
         } = &mut self.e;
-        ledger.release(&mut **device, *writer, plan, Evidence::Extent(&claim))?;
+        ledger.release_now(&mut **device, *writer, plan, Evidence::Extent(&claim))?;
         Ok(())
     }
 
@@ -845,7 +993,7 @@ where
 
     fn near_tree(&self, place: &Place) -> u64 {
         let root = self.e.plan.anchor().inode_root;
-        place.path.leaf().map_or(root, |l| l.envelope.address)
+        place.leaf.map_or(root, |l| l.address)
     }
 
     /// Put into `parts` what replaces `a..b`: the rest of the `gone` items, and
@@ -867,13 +1015,13 @@ where
             context,
             ..
         } = self;
-        let get = |i| item_at(e.work, record, horizon, place, i, context);
-        let whole = |parts: &mut Parts, i: usize| {
+        let get = |i| item_at(&e.work, record, horizon, place, i, context);
+        let whole = |parts: &mut Parts<'_>, i: usize| {
             if let Some(item) = get(i) {
                 parts.push_part(&item, item.item().logical, item.item().end(), integrity);
             }
         };
-        let inline = place.path.depth == 0;
+        let inline = place.depth == 0;
         parts.count = 0;
         let mut skip = gone.clone();
         if inline {
@@ -911,7 +1059,7 @@ where
     }
 
     /// New tree blocks that [`Self::replace`] takes.
-    fn measure(&self, place: &Place, skip: &Range<usize>) -> Outcome<usize, D> {
+    fn measure(&self, skip: &Range<usize>) -> Outcome<usize, D> {
         let integrity = self.integrity();
         let Some(root) = self.root() else {
             let fits = self.parts.inline_bytes(integrity).is_some();
@@ -919,10 +1067,7 @@ where
         };
         let adds = self.parts.adds(integrity);
         let adds = &adds[..self.parts.count];
-        match self
-            .e
-            .measure_splice(1, &root, &place.path, skip.clone(), adds)
-        {
+        match self.e.measure_splice(1, &root, skip.clone(), adds) {
             (_, true) => Err(NameError::Height.into()),
             (fresh, false) => Ok(fresh),
         }
@@ -970,7 +1115,8 @@ where
             let adds = self.parts.adds(integrity);
             let adds = &adds[..self.parts.count];
             let root = Root::<Extents>::empty(owner_of(&self.record));
-            let change = self.e.grow(1, &root, &Path::EMPTY, 0..0, adds, pool)?;
+            self.e.work.pages(1);
+            let change = self.e.grow(1, &root, 0..0, adds, pool)?;
             self.record.set_tree(change.root);
             return self.charge(change.added, 0);
         };
@@ -978,7 +1124,7 @@ where
         // A preparation takes no block out of the tree, so that it can be undone.
         let merges = !self.prepares;
         if merges && root.level() == 0 && self.shorten(place, &skip, left) {
-            self.contract(place, &root)?;
+            self.contract(&root)?;
             return self.check_count();
         }
         let adds = self.parts.adds(integrity);
@@ -986,9 +1132,9 @@ where
         // A truncate has counted its blocks without any neighbor, and a tree that
         // loses all of its leaves gains nothing from a merge.
         let change = if merges && self.limits.operation != Operation::TruncateStep {
-            self.e.splice(1, &root, &place.path, skip, adds, pool)?
+            self.e.now(|e| e.splice(1, &root, skip, adds, pool))?
         } else {
-            self.e.trim(1, &root, &place.path, skip, adds, pool)?
+            self.e.now(|e| e.trim(1, &root, skip, adds, pool))?
         };
         self.changed = true;
         self.record.set_tree(change.root);
@@ -1000,7 +1146,7 @@ where
         let place = self.locate(0)?;
         self.parts.count = 0;
         if self.shorten(&place, &(0..0), place.count) {
-            self.contract(&place, &root)?;
+            self.contract(&root)?;
         }
         self.check_count()
     }
@@ -1020,19 +1166,19 @@ where
         let number = self.record.number;
         let sound = sound_inode(&self.record, self.e.plan.sequence(), &self.context);
         sound.map_err(|error| {
-            let ask = |view: &mut View<'_, D>, work: &mut Workspace| {
-                let record = inode(view, number, &mut work.near)?.ok_or(NameError::NotFound)?;
+            let ask = |view: &mut View<'_, D>, work: &mut Work<'_>| {
+                let record = inode(view, number, work.near)?.ok_or(NameError::NotFound)?;
                 let (horizon, context) = (view.horizon(), *view.context());
                 Ok(sound_inode(&record, horizon, &context))
             };
-            self.e.damaged(error, ask).into()
+            self.e.damaged_file(error, ask).into()
         })
     }
 
     fn miscounted(&mut self, error: Error) -> FileError<D::Error> {
         let number = self.record.number;
         self.e
-            .damaged(error, |view, work| recount_file(view, number, work))
+            .damaged_file(error, |view, work| recount_file(view, number, work))
             .into()
     }
 
@@ -1063,7 +1209,7 @@ where
             ..
         } = self;
         for i in rest {
-            let Some(item) = item_at(e.work, record, horizon, place, i, context) else {
+            let Some(item) = item_at(&e.work, record, horizon, place, i, context) else {
                 continue;
             };
             let at = if i < skip.start { i } else { parts.count };
@@ -1080,9 +1226,9 @@ where
     }
 
     /// Move the items in `parts` into the inode and give up the only leaf.
-    fn contract(&mut self, place: &Place, root: &Root<Extents>) -> Outcome<(), D> {
+    fn contract(&mut self, root: &Root<Extents>) -> Outcome<(), D> {
         let integrity = self.integrity();
-        self.e.retire_leaf(1, root, &place.path)?;
+        self.e.now(|e| e.retire_leaf(1, root))?;
         self.changed = true;
         let bytes = self.parts.inline_bytes(integrity).unwrap_or(0);
         self.parts.put(&mut self.record, bytes, integrity);
@@ -1118,7 +1264,7 @@ where
             return Ok(());
         };
         self.e.look(|view, work| {
-            let mut cursor = Cursor::seek(view, &root, item.logical, &mut work.paths[0])?;
+            let mut cursor = work.cursor(view, 0, &root, item.logical);
             cursor.take(view, 2, |_| ())
         })?;
         Ok(())
@@ -1134,11 +1280,11 @@ where
         };
         let high = place.high;
         self.check_after(item)?;
-        let (second, mut pool) = self.try_step(|job| {
+        let mut pool = self.try_step(|job| {
             job.parts.count = 0;
             let horizon = job.e.plan.sequence();
             let stored = item_at(
-                job.e.work,
+                &job.e.work,
                 &job.record,
                 horizon,
                 place,
@@ -1150,19 +1296,18 @@ where
                     .push_part(&stored, item.logical, item.end(), integrity);
                 job.parts.halve(high, integrity);
             }
-            let length = job.parts.body(1, integrity).len();
-            let second = job.e.prepare(0, Some(&root), high, length)?;
-            let pool = job.supply(second.fresh, job.near_tree(place))?;
-            Ok((second, pool))
+            let [_, (_, rest), ..] = job.parts.adds(integrity);
+            let length = rest.len();
+            let second = job.e.now(|e| e.prepare(0, Some(&root), high, length))?;
+            job.supply(second.fresh, job.near_tree(place))
         })?;
         let index = place.index;
         let prepares = core::mem::replace(&mut self.prepares, true);
         let result = self.commit_step(|job| {
             let [first, rest, ..] = job.parts.adds(integrity);
-            let (path, skip) = (&place.path, index..index + 1);
-            job.e
-                .grow(1, &root, path, skip, &[first], &mut Pool::default())?;
-            let change = job.e.insert(0, &root, &second, high, rest.1, &mut pool)?;
+            let skip = index..index + 1;
+            job.e.grow(1, &root, skip, &[first], &mut Pool::default())?;
+            let change = job.e.insert(0, &root, high, rest.1, &mut pool)?;
             job.changed = true;
             job.record.set_tree(change.root);
             job.charge(change.added, 0)
@@ -1184,7 +1329,7 @@ where
         if stays {
             return Ok(Step::Done(end));
         }
-        let depth = place.path.depth.max(1);
+        let depth = place.depth.max(1);
         let crossing = place.item.filter(|i| i.end() > place.high);
         let step = match crossing {
             Some(_) => Change::Cut { depth },
@@ -1283,7 +1428,7 @@ where
             }
             let gone = place.index..place.index + usize::from(old.is_some());
             let skip = job.compose(&place, gone, (a, new.end()), Some(new));
-            let fresh = job.measure(&place, &skip)?;
+            let fresh = job.measure(&skip)?;
             let pool = job.supply(fresh, job.near_tree(&place))?;
             Ok((new, skip, pool))
         })?;
@@ -1469,7 +1614,7 @@ where
         let (skip, mut pool) = self.try_step(|job| {
             let gone = place.index..place.index + 1;
             let skip = job.compose(place, gone, (a, new.end()), Some(new));
-            let fresh = job.measure(place, &skip)?;
+            let fresh = job.measure(&skip)?;
             let pool = job.supply(fresh, job.near_tree(place))?;
             Ok((skip, pool))
         })?;
@@ -1484,7 +1629,7 @@ where
     /// budget allows.
     fn free(&mut self, a: u64, b: u64) -> Outcome<Step, D> {
         let place = self.locate(a)?;
-        let depth = place.path.depth.max(1);
+        let depth = place.depth.max(1);
         if place.item.is_none() && (place.index >= place.count || place.end >= b) {
             return Ok(Step::Done(place.end.min(b)));
         }
@@ -1575,7 +1720,7 @@ where
                 return Ok(None);
             }
             let skip = job.compose(&place, place.index..last, (a, stop), None);
-            let fresh = job.measure(&place, &skip)?;
+            let fresh = job.measure(&skip)?;
             let pool = job.supply(fresh, job.near_tree(&place))?;
             Ok(Some((skip, pool)))
         })?;
@@ -1736,7 +1881,7 @@ where
     /// Then a root with one child gives way, and one leaf with few items goes
     /// into the inode. That is what this follows, in the same order.
     #[inline(never)]
-    fn survey(&mut self, cut: u64) -> Outcome<Work, D> {
+    fn survey(&mut self, cut: u64) -> Outcome<Amount, D> {
         let end = |f: &(u64, u32)| f.0 + u64::from(f.1);
         let Editor {
             device,
@@ -1750,7 +1895,7 @@ where
         let (ledger, plan) = (&**ledger, &**plan);
         let is_backed = |start, blocks| ledger.check_data(plan, start, blocks);
         let mut count = Survey {
-            bitmaps: &mut self.parts.bitmaps,
+            bitmaps: self.parts.bitmaps,
             used: self.parts.ends,
             leaves: 0,
             path: [Node::default(); MAX_HEIGHT],
@@ -1805,11 +1950,11 @@ where
         let slots = slots + self.orphan_slots();
         Ok(
             if !fits || leaves > CHUNK_LEAVES || self.check_slots(slots, runs).is_err() {
-                Work::Long
+                Amount::Long
             } else if freed {
-                Work::Fits
+                Amount::Fits
             } else {
-                Work::None
+                Amount::None
             },
         )
     }
@@ -1838,18 +1983,18 @@ where
         let contents = self.changed || size != self.record.size || self.after != self.orphan;
         if contents || (done && self.update.is_some()) {
             file.change();
-            let mut record = self.record;
+            let record = &mut self.record;
             record.size = size;
             record.stamp(now, contents);
             if done && let Some(update) = self.update {
                 // The explicit times come last.
-                update.apply(&mut record);
+                update.apply(record);
             }
             if let Some(told) = &mut self.told {
-                **told = record;
+                **told = *record;
             }
-            let stored = self.store(record);
-            self.e.finish(&self.mark, stored)?;
+            let stored = self.store();
+            self.e.now(|e| e.finish_from(&self.mark, stored))?;
         } else {
             if let Some(told) = &mut self.told {
                 **told = self.record;
@@ -1863,10 +2008,11 @@ where
     }
 
     /// The changed records of the inode and of its orphan entry.
-    fn store(&mut self, record: InodeRecord) -> Result<(), NameError<D::Error>> {
+    fn store(&mut self) -> Result<(), NameError<D::Error>> {
         self.store_orphan()?;
+        let record = &self.record;
         self.e.update(record.number, None, |stored| {
-            *stored = record;
+            *stored = *record;
             Ok(())
         })
     }
@@ -1879,8 +2025,8 @@ where
         let Some(after) = self.after else {
             return self.e.remove_orphan(0, number);
         };
-        let ready = self.e.find_orphan(0, number)?;
-        self.e.put_orphan(0, &ready, &after, &mut self.spare)
+        self.e.find_orphan(0, number)?;
+        self.e.put_orphan(0, &after, &mut self.spare)
     }
 
     /// The orphan record once nothing is left past the end of the file.
@@ -1900,7 +2046,7 @@ where
         self.check_slots(slots, 0)?;
         self.bounded = Some((TRUNCATE_END, slots));
         let number = self.record.number;
-        let fresh = self.e.find_orphan(0, number)?.fresh;
+        let fresh = self.e.now(|e| e.find_orphan(0, number))?;
         self.spare = self.e.supply_orphan(fresh)?;
         let (at, result) = self.run(cut, MAX_LOGICAL, |job, at| job.free(at, MAX_LOGICAL));
         if self.e.plan.is_spoiled() || !self.changed {
@@ -1937,7 +2083,7 @@ where
         let directories = u64::from(kind == Some(FileType::Directory));
         let mut end = (TRUNCATE_END, self.orphan_slots());
         if last {
-            self.e.check_counts(number, directories)?;
+            self.e.now(|e| e.check_counts(number, directories))?;
             let level = self.e.plan.anchor().inode_root_level;
             end = (REMOVAL_END, end.1 + slots_for(level, false));
         }
@@ -1983,9 +2129,9 @@ where
                     cursor: at,
                 })
             };
-            self.store(self.record)
+            self.store()
         };
-        self.e.finish(&self.mark, stored)?;
+        self.e.now(|e| e.finish_from(&self.mark, stored))?;
         Ok(!done)
     }
 
@@ -2021,7 +2167,7 @@ struct Node {
 /// What a truncate will change.
 struct Survey<'b> {
     /// Distinct bitmap blocks by index, `used` of them.
-    bitmaps: &'b mut [u64; TRUNCATE_BITMAPS],
+    bitmaps: &'b mut Bitmaps,
     used: usize,
     /// Mapping leaves changed or taken out.
     leaves: usize,
@@ -2062,6 +2208,7 @@ impl Survey<'_> {
 
     /// Bitmap block `k` changes.
     fn bit(&mut self, k: u64) -> bool {
+        let k = k.to_le_bytes();
         if self.bitmaps[..self.used].contains(&k) {
             return true;
         }
@@ -2114,34 +2261,34 @@ impl Survey<'_> {
         })
     }
 
-    /// Find the last item that starts at `at` or before.
+    /// Find the last item that starts at `at` or before. The caller settles.
     #[inline(never)]
     fn find_last<D: ReadBlocks>(
         &mut self,
         view: &mut View<'_, D>,
         root: &Root<Extents>,
-        work: &mut Workspace,
+        work: &mut Work<'_>,
         at: u64,
-    ) -> Outcome<(), D> {
+    ) -> Result<(), ViewError<D::Error>> {
         let context = *view.context();
-        let pages = &mut work.paths[1];
-        let mut path = descend(view, root, at, pages)?;
-        let first = path.leaf().is_some_and(|l| !l.exact && l.index == 0);
+        work.walk(view, 1, root, at)?;
+        let leaf = work.path(1).leaf();
+        let first = leaf.is_some_and(|l| !l.exact && l.index() == 0);
         if first {
             // It lies in an earlier leaf, if anywhere.
-            let Some(item) = item_before(view, root, at, &mut work.near)? else {
+            let Some(item) = item_before(view, root, at, work.near)? else {
                 return Ok(());
             };
-            path = descend(view, root, item.logical, pages)?;
+            work.walk(view, 1, root, item.logical)?;
         }
-        let Some(leaf) = path.leaf() else {
+        let Some((leaf, page)) = work.leaf(1) else {
             return Ok(());
         };
-        let stay = leaf.index + usize::from(leaf.exact);
-        let page = &pages[path.depth - 1];
+        let envelope = leaf.envelope(root, &context);
+        let stay = leaf.index() + usize::from(leaf.exact);
         let (mut bytes, mut end) = (0, 0);
         for i in 0..stay.min(INLINE_ITEMS) {
-            let Some(item) = Extents::item(page, &leaf.envelope, i, &context) else {
+            let Some(item) = Extents::item(page, &envelope, i, &context) else {
                 break;
             };
             let own = item.item();
@@ -2152,10 +2299,10 @@ impl Survey<'_> {
         self.short = stay <= INLINE_ITEMS && bytes <= FORK;
         self.trims = stay < leaf.count() || end > self.cut;
         let mut only = true;
-        for stop in (0..path.depth).filter_map(|i| path.stop(i)) {
-            self.stays[self.kept] = stop.envelope.address;
+        for stop in work.path(1).stops() {
+            self.stays[self.kept] = stop.address;
             self.kept += 1;
-            only &= stop.index == 0 && stop.envelope.level > 0;
+            only &= stop.index() == 0 && stop.level > 0;
             self.only += usize::from(only);
         }
         Ok(())
@@ -2167,16 +2314,16 @@ impl Survey<'_> {
         &mut self,
         view: &mut View<'_, D>,
         root: &Root<Extents>,
-        work: &mut Workspace,
+        work: &mut Work<'_>,
         own: impl Fn(u64) -> bool,
         freed: &mut bool,
     ) -> Outcome<bool, D> {
         let context = *view.context();
         if let Some(at) = self.cut.checked_sub(1) {
-            self.find_last(view, root, work, at)?;
+            let found = self.find_last(view, root, work, at);
+            settled(view, work.near, found)?;
         }
-        let pages = &mut work.paths[0];
-        let mut cursor = Cursor::seek(view, root, self.cut, pages)?;
+        let mut cursor = work.cursor(view, 0, root, self.cut);
         cursor.step_back(view)?;
         while let Some(item) = cursor.next(view)?.map(|i| *i.item()) {
             if item.end() <= self.cut {
@@ -2225,7 +2372,7 @@ impl Survey<'_> {
     /// A leaf with few items gives them to the inode.
     fn promote(
         &mut self,
-        cursor: &Cursor<'_, Extents>,
+        cursor: &Walker<'_, Extents>,
         context: &Context,
         own: impl Fn(u64) -> bool,
     ) -> bool {
@@ -2291,11 +2438,12 @@ fn overlay(page: &mut Block, from: u64, size: u64, (start, end): (u64, u64), byt
     }
 }
 
-impl<'a, 's, 'l, 'd, D, P, S> Files<'_, 'a, 's, 'l, 'd, D, P, S>
+impl<'a, 's, 'l, 'd, D, P, S, W> Files<'_, 'a, 's, 'l, 'd, D, P, S, W>
 where
     D: ReadBlocks,
     P: Pages + ?Sized,
     S: Pages + ?Sized,
+    W: FileMemory,
 {
     /// Read the file from `offset` on into `out`, see [`read`]. With a plan, the
     /// answer includes what the plan has changed.
@@ -2312,7 +2460,7 @@ where
             Some(plan) => plan.view(&mut *self.device, self.writer)?,
             None => View::new(&mut *self.device, self.writer),
         };
-        let result = read(&mut view, staged, file, offset, out, &mut self.work.tree);
+        let result = read(&mut view, staged, file, offset, out, &mut self.work.lend());
         self.counts.add(&view.counts);
         result
     }
@@ -2331,7 +2479,14 @@ where
             Some(plan) => plan.view(&mut *self.device, self.writer)?,
             None => View::new(&mut *self.device, self.writer),
         };
-        let result = map(&mut view, file, offset, length, intent, &mut self.work.tree);
+        let result = map(
+            &mut view,
+            file,
+            offset,
+            length,
+            intent,
+            &mut self.work.lend(),
+        );
         self.counts.add(&view.counts);
         result
     }
@@ -2345,8 +2500,8 @@ where
         if !check_time(now) {
             return Err(NameError::Attributes.into());
         }
-        self.job(plan, |e| {
-            e.look(|view, work| query::file(view, file, true, &mut work.near))
+        self.job(plan, |e, told| {
+            e.look(|view, work| query::file(view, file, true, work.near, told))
         })
     }
 
@@ -2354,7 +2509,10 @@ where
     fn job<'j, 'p, Q: Pages + ?Sized>(
         &'j mut self,
         plan: &'j mut Plan<'p, Q>,
-        find: impl FnOnce(&mut Editor<'_, 'a, 's, 'l, 'p, D, P, Q>) -> Outcome<Found, D>,
+        find: impl FnOnce(
+            &mut Editor<'_, 'a, 's, 'l, 'p, D, P, Q>,
+            &mut InodeRecord,
+        ) -> Outcome<Option<OrphanRecord>, D>,
     ) -> Outcome<Job<'j, 'j, 'a, 's, 'l, 'p, 'd, D, P, Q, S>, D> {
         self.ledger.ready(self.writer, plan)?;
         self.data.bind(plan.key());
@@ -2366,17 +2524,17 @@ where
         let context = *self.writer.context();
         plan.count_anew();
         let mark = self.ledger.mark(plan);
-        let FileWork { tree, parts } = &mut *self.work;
-        let mut e = Editor {
-            device: &mut *self.device,
-            writer: self.writer,
-            ledger: &mut *self.ledger,
+        let FileSpace { tree, parts } = self.work.lend_all();
+        let mut e = Editor::new(
+            &mut *self.device,
+            self.writer,
+            &mut *self.ledger,
             plan,
-            work: tree,
-            counts: &mut self.counts,
-            gone: None,
-        };
-        let (record, orphan) = find(&mut e)?;
+            tree,
+            &mut self.counts,
+        );
+        let mut record = InodeRecord::default();
+        let orphan = find(&mut e, &mut record)?;
         Ok(Job {
             e,
             data: &mut *self.data,
@@ -2628,7 +2786,7 @@ where
         let cut = size.div_ceil(BLOCK);
         job.count_end(false)?;
         let work = job.survey(cut)?;
-        if work == Work::Long {
+        if work == Amount::Long {
             job.begin(TRUNCATE)?;
             let result = job.cut_first(cut);
             let (done, result) = match result {
@@ -2639,7 +2797,7 @@ where
             return Ok(done.unwrap_or(Truncated::Done));
         }
         job.after = job.settled();
-        if work == Work::None {
+        if work == Amount::None {
             job.begin(if job.after == job.orphan {
                 RECORD
             } else {
@@ -2683,7 +2841,7 @@ where
         }
         let mut view = plan.view(&mut *self.device, self.writer)?;
         let is_open = |n| opens.is_open(n) || plan.has_made(n);
-        let found = reclaimer.find(&mut view, is_open, &mut self.work.tree);
+        let found = reclaimer.find(&mut view, is_open, &mut self.work.lend());
         self.counts.add(&view.counts);
         match found? {
             Search::Found(inode) => self.reclaim_inode(plan, opens, inode),
@@ -2704,9 +2862,12 @@ where
         if !opens.is_of(self.writer) {
             return Err(PlanError::Stale.into());
         }
-        let mut job = self.job(plan, |e| match e.pair(inode)? {
-            (Some(record), orphan) => Ok((record, orphan)),
-            (None, _) => Err(NameError::NotFound.into()),
+        let mut job = self.job(plan, |e, told| {
+            let kept = e.now(|e| e.pair(inode, told))?;
+            if !kept.exists {
+                return Err(NameError::NotFound.into());
+            }
+            Ok(kept.orphan)
         })?;
         let Some(orphan) = job.orphan else {
             return Ok(Reclaimed::Passed);

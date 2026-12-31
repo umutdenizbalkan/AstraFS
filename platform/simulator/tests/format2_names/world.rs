@@ -254,7 +254,7 @@ where
                 device: &mut *self.device,
                 writer: &*self.writer,
                 ledger: &mut *self.ledger,
-                work: &mut self.work,
+                work: &mut *self.work,
                 is_open: &|_| false,
                 counts: Default::default(),
             };
@@ -308,7 +308,7 @@ where
             device: &mut *self.device,
             writer: &*self.writer,
             ledger: &mut *self.ledger,
-            work: &mut self.work,
+            work: &mut *self.work,
             is_open: &|_| false,
             counts: Default::default(),
         };

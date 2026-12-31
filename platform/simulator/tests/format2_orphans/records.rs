@@ -23,6 +23,7 @@ use astrafs_core::{
         fsck::{Code, Status},
         inode::{Device, record_crc},
         journal::writer::Clean,
+        mutate::Workspace,
         names::{InodeId, NameError},
         namespace::NewInode,
         query::{FileData, FileError, OpenFile},
@@ -222,7 +223,7 @@ fn stage<D: ReadBlocks>(
         let mut view = plan.view(files.device, files.writer)?;
         let anchor = view.anchor(&mut page)?;
         let found = lookup::<Inodes, _>(&mut view, &inode_root(&anchor), wrong.number, &mut page);
-        *found.ok().unwrap().path().next().unwrap()
+        found.ok().unwrap().path().next().unwrap().to_owned()
     };
     let old = patch(&mut page, wrong, value);
     page[48..56].copy_from_slice(&plan.sequence().to_le_bytes());
@@ -251,7 +252,7 @@ fn diagnosis(l: &mut L<'_, '_, '_, '_, '_, '_>, number: u64) -> Result<()> {
     match number {
         1 | DIR => l.name(&Op::Create(number, b"new".to_vec())).map(drop),
         LONG_LINK => {
-            let mut work = Default::default();
+            let mut work = Workspace::default();
             let staged = None::<&FileData<'_, Heap>>;
             let file = OpenFile::new(id(number));
             read_link(&mut l.b.w.view(), staged, &file, &mut [0; 4096], &mut work).map(drop)

@@ -22,6 +22,8 @@ mod rig;
 mod accept;
 #[path = "format2_names/attributes.rs"]
 mod attributes;
+#[path = "format2_names/before.rs"]
+mod before;
 #[path = "format2_names/buckets.rs"]
 mod buckets;
 #[path = "format2_names/costs.rs"]
@@ -35,6 +37,8 @@ mod deep;
 #[allow(dead_code)]
 #[path = "format2_files/graft.rs"]
 mod graft;
+#[path = "format2_names/memory.rs"]
+mod memory;
 #[path = "format2_names/model.rs"]
 mod model;
 #[path = "format2_names/plant.rs"]
@@ -51,6 +55,8 @@ mod shared;
 mod stack;
 #[path = "format2_names/stacks.rs"]
 mod stacks;
+#[path = "format2_names/times.rs"]
+mod times;
 #[path = "format2_names/verdicts.rs"]
 mod verdicts;
 #[path = "format2_names/volume.rs"]

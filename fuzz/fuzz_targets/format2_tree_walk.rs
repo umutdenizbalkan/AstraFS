@@ -137,7 +137,7 @@ fn walk<K: Kind>(ctx: &Context, built: &[Built<K>], fields: &mut Fields<'_>) {
         let mut view = View::new(&mut shelf, &base);
         let mut page = [0xa5; 4096];
         let found = lookup(&mut view, &built.root, probe, &mut page).map(|found| {
-            let path: Vec<_> = found.path().copied().collect();
+            let path: Vec<_> = found.path().collect();
             (found.item.as_ref().map(K::raw), path)
         });
         let counts = view.counts;

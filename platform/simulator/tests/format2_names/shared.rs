@@ -215,7 +215,7 @@ fn a_competing_plan_is_stale() {
                 device: &mut *w.device,
                 writer,
                 ledger: &mut *w.ledger,
-                work: &mut w.work,
+                work: &mut *w.work,
                 is_open: &|_| false,
                 counts: Default::default(),
             };
@@ -230,7 +230,7 @@ fn a_competing_plan_is_stale() {
                 device: &mut *w.device,
                 writer,
                 ledger: &mut *w.ledger,
-                work: &mut w.work,
+                work: &mut *w.work,
                 is_open: &|_| false,
                 counts: Default::default(),
             };

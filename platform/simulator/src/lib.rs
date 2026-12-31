@@ -127,6 +127,11 @@ impl Simulator {
         self.durable
     }
 
+    /// What a power loss now would leave. This is no I/O, and is not in the trace.
+    pub const fn durable(&self) -> &Image {
+        &self.durable
+    }
+
     /// Start the system again after [`Fault::Halt`] or a plain kernel crash,
     /// without a power loss: the device cache survives, unflushed. The trace,
     /// faults and freshness do not.

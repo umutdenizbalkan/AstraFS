@@ -251,6 +251,10 @@ class Stack(unittest.TestCase):
 
 
 ENTRIES = ("p_lookup", "p_start", "p_resume", "p_commit", "p_checkpoint", "p_recover", "p_create")
+NAMESPACE = ("p_inode", "p_claims", "p_floor", "p_name", "p_list", "p_file", "p_mkdir", "p_link", "p_unlink", "p_rmdir",
+             "p_rename", "p_unnamed", "p_attributes", "p_symlink", "p_plan", "p_memory")
+SUPPLIED = ("p_notes", "p_work", "p_space", "p_name", "p_create", "p_link", "p_unlink", "p_rmdir", "p_rename", "p_unnamed",
+            "p_attributes", "p_symlink")
 COMMAND = "savedcmd_samples/rust/rust_minimal.o := RUST_MODFILE=x ./rustc --edition=2021 -Dwarnings --cfg MODULE --out-dir samples/rust --emit=obj=x --extern kernel samples/rust/rust_minimal.rs; ./tools/objtool/objtool x\n"
 # Assembles $FAKE/CRATE.s, or CRATE.2021.s for the comparison. Without that file it fails.
 COMPILER = """#!/bin/sh
@@ -504,6 +508,106 @@ class Run(unittest.TestCase):
                 self.assertFalse(self.out.exists())
         self.sample.unlink()
         self.bad("no command of the sample")
+
+
+class Namespace(unittest.TestCase):
+    """The second probe, with the same rules as the first."""
+    setUp, program, source, probe, fresh = Run.setUp, Run.program, Run.source, Run.probe, Run.fresh
+
+    def run_it(self, *flags):
+        self.fresh()
+        env = dict(os.environ, FAKE=str(self.fake), PATH=f"{self.bin}:{os.environ['PATH']}")
+        return subprocess.run([sys.executable, "-I", RUN, *flags, self.tree, self.out], env=env, capture_output=True, text=True)
+
+    def test_its_entries_are_the_functions_of_its_source(self):
+        text = (RUN.parent / "namespace.rs").read_text()
+        self.assertEqual(tuple(re.findall(r"^pub fn (p_\w+)", text, re.M)), NAMESPACE)
+        self.assertEqual(len(NAMESPACE), 16)
+        self.assertFalse(set(NAMESPACE) & set(ENTRIES))
+
+    def test_all_entries_in_both_spellings(self):
+        for spelling in (old, new):
+            self.probe([spelling(n) for n in reversed(NAMESPACE)])
+            done = self.run_it("--namespace")
+            self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
+            self.assertTrue(done.stdout.endswith("All 16 entries have a report\n"), done.stdout)
+            found = [m[1] for m in re.finditer(r"^ +\d+ (p_\w+): complete", done.stdout, re.M)]
+            self.assertEqual(found, list(NAMESPACE))
+        probes = [c for c in (self.fake / "calls").read_text().splitlines() if " probe " in c]
+        self.assertTrue(probes and all(c.endswith("/namespace.rs") for c in probes), probes)
+
+    def test_each_missing_entry_is_detected(self):
+        for some in [(), NAMESPACE[:1], ENTRIES, *(tuple(x for x in NAMESPACE if x != e) for e in NAMESPACE)]:
+            with self.subTest(some):
+                self.probe([new(n) for n in some])
+                done = self.run_it("--namespace")
+                self.assertNotEqual(done.returncode, 0, done.stdout)
+                self.assertNotIn("have a report", done.stdout)
+                for entry in NAMESPACE:
+                    self.assertEqual(f"{entry} is missing" in done.stderr, entry not in some, done.stderr)
+
+    def test_one_probe_is_not_the_other(self):
+        self.probe([new(n) for n in NAMESPACE])
+        self.assertIn("p_lookup is missing", self.run_it().stderr)
+        for flags in (["--names"], ["--namespace", "--namespace"], ["more"]):
+            done = self.run_it(*flags)
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn("usage: run.py", done.stderr)
+
+
+
+class Supplied(unittest.TestCase):
+    """The third probe: working memory in pages of the host, with the same rules."""
+    setUp, program, source, probe, fresh = Run.setUp, Run.program, Run.source, Run.probe, Run.fresh
+    run_it = Namespace.run_it
+
+    def test_its_entries_are_the_functions_of_its_source(self):
+        text = (RUN.parent / "supplied.rs").read_text()
+        self.assertEqual(tuple(re.findall(r"^pub fn (p_\w+)", text, re.M)), SUPPLIED)
+        self.assertEqual(len(SUPPLIED), 12)
+
+    def test_each_operation_makes_its_working_memory(self):
+        text = (RUN.parent / "supplied.rs").read_text()
+        code = "\n".join(line for line in text.splitlines() if not line.strip().startswith("//"))
+        bodies = dict(re.findall(r"^pub fn (p_\w+)(.*?)^}", code, re.M | re.S))
+        self.assertEqual(tuple(bodies), SUPPLIED)
+        for entry, body in bodies.items():
+            with self.subTest(entry):
+                makes = {"p_notes": "Notes::new()", "p_work": "Work::new(", "p_name": "Work::new(",
+                         "p_space": "FileSpace::new(", "p_symlink": "FileSpace::new("}.get(entry, "names!(")
+                self.assertIn(makes, body)
+        self.assertIn("Work::new(", re.search(r"^macro_rules! names .*?^}", code, re.M | re.S)[0])
+        self.assertNotRegex(code, r"\b(Workspace|FileWork)\b")
+
+    def test_all_entries_in_both_spellings(self):
+        for spelling in (old, new):
+            self.probe([spelling(n) for n in reversed(SUPPLIED)])
+            done = self.run_it("--supplied")
+            self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
+            self.assertTrue(done.stdout.endswith("All 12 entries have a report\n"), done.stdout)
+            found = [m[1] for m in re.finditer(r"^ +\d+ (p_\w+): complete", done.stdout, re.M)]
+            self.assertEqual(found, list(SUPPLIED))
+        probes = [c for c in (self.fake / "calls").read_text().splitlines() if " probe " in c]
+        self.assertTrue(probes and all(c.endswith("/supplied.rs") for c in probes), probes)
+
+    def test_each_missing_entry_is_detected(self):
+        for some in [(), SUPPLIED[:1], ENTRIES, NAMESPACE, *(tuple(x for x in SUPPLIED if x != e) for e in SUPPLIED)]:
+            with self.subTest(some):
+                self.probe([new(n) for n in some])
+                done = self.run_it("--supplied")
+                self.assertNotEqual(done.returncode, 0, done.stdout)
+                self.assertNotIn("have a report", done.stdout)
+                for entry in SUPPLIED:
+                    self.assertEqual(f"{entry} is missing" in done.stderr, entry not in some, done.stderr)
+
+    def test_one_probe_at_a_time(self):
+        self.probe([new(n) for n in SUPPLIED])
+        self.assertIn("p_lookup is missing", self.run_it().stderr)
+        self.assertIn("p_inode is missing", self.run_it("--namespace").stderr)
+        for flags in (["--supplied", "--namespace"], ["--namespace", "--supplied"], ["--supplied", "--supplied"]):
+            done = self.run_it(*flags)
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn("usage: run.py", done.stderr)
 
 
 if __name__ == "__main__":

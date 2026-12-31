@@ -156,8 +156,11 @@ check_v3() {
 }
 [ -z "$with_v3" ] || check_v3
 
-# This directory is the claim to WORK: mkdir gives it to one run only. What came after the
-# look above and before the claim belongs to somebody else, too.
+# The lock is the claim to WORK, and is held until the run ends. mkdir alone is none: the one of
+# uutils says that it has made a directory that another run made at the same moment. What
+# came after the look above and before the claim belongs to somebody else, too.
+exec {claim}< "$work"
+flock -n "$claim" || die "WORK: cannot take $work. Another run may have it"
 mnt=$work/mnt
 mkdir "$mnt" || die "WORK: cannot take $work. Another run may have it"
 found=$(entries ! -name mnt) || die "WORK: cannot list $work"

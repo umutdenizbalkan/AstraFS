@@ -182,11 +182,13 @@ impl<'o> Opens<'o> {
             return Err(NameError::CrossGroup);
         }
         // An inode without a name must have an orphan record even so.
-        let pair = judge(view, |view| {
-            stored_with_orphan(view, id.number, false, page)
+        let mut record = InodeRecord::default();
+        let kept = judge(view, page, |view, page| {
+            stored_with_orphan(view, id.number, false, page, &mut record)
         })?;
-        let found = pair.0.filter(|r| r.links != 0);
-        let record = found.ok_or(NameError::NotFound)?;
+        if !kept.exists || record.links == 0 {
+            return Err(NameError::NotFound);
+        }
         self.take(id, record.generation)
     }
 

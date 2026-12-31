@@ -1538,7 +1538,7 @@ ASTRAFS_V3_BIN=DIR/target/release/astrafs bash platform/linux/examples/matched/r
 - Before it writes anything, the script requires that the program is set and runs, lies in a checkout of exactly that revision without changes, is not the program
   under test, and makes an image with the incremental catalog. Each failure has its own message, and a command that fails confirms nothing, whatever it printed. `WORK/v3.txt` records the revision and the SHA-256.
 - **`WORK` has to be an existing empty directory**, and `TRIALS` a number from 1 to 9999, or nothing for 6. Everything else is refused before a change, hidden files and dangling links in `WORK` too. Of two runs that start in one directory,
-  one goes on. So a second run needs a new directory. The rows are in `WORK` as before, and the images of the trials in `WORK/scratch`.
+  one goes on: it holds a lock on `WORK` until it ends (`flock` of util-linux), because the `mkdir` of uutils in Ubuntu 26.04 can report success to both. So a second run needs a new directory. The rows are in `WORK` as before, and the images of the trials in `WORK/scratch`.
 - During the runs, the pinned program has to recognize each v3 image as one, after its creation and before the mount that is measured, and the process that serves the mount has to be that program. Otherwise the script stops before it measures.
 - It cannot prove that the program was built from the checkout that it lies in. The last test is what a build of the present source cannot pass, because it has no such format.
 - The rows, the thresholds and the pairs of trials are as before. v3 lost its `v3@base` pair, since it no longer changes. The commands in [METAPERF1](metaperf1.md) and

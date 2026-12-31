@@ -166,7 +166,7 @@ pub fn claim<K: Kind>(
     let mut page = [0; 4096];
     let root = K::root(root, 1);
     let found = lookup(&mut View::new(sim, writer), &root, key, &mut page).unwrap();
-    *found.path().nth(depth).unwrap()
+    found.path().nth(depth).unwrap().to_owned()
 }
 
 /// What a plan can edit without touching what the tests compare.
@@ -702,6 +702,69 @@ fn a_failed_read_leaves_the_source_open() {
     panic!("the search for the source does not end");
 }
 
+/// The same for a lookup, whose search for the source starts after the walk. Each of its reads
+/// fails once: that blames nobody. The next lookup finds what one without a fault finds, for
+/// damage behind a plan's sound edits and for a mistake of the plan alone.
+#[test]
+fn a_failed_read_decides_nothing_about_a_lookup() {
+    let (image, ctx) = planted(&[10], &[20, 40]);
+    // Reads of a run without a fault, of which the first ones belong to the walk.
+    let mut reads = Vec::new();
+    for (damaged, all) in [(true, false), (true, true), (false, false), (false, true)] {
+        let mut last = 0;
+        for fail in 0.. {
+            let mut sim = Simulator::reopen(image.clone());
+            let (_, more) = session(&mut sim, &ctx, |sim, writer, ledger| {
+                let mut sheets = Sheets::new(8, 1);
+                let mut plan = ledger
+                    .begin(sim, writer, sheets.storage(), &need())
+                    .unwrap();
+                if all {
+                    edit(sim, writer, ledger, &ctx, &mut plan, Unrelated::All);
+                }
+                let old = claim::<Extents>(sim, writer, NODE, 40, 0);
+                let second = if damaged { 20 } else { 30 };
+                let entries = [(0, FIRST), (second, SECOND)];
+                let block = node::<Extents>(&ctx, NODE, 1, plan.sequence(), &entries);
+                let put: Result<(), Failure> = ledger.put(writer, &mut plan, &old, &block);
+                put.unwrap();
+                let mut page = [0; 4096];
+                if damaged {
+                    sim.read(SECOND, &mut page).unwrap();
+                    page[2_000] ^= 1;
+                    sim.write(SECOND, &page).unwrap();
+                }
+                let root = Extents::root(NODE, 1);
+                let from = sim.trace().len();
+                sim.inject_at(from + fail, Fault::Io(Edge::Before)).unwrap();
+                let mut view = plan.view(sim, writer).unwrap();
+                let first = lookup(&mut view, &root, 40, &mut page).map(|_| ());
+                last = view.counts.reads;
+                let unread = matches!(first, Err(TreeError::View(ViewError::Read { .. })));
+                let mut found = first;
+                if unread {
+                    assert!(!writer.is_stopped(), "{damaged}, {all}, read {fail}");
+                    let mut view = plan.view(sim, writer).unwrap();
+                    found = lookup(&mut view, &root, 40, &mut page).map(|_| ());
+                }
+                let (address, field, _) = failure(found.unwrap_err());
+                let wrong = if damaged { Field::Checksum } else { Field::Key };
+                assert_eq!((address, field), (Some(SECOND), wrong));
+                assert_eq!(writer.is_stopped(), damaged, "{all}, read {fail}");
+                unread
+            })
+            .unwrap();
+            if !more {
+                break;
+            }
+        }
+        reads.push(last);
+    }
+    // One read of the walk, and the search.
+    println!("READS,{reads:?}");
+    assert!(reads.iter().all(|r| *r > 2));
+}
+
 /// Part of an extent, with the physical blocks that belong to it.
 pub fn piece(key: u64, offset: u32, blocks: u32, ctx: &Context) -> Item {
     let whole = extent(key, ctx);
@@ -728,7 +791,7 @@ fn planned<K: Kind>(
         return cursor.path().last().unwrap();
     }
     let found = lookup(view, &root, key, &mut pages[0]).unwrap();
-    *found.path().last().unwrap()
+    found.path().last().unwrap().to_owned()
 }
 
 /// The claim of the extent at or after `key` in a plan's own tree.

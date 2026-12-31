@@ -40,10 +40,12 @@ use super::{
         storage::{Pages, Resource, ResourceError},
         writer::{Batch, Commit, CommitOrder, GroupWriter, Trigger, WriteError},
     },
-    layout::{BITS_PER_BITMAP_BLOCK as BITS, SUMMARY_ENTRIES_PER_BLOCK as PER_SUMMARY},
+    layout::{
+        BITS_PER_BITMAP_BLOCK as BITS, GroupLayout, SUMMARY_ENTRIES_PER_BLOCK as PER_SUMMARY,
+    },
     mapping::{Item, State as Mapped},
     tree::{BlockClaim, Evidence, ExtentClaim, names_committed, unwritten_before},
-    view::{Staged, Stamp, View, ViewError, ViewStamp},
+    view::{Counts, Origin, Staged, Stamp, View, ViewError, ViewStamp, fetch},
 };
 use crate::{Block, BlockDevice, ReadBlocks};
 
@@ -521,6 +523,22 @@ pub(crate) struct Mark {
     freed: (usize, u32),
     converted: (usize, u32),
     touched: Touched,
+}
+
+impl Mark {
+    pub(crate) const NONE: Self = Self {
+        images: 0,
+        limit: 0,
+        promised: [0; PURPOSES],
+        used: [0; PURPOSES],
+        runs: 0,
+        freed: (0, 0),
+        converted: (0, 0),
+        touched: Touched {
+            images: [0; MAX_IMAGES.div_ceil(64)],
+            leaves: 0,
+        },
+    };
 }
 
 fn table_mark(table: &[(u64, u32)], count: usize) -> (usize, u32) {
@@ -1081,7 +1099,7 @@ impl<P: Pages + ?Sized> Plan<'_, P> {
         let sequence = self.sequence;
         let page = self.page(i)?;
         page.copy_from_slice(bitmap);
-        restamp(page, sequence);
+        envelope::renew(page, sequence);
         Ok(i)
     }
 
@@ -1094,10 +1112,31 @@ impl<P: Pages + ?Sized> Plan<'_, P> {
     }
 }
 
-/// Give an edited block its generation and checksum.
-fn restamp(page: &mut Block, sequence: u64) {
-    page[48..56].copy_from_slice(&sequence.to_le_bytes());
-    envelope::seal(page);
+/// Copy the current version of `home` under `plan` into `page`, unchecked. Also returns the
+/// device reads.
+#[inline(never)]
+fn fetch_planned<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized>(
+    device: &mut D,
+    writer: &GroupWriter<'_, '_, P>,
+    plan: &Plan<'_, Q>,
+    home: u64,
+    page: &mut Block,
+) -> Result<(Origin, Generation, u64), ViewError<D::Error>> {
+    let mut counts = Counts::default();
+    let (origin, generation) = fetch(device, writer, Some(plan), &mut counts, home, page)?;
+    Ok((origin, generation, counts.reads))
+}
+
+/// The bitmap calls `block` free.
+fn unset(group: &GroupLayout, block: u64) -> Error {
+    let at = block - group.start();
+    let problem = Problem::Expected {
+        expected: 1,
+        actual: 0,
+    };
+    Error::new(Structure::Bitmap, Field::Bits, problem)
+        .item((at % BITS) as usize)
+        .at(group.bitmap_start() + at / BITS)
 }
 
 /// Copy a page of a store to another one, without a page of stack.
@@ -1140,10 +1179,13 @@ pub struct Buffers {
 
 impl Default for Buffers {
     fn default() -> Self {
-        Self {
-            summary: [0; 4096],
-            bitmap: [0; 4096],
-            mask: [0; 4096],
+        // A constant, see `Workspace::new`.
+        const {
+            Self {
+                summary: [0; 4096],
+                bitmap: [0; 4096],
+                mask: [0; 4096],
+            }
         }
     }
 }
@@ -1197,7 +1239,17 @@ pub struct Allocator<'a> {
     work: u64,
     budget: u64,
     report: Option<Report>,
+    /// A tree names a block that the bitmap calls free, and nobody has asked yet whose
+    /// mistake that is.
+    doubt: Option<(Claimed, u64)>,
     pub stats: Stats,
+}
+
+/// The claim of a [doubt](Allocator::explain).
+#[derive(Debug, Clone, Copy)]
+enum Claimed {
+    Block(BlockClaim),
+    Extent(ExtentClaim),
 }
 
 /// Units of work of one call by default. One unit is a bitmap block examined
@@ -1226,6 +1278,7 @@ impl<'a> Allocator<'a> {
             work: 0,
             budget: SEARCH_BUDGET,
             report: None,
+            doubt: None,
             stats: Stats::default(),
         })
     }
@@ -1496,6 +1549,30 @@ impl<'a> Allocator<'a> {
             .map_err(|e| view.reject(origin, e))
     }
 
+    /// The same for the current version under `plan`. Gives the reads that it took.
+    #[inline(never)]
+    fn load_planned<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized>(
+        &mut self,
+        device: &mut D,
+        writer: &GroupWriter<'_, '_, P>,
+        plan: &Plan<'_, Q>,
+        k: u64,
+    ) -> Result<u64, ViewError<D::Error>> {
+        let context = writer.context();
+        let home = context.group.bitmap_start() + k;
+        let page = &mut self.buffers.bitmap;
+        let (origin, generation, reads) = fetch_planned(device, writer, plan, home, page)?;
+        match Bitmap::check(page, home, generation, context) {
+            Ok(()) => Ok(reads),
+            Err(error) => {
+                if origin != Origin::Staged {
+                    writer.fault();
+                }
+                Err(ViewError::Structure(error))
+            }
+        }
+    }
+
     /// Whether the page in memory covers bitmap block `k`, and if it is valid.
     fn holds(&self, tail: u64, k: u64) -> Option<bool> {
         self.hints
@@ -1673,7 +1750,7 @@ impl<'a> Allocator<'a> {
                 let slot = plan.slot(group.bitmap_start() + k);
                 if let Some(page) = slot.and_then(|i| plan.storage.pages.page_mut(i)) {
                     assign(page, bit, blocks, false);
-                    restamp(page, sequence);
+                    envelope::renew(page, sequence);
                 }
             }
         }
@@ -1719,15 +1796,31 @@ impl<'a> Allocator<'a> {
     /// Take a tree block out of the tree, whatever this plan did to it. A
     /// block that the plan has allocated for a tree is free again at once, any
     /// other one at the commit. A staged version is dropped. New file data is no
-    /// tree block, so such a block is refused and nothing changes.
+    /// tree block, so such a block is refused and nothing changes. The caller asks for the
+    /// source of a contradiction, and `claim` gets the stamp of the changed plan.
     pub(crate) fn retire<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized>(
         &mut self,
         device: &mut D,
         writer: &GroupWriter<'_, '_, P>,
         plan: &mut Plan<'_, Q>,
-        claim: &BlockClaim,
+        claim: &mut BlockClaim,
     ) -> Result<(), PlanError<D::Error>> {
-        self.check_taken(device, writer, plan, &Evidence::Block(claim))?;
+        if self.detach(writer, plan, claim)? {
+            return Ok(());
+        }
+        claim.stamp = plan.stamp();
+        self.release(device, writer, plan, Evidence::Block(claim))
+    }
+
+    /// Forget what the plan did to the block. Returns whether it had allocated it.
+    #[inline(never)]
+    fn detach<E, P: Pages + ?Sized, Q: Pages + ?Sized>(
+        &mut self,
+        writer: &GroupWriter<'_, '_, P>,
+        plan: &mut Plan<'_, Q>,
+        claim: &BlockClaim,
+    ) -> Result<bool, PlanError<E>> {
+        self.check_taken(writer, plan, &Evidence::Block(claim))?;
         let block = claim.address();
         let own = |r: &Reserved| r.plan == plan.id && overlap(r.start, r.blocks, block, 1);
         let run = self.reserved[..self.count].iter().position(own);
@@ -1749,14 +1842,7 @@ impl<'a> Allocator<'a> {
         }
         let leaf = claim.level() == 0 && claim.envelope().magic == Magic::Extent;
         plan.touched.leaves += usize::from(leaf);
-        if run.is_some() {
-            return Ok(());
-        }
-        let claim = BlockClaim {
-            stamp: plan.stamp(),
-            ..*claim
-        };
-        self.release(device, writer, plan, Evidence::Block(&claim))
+        Ok(run.is_some())
     }
 
     /// Whether `plan` has allocated `block` for a tree.
@@ -1894,7 +1980,7 @@ impl<'a> Allocator<'a> {
         if let Some(i) = slot {
             let page = plan.page(i)?;
             assign(page, at % BITS, blocks.into(), false);
-            restamp(page, sequence);
+            envelope::renew(page, sequence);
         }
         Ok(())
     }
@@ -1951,7 +2037,7 @@ impl<'a> Allocator<'a> {
         let sequence = plan.sequence;
         let page = plan.page(slot)?;
         assign(page, bit, blocks.into(), true);
-        restamp(page, sequence);
+        envelope::renew(page, sequence);
         plan.used[purpose as usize] += u64::from(blocks);
         plan.edits += 1;
         self.reserved[self.count] = Reserved {
@@ -2128,7 +2214,7 @@ impl<'a> Allocator<'a> {
         plan: &mut Plan<'_, Q>,
         claim: &BlockClaim,
     ) -> Result<(), PlanError<D::Error>> {
-        self.release(device, writer, plan, Evidence::Block(claim))?;
+        self.release_now(device, writer, plan, Evidence::Block(claim))?;
         plan.foreign = true;
         Ok(())
     }
@@ -2142,7 +2228,7 @@ impl<'a> Allocator<'a> {
         plan: &mut Plan<'_, Q>,
         claim: &ExtentClaim,
     ) -> Result<(), PlanError<D::Error>> {
-        self.release(device, writer, plan, Evidence::Extent(claim))?;
+        self.release_now(device, writer, plan, Evidence::Extent(claim))?;
         plan.foreign = true;
         Ok(())
     }
@@ -2174,9 +2260,9 @@ impl<'a> Allocator<'a> {
         plan: &mut Plan<'_, Q>,
         claim: &ExtentClaim,
     ) -> Result<(), PlanError<D::Error>> {
-        let mut sound = self.unwritten(device, writer, plan, claim)?;
+        let mut sound = self.unwritten_now(device, writer, plan, claim)?;
         while let Some(rest) = claim.part(sound, claim.blocks() - sound) {
-            sound += self.unwritten(device, writer, plan, &rest)?;
+            sound += self.unwritten_now(device, writer, plan, &rest)?;
         }
         self.note_converted(plan, claim)?;
         plan.foreign = true;
@@ -2192,14 +2278,30 @@ impl<'a> Allocator<'a> {
         plan: &mut Plan<'_, Q>,
         claim: &ExtentClaim,
     ) -> Result<u32, PlanError<D::Error>> {
-        let sound = self.unwritten(device, writer, plan, claim)?;
+        let sound = self.unwritten_now(device, writer, plan, claim)?;
         if let Some(claim) = claim.part(0, sound) {
             self.note_converted(plan, &claim)?;
         }
         Ok(sound)
     }
 
-    /// How many blocks from the start of the claim on may get their first data.
+    /// [`Self::unwritten`], and whose mistake it is if the bitmap contradicts the claim.
+    fn unwritten_now<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized>(
+        &mut self,
+        device: &mut D,
+        writer: &GroupWriter<'_, '_, P>,
+        plan: &Plan<'_, Q>,
+        claim: &ExtentClaim,
+    ) -> Result<u32, PlanError<D::Error>> {
+        let result = self.unwritten(device, writer, plan, claim);
+        if self.has_doubt() {
+            return Err(self.explain(device, writer, plan).into());
+        }
+        result
+    }
+
+    /// How many blocks from the start of the claim on may get their first data. The caller
+    /// asks for the source of a contradiction.
     fn unwritten<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized>(
         &mut self,
         device: &mut D,
@@ -2213,7 +2315,7 @@ impl<'a> Allocator<'a> {
         if claim.state() != Mapped::Unwritten {
             return Err(PlanError::Data { block: start });
         }
-        self.check_taken(device, writer, plan, &evidence)?;
+        self.check_taken(writer, plan, &evidence)?;
         let end = self.unused(writer, plan, &evidence)?;
         let group = writer.context().group;
         let spans = Spans {
@@ -2348,13 +2450,12 @@ impl<'a> Allocator<'a> {
 
     /// An open plan could allocate a block only because the bitmap called it free.
     /// A tree that has had the block since before the plan contradicts that.
-    fn check_taken<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized>(
+    fn check_taken<E, P: Pages + ?Sized, Q: Pages + ?Sized>(
         &mut self,
-        device: &mut D,
         writer: &GroupWriter<'_, '_, P>,
         plan: &Plan<'_, Q>,
         claim: &Evidence<'_>,
-    ) -> Result<(), PlanError<D::Error>> {
+    ) -> Result<(), PlanError<E>> {
         self.open(writer, plan)?;
         plan.accepts(claim.stamp())?;
         if claim.generation() >= plan.sequence {
@@ -2367,7 +2468,7 @@ impl<'a> Allocator<'a> {
             .map(|r| r.start.max(start))
             .min();
         match first {
-            Some(block) => self.contradiction(device, writer, plan, claim, block),
+            Some(block) => Err(self.contradiction(writer, claim, block).into()),
             None => Ok(()),
         }
     }
@@ -2403,7 +2504,23 @@ impl<'a> Allocator<'a> {
         Ok(end)
     }
 
-    /// Not public: the bits alone cannot say who owns a block.
+    /// [`Self::release`], and whose mistake it is if the bitmap contradicts the claim.
+    pub(crate) fn release_now<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized>(
+        &mut self,
+        device: &mut D,
+        writer: &GroupWriter<'_, '_, P>,
+        plan: &mut Plan<'_, Q>,
+        claim: Evidence<'_>,
+    ) -> Result<(), PlanError<D::Error>> {
+        let result = self.release(device, writer, plan, claim);
+        if self.has_doubt() {
+            return Err(self.explain(device, writer, plan).into());
+        }
+        result
+    }
+
+    /// Not public: the bits alone cannot say who owns a block. The caller asks for the
+    /// source of a contradiction.
     pub(crate) fn release<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized>(
         &mut self,
         device: &mut D,
@@ -2411,10 +2528,39 @@ impl<'a> Allocator<'a> {
         plan: &mut Plan<'_, Q>,
         claim: Evidence<'_>,
     ) -> Result<(), PlanError<D::Error>> {
-        self.check_taken(device, writer, plan, &claim)?;
-        let end = self.unused(writer, plan, &claim)?;
+        let (spans, joins) = self.check_release(writer, plan, &claim)?;
+        // Check the bits and stage the bitmap block. Its bits change only
+        // when the plan is sealed, so a failure at the second block leaves an
+        // equal copy of the first and no release.
+        for span in spans {
+            self.check_set(device, writer, plan, &claim, span)?;
+            let home = writer.context().group.bitmap_start() + span.0;
+            plan.stage_bitmap(home, &self.buffers.bitmap)?;
+        }
         let (start, blocks) = claim.range();
-        let group = writer.context().group;
+        if joins {
+            plan.storage.freed[plan.freed - 1].1 += blocks;
+        } else {
+            plan.storage.freed[plan.freed] = (start, blocks);
+            plan.freed += 1;
+        }
+        plan.edits += 1;
+        Ok(())
+    }
+
+    /// The part of a release before its first read. Gives the claimed blocks by bitmap
+    /// block, and whether they continue the last release.
+    #[inline(never)]
+    fn check_release<E, P: Pages + ?Sized, Q: Pages + ?Sized>(
+        &mut self,
+        writer: &GroupWriter<'_, '_, P>,
+        plan: &Plan<'_, Q>,
+        claim: &Evidence<'_>,
+    ) -> Result<(Spans, bool), PlanError<E>> {
+        self.check_taken(writer, plan, claim)?;
+        let end = self.unused(writer, plan, claim)?;
+        let (start, blocks) = claim.range();
+        let group = &writer.context().group;
         // An extent that continues the last one shares its slot.
         let next = plan.released().last().map(|l| l.0 + u64::from(l.1));
         let sum = plan.released().last().and_then(|l| l.1.checked_add(blocks));
@@ -2435,25 +2581,12 @@ impl<'a> Allocator<'a> {
                 limit: plan.limit,
             });
         }
-        // Check the bits and stage the bitmap block. Its bits change only
-        // when the plan is sealed, so a failure at the second block leaves an
-        // equal copy of the first and no release.
-        for span in spans {
-            self.check_set(device, writer, plan, &claim, span)?;
-            plan.stage_bitmap(group.bitmap_start() + span.0, &self.buffers.bitmap)?;
-        }
-        if joins {
-            plan.storage.freed[plan.freed - 1].1 += blocks;
-        } else {
-            plan.storage.freed[plan.freed] = (start, blocks);
-            plan.freed += 1;
-        }
-        plan.edits += 1;
-        Ok(())
+        Ok((spans, joins))
     }
 
     /// Check that the bitmap has the claimed blocks of one span, and leave
     /// that bitmap block in its buffer.
+    #[inline(never)]
     fn check_set<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized>(
         &mut self,
         device: &mut D,
@@ -2462,55 +2595,87 @@ impl<'a> Allocator<'a> {
         claim: &Evidence<'_>,
         (k, bit, count): (u64, u64, u64),
     ) -> Result<(), PlanError<D::Error>> {
-        let group = writer.context().group;
-        let mut view = View::planned(device, writer, plan);
-        self.load(&mut view, k)?;
-        self.stats.bitmap_reads += view.counts.reads;
+        self.stats.bitmap_reads += self.load_planned(device, writer, plan, k)?;
+        let group = &writer.context().group;
         let clear = (bit..bit + count).find(|i| !is_set(&self.buffers.bitmap, *i));
         match clear {
             Some(i) => {
                 let block = group.start() + k * BITS + i;
-                self.contradiction(device, writer, plan, claim, block)
+                Err(self.contradiction(writer, claim, block).into())
             }
             None => Ok(()),
         }
     }
 
-    /// Judge a tree that names `block`, which the bitmap calls free. That is
-    /// damage unless only the plan's own edit names it.
-    fn contradiction<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized>(
+    /// Note that a tree names `block`, which the bitmap calls free.
+    #[cold]
+    #[inline(never)]
+    fn contradiction<E, P: Pages + ?Sized>(
+        &mut self,
+        writer: &GroupWriter<'_, '_, P>,
+        claim: &Evidence<'_>,
+        block: u64,
+    ) -> ViewError<E> {
+        let claim = match claim {
+            Evidence::Block(claim) => Claimed::Block(**claim),
+            Evidence::Extent(claim) => Claimed::Extent(**claim),
+        };
+        self.doubt = Some((claim, block));
+        ViewError::Structure(unset(&writer.context().group, block))
+    }
+
+    /// Whether a contradiction waits for [`Self::explain`].
+    pub(crate) const fn has_doubt(&self) -> bool {
+        self.doubt.is_some()
+    }
+
+    /// Forget what an operation has left that did not end.
+    pub(crate) const fn forget_doubt(&mut self) {
+        self.doubt = None;
+    }
+
+    /// Judge a tree that names a block which the bitmap calls free. That is
+    /// damage unless only the plan's own edit names it. The plan has not changed since the
+    /// failed check. The walks that this takes stand on the stack that the check has given
+    /// back.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn explain<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized>(
         &mut self,
         device: &mut D,
         writer: &GroupWriter<'_, '_, P>,
         plan: &Plan<'_, Q>,
-        claim: &Evidence<'_>,
-        block: u64,
-    ) -> Result<(), PlanError<D::Error>> {
-        let group = writer.context().group;
-        let mut view = View::planned(device, writer, plan);
-        let (k, i) = (
-            (block - group.start()) / BITS,
-            (block - group.start()) % BITS,
-        );
-        let error = Error::new(
-            Structure::Bitmap,
-            Field::Bits,
-            Problem::Expected {
-                expected: 1,
-                actual: 0,
-            },
-        );
-        let own = claim.stamp().plan.is_some();
-        let origin = plan.origin(block);
-        if !own || names_committed(&mut view, claim, block, origin, &mut self.buffers.mask)? {
+    ) -> ViewError<D::Error> {
+        let Some((claim, block)) = &self.doubt else {
+            return ViewError::Stopped;
+        };
+        let claim = match claim {
+            Claimed::Block(claim) => Evidence::Block(claim),
+            Claimed::Extent(claim) => Evidence::Extent(claim),
+        };
+        let block = *block;
+        let mut damaged = claim.stamp().plan.is_none();
+        if !damaged {
+            let origin = plan.origin(block);
+            let mut view = View::planned(device, writer, plan);
+            match names_committed(&mut view, &claim, block, origin, &mut self.buffers.mask) {
+                Ok(named) => damaged = named,
+                Err(error) => {
+                    self.doubt = None;
+                    return error;
+                }
+            }
+        }
+        self.doubt = None;
+        if damaged {
             writer.fault();
         }
-        let home = group.bitmap_start() + k;
-        Err(ViewError::Structure(error.item(i as usize).at(home)).into())
+        ViewError::Structure(unset(&writer.context().group, block))
     }
 
     /// Check that a block which gets a new place in its tree stays allocated:
-    /// its bit is set, and this plan does not release it.
+    /// its bit is set, and this plan does not release it. The caller asks for the source of
+    /// a contradiction.
     pub(crate) fn keep<D: ReadBlocks, P: Pages + ?Sized, Q: Pages + ?Sized>(
         &mut self,
         device: &mut D,
@@ -2976,7 +3141,7 @@ fn seal<E, Q: Pages + ?Sized>(
             let slot = plan.slot_for(group.bitmap_start() + k)?;
             let page = plan.page(slot)?;
             assign(page, bit, count, false);
-            restamp(page, sequence);
+            envelope::renew(page, sequence);
         }
     }
     if plan.slot(group.start()).is_some() {

@@ -78,7 +78,8 @@ modes and times](posix1.md) there and adds FIFOs, sockets and device nodes. AFS-
 [lookup resumable](kcore1.md) for a later kernel driver, and AFS-KCORE1b lowers the
 [stack of a commit](kcore1.md#kcore1b-a-commit-without-lists) from 9.8 to 2.0 kB. AFS-KCORE1c.1 [leaves format 2
 as the only engine](kcore1.md#kcore1c1-format-2-alone), and AFS-KCORE1c.2 [compiles it with a
-kernel's flags](kcore1.md#kcore1c2-the-kernels-flags). The format can still
+kernel's flags](kcore1.md#kcore1c2-the-kernels-flags). AFS-KCORE1d brings [every operation on names
+below 4,096 bytes of stack](kcore1.md#kcore1d-paths-and-names-in-little-stack). The format can still
 change, and the newest acknowledged transaction can be lost to
 [journal damage](q6-q7-outcome.md#policy). The owner accepted the [checksum
 coverage](format1.md#checksum-coverage) correction and [amendment
@@ -168,7 +169,8 @@ cargo test --workspace
   to its host for each read, its contract, stacks in bytes, a compile-only probe with
   the flags of a Linux tree, and the steps that remain. AFS-KCORE1b follows in the same
   record: commits without lists on the stack and without a recursive sort. So do AFS-KCORE1c.1, format 2 alone,
-  and AFS-KCORE1c.2, its compile with a kernel's flags and what the objects show.
+  AFS-KCORE1c.2, its compile with a kernel's flags and what the objects show, and AFS-KCORE1d, tree paths and
+  names in less than 4,096 bytes of stack.
 - [File data integrity and the commit order](integrity1.md) records
   AFS-INTEGRITY1: the three modes, tests of damaged file data from end to end,
   the offline scrub, the cost of XXH64 and of both commit orders, and a verdict

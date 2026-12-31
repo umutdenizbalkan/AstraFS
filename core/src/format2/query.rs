@@ -39,7 +39,7 @@ use super::{
     inode::{FileType, InodeRecord, MAX_SIZE, fork},
     journal::storage::Pages,
     mapping::{Item, ItemRef, MAX_LOGICAL, State, verify_digest},
-    mutate::Workspace,
+    mutate::Memory,
     names::{InodeId, Judged, NameError, inode, judge, record_error, sound_directory},
     orphan::OrphanRecord,
     reclaim::stored_with_orphan,
@@ -267,18 +267,19 @@ pub(crate) fn sound_inode(record: &InodeRecord, horizon: u64, context: &Context)
     })
 }
 
-/// The record of the regular file `file`, in the group of the view, and what is
-/// left to do for it. With `asks` also for a file with a name, which costs a walk
+/// The record of the regular file `file`, in the group of the view, goes to `told`. Returns
+/// what is left to do for it. With `asks` also for a file with a name, which costs a walk
 /// if the group has an orphan tree. An unlinked file needs a held `file`.
 pub(crate) fn file<D: ReadBlocks>(
     view: &mut View<'_, D>,
     file: &OpenFile,
     asks: bool,
     page: &mut Block,
-) -> Result<(InodeRecord, Option<OrphanRecord>), FileError<D::Error>> {
-    let (record, orphan) = held(view, file, asks, page)?;
-    match record.file_type() {
-        Some(FileType::Regular) => Ok((record, orphan)),
+    told: &mut InodeRecord,
+) -> Result<Option<OrphanRecord>, FileError<D::Error>> {
+    let orphan = held(view, file, asks, page, told)?;
+    match told.file_type() {
+        Some(FileType::Regular) => Ok(orphan),
         Some(FileType::Directory) => Err(NameError::IsDirectory.into()),
         _ => Err(FileError::NotRegular),
     }
@@ -289,42 +290,42 @@ pub(crate) fn link<D: ReadBlocks>(
     view: &mut View<'_, D>,
     file: &OpenFile,
     page: &mut Block,
-) -> Result<InodeRecord, FileError<D::Error>> {
-    let (record, _) = held(view, file, false, page)?;
-    if record.file_type() == Some(FileType::Symlink) {
-        Ok(record)
+    told: &mut InodeRecord,
+) -> Result<(), FileError<D::Error>> {
+    held(view, file, false, page, told)?;
+    if told.file_type() == Some(FileType::Symlink) {
+        Ok(())
     } else {
         Err(FileError::NotRegular)
     }
 }
 
-/// The inode of `file`, whatever it is.
+/// The inode of `file`, whatever it is, in `told`.
 fn held<D: ReadBlocks>(
     view: &mut View<'_, D>,
     file: &OpenFile,
     asks: bool,
     page: &mut Block,
-) -> Result<(InodeRecord, Option<OrphanRecord>), FileError<D::Error>> {
+    told: &mut InodeRecord,
+) -> Result<Option<OrphanRecord>, FileError<D::Error>> {
     let id = file.id;
     if id.group != view.context().group.id() {
         return Err(NameError::CrossGroup.into());
     }
-    let pair = judge(view, |view| {
-        let (record, orphan) = match stored_with_orphan(view, id.number, asks, page)? {
-            Ok((Some(record), orphan)) => (record, orphan),
-            Ok((None, _)) => return Err(NameError::NotFound),
+    let orphan = judge(view, page, |view, page| {
+        let kept = match stored_with_orphan(view, id.number, asks, page, told)? {
+            Ok(kept) => kept,
             Err(error) => return Ok(Err(error)),
         };
         // The numbers of a group are never issued twice, so another generation
         // is a reference of another volume or time.
-        let known = |generation| generation == record.generation;
-        if !file.held.map_or(record.links != 0, known) {
+        let known = |generation| generation == told.generation;
+        if !kept.exists || !file.held.map_or(told.links != 0, known) {
             return Err(NameError::NotFound);
         }
-        let (context, horizon) = (*view.context(), view.horizon());
-        Ok(sound_file(&record, horizon, &context).map(|()| (record, orphan)))
+        Ok(sound_file(told, view.horizon(), view.context()).map(|()| kept.orphan))
     })?;
-    Ok(pair)
+    Ok(orphan)
 }
 
 /// A range that grows with each item of a walk in order.
@@ -383,15 +384,17 @@ pub fn map<D: ReadBlocks>(
     offset: u64,
     length: u64,
     intent: Intent,
-    work: &mut Workspace,
+    work: &mut impl Memory,
 ) -> Result<Mapping, FileError<D::Error>> {
     if offset > MAX_SIZE || length == 0 {
         return Err(FileError::Range);
     }
-    let Workspace { paths, near, .. } = work;
+    let work = &mut work.lend();
+    let (pages, near) = work.split(0);
     let plan = view.stamp().plan.map(|p| p.0);
     let asks = intent != Intent::Read;
-    let (record, orphan) = self::file(view, file, asks, near)?;
+    let mut record = InodeRecord::default();
+    let orphan = self::file(view, file, asks, near, &mut record)?;
     // What a truncate has cut off is no part of the file any more.
     let cut = match orphan {
         Some(o) if o.kind.truncates() => record.size.div_ceil(BLOCK),
@@ -423,7 +426,7 @@ pub fn map<D: ReadBlocks>(
     let context = *view.context();
     match extent_root(&record).map_err(ViewError::Structure)? {
         FileMap::Tree(root) => {
-            let mut cursor = Cursor::seek(view, &root, at, &mut paths[0])?;
+            let mut cursor = Cursor::seek(view, &root, at, pages)?;
             cursor.limit_leaves(QUERY_LEAVES);
             // An item further on may be known before the walk comes to it.
             let after = cursor.step_back(view)?;
@@ -639,7 +642,7 @@ pub fn read<D: ReadBlocks, S: Pages + ?Sized>(
     file: &OpenFile,
     offset: u64,
     out: &mut [u8],
-    work: &mut Workspace,
+    work: &mut impl Memory,
 ) -> Result<usize, FileError<D::Error>> {
     let mut done = 0;
     match transfer(view, staged, file, offset, out, work, &mut done) {
@@ -660,7 +663,7 @@ pub fn read_whole<D: ReadBlocks, S: Pages + ?Sized>(
     file: &OpenFile,
     offset: u64,
     out: &mut [u8],
-    work: &mut Workspace,
+    work: &mut impl Memory,
 ) -> Result<usize, FileError<D::Error>> {
     transfer(view, staged, file, offset, out, work, &mut 0)
 }
@@ -673,11 +676,13 @@ fn transfer<D: ReadBlocks, S: Pages + ?Sized>(
     file: &OpenFile,
     offset: u64,
     out: &mut [u8],
-    work: &mut Workspace,
+    work: &mut impl Memory,
     done: &mut usize,
 ) -> Result<usize, FileError<D::Error>> {
-    let Workspace { paths, near, .. } = work;
-    let (record, _) = self::file(view, file, false, near)?;
+    let work = &mut work.lend();
+    let (pages, near) = work.split(0);
+    let mut record = InodeRecord::default();
+    self::file(view, file, false, near, &mut record)?;
     let left = record.size.saturating_sub(offset);
     let length = usize::try_from(left).unwrap_or(usize::MAX).min(out.len());
     let out = &mut out[..length];
@@ -709,7 +714,7 @@ fn transfer<D: ReadBlocks, S: Pages + ?Sized>(
     let context = *view.context();
     match extent_root(&record).map_err(ViewError::Structure)? {
         FileMap::Tree(root) => {
-            let mut cursor = Cursor::<Extents>::seek(view, &root, offset / BLOCK, &mut paths[0])?;
+            let mut cursor = Cursor::<Extents>::seek(view, &root, offset / BLOCK, pages)?;
             cursor.end_before(end.div_ceil(BLOCK));
             cursor.step_back(view)?;
             while let Some(item) = cursor.next(view)? {

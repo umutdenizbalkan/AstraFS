@@ -10,7 +10,7 @@
 
 use super::{
     alloc::{Content, Need, Operation, Plan, PlanError, Purpose, Request},
-    files::Files,
+    files::{FileMemory, Files},
     inode::{FORK, FileType, InodeRecord, fork},
     journal::{
         descriptor::MAX_DATA_CHECK,
@@ -18,9 +18,9 @@ use super::{
         writer::{CommitOrder, MAX_DATA},
     },
     mapping::{Binding, DIGEST, INLINE_KEY, ITEM_HEADER, Item, State},
-    mutate::{Editor, Workspace},
+    mutate::{Editor, Memory},
     names::{InodeId, NameError, check_target},
-    namespace::{Attributes, New},
+    namespace::{Attributes, New, recorded},
     query::{FileData, FileError, OpenFile, link, load},
     tree::{FileMap, extent_root, inline_of},
     view::{View, ViewError},
@@ -30,11 +30,12 @@ use crate::{ReadBlocks, format2::inode::Timestamp};
 /// The longest target that lies in the inode.
 pub const INLINE_TARGET: usize = FORK;
 
-impl<D, P, S> Files<'_, '_, '_, '_, '_, D, P, S>
+impl<D, P, S, W> Files<'_, '_, '_, '_, '_, D, P, S, W>
 where
     D: ReadBlocks,
     P: Pages + ?Sized,
     S: Pages + ?Sized,
+    W: FileMemory,
 {
     /// Create a symbolic link to `target` and return its record. A plan that has
     /// one with a long target needs the same `data` until its commit.
@@ -59,15 +60,14 @@ where
             CommitOrder::TwoFlush => MAX_DATA,
         };
         let data = &mut *self.data;
-        let mut e = Editor {
-            device: &mut *self.device,
-            writer: self.writer,
-            ledger: &mut *self.ledger,
+        let mut e = Editor::new(
+            &mut *self.device,
+            self.writer,
+            &mut *self.ledger,
             plan,
-            work: self.work.names(),
-            counts: &mut self.counts,
-            gone: None,
-        };
+            self.work.lend(),
+            &mut self.counts,
+        );
         let long = target.len() > INLINE_TARGET;
         let new = New {
             kind: FileType::Symlink,
@@ -80,7 +80,7 @@ where
             attributes,
             now,
         };
-        e.create(parent, name, &new, |e, record, near| {
+        let fill = |e: &mut Editor<'_, '_, '_, '_, '_, D, P, Q>, record: &mut InodeRecord, near| {
             record.size = target.len() as u64;
             if !long {
                 record.data_format = fork::INLINE;
@@ -124,7 +124,8 @@ where
             }
             data.adopt(block);
             Ok(())
-        })
+        };
+        recorded(|record| e.run(|e| e.create(parent, name, &new, record, fill)))
     }
 }
 
@@ -165,10 +166,12 @@ pub fn read_link<D: ReadBlocks, S: Pages + ?Sized>(
     staged: Option<&FileData<'_, S>>,
     file: &OpenFile,
     out: &mut [u8],
-    work: &mut Workspace,
+    work: &mut impl Memory,
 ) -> Result<usize, FileError<D::Error>> {
-    let page = &mut work.near;
-    let record: InodeRecord = link(view, file, page)?;
+    let work = work.lend();
+    let page = work.near;
+    let mut record = InodeRecord::default();
+    link(view, file, page, &mut record)?;
     let length = record.size as usize;
     let most = length.min(out.len());
     match extent_root(&record).map_err(ViewError::Structure)? {

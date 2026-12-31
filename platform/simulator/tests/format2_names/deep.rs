@@ -131,25 +131,29 @@ fn a_ninth_level_is_refused() {
     split_everything(7);
 }
 
+/// Files 2 and 3 with their names in the order of the keys. Both trees are two chains of
+/// `level` levels.
+pub fn two_chains(level: u8) -> (astrafs_simulator::Image, Context, [Vec<u8>; 2]) {
+    let two = |items| Plot::Node(vec![chain(level - 1, items), chain(level - 1, 1)]);
+    let (new, ctx) = fresh(36 * 32_224, ORDERS[0]);
+    let mut plant = Plant::new(&ctx, 2);
+    plant.step = 32_225;
+    plant.inode_plot = two(2);
+    let mut all = [b"one".to_vec(), b"two".to_vec()];
+    all.sort_by_key(|n| plant.key(n, 0));
+    let lines = files(&plant, all.to_vec(), |i| 2 + i as u64);
+    plant.dirs.insert(1, (lines, two(1)));
+    plant.count_links();
+    (plant.image(&new), ctx, all)
+}
+
 /// Both trees are two chains of nodes with one child each. The removal of one
 /// name empties one chain and leaves nothing of the other but its leaf.
 /// Consecutive blocks lie in different bitmap blocks.
 #[test]
 fn the_tallest_trees_collapse_in_one_step() {
     for level in 1..=7 {
-        let two = |items| Plot::Node(vec![chain(level - 1, items), chain(level - 1, 1)]);
-        let (new, ctx) = fresh(36 * 32_224, ORDERS[0]);
-        let mut plant = Plant::new(&ctx, 2);
-        plant.step = 32_225;
-        plant.inode_plot = two(2);
-        let mut all = vec![b"one".to_vec(), b"two".to_vec()];
-        all.sort_by_key(|n| plant.key(n, 0));
-        // Remove file 3, whose name comes last.
-        let last = all[1].clone();
-        let lines = files(&plant, all, |i| 2 + i as u64);
-        plant.dirs.insert(1, (lines, two(1)));
-        plant.count_links();
-        let image = plant.image(&new);
+        let (image, ctx, [_, last]) = two_chains(level);
         let before = state_of(&image, &ctx);
         let ((), image) = on(&image, &ctx, ORDERS[0], |w| {
             w.run(&Op::Unlink(1, last.clone())).unwrap();

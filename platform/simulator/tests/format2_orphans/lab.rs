@@ -210,7 +210,7 @@ where
             device: &mut *w.device,
             writer: &*w.writer,
             ledger: &mut *w.ledger,
-            work: &mut self.b.work,
+            work: &mut *self.b.work,
             data: &mut FileData::new(&mut self.b.heap, &mut self.b.table),
             order: w.order,
             counts: Counts::default(),
