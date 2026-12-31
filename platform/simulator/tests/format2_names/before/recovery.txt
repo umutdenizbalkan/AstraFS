@@ -1,0 +1,45 @@
+create with two root splits,plain,runs=11,committed=10,recoveries=21,hash=8c609ec779a3b497
+mkdir,plain,runs=8,committed=8,recoveries=16,hash=5d15d95dc9a790cc
+hard link,plain,runs=9,committed=8,recoveries=17,hash=c3317a444ecb1988
+unlink with contraction and root collapse,plain,runs=15,committed=9,recoveries=24,hash=abf0e3b7b1e4d325
+rename in one directory,plain,runs=10,committed=9,recoveries=19,hash=99ab2d1506ce2469
+replacing move between directories,plain,runs=36,committed=28,recoveries=64,hash=8f82b6347505dd56
+last entry of a directory,plain,runs=10,committed=7,recoveries=17,hash=5d9f2bd5ed897f70
+replacing move over a file in use,plain,runs=21,committed=19,recoveries=40,hash=9c8c9d91ac2ed604
+replacing move over a directory in use,plain,runs=26,committed=24,recoveries=50,hash=4b40d4fb0d084339
+unlink of a file in use, then of one with two names,plain,runs=16,committed=13,recoveries=29,hash=4ff1cb3b8efd2b6a
+rmdir of a directory in use,plain,runs=12,committed=10,recoveries=22,hash=6c998215f05badb0
+rename between two names of one inode,plain,runs=27,committed=0,recoveries=27,hash=368f4c8b57605576
+files without names and attributes,plain,runs=11,committed=11,recoveries=22,hash=73b283898eef75cd
+many operations in one plan,plain,runs=17,committed=17,recoveries=34,hash=8b3e99ccae4f1f8b
+refusals,plain,runs=81,committed=0,recoveries=81,hash=132b66f7e9761283
+create with two root splits,digests,runs=11,committed=10,recoveries=21,hash=8c609ec779a3b497
+mkdir,digests,runs=8,committed=8,recoveries=16,hash=5d15d95dc9a790cc
+hard link,digests,runs=9,committed=8,recoveries=17,hash=c3317a444ecb1988
+unlink with contraction and root collapse,digests,runs=15,committed=9,recoveries=24,hash=abf0e3b7b1e4d325
+rename in one directory,digests,runs=10,committed=9,recoveries=19,hash=99ab2d1506ce2469
+replacing move between directories,digests,runs=36,committed=28,recoveries=64,hash=8f82b6347505dd56
+last entry of a directory,digests,runs=10,committed=7,recoveries=17,hash=5d9f2bd5ed897f70
+replacing move over a file in use,digests,runs=21,committed=19,recoveries=40,hash=9c8c9d91ac2ed604
+replacing move over a directory in use,digests,runs=26,committed=24,recoveries=50,hash=4b40d4fb0d084339
+unlink of a file in use, then of one with two names,digests,runs=16,committed=13,recoveries=29,hash=4ff1cb3b8efd2b6a
+rmdir of a directory in use,digests,runs=12,committed=10,recoveries=22,hash=6c998215f05badb0
+rename between two names of one inode,digests,runs=27,committed=0,recoveries=27,hash=368f4c8b57605576
+files without names and attributes,digests,runs=11,committed=11,recoveries=22,hash=73b283898eef75cd
+many operations in one plan,digests,runs=17,committed=17,recoveries=34,hash=8b3e99ccae4f1f8b
+refusals,digests,runs=81,committed=0,recoveries=81,hash=132b66f7e9761283
+create with two root splits,data check,runs=11,committed=10,recoveries=21,hash=8c609ec779a3b497
+mkdir,data check,runs=8,committed=8,recoveries=16,hash=5d15d95dc9a790cc
+hard link,data check,runs=9,committed=8,recoveries=17,hash=c3317a444ecb1988
+unlink with contraction and root collapse,data check,runs=15,committed=9,recoveries=24,hash=abf0e3b7b1e4d325
+rename in one directory,data check,runs=10,committed=9,recoveries=19,hash=99ab2d1506ce2469
+replacing move between directories,data check,runs=36,committed=28,recoveries=64,hash=8f82b6347505dd56
+last entry of a directory,data check,runs=10,committed=7,recoveries=17,hash=5d9f2bd5ed897f70
+replacing move over a file in use,data check,runs=21,committed=19,recoveries=40,hash=9c8c9d91ac2ed604
+replacing move over a directory in use,data check,runs=26,committed=24,recoveries=50,hash=4b40d4fb0d084339
+unlink of a file in use, then of one with two names,data check,runs=16,committed=13,recoveries=29,hash=4ff1cb3b8efd2b6a
+rmdir of a directory in use,data check,runs=12,committed=10,recoveries=22,hash=6c998215f05badb0
+rename between two names of one inode,data check,runs=27,committed=0,recoveries=27,hash=368f4c8b57605576
+files without names and attributes,data check,runs=11,committed=11,recoveries=22,hash=73b283898eef75cd
+many operations in one plan,data check,runs=17,committed=17,recoveries=34,hash=8b3e99ccae4f1f8b
+refusals,data check,runs=81,committed=0,recoveries=81,hash=132b66f7e9761283

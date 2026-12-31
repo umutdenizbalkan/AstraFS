@@ -7,7 +7,13 @@
 //! The files in `before/` have a line for each group of runs with sums that a person can read and a hash
 //! of every detail: the result with its whole error, the addresses read in order, the counts of
 //! the walks and of the ledger, what the plan holds, promises and releases, whether the group
-//! has stopped, each block written with its bytes, the flushes, and the state after a restart.
+//! has stopped, each block written with its bytes, and the flushes. `scenes.txt` also has the state
+//! after a restart of a group that gave each call a plan of its own.
+//!
+//! `recovery.txt` is what a restart finds after the runs themselves, where all calls have one plan:
+//! from the durable bytes right after the commit, and again after the checkpoint. The old core
+//! wrote it in the correction pass of KCORE1d.
+//!
 //! To see the details, or to write the file of another base:
 //!
 //! ```sh
@@ -21,13 +27,17 @@ use crate::{
     desk::{Sheets, volume},
     grove::seal,
     rig::{Heap, peek, store},
-    world::{Done, Op, PURPOSES, World, apply, at, attributes, name, on, open, recovered},
+    world::{
+        Done, Op, PURPOSES, State, World, apply, at, attributes, name, on, open, recovered,
+        state_of,
+    },
 };
 use astrafs_core::{
     Block, BlockDevice, ReadBlocks,
     format2::{
         Context,
         alloc::{Need, Plan},
+        anchor::Anchor,
         attributes::AttributeUpdate,
         inode::InodeRecord,
         journal::writer::CommitOrder,
@@ -220,6 +230,94 @@ struct Run<'r> {
     fail: Option<usize>,
 }
 
+/// What a run has left on the device, as copies that no recovery has touched.
+struct Kept {
+    /// The newest transaction before the run.
+    from: u64,
+    /// The transaction of the run, and the durable bytes when its commit returned.
+    committed: Option<(u64, Image)>,
+    /// The durable bytes at the end. That is after a checkpoint, unless the group has stopped.
+    end: Image,
+}
+
+/// What a restart finds in such bytes, and nothing else tells it.
+#[derive(Debug, PartialEq)]
+struct Found {
+    newest: u64,
+    anchor: Anchor,
+    state: State,
+}
+
+fn restart(image: &Image, ctx: &Context) -> Found {
+    let (found, rested) = on(image, ctx, CommitOrder::TwoFlush, |w| Found {
+        newest: w.writer.newest(),
+        anchor: w.view().anchor(&mut [0; 4096]).unwrap(),
+        state: w.state(),
+    });
+    // The homes after the recovery say the same, and so do the checker and its counts.
+    assert_eq!(state_of(&rested, ctx), found.state);
+    let directories = found.state.inodes.values().filter(|r| r.is_dir()).count();
+    assert_eq!(found.anchor.inodes, found.state.inodes.len() as u64);
+    assert_eq!(found.anchor.directories, directories as u64);
+    found
+}
+
+/// The recoveries of a group of runs.
+#[derive(Default)]
+struct Restarts {
+    text: String,
+    runs: u64,
+    committed: u64,
+    recoveries: u64,
+}
+
+impl Restarts {
+    /// Recover what the run has left, each copy alone.
+    fn recover(&mut self, what: &str, run: &Run<'_>, kept: &Kept) {
+        let end = restart(&kept.end, run.ctx);
+        self.runs += 1;
+        self.recoveries += 1;
+        let newest = kept.committed.as_ref().map_or(kept.from, |c| c.0);
+        if let Some((sequence, image)) = &kept.committed {
+            // However many calls it had, a plan is one transaction, and a checkpoint is none.
+            assert_eq!(*sequence, kept.from + 1, "{what}");
+            assert!(*image != kept.end, "{what}: the checkpoint has written");
+            assert_eq!(restart(image, run.ctx), end, "{what}");
+            self.committed += 1;
+            self.recoveries += 1;
+        }
+        assert_eq!(end.newest, newest, "{what}");
+        writeln!(
+            self.text,
+            "RUN {what}, {} calls, fail {:?}, {} to {newest}\n{end:?}",
+            run.acts.len(),
+            run.fail,
+            kept.from
+        )
+        .unwrap();
+    }
+
+    /// A run and its recovery. Returns the reads of the last call.
+    fn run(&mut self, page: &mut Page, what: &str, run: &Run<'_>) -> usize {
+        let reads = page.run(what, run);
+        self.recover(what, run, page.kept.as_ref().unwrap());
+        reads
+    }
+
+    fn line(&self, book: &mut Book, what: &str) {
+        writeln!(
+            book.lines,
+            "{what},runs={},committed={},recoveries={},hash={:016x}",
+            self.runs,
+            self.committed,
+            self.recoveries,
+            fnv(SEED, self.text.as_bytes()),
+        )
+        .unwrap();
+        writeln!(book.details, "PAGE {what}\n{}", self.text).unwrap();
+    }
+}
+
 #[derive(Default)]
 struct Page {
     text: String,
@@ -229,6 +327,8 @@ struct Page {
     reads: u64,
     writes: u64,
     flushes: u64,
+    /// Of the last run, if it had a plan.
+    kept: Option<Kept>,
 }
 
 impl Page {
@@ -237,6 +337,7 @@ impl Page {
         let mut device = Tape::new(run.image);
         let text = &mut self.text;
         let mut last = 0;
+        let (mut from, mut committed) = (None, None);
         writeln!(text, "RUN {what}, fail {:?}", run.fail).unwrap();
         open(&mut device, run.ctx, run.order, |w| {
             w.device.clear();
@@ -253,6 +354,7 @@ impl Page {
                     return;
                 }
             };
+            from = Some(writer.newest());
             let mut calls: Vec<_> = run.acts.iter().map(|a| (a, None)).collect();
             if let (Some(n), Some(again)) = (run.fail, run.acts.last()) {
                 calls.last_mut().unwrap().1 = Some(n);
@@ -300,6 +402,9 @@ impl Page {
                     .ledger
                     .commit(w.device, w.writer, &mut plan, &[], run.order);
                 writeln!(text, "commit {done:?}").unwrap();
+                if done.is_ok() {
+                    committed = Some((w.writer.newest(), w.device.sim.durable().clone()));
+                }
             }
             w.ledger.abort(plan);
             if !w.writer.is_stopped() {
@@ -313,10 +418,16 @@ impl Page {
         self.flushes += flushes;
         self.writes += device.writes.len() as u64 - flushes;
         self.runs += 1;
+        self.kept = from.map(|from| Kept {
+            from,
+            committed,
+            end: device.sim.into_durable(),
+        });
         last
     }
 
-    /// The same, and what a restart finds after it.
+    /// The same, and what a restart finds when each call had a plan and a commit of its own.
+    /// That is another history than the one of the run, which [`Restarts`] recovers.
     fn whole(&mut self, what: &str, run: &Run<'_>) {
         self.run(what, run);
         let mut device = Tape::new(run.image);
@@ -506,11 +617,11 @@ pub fn ready(scene: &Scene, integrity: Integrity, order: CommitOrder) -> (Image,
 /// failing once and the same call again. The calls after it are left out.
 #[test]
 fn operations_do_what_they_did_before() {
-    let mut book = Book::default();
+    let (mut book, mut rests) = (Book::default(), Book::default());
     for (what, integrity, order) in CONFIGURATIONS {
         for scene in scenes() {
             let (image, ctx) = ready(&scene, integrity, order);
-            let mut page = Page::default();
+            let (mut page, mut rest) = (Page::default(), Restarts::default());
             let mut run = Run {
                 image: &image,
                 ctx: &ctx,
@@ -519,17 +630,76 @@ fn operations_do_what_they_did_before() {
                 fail: None,
             };
             page.whole(&scene.what, &run);
+            rest.recover(&scene.what, &run, page.kept.as_ref().unwrap());
             for calls in 1..=scene.acts.len() {
                 (run.acts, run.fail) = (&scene.acts[..calls], None);
-                for n in 0..page.run(&scene.what, &run) {
+                for n in 0..rest.run(&mut page, &scene.what, &run) {
                     run.fail = Some(n);
-                    page.run(&scene.what, &run);
+                    rest.run(&mut page, &scene.what, &run);
                 }
             }
-            book.page(&format!("{},{what}", scene.what), &page);
+            let what = format!("{},{what}", scene.what);
+            book.page(&what, &page);
+            rest.line(&mut rests, &what);
         }
     }
     book.close(include_str!("before/scenes.txt"), "scenes.txt");
+    rests.close(include_str!("before/recovery.txt"), "recovery.txt");
+}
+
+/// The recovery of a run is one of its own transaction. The same calls with a plan for each
+/// leave the same names, and are another history: that cannot stand in for it.
+#[test]
+fn separate_plans_leave_another_history() {
+    let mut seen = 0;
+    for (what, integrity, order) in CONFIGURATIONS {
+        for scene in scenes() {
+            // The calls that change something, of all calls.
+            let changes = match &*scene.what {
+                "many operations in one plan" => 5,
+                "files without names and attributes" => 4,
+                _ => continue,
+            };
+            let (image, ctx) = ready(&scene, integrity, order);
+            let run = Run {
+                image: &image,
+                ctx: &ctx,
+                order,
+                acts: &scene.acts,
+                fail: None,
+            };
+            let mut page = Page::default();
+            page.run(&scene.what, &run);
+            let kept = page.kept.unwrap();
+            let (sequence, committed) = kept.committed.unwrap();
+            let one = restart(&committed, &ctx);
+            assert_eq!(one, restart(&kept.end, &ctx));
+            assert_eq!((one.newest, sequence), (kept.from + 1, kept.from + 1));
+
+            let mut newest = Vec::new();
+            let ((), image) = on(&image, &ctx, order, |w| {
+                for a in &scene.acts {
+                    w.plan(|ns, plan| act(ns, plan, a)).unwrap();
+                    newest.push(w.writer.newest() - kept.from);
+                }
+            });
+            let apart = restart(&image, &ctx);
+            assert_eq!(apart.newest, kept.from + changes, "{what}: {newest:?}");
+            let names = |found: &Found| {
+                let all = found.state.names.iter();
+                all.flat_map(|(dir, names)| names.values().map(|n| (*dir, n.name.clone(), n.inode)))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(names(&one), names(&apart), "{what}, {}", scene.what);
+            assert_eq!(one.anchor.inodes, apart.anchor.inodes);
+            // Whatever the first scene makes it also removes, so there only the number of the
+            // transaction tells them apart. The new inodes of the other have it.
+            assert_ne!(one, apart, "{what}, {}", scene.what);
+            assert_eq!(one.state == apart.state, changes == 5, "{what}");
+            seen += 1;
+        }
+    }
+    assert_eq!(seen, 6);
 }
 
 /// A way to damage a tree block. All but the first keep its checksum right.
@@ -608,11 +778,11 @@ fn damage_is_blamed_as_before() {
 /// The tallest paths: splits of every block, the refusal of a ninth level, and collapses.
 #[test]
 fn deep_operations_do_what_they_did_before() {
-    let mut book = Book::default();
+    let (mut book, mut rests) = (Book::default(), Book::default());
     let order = CONFIGURATIONS[1].2;
     for level in 0..8 {
         let (image, ctx, next) = full_paths(level);
-        let mut page = Page::default();
+        let (mut page, mut rest) = (Page::default(), Restarts::default());
         let first = |n: u64| Op::Link(n, 1, next.clone());
         for acts in [
             vec![Act::Name(Op::Create(1, next.clone()))],
@@ -628,17 +798,19 @@ fn deep_operations_do_what_they_did_before() {
                 acts: &acts,
                 fail: None,
             };
-            let reads = page.run("deep", &run);
+            let reads = rest.run(&mut page, "deep", &run);
             for n in 0..reads {
                 run.fail = Some(n);
-                page.run("deep", &run);
+                rest.run(&mut page, "deep", &run);
             }
         }
-        book.page(&format!("full paths,level={level}"), &page);
+        let what = format!("full paths,level={level}");
+        book.page(&what, &page);
+        rest.line(&mut rests, &what);
     }
     for level in 1..=7 {
         let (image, ctx, names) = two_chains(level);
-        let mut page = Page::default();
+        let (mut page, mut rest) = (Page::default(), Restarts::default());
         let [low, high] = names;
         for acts in [
             vec![Act::Name(Op::Unlink(1, high.clone()))],
@@ -654,13 +826,19 @@ fn deep_operations_do_what_they_did_before() {
                 acts: &acts,
                 fail: None,
             };
-            let reads = page.run("tall", &run);
+            let reads = rest.run(&mut page, "tall", &run);
             for n in 0..reads {
                 run.fail = Some(n);
-                page.run("tall", &run);
+                rest.run(&mut page, "tall", &run);
             }
         }
-        book.page(&format!("collapse,level={level}"), &page);
+        let what = format!("collapse,level={level}");
+        book.page(&what, &page);
+        rest.line(&mut rests, &what);
     }
     book.close(include_str!("before/deep.txt"), "deep.txt");
+    rests.close(
+        include_str!("before/deep_recovery.txt"),
+        "deep_recovery.txt",
+    );
 }

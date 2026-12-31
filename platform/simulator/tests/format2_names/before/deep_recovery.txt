@@ -1,0 +1,15 @@
+full paths,level=0,runs=40,committed=36,recoveries=76,hash=c69811b3edbb5f7d
+full paths,level=1,runs=67,committed=55,recoveries=122,hash=0b14c871cabced57
+full paths,level=2,runs=91,committed=73,recoveries=164,hash=d211ad4310aef9c5
+full paths,level=3,runs=115,committed=91,recoveries=206,hash=e6cd9f677120ef54
+full paths,level=4,runs=139,committed=109,recoveries=248,hash=89e96fd570519097
+full paths,level=5,runs=163,committed=127,recoveries=290,hash=44cbd2a1c422df34
+full paths,level=6,runs=187,committed=145,recoveries=332,hash=713bbb20b945fd70
+full paths,level=7,runs=140,committed=18,recoveries=158,hash=7a7ffc330a7807cc
+collapse,level=1,runs=120,committed=63,recoveries=183,hash=f6e90c1d8a24269e
+collapse,level=2,runs=173,committed=84,recoveries=257,hash=c796ea9725587d2a
+collapse,level=3,runs=230,committed=105,recoveries=335,hash=26a45af9a0e5c80f
+collapse,level=4,runs=287,committed=126,recoveries=413,hash=3a901ff32881010a
+collapse,level=5,runs=344,committed=147,recoveries=491,hash=4889228da4fec87a
+collapse,level=6,runs=401,committed=168,recoveries=569,hash=304aff3a330aa1b8
+collapse,level=7,runs=458,committed=189,recoveries=647,hash=eae71df4fdbe45f2
