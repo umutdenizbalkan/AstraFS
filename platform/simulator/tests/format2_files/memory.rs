@@ -20,7 +20,7 @@ use astrafs_core::format2::{
 };
 use astrafs_simulator::Simulator;
 
-enum Step {
+pub enum Step {
     File(FileOp),
     Link(Vec<u8>),
 }
@@ -46,7 +46,7 @@ fn steps() -> Vec<Step> {
 }
 
 /// One plan and its commit. Returns what can be seen of the step.
-fn run<W: FileMemory>(
+pub fn run<W: FileMemory>(
     w: &mut World<'_, '_, '_, Simulator>,
     work: &mut W,
     file: &mut OpenFile,
@@ -143,10 +143,12 @@ fn file_operations_agree_in_supplied_pages() {
 #[test]
 fn too_few_pages_are_refused() {
     let (mut pages, mut notes) = (vec![[0xa5; 4096]; FILE_PAGES], FileNotes::new());
-    for few in [0, 1, FILE_PAGES - 2, FILE_PAGES - 1] {
+    let before = format!("{notes:?}");
+    for few in 0..FILE_PAGES {
         let error = FileSpace::new(&mut pages[..few], &mut notes).unwrap_err();
         assert_eq!(error.resource, Resource::Pages);
         assert_eq!((error.limit, error.needed), (few as u64, FILE_PAGES as u64));
+        assert_eq!(format!("{notes:?}"), before, "{few} pages");
     }
     assert!(pages.iter().flatten().all(|b| *b == 0xa5));
     assert!(FileSpace::new(&mut pages, &mut notes).is_ok());

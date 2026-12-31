@@ -63,6 +63,8 @@ mod limits;
 mod memory;
 #[path = "format2_files/model.rs"]
 mod model;
+#[path = "format2_files/modes.rs"]
+mod modes;
 #[path = "format2_files/prefixes.rs"]
 mod prefixes;
 #[path = "format2_files/records.rs"]

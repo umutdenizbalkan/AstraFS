@@ -365,8 +365,13 @@ impl<'w> Parts<'w> {
         &self.bodies[i][..self.items[i].payload_len(integrity)]
     }
 
+    /// The parts, and nothing in the slots after them. What an earlier operation has left
+    /// there can be of a volume with other digests, and has no length on this one.
     fn adds(&self, integrity: bool) -> [Add<'_>; PARTS] {
-        core::array::from_fn(|i| (self.items[i].logical, self.body(i, integrity)))
+        core::array::from_fn(|i| match self.items[..self.count].get(i) {
+            Some(item) => (item.logical, self.body(i, integrity)),
+            None => (0, &[][..]),
+        })
     }
 
     /// Bytes in a fork, if they fit there.
@@ -1291,7 +1296,8 @@ where
                     .push_part(&stored, item.logical, item.end(), integrity);
                 job.parts.halve(high, integrity);
             }
-            let length = job.parts.body(1, integrity).len();
+            let [_, (_, rest), ..] = job.parts.adds(integrity);
+            let length = rest.len();
             let second = job.e.now(|e| e.prepare(0, Some(&root), high, length))?;
             job.supply(second.fresh, job.near_tree(place))
         })?;
