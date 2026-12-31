@@ -82,6 +82,12 @@ pub fn is_child() -> bool {
     std::env::var(BALLAST).is_ok()
 }
 
+/// Whether this child leaves the operations out, and so has nothing to check.
+#[allow(dead_code)]
+pub fn is_idle() -> bool {
+    std::env::var(IDLE).is_ok()
+}
+
 /// Run `act` on a thread with the ballast of this child.
 pub fn on_thread(mut act: impl FnMut() + Send) {
     let size: usize = std::env::var(BALLAST).unwrap().parse().unwrap();
