@@ -158,14 +158,15 @@ pub struct FileWork {
 impl FileWork {
     pub const fn new() -> Self {
         // A constant, see `Workspace::new`.
-        const EMPTY: FileWork = FileWork {
-            tree: Workspace::new(),
-            items: [NONE; PARTS],
-            bodies: [[0; BODY]; PARTS],
-            digests: [0; DIGEST * MAX_DIGEST_BLOCKS as usize],
-            bitmaps: [[0; 8]; TRUNCATE_BITMAPS],
-        };
-        EMPTY
+        const {
+            Self {
+                tree: Workspace::new(),
+                items: [NONE; PARTS],
+                bodies: [[0; BODY]; PARTS],
+                digests: [0; DIGEST * MAX_DIGEST_BLOCKS as usize],
+                bitmaps: [[0; 8]; TRUNCATE_BITMAPS],
+            }
+        }
     }
 
     /// The part that namespace operations use.
