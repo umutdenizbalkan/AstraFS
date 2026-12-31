@@ -1,20 +1,26 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 # Copyright 2026 Umut Deniz Balkan
-"""Tests of the stack analysis in run.py with small x86-64 objects from GNU as.
+"""Tests of run.py: its stack analysis with small x86-64 objects from GNU as, and what a whole
+run accepts as a result, with a stand-in for the compiler that gives it such objects.
 
 usage: test_run.py [-v]
 
-They need `as`, `objdump` and `readelf`, and no kernel tree. Nothing is linked or run.
+They need the tools of GNU binutils and no kernel tree and no Rust. Nothing is linked or loaded.
+The stand-in shows how run.py reports, and says nothing about a real build.
 Every number below includes the 8 bytes of a return address for each live function.
 """
+import os
+import re
 import runpy
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-PROBE = runpy.run_path(str(Path(__file__).resolve().parent / "run.py"))
+RUN = Path(__file__).resolve().parent / "run.py"
+PROBE = runpy.run_path(str(RUN))
 Graph, Unsupported = PROBE["Graph"], PROBE["Unsupported"]
 
 
@@ -242,6 +248,262 @@ class Stack(unittest.TestCase):
         same = '.section .text.a,"ax",@progbits,unique,1\nret\n.section .text.a,"ax",@progbits,unique,2\nret\n'
         with self.assertRaisesRegex(Unsupported, "two sections"):
             Graph(self.objects(same))
+
+
+ENTRIES = ("p_lookup", "p_start", "p_resume", "p_commit", "p_checkpoint", "p_recover", "p_create")
+COMMAND = "savedcmd_samples/rust/rust_minimal.o := RUST_MODFILE=x ./rustc --edition=2021 -Dwarnings --cfg MODULE --out-dir samples/rust --emit=obj=x --extern kernel samples/rust/rust_minimal.rs; ./tools/objtool/objtool x\n"
+# Assembles $FAKE/CRATE.s, or CRATE.2021.s for the comparison. Without that file it fails.
+COMPILER = """#!/bin/sh
+set -eu
+echo "$*" >> "$FAKE/calls"
+end=
+for word; do
+    case "$word" in --edition=2021) end=.2021 ;; esac
+done
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --out-dir) out=$2 ;;
+        --crate-name) crate=$2 ;;
+    esac
+    shift
+done
+[ ! -e "$FAKE/$crate$end.none" ] || exit 0
+[ -e "$FAKE/$crate$end.s" ] || { echo "error: no $crate" >&2; exit 1; }
+as --64 -o "$out/$crate.o" "$FAKE/$crate$end.s"
+[ ! -e "$FAKE/$crate$end.bad" ] || exit 1
+"""
+
+
+def old(name, crate="probe", tail="17h0123456789abcdefE"):
+    """A symbol of rustc in its older spelling, and below in the one that the kernel asks for."""
+    return f"_ZN{len(crate)}{crate}{len(name)}{name}{tail}"
+
+
+def new(name, crate="probe", mark="s1a2B_"):
+    return f"_RNvC{mark}{len(crate)}{crate}{len(name)}{name}"
+
+
+class Run(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.top = Path(folder.name)
+        self.tree, self.out, self.fake, self.bin = (self.top / n for n in ("tree", "out", "fake", "bin"))
+        for path in (self.tree / "samples/rust", self.fake, self.bin):
+            path.mkdir(parents=True)
+        self.sample = self.tree / "samples/rust/.rust_minimal.o.cmd"
+        self.sample.write_text(COMMAND)
+        self.program(self.tree / "rustc", COMPILER)
+        self.source("astrafs_core", function("core_function", "ret"))
+        self.count = 0
+
+    def program(self, path, text):
+        path.write_text(text)
+        path.chmod(0o755)
+
+    def source(self, crate, text):
+        (self.fake / f"{crate}.s").write_text(text)
+
+    def probe(self, names, more=""):
+        self.source("probe", "".join(function(n, frame(64) + "; ret") for n in names) + more)
+
+    def run_it(self):
+        env = dict(os.environ, FAKE=str(self.fake), PATH=f"{self.bin}:{os.environ['PATH']}")
+        return subprocess.run([sys.executable, "-I", RUN, self.tree, self.out], env=env, capture_output=True, text=True)
+
+    def fresh(self):
+        self.count += 1
+        self.out = self.top / f"out{self.count}"
+
+    def good(self):
+        self.fresh()
+        done = self.run_it()
+        self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
+        self.assertTrue(done.stdout.endswith("All 7 entries have a report\n"), done.stdout)
+        found = [m[1] for m in re.finditer(r"^ +\d+ (p_\w+): (?:complete|PARTIAL)", done.stdout, re.M)]
+        self.assertEqual(found, list(ENTRIES))
+        return done.stdout
+
+    def bad(self, *reasons):
+        self.fresh()
+        self.refused(*reasons)
+
+    def refused(self, *reasons):
+        done = self.run_it()
+        self.assertNotEqual(done.returncode, 0, done.stdout)
+        self.assertTrue(done.stderr.startswith("run.py: "), done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+        self.assertNotIn("have a report", done.stdout)
+        for reason in reasons:
+            self.assertIn(reason, done.stderr)
+
+    def test_all_entries_in_both_spellings(self):
+        for spelling in (old, new, lambda n: new(n, mark="")):
+            self.probe([spelling(n) for n in reversed(ENTRIES)])
+            self.assertEqual(self.good().count(": complete\n        72 in the frame of the entry"), 7)
+
+    def test_a_missing_entry_is_no_result(self):
+        for some in [(), ("p_lookup",), *(tuple(x for x in ENTRIES if x != e) for e in ENTRIES)]:
+            for spelling in (old, new):
+                with self.subTest(some):
+                    self.probe([spelling(n) for n in some], function("other", "ret"))
+                    self.bad(*(f"{e} is missing" for e in ENTRIES if e not in some))
+
+    def test_nothing_stands_for_an_entry(self):
+        rest = [new(n) for n in ENTRIES if n != "p_start"]
+        others = {
+            "a longer name": function(new("p_start_again"), "ret"),
+            "the end of a longer name": function(new("up_start"), "ret"),
+            "a function in a module": function("_RNvNtCs1a2B_5probe5inner7p_start", "ret"),
+            "a closure in it": function("_RNCNvCs1a2B_5probe7p_start0B3_", "ret"),
+            "another crate": function(new("p_start", "probe2"), "ret"),
+            "a part of the name": function("x" + new("p_start"), "ret") + function(new("p_start") + ".cold", "ret"),
+            "an older name without its hash": function(old("p_start", tail="E"), "ret"),
+            "a local symbol": function(new("p_start"), "ret", bind=".local"),
+            "data": f'.data\n.globl {new("p_start")}\n.type {new("p_start")},@object\n{new("p_start")}: .quad 0\n',
+            "data among the code": f'.text\n.globl {new("p_start")}\n.type {new("p_start")},@object\n{new("p_start")}: ret\n',
+            "a use of it": function("user", f"call {new('p_start')}; ret"),
+        }
+        for name, more in others.items():
+            with self.subTest(name):
+                self.probe(rest, more)
+                self.bad("p_start is missing")
+        self.source("astrafs_core", function(new("p_start"), "ret"))
+        self.probe(rest)
+        self.bad("p_start is missing")
+
+    def test_two_functions_for_an_entry(self):
+        for second in (old("p_start"), new("p_start", mark="s9_")):
+            self.probe([new(n) for n in ENTRIES] + [second])
+            self.bad("p_start is ambiguous", second)
+        self.probe([new(n) for n in ENTRIES if n != "p_start"], f'.text\n.globl {new("p_start")}\n.type {new("p_start")},@function\n{new("p_start")}:\n')
+        self.bad("p_start has no code")
+
+    def test_two_entries_with_the_same_code(self):
+        # The compiler may merge equal functions. Each name still has its report.
+        alias = f".globl {new('p_resume')}\n.type {new('p_resume')},@function\n.set {new('p_resume')},{new('p_start')}\n"
+        self.probe([new(n) for n in ENTRIES if n != "p_resume"], alias)
+        self.good()
+
+    def test_a_partial_entry_is_a_result(self):
+        self.probe([new(n) for n in ENTRIES if n != "p_commit"], function(new("p_commit"), frame(256, "call *%rax") + "; ret"))
+        text = self.good()
+        self.assertEqual(text.count(": complete"), 6)
+        self.assertIn("264 p_commit: PARTIAL, at least this on the known edges\n", text)
+        self.assertIn("not known: indirect call, in 1 functions\n            probe::p_commit\n", text)
+
+    def test_what_a_report_says(self):
+        self.source("astrafs_core", function("big", frame(3000) + "; ret") + function("deep", frame(2600, "call around") + "; ret")
+                    + function("around", "test %edi,%edi; je 1f; call around; 1: ret"))
+        self.probe([new(n) for n in ENTRIES if n != "p_create"],
+                   function(new("p_create"), "sub $100,%rsp; call deep; sub $20,%rsp; call big; add $120,%rsp; ret"))
+        text = self.good()
+        # The deepest path goes through the larger frame here, and 128 bytes are in use at that call.
+        self.assertIn("""   3136 p_create: PARTIAL, at least this on the known edges
+        128 in the frame of the entry, with what was inlined into it, and 3008 below it
+        largest frame on this path 3008, on any path 3008
+        over 2,048: 3008 big
+        over 2,048: 2608 deep
+           128 probe::p_create
+          3008 big, call with 128 above
+        with each function of a cycle twice: 3136
+        not known: recursion, in 1 functions
+            around
+""", text)
+        self.assertIn("Cycles in both objects: 1\n        around\n", text)
+        self.assertEqual(text.count("over 2,048"), 2)
+
+    def test_undefined_symbols(self):
+        names = [new(n) for n in ENTRIES]
+        self.probe(names)
+        self.assertIn("\n0 undefined symbols have `panick` or `_fail` in their names", self.good())
+        self.probe(names, function("user", "call memcpy; call my_panicking; call unwrap_failed; call panic_is_no_match; ret"))
+        self.source("astrafs_core", function("core_function", "call my_panicking; ret"))
+        self.assertIn("\n2 undefined symbols have `panick` or `_fail` in their names", self.good())
+
+    def test_a_failed_nm_counts_nothing(self):
+        self.probe([new(n) for n in ENTRIES])
+        for body in ["exit 2", "echo; echo x.o:; echo '                 U memcpy'; echo broken >&2; exit 2", "kill -9 $$"]:
+            with self.subTest(body):
+                self.program(self.bin / "nm", f"#!/bin/sh\n{body}\n")
+                self.bad("nm ended with")
+        self.program(self.bin / "nm", "#!/bin/sh\necho something else\n")
+        self.bad("nm printed something unknown")
+        with self.assertRaisesRegex(PROBE["Failed"], "cannot run no-such-tool"):
+            PROBE["tool"]("no-such-tool")
+        self.program(self.bin / "nm", "#!/bin/sh\nexit 0\n")
+        self.assertIn("\n0 undefined symbols", self.good())
+
+    def test_another_failed_tool(self):
+        self.probe([new(n) for n in ENTRIES])
+        for name in ("readelf", "objdump", "c++filt"):
+            with self.subTest(name):
+                self.program(self.bin / name, "#!/bin/sh\ncat > /dev/null < /dev/null\nexit 3\n")
+                self.bad(f"{name} ended with 3")
+                (self.bin / name).unlink()
+
+    def test_a_failed_compiler(self):
+        self.probe([new(n) for n in ENTRIES])
+        for crate, says in [("astrafs_core", "the core did not compile"), ("probe", "the probe did not compile")]:
+            for mark in ("none", "bad"):  # Success without an object, and an object without success.
+                with self.subTest((crate, mark)):
+                    (self.fake / f"{crate}.{mark}").touch()
+                    self.bad(says)
+                    (self.fake / f"{crate}.{mark}").unlink()
+        # The other edition has its own directory and helps nobody.
+        (self.fake / "astrafs_core.2021.s").write_text(function("core_function", "ret"))
+        self.good()
+        (self.fake / "astrafs_core.none").touch()
+        self.bad("the core did not compile")
+        (self.fake / "astrafs_core.none").unlink()
+        (self.fake / "astrafs_core.s").unlink()
+        self.bad("the core did not compile")
+
+    def test_only_an_empty_directory(self):
+        self.probe([new(n) for n in ENTRIES])
+        self.good()
+        before = {p: p.read_bytes() for p in self.out.rglob("*") if p.is_file()}
+        self.assertGreaterEqual(len(before), 5)
+        (self.fake / "probe.s").unlink()
+        self.refused("is not an empty directory")
+        self.assertEqual(before, {p: p.read_bytes() for p in self.out.rglob("*") if p.is_file()})
+        self.fresh()
+        self.out.write_text("a file")
+        self.refused("is not an empty directory")
+        self.assertEqual(self.out.read_text(), "a file")
+        self.fresh()
+        self.out.mkdir()
+        self.refused("the probe did not compile")
+
+    def test_a_space_in_the_paths(self):
+        self.probe([new(n) for n in ENTRIES])
+        self.tree = self.tree.rename(self.top / "a tree")
+        self.sample = self.tree / "samples/rust/.rust_minimal.o.cmd"
+        self.top = self.top / "an output"
+        self.good()
+
+    def test_the_command_of_the_sample(self):
+        self.probe([new(n) for n in ENTRIES])
+        self.good()
+        calls = (self.fake / "calls").read_text().splitlines()
+        self.assertEqual([c.split()[0] for c in calls], ["--edition=2021", "--edition=2024", "--edition=2024"])
+        for call in calls:
+            for word in ("-Dwarnings", "MODULE", "kernel", "objtool", "rust_minimal"):
+                self.assertNotIn(word, call)
+        self.assertIn(f"--extern astrafs_core={self.out.resolve()}/libastrafs_core.rlib", calls[2])
+        text = (self.out / "commands.txt").read_text()
+        self.assertIn(COMMAND.split(":= ")[1].strip(), text)
+        self.assertEqual(text.count("RUST_MODFILE=x ./rustc"), 4)
+        for change, says in [(("--edition=2021 ", ""), "not as expected"), (("2021", "2024"), "not as expected"),
+                             (("--edition=2021", "--edition=2021 --edition=2024"), "not as expected"),
+                             (("rust_minimal.rs", "other.rs"), "not as expected"),
+                             (("./rustc", "./cc"), "0 lines"), ((COMMAND, ""), "0 lines"), ((COMMAND, COMMAND * 2), "2 lines")]:
+            with self.subTest(change):
+                self.sample.write_text(COMMAND.replace(*change))
+                self.bad(says)
+                self.assertFalse(self.out.exists())
+        self.sample.unlink()
+        self.bad("no command of the sample")
 
 
 if __name__ == "__main__":

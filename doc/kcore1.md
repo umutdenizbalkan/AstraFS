@@ -4,7 +4,7 @@ The same core should serve the simulator, a Linux server in user space, a Linux 
 bytes it needs and what they mean. The host schedules, submits, waits, cancels and stores.
 
 **KCORE1a is the first step.** An exact lookup in a committed tree of format 2 can return to its host for each
-device read and go on later. The stacks of the other operations are measured in bytes. **[KCORE1b](#kcore1b-a-commit-without-lists)** takes the lists and the recursive sort out of a commit. **[KCORE1c.1](#kcore1c1-format-2-alone)** removes all formats before format 2. **KCORE1 stays open.** Nothing here
+device read and go on later. The stacks of the other operations are measured in bytes. **[KCORE1b](#kcore1b-a-commit-without-lists)** takes the lists and the recursive sort out of a commit. **[KCORE1c.1](#kcore1c1-format-2-alone)** removes all formats before format 2. **[KCORE1c.2](#kcore1c2-the-kernels-flags)** compiles what is left with the flags of a Linux kernel. **KCORE1 stays open.** Nothing here
 is a kernel module, a stable interface or a C ABI. The format has not changed and is not frozen.
 
 - [What works now](#what-works-now)
@@ -18,6 +18,7 @@ is a kernel module, a stable interface or a C ABI. The format has not changed an
 - [Data digests against the kernel source](#data-digests-against-the-kernel-source)
 - [KCORE1b: a commit without lists](#kcore1b-a-commit-without-lists)
 - [KCORE1c.1: format 2 alone](#kcore1c1-format-2-alone)
+- [KCORE1c.2: the kernel's flags](#kcore1c2-the-kernels-flags)
 - [What comes next](#what-comes-next)
 - [Decisions of 2026-12-30](#decisions-of-2026-12-30)
 - [Corrections after the reviews](#corrections-after-the-reviews)
@@ -305,7 +306,7 @@ The largest, to choose the next reductions.
 ## A compile-only probe with kernel flags
 
 A Linux tree was available, so the real core was compiled with the command line that this tree uses for a Rust module. This is
-**not** a build of a module: nothing was linked with the kernel, loaded or run.
+**not** a build of a module: nothing was linked with the kernel, loaded or run. This section is the record of KCORE1a. [KCORE1c.2](#kcore1c2-the-kernels-flags) has the newest numbers and all commands.
 
 | | |
 | --- | --- |
@@ -318,7 +319,7 @@ A Linux tree was available, so the real core was compiled with the command line 
 
 ```sh
 # In the kernel tree, with its .config: make LLVM=1 samples/rust/rust_minimal.o
-RUSTUP_TOOLCHAIN=1.101.0 python3 -I tools/kcore1_probe/run.py LINUX_TREE OUT_DIR
+RUSTUP_TOOLCHAIN=1.101.0 python3 -I tools/kcore1_probe/run.py LINUX_TREE OUT_DIR   # A new or empty directory
 python3 -I tools/kcore1_probe/test_run.py   # The analysis alone, without a tree
 ```
 
@@ -707,11 +708,167 @@ It had been so in all three modes on both architectures.
 
 ### Limits
 
-- Nothing was built with the kernel's flags. That is step 1c.2.
+- Nothing was built with the kernel's flags in this step. [KCORE1c.2](#kcore1c2-the-kernels-flags) did that after it.
 - No timed run was made and no timed gate is closed. The [matched workloads](format2-mount.md#the-reference-v3) ran once with and once without v3, to test the script.
 - `fstests` did not run again. Its helper changed only in the options that it passes, and its mode for version 3 is gone.
 - The limits of the mount are as they were: [aborts when the library gets no memory](production-readiness.md#platform-boundaries), the moment between the last look and an unmount, missed timed limits, and no test on a device.
 - The port found one difference that was not written down: [a killed reader can wait for the device](format2-mount.md#open).
+
+## KCORE1c.2: the kernel's flags
+
+The core of format 2 alone and all seven entries of the probe compile with the command that a configured Linux tree uses for its own Rust module,
+except for the listed changes. The compiler makes real objects for x86-64, against the `core` of that tree. **It is a compile and no more.** Nothing was linked, loaded or run,
+and no sum on this page is an upper bound. No portable Rust changed for it.
+
+### The build
+
+| | |
+| --- | --- |
+| AstraFS | The core and probe of `4c6304b`, `main` after KCORE1c.1. The baseline used the script of that revision, the last runs the corrected one |
+| Tree | `v7.4-rc7`, `0c2bc7e77f8a46125d6da37a048612fe7dd4be24`, unmodified, cloned and built again for this step. The same as for KCORE1a and KCORE1b |
+| Configuration | x86-64 `defconfig` with four options. SHA-256 of `.config`: `fd4299ced076fca736ee20f10a02caf56dfc4abb2d431b2ea7be21456d5961e9`. The commands below gave the same file again |
+| Compiler | rustc 1.101.0 (`4fe83d837`, 2026-12-22) with its LLVM 23.1.8 |
+| Other tools | bindgen 0.73.2. clang, lld and the LLVM tools 18.1.3. GNU binutils 2.42 for the script, Python 3.13 |
+
+```sh
+git clone --depth 1 --branch v7.4-rc7 \
+  https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git linux
+git -C linux rev-parse HEAD      # 0c2bc7e77f8a46125d6da37a048612fe7dd4be24
+rustup toolchain install 1.101.0 --profile minimal --component rust-src
+cargo install --locked bindgen-cli --version 0.73.2
+# From the distribution: clang, lld and llvm 18, binutils, make, flex, bison, bc, libelf-dev, libssl-dev
+
+export RUSTUP_TOOLCHAIN=1.101.0
+cd linux
+make LLVM=1 defconfig
+scripts/config -e RUST -e SAMPLES -e SAMPLES_RUST -m SAMPLE_RUST_MINIMAL
+make LLVM=1 olddefconfig
+make LLVM=1 -j4 samples/rust/rust_minimal.o     # First the tree's core, bindings and kernel crate
+
+cd ../AstraFS
+python3 -I tools/kcore1_probe/run.py ../linux ../out-1    # A new or empty directory each time
+python3 -I tools/kcore1_probe/run.py ../linux ../out-2
+sha256sum ../out-1/*.o ../out-2/*.o
+```
+
+The hash of `.config` holds only with the same versions of all tools, since they are written into it.
+
+**What the script changes in the command of the sample.** The rest stays, and `commands.txt` in the output directory has the original and all commands made from it.
+
+| Change | Why |
+| --- | --- |
+| `--edition=2021` becomes `--edition=2024` | The core and the probe are written in 2024. The kernel's own crates keep 2021 |
+| `-Dwarnings` is taken out | The kernel asks for a comment on each public item, with `-Wmissing_docs`, and for no unreachable `pub`. These stay warnings, see below |
+| `-Zcrate-attr=no_std` is taken out | Both crates say `#![no_std]` themselves |
+| `--cfg MODULE` and the four `--extern` of the kernel are taken out | Neither crate uses the kernel |
+| Name, source, `--emit` and `--out-dir` are of AstraFS. The run of `objtool` after rustc is left out | The files are others. `objtool` checks an object for the kernel to link, and this one is not linked |
+
+So these stay: the target `./scripts/target.json`, `-Ccode-model=kernel`, `-Crelocation-model=static`, no SSE or AVX, no red zone, `-Coverflow-checks=y`, `-Cpanic=abort`, one codegen unit, `-Copt-level=2`, the thunks for
+indirect branches and returns, and `-Zallow-features` with the kernel's four unstable features. Neither crate uses one of them. `--sysroot=/dev/null` and `-L ./rust/` stay too. By the `.d` files rustc read only
+`./rust/libcore.rmeta` and `./rust/libcompiler_builtins.rmeta`, and for the probe `libastrafs_core.rlib` of the same output directory. The script names that file by its path. All 78 symbols of the core that the probe's object needs are in the core's object.
+
+| Compile | Result |
+| --- | --- |
+| Core, edition 2024 | **Succeeds** with 819 warnings: 800 times no documentation on a public item, 19 times an unreachable `pub`. Both are open for KERNEL1, if `-Dwarnings` has to stay |
+| Probe, edition 2024, all seven entries | **Succeeds** without a warning. It allows both lints itself |
+| Core, edition 2021, only to compare | Fails with 28 errors: 27 times "let chains are only allowed in Rust 2024 or later" and E0597 once. It was 33 before the older formats left. Its output has a directory of its own, and its result decides nothing |
+
+Two runs of the unmodified script and two of the last one succeeded, each in a new directory. In each pair the objects and the reports are equal byte for byte. The path of the source is in the
+objects, in the places of panics. From the same path, the old and the new script give the same objects.
+
+### What the objects show
+
+A byte count at a call is what is in use there. It can be less than the largest frame of that function. **Every sum is an estimate from below**, as [before](#a-compile-only-probe-with-kernel-flags): calls that nobody can follow, recursion and undefined functions are not in it.
+
+| Entry | Sum on known edges | In the entry's own frame, below it | Largest frame on this path, on any path | KCORE1b |
+| --- | ---: | ---: | ---: | ---: |
+| `p_lookup` | 8,120 | 1,776, 6,344 | 3,552, 3,552 | 8,120 |
+| `p_start` | 1,808 | 448, 1,360 | 448, 448 | 1,808 |
+| `p_resume` | 1,808 | 448, 1,360 | 448, 448 | 1,808 |
+| `p_commit` | 1,984 | 224, 1,760 | 416, 464 | 1,984 |
+| `p_checkpoint` | 1,384 | 304, 1,080 | 528, 528 | 1,384 |
+| `p_recover` | 5,096 | 4,016, 1,080 | 4,016, 4,016 | 5,096 |
+| `p_create` | 18,744 | 4,848, 13,896 | 5,280, **7,152** | 18,744 |
+
+**No sum changed against KCORE1b.** The older formats were not on any of these paths. An entry's own frame holds what the compiler inlined into it. For recovery that is nearly all of `recover`, and for the create `Namespace::create`. So these are bytes of the core, and not of the seven short functions in the probe.
+
+**The deepest paths.** In brackets is the largest frame, where it is more than what is in use at the call.
+
+- **`p_lookup`:** entry 1,776, `lookup` 3,552, `exact` 400, `load` 496, `source` 544, `named` 736, `View::anchor` 208, `Anchor::decode` 208, `envelope::check` 112, `checksum` 64, `update` 24.
+- **`p_start` and `p_resume`:** entry 448, `run` 432, `check` 272, `check_records` 288, `DataFork::check` 96 (112), `InlineItems::parse` 176, `read` 48, `read_payload` 48.
+- **`p_commit`:** entry 224, `commit_finished` 416, `check_items` 224, `NewItems::check` 208, `check_metadata_image` 256, then as above from `check_records`.
+- **`p_checkpoint`:** entry 304, `install` 528, `reseal` 128, `Summary::decode` 224, `envelope::check` 112, `checksum` 64, `update` 24.
+- **`p_recover`:** entry 4,016, then as for the checkpoint from `install`.
+- **`p_create`:** entry 4,848, `Editor::create` 5,280, `live_directory` 2,272, then as for `p_lookup` from `lookup`.
+
+**What is not known.** A second build with line tables, and the same sums, gave the source line of each indirect call. The table counts the places in the machine code that the entry can reach on known edges.
+
+| Entry | `dyn` inside the core: `Committed`, `Staged`, `Health` | Pages of the host | Device of the host, a stub here | Functions with such a call | Recursion, sum with each function twice |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `p_lookup` | 19 | - | 3 | 9 | 4 functions, 10,296 |
+| `p_start`, `p_resume` | 10, one is a jump | - | - | 4 | - |
+| `p_commit` | 4 | 11 | 6 | 9 | - |
+| `p_checkpoint` | - | 2 | 9 | 3 | - |
+| `p_recover` | - | 5 | 21 | 7 | - |
+| `p_create` | 47 | 5 | 6 | 23 | 6 functions, 20,920 |
+
+The targets of the first column are in the core, but the script does not follow them. Those of the next two belong to an adapter, and nobody has their stacks yet. Each entry also reaches undefined functions: panics, `memcpy` or `memset`, and `bcmp` in the commit and the create.
+
+**Cycles.** There are two in both objects: `exact`, `load`, `source` and `named` for inodes, and `load` and `source` for directories. It is the second look after a failed check under a plan. **The recursive sort of a commit is still gone**, and neither object has a symbol of a sort of the library.
+
+**Panics.** Nine undefined symbols have `panick` or `_fail` in their names: `panic`, `panic_bounds_check`, five of `panic_const` for overflow and a remainder by zero, `slice_index_fail` and `len_mismatch_fail`. KCORE1a counted twelve, with the older formats. The number is that of a rule about names. Zero would not show that nothing panics.
+
+### Against the limits
+
+| [Limit](#decisions-of-2026-12-30) | Now, with the kernel's flags |
+| --- | --- |
+| One chain, 4,096 bytes | **Above it already on known edges,** if an input can take these paths: synchronous lookup 8,120, or 6,344 without the entry, recovery 5,096, create 18,744. **Not decided:** waiting lookup 1,808, commit 1,984, checkpoint 1,384. Their sums are below it, and that is no proof |
+| One frame, 2,048 bytes | Eight are larger. `Editor::next_number` 7,152, `prepare::<Directory>` 5,440, `Editor::create` 5,280, `p_create` 4,848, `mkfs::group_block` 4,256 (formatter only), `p_recover` 4,016, `tree::lookup` 3,552, `live_directory` 2,272. The waiting lookup, commit and checkpoint reach none |
+| State of a waiting lookup, 640 bytes | **Met.** The core [asserts it](../core/src/format2/tree/resume.rs) at compile time, for extents, and this build passed. The size of 592 was measured in the workspace |
+
+The tighter [ceilings of the release harness](#stack) stay as they are: 1,880 for a commit, 2,040 with extents in the leaf, 1,680 for the waiting lookup, 2,100 for the checkpoint and 3,550 for the synchronous lookup. They are measured high-water marks of another build, with SSE and other inlining, and were not
+measured again, since the core did not change. The two kinds of numbers cannot take each other's place.
+
+**For 1d, the frames of the namespace in the order of what they do to the create.** "Through it" is the deepest known sum of a path with this frame.
+
+| Order | Frame | Bytes | Through it |
+| ---: | --- | ---: | ---: |
+| 1 | `Editor::create` | 5,280 | 18,744 |
+| 2 | `Namespace::create`, inlined into `p_create` | 4,848 | 18,744. It is above every other path too |
+| 3 | `tree::lookup::<Inodes>`, also in the plain lookup | 3,552 | 18,744 |
+| 4 | `names::live_directory` | 2,272 | 18,744 |
+| 5 | `Editor::next_number`, the largest of all | 7,152 | 15,688 |
+| 6 | `Editor::prepare::<Directory>` | 5,440 | 14,904 |
+| Below 2,048 | `Editor::reserve` 1,664, `Editor::probe` 1,600, `tree::descend::<Inodes>` 1,296 | | 7,320, 12,200, 15,688 |
+
+The first four are on one path, with 15,952 of its 18,744 bytes. Without them the paths of the fifth and sixth decide. All six have to shrink. The probe has only the create, so rename, unlink and the rest may have others. Nothing of 1d was begun.
+
+### What the report refuses
+
+The review of `4c6304b` found that the script ended with 0 in two cases where it had no complete result.
+
+| Case | At `4c6304b` | Now | [Test](../tools/kcore1_probe/test_run.py) |
+| --- | --- | --- | --- |
+| **F1.** No entry, only the lookup, or any one of the seven missing | Exit 0 | Each missing entry is named, exit 1 | `test_a_missing_entry_is_no_result` |
+| Something like an entry: a longer name, a closure, a module, another crate, a local symbol, data, or an undefined use | Exit 0 | It is no entry. Only the whole symbol of a global function at the top of the crate counts, and only in the probe's object | `test_nothing_stands_for_an_entry` |
+| Two symbols for one entry, or a symbol without code | Exit 0 | Named, exit 1 | `test_two_functions_for_an_entry` |
+| An entry with a partial sum | Exit 0 | The same. It is a result | `test_a_partial_entry_is_a_result`, `test_what_a_report_says` |
+| **F2.** `nm` fails, also after a plausible text | Exit 0 and "0 functions that panic" | Exit 1 before anything is counted | `test_a_failed_nm_counts_nothing` |
+| `nm` succeeds with nothing | 0 functions | "0 undefined symbols have `panick` or `_fail` in their names", exit 0 | The same, `test_undefined_symbols` |
+| `readelf`, `objdump` or `c++filt` fails | Exit 1 with a Python traceback | Exit 1 with the reason | `test_another_failed_tool` |
+| The compiler succeeds without an object, and one of an earlier run or of edition 2021 is there | Exit 0 with the old object | Exit 1. A failed compile was refused before, and still is | `test_a_failed_compiler` |
+| An output directory with files in it | Used, and files replaced | The output directory must be new or empty. Otherwise exit 1, and no file in it changes | `test_only_an_empty_directory` |
+| No command of the sample, two, or one with another edition | None: a traceback. Two: the first was taken. Another edition: compiled as it was, exit 0 | Exit 1 before anything is made | `test_the_command_of_the_sample` |
+
+The 19 tests of the analysis are unchanged and pass. Fourteen new ones run beside them in the same step of CI, with a stand-in for the compiler and real objects from `as`. They need no Linux tree, and they show what the script reports. **They are no evidence of a build with the kernel's flags.** That is the manual run above, on purpose: a kernel build is
+too much for each push. All 14 fail with the script of `4c6304b`: those for a missing, false or double entry and for `nm` because it ends with 0, and some others only because the report has more in it now. In scratch copies 27 mistakes were put into the new script one at a time, among them each correction taken out. Each makes at least one test fail. Two were missed at first and got a case.
+
+### Limits of this step
+
+- One architecture, compiler, configuration and tree. It says nothing about AArch64 or RISC-V with a kernel's flags. The jobs of CI for those build and run the ordinary workspace, without them.
+- Without `-Dwarnings`, `objtool`, a link, `modpost` or a module. Nobody knows if the objects would load.
+- The probe chooses what is compiled. Rename, unlink, writes to files, truncation, orphans and scans are not in it.
+- The report counts functions with an undefined call once now. Before it counted once for each different panic in them, so its older numbers of these are larger.
 
 ## What comes next
 
@@ -721,7 +878,7 @@ Each step is a PR of its own. The order can change when a number says so.
 | --- | --- | --- |
 | **1b. Commit lists.** [Done](#kcore1b-a-commit-without-lists) | The two arrays of 4,000 bytes become one list of the caller, in home order without a recursive sort. No other change of the journal | The commit takes less than 2,048 bytes in this harness, with the same writes, flushes and crash results |
 | **1c.1 Format 2 alone.** [Done](#kcore1c1-format-2-alone) | The older formats leave the source. This took the place of a feature that is on by default | Format 2 gives the same images, reports, traffic and exit codes, and the properties that only old suites tested are tested on format 2 |
-| **1c.2 The kernel's build** | Edition 2024 with the flags [below](#decisions-of-2026-12-30). The probe in CI or as a documented manual run | The core of 1c.1 compiles with the kernel's flags, and the report is on this page |
+| **1c.2 The kernel's build.** [Done](#kcore1c2-the-kernels-flags) | Edition 2024 with the flags [below](#decisions-of-2026-12-30). The probe as a documented manual run, and its tests in CI | The core of 1c.1 compiles with the kernel's flags, and the report is on this page |
 | **1d. Paths and namespace** | No path by value. Large frames of the editor split. Buffers initialized in place | Each chain meets the [limits below](#decisions-of-2026-12-30), and no frame is above 2,048 bytes |
 | **1e. Recovery and reclamation** | Their tables go to caller storage. Failure of each reservation is tested | The same, plus a failure at each reservation leaves a state that is known |
 | **1f. More reads** | Seeks, scans, summaries and bitmaps return for each read, with this contract | The tests of this page for each of them, and the same traces as before |

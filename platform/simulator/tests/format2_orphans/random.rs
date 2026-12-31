@@ -12,15 +12,68 @@ use crate::{
     rig::Rng,
     world::{Done, Op, State},
 };
-use astrafs_core::format2::{
-    alloc::PlanError, names::NameError, query::FileError, reclaim::Reclaimed,
+use astrafs_core::{
+    ReadBlocks,
+    format2::{
+        alloc::{PlanError, Purpose},
+        envelope::INODE_SLOTS,
+        names::NameError,
+        query::FileError,
+        reclaim::Reclaimed,
+    },
 };
 use astrafs_simulator::Simulator;
 use std::collections::{BTreeMap, BTreeSet};
 
 type L<'x, 'b, 'w, 'a, 'l, 'o> = Lab<'x, 'b, 'w, 'a, 'l, 'o, Simulator>;
 
+type Refusal = FileError<<Simulator as ReadBlocks>::Error>;
+
 const NAMES: u64 = 7;
+
+/// The room of a group before a create, from its committed blocks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Room {
+    free: u64,
+    /// What ordinary work has to leave.
+    reserve: u64,
+    /// New blocks that the create needs.
+    demand: u64,
+}
+
+impl Room {
+    fn of(l: &mut L<'_, '_, '_, '_, '_, '_>, before: &State) -> Self {
+        let g = l.b.w.ctx.group;
+        let anchor = l.b.w.view().anchor(&mut [0; 4096]).unwrap();
+        // One inode leaf with a free place needs no block. A create that is refused with
+        // more inodes than that fails here, and needs its own reason first.
+        assert_eq!(before.inode_blocks, 1, "what do the inodes need?");
+        assert!(
+            before.inodes.len() < INODE_SLOTS,
+            "what do the inodes need?"
+        );
+        Self {
+            free: g.end() - g.data_start() - before.used.len() as u64,
+            reserve: anchor.reserve_blocks,
+            // A directory without names has no tree. One leaf holds all names of a life.
+            demand: u64::from(before.names[&1].is_empty()),
+        }
+    }
+
+    /// Whether a create had to end with `error`, by these numbers and not by its own.
+    fn refuses(self, error: &Refusal) -> bool {
+        let expected = PlanError::NoSpace {
+            purpose: Purpose::Ordinary,
+            needed: self.demand,
+            free: self.free,
+            promised: 0,
+            withheld: self.reserve,
+        };
+        self.demand > 0
+            && self.free < self.reserve + self.demand
+            && *error == FileError::Inode(NameError::Plan(expected))
+    }
+}
 
 /// What a user knows: names, and the contents of files with a name or a use.
 #[derive(Default)]
@@ -28,6 +81,8 @@ pub struct Life {
     names: BTreeMap<String, u64>,
     models: BTreeMap<u64, Model>,
     pub seen: BTreeMap<&'static str, usize>,
+    /// Names that a full group refused, and its room then.
+    refused: Vec<(String, Room)>,
 }
 
 impl Life {
@@ -73,11 +128,22 @@ impl Life {
         let open: Vec<_> = l.handles.keys().copied().collect();
         match choice {
             0..=3 => match old {
-                None => {
-                    let number = l.make(&name);
-                    self.names.insert(name, number);
-                    self.note("create");
-                }
+                None => match l.name(&Op::Create(1, name.clone().into())) {
+                    Ok(Done::New(number)) => {
+                        l.b.models.insert(number, Model::default());
+                        self.names.insert(name, number);
+                        self.note("create");
+                    }
+                    Err(error) => {
+                        let room = Room::of(l, &before);
+                        assert!(room.refuses(&error), "{error:?} with {room:?}");
+                        assert!(l.state() == before);
+                        assert!(!l.b.w.writer.is_stopped());
+                        self.refused.push((name, room));
+                        self.note("a create without space");
+                    }
+                    Ok(done) => panic!("{done:?}"),
+                },
                 Some(number) if l.handles.get(&number).is_none_or(|h| h.len() < 3) => {
                     l.try_open(number).unwrap();
                     self.note("open");
@@ -313,4 +379,131 @@ fn random_lives_digests() {
 #[test]
 fn random_lives_data_check() {
     random(crate::bench::MODES[2], 0x3d43);
+}
+
+/// Run `f` with these choices, one row for each step. All have to be in range and taken.
+fn play<R>(rows: &[&[u64]], f: impl FnOnce(&mut dyn FnMut(u64) -> u64) -> R) -> R {
+    let mut left = rows.concat().into_iter();
+    let result = f(&mut |n| {
+        let choice = left.next().expect("a choice");
+        assert!(choice < n, "{choice} of {n}");
+        choice
+    });
+    assert_eq!(left.next(), None, "a choice is left");
+    result
+}
+
+/// Found by the fuzz target `format2_orphans` as `crash-564c9653579f6fcf8e0d8778bd1f9d7504f0ff97`.
+/// A file without a name keeps all ordinary space, and the first name of the empty
+/// directory needs a block.
+#[test]
+fn a_create_in_a_full_group_is_refused() {
+    let rows: [&[u64]; 10] = [
+        &[3, 4, 9, 1],
+        &[4, 4, 13, 1],
+        &[4, 4, 13, 1],
+        // Create `n6`, open it, let the worker look, and remove the name.
+        &[6, 6, 2],
+        &[6, 6, 0],
+        &[4, 5, 18, 0],
+        &[6, 6, 6],
+        // Two preallocations. The first takes all space down to the reserve and wants more.
+        &[0, 2, 10, 0, 15, 0, 3, 0, 3],
+        &[0, 4, 13, 0, 83, 3, 1, 203, 3],
+        // Create `n0`.
+        &[0, 6, 0],
+    ];
+    let room = Room {
+        free: 36,
+        reserve: 36,
+        demand: 1,
+    };
+    // The power fails right after the refusal, or after a checkpoint that shows a working
+    // writer. Then the reclamation removes `n6`. All with the checks of a life.
+    let checkpoint: &[u64] = &[0, 0, 16];
+    for more in [&[][..], &[checkpoint]] {
+        let rows = [&rows[..], more].concat();
+        let life = play(&rows, |pick| {
+            live(crate::bench::DATA_CHECK, 72, 1, rows.len(), pick)
+        });
+        assert_eq!(life.refused, [("n0".to_owned(), room)]);
+        let seen = |what| life.seen.get(what).copied().unwrap_or(0);
+        assert_eq!(seen("a create without space"), 1);
+        assert_eq!(seen("create"), 1);
+        assert_eq!(seen("unlink while in use"), 1);
+        assert_eq!(seen("no space"), 2);
+        assert_eq!(seen("checkpoint"), more.len());
+        assert!(life.names.is_empty() && life.models.is_empty());
+    }
+}
+
+/// The same reserve does not stop a name that needs no block, and no other refusal passes
+/// for a full group.
+#[test]
+fn a_name_without_a_new_block_fits_at_the_reserve() {
+    let mode = crate::bench::DATA_CHECK;
+    let (image, ctx) = started(72, mode, 0);
+    let ((), image) = lab(&image, &ctx, mode, |l| {
+        let mut life = Life::default();
+        let mut act = |l: &mut L<'_, '_, '_, '_, '_, '_>, row: &[u64]| {
+            let before = l.state();
+            play(&[row], |pick| life.act(l, pick));
+            let state = l.check(&before);
+            life.check(l, &state);
+        };
+        // `n6` keeps its name, so the directory keeps its leaf.
+        act(l, &[6, 6, 2]);
+        act(l, &[6, 6, 0]);
+        let number = *l.handles.keys().next().unwrap();
+        let mut at = 0;
+        let full = loop {
+            match l.chunk(number, &FileOp::Preallocate(at * BLOCK, BLOCK, false)) {
+                Ok(done) => at += done / BLOCK,
+                Err(error) => break error,
+            }
+        };
+        let before = l.state();
+        let room = Room::of(l, &before);
+        assert_eq!((room.free, room.demand), (room.reserve, 0));
+        // Create `n0`, then a hard link `n1`.
+        act(l, &[0, 6, 0]);
+        act(l, &[6, 1, 8]);
+        assert_eq!(l.state().used.len(), before.used.len());
+        assert_eq!(life.names.len(), 3);
+        assert!(life.refused.is_empty());
+
+        // What the file got is right for a create that needs a block here, and for nothing else.
+        let needs = Room { demand: 1, ..room };
+        assert!(needs.refuses(&full), "{full:?}");
+        assert!(!room.refuses(&full), "no block is needed");
+        let error = |purpose, needed, free, promised, withheld| {
+            FileError::Inode(NameError::Plan(PlanError::NoSpace {
+                purpose,
+                needed,
+                free,
+                promised,
+                withheld,
+            }))
+        };
+        let (free, reserve) = (room.free, room.reserve);
+        assert!(needs.refuses(&error(Purpose::Ordinary, 1, free, 0, reserve)));
+        for wrong in [
+            error(Purpose::Overwrite, 1, free, 0, reserve),
+            error(Purpose::TreeGrowth, 1, free, 0, reserve),
+            error(Purpose::Deletion, 1, free, 0, reserve),
+            error(Purpose::Ordinary, 2, free, 0, reserve),
+            error(Purpose::Ordinary, 1, free - 1, 0, reserve),
+            error(Purpose::Ordinary, 1, free, 1, reserve),
+            error(Purpose::Ordinary, 1, free, 0, reserve + 1),
+            FileError::NotRegular,
+        ] {
+            assert!(!needs.refuses(&wrong), "{wrong:?}");
+        }
+        // A refusal with enough blocks, whether it tells the true count or a small one.
+        let plenty = Room { free: 60, ..needs };
+        for free in [60, free] {
+            assert!(!plenty.refuses(&error(Purpose::Ordinary, 1, free, 0, reserve)));
+        }
+    });
+    crate::world::recovered(&image, &ctx);
 }

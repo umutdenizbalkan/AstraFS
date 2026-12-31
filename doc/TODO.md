@@ -293,11 +293,16 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
     external build, and its script [takes an empty directory](../platform/linux/tests/matched_order/work.rs) for itself. Verifies equal images, reports, exit codes, writes and flushes for format 2
     against the last revision before it, with two header reads fewer for each mount, and the shared
     properties that only old suites had. Excludes a build with the kernel's flags, a format freeze, timed gates and any device.
-  - [ ] 1c.2: qualify this build with the kernel. Build with edition 2024 and the
-    [recorded flags](kcore1.md#decisions-of-2026-12-30), leave the kernel tree's own edition alone, and run
-    the probe on that build.
+  - [x] **AFS-KCORE1c.2**: [the kernel's flags](kcore1.md#kcore1c2-the-kernels-flags). The core of format 2 alone and all seven entries of the
+    [probe](../tools/kcore1_probe/probe.rs) compile with edition 2024 and the command of a configured x86-64 Linux 7.4-rc7, against its own `core`. The kernel's edition stays.
+    The [script](../tools/kcore1_probe/run.py) fails without a report for each entry, after a failed tool or compile, and with old
+    output, and its [tests](../tools/kcore1_probe/test_run.py) run in CI without a Linux tree. Verifies real objects, equal in two
+    clean runs, and the same partial sums as KCORE1b. Excludes `-Dwarnings`, `objtool`, a link, a module, other
+    architectures with a kernel's flags, and any bound on the stack.
+  - [ ] Before KERNEL1: document the public items of the core, 800 warnings with the kernel's flags, and look at 19 unreachable `pub`, or keep
+    `-Dwarnings` [off](kcore1.md#the-build).
   - [ ] 1e: less stack for recovery and reclamation, and a failure at every
-    reservation. Show that bad input cannot panic: 12 panicking functions are still referenced.
+    reservation. Show that bad input cannot panic: 9 [panicking symbols](kcore1.md#what-the-objects-show) are still referenced.
   - [ ] 1f: seeks, scans, summaries and bitmaps that return for each read.
   - [ ] 1g: preparation of a change that can wait.
   - [ ] 1h: ordered writes and flushes with phases. Repeat the crash suites before
@@ -313,7 +318,8 @@ The [roadmap](roadmap.md#mainline-track) gives the order and context.
     [13 KiB](format2-namespace.md#memory) in a release build, and META2c.3
     [14 KiB for file operations](format2-mappings.md#memory). Since META2c.4
     names take [15 KiB](format2-orphans.md#costs). Set a limit
-    that fits a kernel thread and test it.
+    that fits a kernel thread and test it. With the kernel's flags six frames of a create are above 2,048 bytes,
+    [in this order](kcore1.md#against-the-limits).
   - [x] Stop growth: CI fails if a release build on x86-64 takes more than [today's
     values](format2-fsck.md#stack-ceilings). This reduces nothing.
 - **Cancelled, 2026-12-30:** stage 6 of FORMAT1, `astrafs migrate` with its compare mode, `format2_migrate`, the release in which old images stay

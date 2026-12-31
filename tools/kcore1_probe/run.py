@@ -7,10 +7,17 @@ usage: run.py LINUX_TREE OUT_DIR
 
 The tree has to be configured with CONFIG_RUST, CONFIG_SAMPLES_RUST and
 CONFIG_SAMPLE_RUST_MINIMAL for x86-64, and samples/rust/rust_minimal.o has to be built.
+OUT_DIR must not exist or be empty, so that nothing in it can be older than this run.
 The script takes the command of that sample from its .cmd file. It changes the edition, since
 the kernel gives 2021 to every module and the core needs 2024, and the names of the files.
 It prints what compiled, each frame over 2,048 bytes, and for each probe the largest sum of
 frames along the calls and jumps that it can follow. Nothing is linked into the kernel or loaded.
+OUT_DIR/commands.txt has the command of the sample and all that were made from it. The .log
+files have what the compiler said, and the .d files each source and crate that it read.
+
+The exit code is 0 only if the core and the probe compiled with edition 2024 and there is a
+report for each entry in ENTRIES, partial or not. Whether the sums are small enough, or whether
+the compiler accepts edition 2021, has no effect on it.
 
 The sum is an estimate. "PARTIAL" says that something below the probe is not known: an indirect
 call, a function outside of the two objects, recursion, or a frame that the script does not
@@ -22,6 +29,7 @@ import collections
 import math
 import os
 import re
+import shlex
 import subprocess
 import sys
 import typing
@@ -31,26 +39,59 @@ HERE = Path(__file__).resolve().parent
 CORE = HERE.parents[1] / "core/src/lib.rs"
 
 
-def command(tree):
-    text = (tree / "samples/rust/.rust_minimal.o.cmd").read_text()
-    line = next(x for x in text.splitlines() if x.startswith("savedcmd_") and "rustc" in x)
-    line = line.split(":=", 1)[1].split("; ./tools")[0].replace("$(pound)", "#")
+# The functions of probe.rs that need a report.
+ENTRIES = ("p_lookup", "p_start", "p_resume", "p_commit", "p_checkpoint", "p_recover", "p_create")
+
+
+def quote(path):
+    return shlex.quote(str(path))
+
+
+class Failed(Exception):
+    """The run has no complete result, and why."""
+
+
+def sample(tree):
+    """The command that built the sample."""
+    path = tree / "samples/rust/.rust_minimal.o.cmd"
+    try:
+        lines = path.read_text().splitlines()
+    except OSError as e:
+        raise Failed(f"no command of the sample. Build samples/rust/rust_minimal.o first: {e}") from e
+    lines = [x for x in lines if x.startswith("savedcmd_") and "rustc" in x and ":=" in x]
+    if len(lines) != 1:
+        raise Failed(f"{path}: {len(lines)} lines with a command of rustc")
+    return lines[0].split(":=", 1)[1].strip()
+
+
+def command(line):
+    """That command without its files and without what is only for the sample."""
+    line = line.split("; ./tools")[0].replace("$(pound)", "#")
     line = re.sub(r"--extern \S+", "", line)
     line = re.sub(r"--out-dir \S+", "", line)
     line = re.sub(r"--emit=\S+", "", line)
     line = line.replace("--cfg MODULE", "").replace("-Zcrate-attr=no_std", "")
-    return re.sub(r"\S*rust_minimal\.rs\s*$", "", line.replace(" -Dwarnings", "")).strip()
+    line, files = re.subn(r"\S*rust_minimal\.rs\s*$", "", line.replace(" -Dwarnings", ""))
+    editions = re.findall(r"--edition\S*", line)
+    if files != 1 or editions != ["--edition=2021"]:
+        raise Failed(f"the command of the sample is not as expected: {files} source files, {editions}")
+    return line.strip()
 
 
-def compile(tree, base, edition, rest):
-    line = base.replace("--edition=2021", f"--edition={edition}")
+def compile(tree, base, edition, out, name, rest):
+    """Whether the compiler said yes and the object is there. The directory had none before."""
+    line = f"{base.replace('--edition=2021', f'--edition={edition}')} --crate-name {name} --out-dir {quote(out)} {rest}"
     env = dict(os.environ, RUSTC_BOOTSTRAP="1")
-    done = subprocess.run(f"{line} {rest}", shell=True, cwd=tree, env=env, capture_output=True, text=True)
+    done = subprocess.run(line, shell=True, cwd=tree, env=env, capture_output=True, text=True)
+    (out / f"{name}.log").write_text(done.stderr)
     errors = re.findall(r"^error.*", done.stderr, re.M)
-    print(f"edition {edition}: exit {done.returncode}, {len(errors)} lines with an error")
-    for text in sorted(set(errors))[:6]:
-        print("   ", text)
-    return done.returncode == 0
+    warnings = re.findall(r"^warning.*", done.stderr, re.M)
+    print(f"edition {edition}: exit {done.returncode}, {len(errors)} lines with an error, {len(warnings)} with a warning")
+    for found in (errors, warnings):
+        for text, count in collections.Counter(found).most_common(12):
+            print(f"{count:7} {text}")
+    made = out / f"{name}.o"
+    return line, done.returncode == 0 and made.is_file() and made.stat().st_size > 0
 
 
 # What rustc and the kernel do not define here, and what never comes back from it.
@@ -85,8 +126,14 @@ class Sum(typing.NamedTuple):
     problems: tuple  # Empty: every edge and frame below the function is known.
 
 
-def tool(*command):
-    return subprocess.run(command, check=True, capture_output=True, text=True).stdout
+def tool(*command, **more):
+    """What a tool printed, if it succeeded."""
+    try:
+        return subprocess.run(command, check=True, capture_output=True, text=True, **more).stdout
+    except subprocess.CalledProcessError as e:
+        raise Failed(f"{command[0]} ended with {e.returncode}: {e.stderr.strip()[:300]}") from e
+    except OSError as e:
+        raise Failed(f"cannot run {command[0]}: {e}") from e
 
 
 class Object:
@@ -98,6 +145,7 @@ class Object:
         if "X86-64" not in header or "REL (" not in header:
             raise Unsupported(f"{path}: not a relocatable x86-64 object")
         self.sections, self.symbols, self.names = {}, {}, {}
+        self.exported = []  # Name and place of each global function.
         for line in tool("readelf", "-SW", path).splitlines():
             if m := re.match(r"\s*\[\s*(\d+)\] (\S+)\s+PROGBITS\s+\S+ \S+ (\S+) \S+\s+(\S+)", line):
                 if "X" in m[4]:
@@ -117,6 +165,8 @@ class Object:
                 name = part[7]
                 inside = self.sections.get(int(index)) if index.isdigit() else None
                 self.symbols.setdefault(name, set()).add((inside if index != "UND" else None, value, bind))
+                if inside and kind == "FUNC" and bind == "GLOBAL":
+                    self.exported.append((name, inside, value))
                 if inside and kind in ("FUNC", "NOTYPE", "GNU_IFUNC") and not name.startswith(".L"):
                     old = self.names.get((inside, value))
                     # Of two names for one place the global one, or the first.
@@ -147,7 +197,7 @@ class Graph:
 
     def __init__(self, paths):
         self.objects = [Object(p) for p in paths]
-        self.functions, self.globals, self.sums = {}, {}, {}
+        self.functions, self.globals, self.sums, self.part = {}, {}, {}, {}
         for o, obj in enumerate(self.objects):
             for (section, value), (name, bind) in obj.names.items():
                 self.functions[o, section, value] = Function(name)
@@ -466,55 +516,136 @@ def short(name):
     return name[:90]
 
 
+def entries(graph, o):
+    """The place of each entry in object `o`, which is the probe.
+
+    Only a function `p_...` at the top of the crate `probe` is one, by its whole symbol in one of the
+    two spellings of rustc. Not a longer name, a function in a module, a closure or a local symbol."""
+    found = {}
+    for entry in ENTRIES:
+        path = f"5probe{len(entry)}{entry}"
+        symbol = re.compile(f"_RNvC(?:s[0-9A-Za-z]*_)?{path}|_ZN{path}17h[0-9a-f]{{16}}E")
+        found[entry] = [(name, (o, *place)) for name, *place in graph.objects[o].exported if symbol.fullmatch(name)]
+    wrong = [f"{entry} is missing" for entry, f in found.items() if not f]
+    wrong += [f"{entry} is ambiguous: {', '.join(n for n, _ in f)}" for entry, f in found.items() if len(f) > 1]
+    wrong += [f"{entry} has no code" for entry, f in found.items()
+              if len(f) == 1 and "no code at its symbol" in graph.functions[f[0][1]].problems]
+    if wrong:
+        raise Failed("the probe is not complete: " + "; ".join(wrong))
+    return {entry: f[0][1] for entry, f in found.items()}
+
+
+def below(graph, key):
+    """Every function that known edges reach from `key`, with itself."""
+    found, work = {key}, [key]
+    while work:
+        for edge in graph.functions[work.pop()].edges:
+            if edge.target not in found:
+                found.add(edge.target)
+                work.append(edge.target)
+    return found
+
+
 def report(graph, wanted):
     names = [f.name for f in graph.functions.values()]
-    text = subprocess.run(["c++filt"], input="\n".join(names), capture_output=True, text=True, check=True).stdout
+    text = tool("c++filt", input="\n".join(names))
     shown = {n: short(s) for n, s in zip(names, text.splitlines(), strict=True)}
     print("Functions with more than 2,048 bytes of their own:")
     for function in sorted(graph.functions.values(), key=lambda f: -f.depth):
         if function.depth > 2048:
             print(f"{function.depth:7} {shown[function.name]}")
-    for key, function in graph.functions.items():
-        if not re.search(wanted, function.name):
-            continue
+    cycles = collections.defaultdict(list)
+    for key in graph.cycles():
+        cycles[graph.part[key]].append(shown[graph.functions[key].name])
+    print(f"Cycles in both objects: {len(cycles)}")
+    for names in sorted(sorted(x) for x in cycles.values()):
+        print("       ", "; ".join(names))
+    for entry, key in wanted.items():
+        function = graph.functions[key]
         result = graph.sum(key)
         kind = "PARTIAL, at least this on the known edges" if result.problems else "complete"
-        print(f"{result.total:7} {shown[function.name]}: {kind}")
+        print(f"{result.total:7} {entry}: {kind}")
+        own = result.chain[0][2] if result.chain else function.depth
+        print(f"        {own} in the frame of the entry, with what was inlined into it, and {result.total - own} below it")
+        largest = max(graph.functions[k].depth for k in (key, *(t for t, _, _ in result.chain)))
+        reached = sorted((graph.functions[k] for k in below(graph, key)), key=lambda f: (-f.depth, f.name))
+        print(f"        largest frame on this path {largest}, on any path {reached[0].depth}")
+        for f in reached:
+            if f.depth > 2048:
+                print(f"        over 2,048: {f.depth} {shown[f.name]}")
         print(f"        {function.depth:6} {shown[function.name]}")
         for target, how, live in result.chain:
             callee = graph.functions[target]
             print(f"        {callee.depth:6} {shown[callee.name]}, {how} with {live} above")
         if any(p == "recursion" for _, p in result.problems):
             print(f"        with each function of a cycle twice: {graph.sum(key, 2).total}")
-        groups = collections.Counter()
-        for _, problem in result.problems:
+        groups = collections.defaultdict(set)
+        for name_of, problem in result.problems:
             if problem.startswith("undefined"):
                 name = problem.split()[1]
                 problem = "undefined, never returns" if NO_RETURN.search(name) else "undefined " + short(tool("c++filt", name).strip())
-            groups[re.sub(r" at 0x.*", "", problem)] += 1
-        for problem, count in sorted(groups.items()):
-            print(f"        not known: {problem}, in {count} functions")
+            groups[re.sub(r" at 0x.*", "", problem)].add(name_of)
+        for problem, where in sorted(groups.items()):
+            print(f"        not known: {problem}, in {len(where)} functions")
+            if not problem.startswith("undefined"):
+                for name in sorted(shown[n] for n in where):
+                    print(f"            {name}")
+
+
+def panics(paths):
+    """The undefined symbols that look like a panic by their names."""
+    found = set()
+    for line in tool("nm", "-u", *paths).splitlines():
+        if m := re.fullmatch(r"\s+[Uvw] (\S+)", line):
+            if "panick" in m[1] or "_fail" in m[1]:
+                found.add(m[1])
+        elif line and not line.endswith(".o:"):
+            raise Failed(f"nm printed something unknown: {line[:100]}")
+    return sorted(found)
+
+
+def run(tree, out):
+    if out.exists() and (not out.is_dir() or any(out.iterdir())):
+        raise Failed(f"{out} is not an empty directory. Nothing in it was changed")
+    line = sample(tree)
+    base = command(line)
+    other = out / "edition-2021"
+    other.mkdir(parents=True)
+    commands = [f"The sample:\n{line}\n"]
+
+    def build(title, edition, where, name, rest):
+        print(title)
+        made, good = compile(tree, base, edition, where, name, rest)
+        commands.append(f"{title}\n{made}\n")
+        (out / "commands.txt").write_text("\n".join(commands))
+        return good
+
+    core = f"--emit=dep-info,metadata,obj,link {quote(CORE)}"
+    build("The core as the kernel would build a module, only to compare:", 2021, other, "astrafs_core", core)
+    if not build("The core with its own edition:", 2024, out, "astrafs_core", core):
+        raise Failed("the core did not compile to an object")
+    # By its path, so that it can be no other crate of this name.
+    probe = f"--extern astrafs_core={quote(out / 'libastrafs_core.rlib')} --emit=dep-info,obj {quote(HERE / 'probe.rs')}"
+    if not build("The probe:", 2024, out, "probe", probe):
+        raise Failed("the probe did not compile to an object")
+    paths = [out / "astrafs_core.o", out / "probe.o"]
+    graph = Graph(paths)
+    report(graph, entries(graph, 1))
+    found = panics(paths)
+    print(f"{len(found)} undefined symbols have `panick` or `_fail` in their names. That is a rule about names and no proof about panics")
+    for name in found:
+        print("   ", short(tool("c++filt", name).strip()))
+    print(f"All {len(ENTRIES)} entries have a report")
 
 
 def main():
-    tree, out = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
-    out.mkdir(parents=True, exist_ok=True)
-    base = command(tree)
-    core = f"--crate-name astrafs_core --emit=metadata,obj,link --out-dir {out} {CORE}"
-    print("The core as the kernel would build a module:")
-    compile(tree, base, 2021, core)
-    print("The core with its own edition:")
-    if not compile(tree, base, 2024, core):
-        sys.exit(1)
-    print("The probe:")
-    probe = f"-L {out} --extern astrafs_core --crate-name probe --emit=obj --out-dir {out} {HERE / 'probe.rs'}"
-    if not compile(tree, base, 2024, probe):
-        sys.exit(1)
-    graph = Graph([out / "astrafs_core.o", out / "probe.o"])
-    report(graph, r"5probe\d*_?p_|probe.*p_[a-z]+$")
-    undefined = subprocess.run(["nm", "-u", out / "astrafs_core.o", out / "probe.o"], capture_output=True, text=True).stdout
-    panics = {x.split()[-1] for x in undefined.splitlines() if "panick" in x or "_fail" in x}
-    print(f"{len(panics)} functions that panic are still referenced")
+    if len(sys.argv) != 3:
+        sys.exit("usage: run.py LINUX_TREE OUT_DIR")
+    try:
+        run(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve())
+    except (Failed, Unsupported, OSError) as e:
+        sys.stdout.flush()
+        sys.exit(f"run.py: {e}")
 
 
 if __name__ == "__main__":
